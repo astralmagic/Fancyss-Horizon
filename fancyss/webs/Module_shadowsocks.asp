@@ -3857,8 +3857,8 @@ function render_shunt_rule_card(rule, idx) {
 	var cardId = "shunt_rule_card_" + rule.id;
 	var meta = get_shunt_rule_meta(rule);
 	var targetLabel = get_shunt_target_node_label(rule.target_node_id);
-	var isCustom = rule.source == "custom";
-	var ruleKindText = isCustom ? "自定义规则" : "内置规则";
+	var isCustom = rule.source == "custom" || meta.kind == "定制规则";
+	var ruleKindText = meta.kind;
 	var ruleCountText = meta.count ? (meta.count + " 条") : (isCustom ? "0 条" : "未统计");
 	var actionBadgeClass = is_shunt_direct_target(rule.target_node_id) ? "direct" : (is_shunt_reject_target(rule.target_node_id) ? "reject" : "proxy");
 	var actionBadgeText = is_shunt_direct_target(rule.target_node_id) ? "直连放行" : (is_shunt_reject_target(rule.target_node_id) ? "直接屏蔽" : "节点出站");
@@ -5760,12 +5760,11 @@ function start_sslinks_auto_subscribe(profileId) {
 	set_sslinks_layer_overlay(true, "登录成功，检测ssLinks账户信息，获得有效订阅1个，开始自动订阅。", false);
 	clear_text_file_poll_state("subscribe_log");
 	var id = parseInt(Math.random() * 100000000);
-	var fields = {"ss_subscribe_profile_selected": profileId};
 	$.ajax({
 		type: "POST",
 		cache: false,
 		url: "/_api/",
-		data: JSON.stringify({"id": id, "method": "ss_node_subscribe.sh", "params": ["3"], "fields": fields}),
+		data: JSON.stringify({"id": id, "method": "ss_node_subscribe.sh", "params": ["3", profileId], "fields": {}}),
 		dataType: "json",
 		success: function(response) {
 			if (response && String(response.result) == String(id)) {
@@ -6669,12 +6668,8 @@ function sync_subscription_profiles(profileId) {
 		layer.msg("请先启用配置并填写 http(s) 订阅链接。");
 		return false;
 	}
-	var dbus_post = {};
 	db_ss["ss_basic_action"] = "13";
-	if (profileId) {
-		dbus_post["ss_subscribe_profile_selected"] = profileId;
-	}
-	push_subscription_data("3", dbus_post, profileId ? "同步订阅配置" : "同步全部订阅配置", profileId || "", true);
+	push_subscription_data("3", {}, profileId ? "同步订阅配置" : "同步全部订阅配置", profileId || "", true);
 	return false;
 }
 function submit_subscription_uri_from_manager() {
@@ -9004,6 +8999,9 @@ function push_subscription_data(action, obj, title, profileId, affectsNodeList) 
 	var id = parseInt(Math.random() * 100000000);
 	var useWsLog = is_ws_available();
 	var postData = {"id": id, "method": "ss_node_subscribe.sh", "params": [action], "fields": obj || {}};
+	if (action == "3" && profileId) {
+		postData.params.push(profileId);
+	}
 	var fields = obj || {};
 	clear_text_file_poll_state("subscribe_log");
 	subscribeLogRefreshNodesAfterDone = !!affectsNodeList;
@@ -9150,6 +9148,11 @@ function persist_shunt_custom_presets_state(extraFields, successText) {
 	if (fields["ss_basic_shunt_custom_presets"].length > SHUNT_CUSTOM_PRESETS_FIELD_MAX) {
 		alert("定制规则编码后总长度为 " + fields["ss_basic_shunt_custom_presets"].length + " bytes，超过软件中心单字段上限 " + SHUNT_CUSTOM_PRESETS_FIELD_MAX + " bytes，请减少定制规则内容。");
 		return false;
+	}
+	// The immediate save updates db_ss before Save & Apply can compare the old domains.
+	if (fields.ss_basic_shunt_custom_presets != db_ss.ss_basic_shunt_custom_presets ||
+		(fields.hasOwnProperty("ss_basic_shunt_rules") && fields.ss_basic_shunt_rules != db_ss.ss_basic_shunt_rules)) {
+		fields.ss_basic_shunt_rule_ts = String(new Date().getTime());
 	}
 	return persist_shunt_local_fields(fields, successText);
 }
@@ -18842,7 +18845,7 @@ function toggleKeyMask(o, show){
 															{ td: '<tr><td class="smth" style="font-weight: bold;" colspan="2">性能优化</td></tr>'},
 															{ title: 'ssr开启多核心支持', id:'ss_basic_mcore', hint:'108', type:'checkbox', value:true},										//fancyss-hnd
 															{ title: 'ss/v2ray/xray开启tcp fast open', id:'ss_basic_tfo', type:'checkbox', value:false},										//fancyss-hnd
-															{ title: 'xray热重载', id:'ss_basic_shunt_hot_reload', type:'checkbox', value:false},
+															{ title: 'Xray 热重载', id:'ss_basic_shunt_hot_reload', type:'checkbox', value:false, suffix:'&nbsp;使用独立 IPv6 入口时，修改分流规则会完整重启插件。'},
 															{ title: '运行状态检测模式', id:'ss_basic_status_mode', type:'select', style:'width:auto', options:option_status_mode, value:'serve'},
 															{ td: '<tr><td class="smth" style="font-weight: bold;" colspan="2">其它</td></tr>'},
 															{ title: '插件开启时 - 跳过网络可用性检测', id:'ss_basic_nonetcheck', hint:'138', type:'checkbox', value:false},

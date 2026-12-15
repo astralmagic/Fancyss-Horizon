@@ -606,6 +606,72 @@ hot_ensure_targets_loaded
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("依赖外部辅助进程", proc.stdout)
 
+    def test_shunt_hot_planned_ipv6_restart_vs_api_error(self):
+        shunt = ROOT / "fancyss/scripts/ss_node_shunt.sh"
+        functions = "\n".join(extract_shell_function(shunt, name) for name in [
+            "fss_shunt_rule_ipv6_requested", "fss_shunt_get_ipv6_outbound_mode",
+            "fss_shunt_needs_ipv6_inbound",
+        ])
+        functions += "\n" + "\n".join(extract_shell_function(SS_SHUNT_HOT_PATH, name) for name in [
+            "hot_has_dedicated_ipv6", "hot_reload_apply",
+        ])
+        dispatch = "\n".join(extract_shell_function(SS_CONFIG_PATH, name) for name in [
+            "start_fancyss_shunt_hot", "reload_fancyss_scopes",
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            hot = Path(tmp) / "hot.sh"
+            hot.write_text("#!/bin/sh\n" + functions + r"""
+HOT_NEED_DNS_RELOAD_FILE=flag
+XRAY_RUNTIME_CONF=running.json
+hot_log() { echo "$*"; }
+hot_require_ready() { :; }
+fss_pick_jq_bin() { echo jq; }
+fss_shunt_get_ipv6_proxy_target() { echo 42; }
+fss_shunt_rules_json() { printf '[{"enabled":"1","ipv6_mode":"%s"}]' "$RULE"; }
+hot_build_next_state() { echo BUILD; }
+hot_seed_exists() { :; }
+HOT_APPLIED_PROXY_DOMAINS_SIG_FILE=sig
+hot_proxy_domains_sig() { echo same; }
+hot_seed_matches_current() { return 1; }
+hot_ensure_targets_loaded() { :; }
+hot_stage_generation() { echo 1; }
+hot_build_stage_state() { :; }
+hot_apply_staged_rules() { echo API; return "$API_RC"; }
+hot_remove_staged_rules() { :; }
+hot_remove_runtime_rules_except() { :; }
+hot_mark_applied_state() { :; }
+hot_reload_apply
+""")
+            hot.chmod(0o755)
+            dispatch = dispatch.replace("/koolshare/scripts/ss_shunt_hot_reload.sh", str(hot))
+            script = dispatch + """
+echo_date() { echo "$*"; }
+dbus() { echo 1; }
+start_fancyss() { echo RESTART; }
+HOT_NEED_DNS_RELOAD_FILE=flag
+echo same > sig
+export ss_basic_mode=7 ss_basic_proxy_ipv6=1 ss_basic_proxy_ipv6_outbound="$1" RULE="$2" API_RC="$3"
+"$4" reload_shunt_hot-cron
+"""
+            for mode, rule, running, api_rc, entry in [
+                ("node", "reject", True, 0, "start_fancyss_shunt_hot"),
+                ("node", "inherit", False, 0, "reload_fancyss_scopes"),
+                ("follow", "reject", False, 0, "start_fancyss_shunt_hot"),
+                ("follow", "inherit", True, 0, "reload_fancyss_scopes"),
+                ("follow", "inherit", False, 0, "start_fancyss_shunt_hot"),
+                ("follow", "inherit", False, 1, "reload_fancyss_scopes"),
+            ]:
+                with self.subTest(mode=mode, rule=rule, running=running, api_rc=api_rc):
+                    (Path(tmp) / "running.json").write_text('{"inbounds":[{"tag":"tproxy-in-v6"}]}' if running else '{}')
+                    result = subprocess.run(["sh", "-c", script, "test", mode, rule, str(api_rc), entry],
+                                            cwd=tmp, capture_output=True, text=True, check=True)
+                    planned = running or mode == "node" or rule == "reject"
+                    self.assertEqual(result.stdout.count("RESTART"), int(planned or api_rc), result.stdout)
+                    self.assertEqual("跳过热更新" in result.stdout, planned)
+                    self.assertEqual("热更新失败" in result.stdout, bool(api_rc))
+                    self.assertEqual("BUILD" in result.stdout.splitlines(), not planned)
+                    self.assertEqual("API" in result.stdout.splitlines(), not planned)
+
     def test_shunt_hot_need_dns_flag_triggers_dns_scope_in_ss_config(self):
         fn = extract_shell_function(SS_CONFIG_PATH, "reload_fancyss_scopes")
         with tempfile.TemporaryDirectory() as tmp:
