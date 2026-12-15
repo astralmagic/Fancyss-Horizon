@@ -697,8 +697,9 @@ hot_reload_apply() {
 	rm -f "${HOT_NEED_DNS_RELOAD_FILE}" >/dev/null 2>&1 || true
 	hot_require_ready || return 1
 	if hot_has_dedicated_ipv6; then
-		hot_log "当前启用了自定义IPv6出口策略（tproxy-in-v6），分流规则变更回退至安全重启以保证IPv6路由顺序。"
-		return 1
+		# ss_config.sh treats status 10 as a planned restart, before any API writes.
+		hot_log "当前或待应用的配置使用独立 IPv6 入口（tproxy-in-v6）。跳过热更新，完整重启以同步双栈路由和 DNS 策略。"
+		return 10
 	fi
 	hot_log "开始生成目标规则状态。"
 	hot_build_next_state || {
