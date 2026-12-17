@@ -7237,7 +7237,7 @@ add_vless_node(){
 	local strtype="$3"
 	unset x_server_raw x_server x_server_port x_remarks x_uuid x_host x_path x_encryption x_type
 	unset x_headerType x_headtype_tcp x_headtype_kcp x_headtype_quic x_grpc_mode x_grpc_authority x_security_tmp x_security
-	unset x_alpn x_alpn_h2_tmp x_alpn_http_tmp x_alpn_h2 x_alpn_http x_sni x_flow x_group x_group_hash x_kcp_seed
+	unset x_alpn x_alpn_h2_tmp x_alpn_h3_tmp x_alpn_http_tmp x_alpn_h2 x_alpn_h3 x_alpn_http x_sni x_flow x_group x_group_hash x_kcp_seed
 	unset x_ai x_fp x_pbk x_pcs x_vcn x_sid x_spx
 
 	local _STRING_1=$(echo "${decode_link}" | awk -F"?" '{print $1}')
@@ -7382,19 +7382,27 @@ add_vless_node(){
 
 	# 底层传输安全：none, tls, xtls, reality
 	if [ "${x_security}" == "tls" -o "${x_security}" == "xtls" ];then
-		# alpn: h2; http/1.1; h2,http/1.1，此处在底层传输安全（network_security）为tls时使用
+		# alpn: h3; h2; http/1.1，此处在底层传输安全（network_security）为tls时使用
 		x_alpn=$(echo "${decode_link}" | awk -F"?" '{print $2}'|sed 's/&/\n/g;s/#/\n/g' | grep "alpn" | awk -F"=" '{print $2}' | urldecode)
 		x_alpn_h2_tmp=$(echo "${x_alpn}" | grep "h2")
+		x_alpn_h3_tmp=$(printf '%s' "${x_alpn}" | grep -E '(^|[,[:space:]])h3([,[:space:]]|$)')
 		x_alpn_http_tmp=$(echo "${x_alpn}" | grep "http/1.1")
-		if [ -n "${x_alpn_h2_tmp}" ];then
-			x_alpn_h2="1"
-		else
+		if [ -n "${x_alpn_h3_tmp}" ];then
+			x_alpn_h3="1"
 			x_alpn_h2=""
-		fi
-		if [ -n "${x_alpn_http_tmp}" ];then
-			x_alpn_http="1"
-		else
 			x_alpn_http=""
+		else
+			x_alpn_h3=""
+			if [ -n "${x_alpn_h2_tmp}" ];then
+				x_alpn_h2="1"
+			else
+				x_alpn_h2=""
+			fi
+			if [ -n "${x_alpn_http_tmp}" ];then
+				x_alpn_http="1"
+			else
+				x_alpn_http=""
+			fi
 		fi
 		[ "${SUB_AI}" == "1" ] && x_ai="1"
 	elif [ "${x_security}" == "reality" ];then
@@ -7494,6 +7502,7 @@ add_vless_node(){
 	json_add_string xray_network_security "${x_security}"
 	json_add_string xray_network_security_ai "${x_ai}"
 	json_add_string xray_network_security_alpn_h2 "${x_alpn_h2}"
+	json_add_string xray_network_security_alpn_h3 "${x_alpn_h3}"
 	json_add_string xray_network_security_alpn_http "${x_alpn_http}"
 	json_add_string xray_network_security_sni "${x_sni}"
 	json_add_string xray_pcs "${x_pcs}"

@@ -14,6 +14,7 @@ v2ray_network_security_alpn_http
 xray_use_json
 xray_network_security_ai
 xray_network_security_alpn_h2
+xray_network_security_alpn_h3
 xray_network_security_alpn_http
 xray_show
 trojan_ai
@@ -609,6 +610,30 @@ fss_shell_quote() {
 
 fss_is_bool_field() {
 	printf '%s\n' ${FSS_NODE_BOOL_FIELDS} | grep -Fxq "$1"
+}
+
+fss_xray_alpn_json() {
+	local h3="${1:-}"
+	local h2="${2:-}"
+	local http="${3:-}"
+	local values=""
+
+	if [ "${h3}" = "1" ]; then
+		printf '%s\n' '["h3"]'
+		return 0
+	fi
+	if [ "${h2}" = "1" ]; then
+		values='"h2"'
+	fi
+	if [ "${http}" = "1" ]; then
+		[ -n "${values}" ] && values="${values},"
+		values="${values}\"http/1.1\""
+	fi
+	if [ -n "${values}" ]; then
+		printf '[%s]\n' "${values}"
+	else
+		printf 'null\n'
+	fi
 }
 
 fss_is_b64_field() {
@@ -1472,6 +1497,7 @@ fss_prune_node_json() {
 				or $k == "xray_network_security"
 				or $k == "xray_network_security_ai"
 				or $k == "xray_network_security_alpn_h2"
+				or $k == "xray_network_security_alpn_h3"
 				or $k == "xray_network_security_alpn_http"
 				or $k == "xray_network_security_sni"
 				or $k == "xray_pcs"
@@ -2278,7 +2304,7 @@ fss_legacy_node_dump_to_v2_tsv() {
 			elif $type == "3" then
 				$k == "server" or $k == "port" or $k == "v2ray_uuid" or $k == "v2ray_alterid" or $k == "v2ray_security" or $k == "v2ray_network" or $k == "v2ray_headtype_tcp" or $k == "v2ray_headtype_kcp" or $k == "v2ray_kcp_seed" or $k == "v2ray_headtype_quic" or $k == "v2ray_grpc_mode" or $k == "v2ray_grpc_authority" or $k == "v2ray_network_path" or $k == "v2ray_network_host" or $k == "v2ray_network_security" or $k == "v2ray_network_security_ai" or $k == "v2ray_network_security_alpn_h2" or $k == "v2ray_network_security_alpn_http" or $k == "v2ray_network_security_sni" or $k == "v2ray_mux_concurrency" or $k == "v2ray_json" or $k == "v2ray_use_json" or $k == "v2ray_mux_enable"
 			elif $type == "4" then
-				$k == "server" or $k == "port" or $k == "xray_uuid" or $k == "xray_alterid" or $k == "xray_prot" or $k == "xray_encryption" or $k == "xray_flow" or $k == "xray_network" or $k == "xray_headtype_tcp" or $k == "xray_headtype_kcp" or $k == "xray_kcp_seed" or $k == "xray_headtype_quic" or $k == "xray_grpc_mode" or $k == "xray_grpc_authority" or $k == "xray_xhttp_mode" or $k == "xray_network_path" or $k == "xray_network_host" or $k == "xray_network_security" or $k == "xray_network_security_ai" or $k == "xray_network_security_alpn_h2" or $k == "xray_network_security_alpn_http" or $k == "xray_network_security_sni" or $k == "xray_pcs" or $k == "xray_vcn" or $k == "xray_fingerprint" or $k == "xray_publickey" or $k == "xray_shortid" or $k == "xray_spiderx" or $k == "xray_show" or $k == "xray_json" or $k == "xray_use_json"
+				$k == "server" or $k == "port" or $k == "xray_uuid" or $k == "xray_alterid" or $k == "xray_prot" or $k == "xray_encryption" or $k == "xray_flow" or $k == "xray_network" or $k == "xray_headtype_tcp" or $k == "xray_headtype_kcp" or $k == "xray_kcp_seed" or $k == "xray_headtype_quic" or $k == "xray_grpc_mode" or $k == "xray_grpc_authority" or $k == "xray_xhttp_mode" or $k == "xray_network_path" or $k == "xray_network_host" or $k == "xray_network_security" or $k == "xray_network_security_ai" or $k == "xray_network_security_alpn_h2" or $k == "xray_network_security_alpn_h3" or $k == "xray_network_security_alpn_http" or $k == "xray_network_security_sni" or $k == "xray_pcs" or $k == "xray_vcn" or $k == "xray_fingerprint" or $k == "xray_publickey" or $k == "xray_shortid" or $k == "xray_spiderx" or $k == "xray_show" or $k == "xray_json" or $k == "xray_use_json"
 			elif $type == "5" then
 				$k == "server" or $k == "port" or $k == "trojan_ai" or $k == "trojan_uuid" or $k == "trojan_sni" or $k == "trojan_pcs" or $k == "trojan_vcn" or $k == "trojan_tfo" or $k == "trojan_plugin" or $k == "trojan_obfs" or $k == "trojan_obfshost" or $k == "trojan_obfsuri"
 			elif $type == "6" then
@@ -2368,6 +2394,7 @@ fss_legacy_node_dump_to_v2_tsv() {
 			| .xray_use_json = bool_value(.xray_use_json // "")
 			| .xray_network_security_ai = bool_value(.xray_network_security_ai // "")
 			| .xray_network_security_alpn_h2 = bool_value(.xray_network_security_alpn_h2 // "")
+			| .xray_network_security_alpn_h3 = bool_value(.xray_network_security_alpn_h3 // "")
 			| .xray_network_security_alpn_http = bool_value(.xray_network_security_alpn_http // "")
 			| .xray_show = bool_value(.xray_show // "")
 			| .trojan_ai = bool_value(.trojan_ai // "")
@@ -2459,6 +2486,7 @@ fss_node_legacy_to_v2_json() {
 			| .xray_use_json = (if .xray_use_json == "1" then "1" else "0" end)
 			| .xray_network_security_ai = (if .xray_network_security_ai == "1" then "1" else "0" end)
 			| .xray_network_security_alpn_h2 = (if .xray_network_security_alpn_h2 == "1" then "1" else "0" end)
+			| .xray_network_security_alpn_h3 = (if .xray_network_security_alpn_h3 == "1" then "1" else "0" end)
 			| .xray_network_security_alpn_http = (if .xray_network_security_alpn_http == "1" then "1" else "0" end)
 			| .xray_show = (if .xray_show == "1" then "1" else "0" end)
 			| .trojan_ai = (if .trojan_ai == "1" then "1" else "0" end)
@@ -2621,7 +2649,7 @@ fss_node_v2_to_legacy_script_lines() {
 
 	printf '%s' "${node_json}" | jq -r --arg idx "${node_index}" '
 		def is_runtime: . == "server_ip" or . == "latency" or . == "ping";
-		def is_bool: . == "v2ray_use_json" or . == "v2ray_mux_enable" or . == "v2ray_network_security_ai" or . == "v2ray_network_security_alpn_h2" or . == "v2ray_network_security_alpn_http" or . == "xray_use_json" or . == "xray_network_security_ai" or . == "xray_network_security_alpn_h2" or . == "xray_network_security_alpn_http" or . == "xray_show" or . == "trojan_ai" or . == "trojan_tfo" or . == "hy2_ai" or . == "hy2_tfo" or . == "anytls_ai";
+		def is_bool: . == "v2ray_use_json" or . == "v2ray_mux_enable" or . == "v2ray_network_security_ai" or . == "v2ray_network_security_alpn_h2" or . == "v2ray_network_security_alpn_http" or . == "xray_use_json" or . == "xray_network_security_ai" or . == "xray_network_security_alpn_h2" or . == "xray_network_security_alpn_h3" or . == "xray_network_security_alpn_http" or . == "xray_show" or . == "trojan_ai" or . == "trojan_tfo" or . == "hy2_ai" or . == "hy2_tfo" or . == "anytls_ai";
 		def is_b64: . == "password" or . == "naive_pass" or . == "v2ray_json" or . == "xray_json" or . == "tuic_json";
 		def need_compact_json: . == "v2ray_json" or . == "xray_json" or . == "tuic_json";
 		def compact_json_string: try (fromjson | tojson) catch .;
@@ -4713,7 +4741,7 @@ fss_restore_native_backup_v2() {
 				elif $type == "3" then
 					$k == "server" or $k == "port" or $k == "v2ray_uuid" or $k == "v2ray_alterid" or $k == "v2ray_security" or $k == "v2ray_network" or $k == "v2ray_headtype_tcp" or $k == "v2ray_headtype_kcp" or $k == "v2ray_kcp_seed" or $k == "v2ray_headtype_quic" or $k == "v2ray_grpc_mode" or $k == "v2ray_grpc_authority" or $k == "v2ray_network_path" or $k == "v2ray_network_host" or $k == "v2ray_network_security" or $k == "v2ray_network_security_ai" or $k == "v2ray_network_security_alpn_h2" or $k == "v2ray_network_security_alpn_http" or $k == "v2ray_network_security_sni" or $k == "v2ray_mux_concurrency" or $k == "v2ray_json" or $k == "v2ray_use_json" or $k == "v2ray_mux_enable"
 				elif $type == "4" then
-					$k == "server" or $k == "port" or $k == "xray_uuid" or $k == "xray_alterid" or $k == "xray_prot" or $k == "xray_encryption" or $k == "xray_flow" or $k == "xray_network" or $k == "xray_headtype_tcp" or $k == "xray_headtype_kcp" or $k == "xray_kcp_seed" or $k == "xray_headtype_quic" or $k == "xray_grpc_mode" or $k == "xray_grpc_authority" or $k == "xray_xhttp_mode" or $k == "xray_network_path" or $k == "xray_network_host" or $k == "xray_network_security" or $k == "xray_network_security_ai" or $k == "xray_network_security_alpn_h2" or $k == "xray_network_security_alpn_http" or $k == "xray_network_security_sni" or $k == "xray_pcs" or $k == "xray_vcn" or $k == "xray_fingerprint" or $k == "xray_publickey" or $k == "xray_shortid" or $k == "xray_spiderx" or $k == "xray_show" or $k == "xray_json" or $k == "xray_use_json"
+					$k == "server" or $k == "port" or $k == "xray_uuid" or $k == "xray_alterid" or $k == "xray_prot" or $k == "xray_encryption" or $k == "xray_flow" or $k == "xray_network" or $k == "xray_headtype_tcp" or $k == "xray_headtype_kcp" or $k == "xray_kcp_seed" or $k == "xray_headtype_quic" or $k == "xray_grpc_mode" or $k == "xray_grpc_authority" or $k == "xray_xhttp_mode" or $k == "xray_network_path" or $k == "xray_network_host" or $k == "xray_network_security" or $k == "xray_network_security_ai" or $k == "xray_network_security_alpn_h2" or $k == "xray_network_security_alpn_h3" or $k == "xray_network_security_alpn_http" or $k == "xray_network_security_sni" or $k == "xray_pcs" or $k == "xray_vcn" or $k == "xray_fingerprint" or $k == "xray_publickey" or $k == "xray_shortid" or $k == "xray_spiderx" or $k == "xray_show" or $k == "xray_json" or $k == "xray_use_json"
 				elif $type == "5" then
 					$k == "server" or $k == "port" or $k == "trojan_ai" or $k == "trojan_uuid" or $k == "trojan_sni" or $k == "trojan_pcs" or $k == "trojan_vcn" or $k == "trojan_tfo" or $k == "trojan_plugin" or $k == "trojan_obfs" or $k == "trojan_obfshost" or $k == "trojan_obfsuri"
 				elif $type == "6" then
