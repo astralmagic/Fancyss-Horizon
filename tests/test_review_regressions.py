@@ -256,6 +256,7 @@ wt_pick_node_tool() { echo "$TMP2/node-tool"; }
 wt_cache_log() { :; }
 wt_log_node_tool_webtest_summary() { :; }
 fss_detect_storage_schema() { echo 2; }
+fss_list_node_ids() { cat "$TMP2/ids"; }
 wt_build_nodes_index() { :; }
 wt_collect_xray_like_ids_file() { cp "$TMP2/ids" "$1"; }
 wt_webtest_cache_is_globally_fresh() { [ "$MODE" = cache ]; }

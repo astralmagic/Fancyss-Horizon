@@ -2598,6 +2598,7 @@ fss_shunt_try_prepare_node_tool_runtime_artifacts() {
 	local ret=0
 
 	[ -f "${ids_file}" ] || return 1
+	fss_ids_have_xhttp_h3 "${ids_file}" && return 1
 	node_tool="$(fss_pick_node_tool 2>/dev/null)" || return 1
 	fss_node_tool_supports_command "${node_tool}" "runtime-artifact" || return 1
 	fss_refresh_node_json_cache >/dev/null 2>&1 || return 1

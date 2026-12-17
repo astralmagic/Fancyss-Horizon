@@ -5908,6 +5908,7 @@ creat_vless_json() {
 			fi
 			ss_basic_xray_network_security_ai=""
 			ss_basic_xray_network_security_alpn_h2=""
+			ss_basic_xray_network_security_alpn_h3=""
 			ss_basic_xray_network_security_alpn_http=""
 			ss_basic_xray_network_security_sni=""
 		fi
@@ -5916,17 +5917,7 @@ creat_vless_json() {
 		#	ss_basic_xray_flow=""
 		#fi
 
-		local alpn_h2=${ss_basic_xray_network_security_alpn_h2}
-		local alpn_ht=${ss_basic_xray_network_security_alpn_http}
-		if [ "${alpn_h2}" == "1" -a "${alpn_ht}" == "1" ];then
-			local apln="[\"h2\",\"http/1.1\"]"
-		elif [ "${alpn_h2}" != "1" -a "${alpn_ht}" == "1" ];then
-			local apln="[\"http/1.1\"]"
-		elif [ "${alpn_h2}" == "1" -a "${alpn_ht}" != "1" ];then
-			local apln="[\"h2\"]"
-		elif [ "${alpn_h2}" != "1" -a "${alpn_ht}" != "1" ];then
-			local apln="null"
-		fi
+		local apln=$(fss_xray_alpn_json "${ss_basic_xray_network_security_alpn_h3}" "${ss_basic_xray_network_security_alpn_h2}" "${ss_basic_xray_network_security_alpn_http}" "${ss_basic_xray_network}" "${ss_basic_xray_network_security}")
 
 		# 如果sni空，host不空，用host代替
 		if [ -z "${ss_basic_xray_network_security_sni}" ];then
