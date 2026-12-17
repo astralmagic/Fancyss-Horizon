@@ -27,7 +27,7 @@ WT_BATCH_ACTIVE=0
 WT_BATCH_FINALIZED=0
 WT_BATCH_ABORT_REASON=""
 WT_WEBTEST_CACHE_REV="1"
-WT_WEBTEST_CACHE_GEN_REV="20260601_1"
+WT_WEBTEST_CACHE_GEN_REV="20261217_1"
 WT_WEBTEST_CACHE_LOCK="/tmp/fss_webtest_cache.lock"
 WT_WEBTEST_CACHE_STATE_DIR="/tmp/fancyss_cache_state"
 WT_WEBTEST_CACHE_STATE_FILE="${WT_WEBTEST_CACHE_STATE_DIR}/webtest.state"
@@ -143,6 +143,7 @@ wt_try_node_tool_webtest_cache() {
 	local node_tool=""
 
 	[ -f "${ids_file}" ] || return 1
+	fss_ids_have_xhttp_h3 "${ids_file}" && return 1
 	node_tool="$(wt_pick_node_tool 2>/dev/null)" || return 1
 	"${node_tool}" warm-cache --webtest --effective --ids-file "${ids_file}" >/dev/null 2>&1 || return 1
 	wt_cache_log "ℹ️通过node-tool构建/复用webtest节点配置缓存。"
@@ -152,7 +153,17 @@ wt_try_node_tool_webtest_cache() {
 
 wt_try_node_tool_webtest_cache_all() {
 	local node_tool=""
+	local h3_ids_file="${TMP2}/node_tool_h3_check.ids"
 
+	fss_list_node_ids > "${h3_ids_file}" || {
+		rm -f "${h3_ids_file}" >/dev/null 2>&1
+		return 1
+	}
+	if fss_ids_have_xhttp_h3 "${h3_ids_file}"; then
+		rm -f "${h3_ids_file}" >/dev/null 2>&1
+		return 1
+	fi
+	rm -f "${h3_ids_file}" >/dev/null 2>&1
 	node_tool="$(wt_pick_node_tool 2>/dev/null)" || return 1
 	"${node_tool}" warm-cache --webtest --effective >/dev/null 2>&1 || return 1
 	wt_cache_log "ℹ️通过node-tool构建/复用webtest节点配置缓存。"
