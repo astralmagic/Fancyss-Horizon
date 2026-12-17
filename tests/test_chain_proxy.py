@@ -1180,7 +1180,7 @@ cat "$DIR/map"
         if not binary:
             if platform.system() != "Linux" or platform.machine() not in ("x86_64", "aarch64"):
                 self.skipTest("Set FSS_TEST_SUB_TOOL to a native sub-tool binary")
-            binary = ROOT / "binaries/sub-tool" / f"sub-tool-v0.1.18-linux-{platform.machine()}"
+            binary = ROOT / "binaries/sub-tool" / f"sub-tool-v0.1.19-linux-{platform.machine()}"
         (self.work / "sub-tool").symlink_to(Path(binary).resolve())
         relay = "  - {name: Relay, type: trojan, server: relay.example, port: 443, password: test}"
         flow = "  - {name: Exit, type: trojan, server: exit.example, port: 443, password: test, %s: Relay}"

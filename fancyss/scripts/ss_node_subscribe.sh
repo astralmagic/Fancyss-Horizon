@@ -24,7 +24,7 @@ SUB_RAW_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/raw"
 SUB_PARSED_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/parsed"
 # 订阅缓存的 raw / parsed / meta 都放在持久化目录。
 # 每次调整 meta 结构或缓存判定语义时，递增 schema 即可触发重建。
-SUB_PARSED_CACHE_META_SCHEMA="5"
+SUB_PARSED_CACHE_META_SCHEMA="6"
 SUB_STORAGE_SCHEMA=""
 SUB_SCHEMA2_NATIVE_INITIALIZED=0
 NODES_SEQ=""
@@ -7073,7 +7073,10 @@ add_vmess_node(){
 sub_uri_query_value(){
 	local uri="$1"
 	local key="$2"
-	printf '%s' "${uri}" | awk -F"?" '{print $2}' | sed 's/&/\n/g;s/#/\n/g' | awk -F"=" -v key="${key}" '$1 == key {print substr($0, length($1) + 2); exit}'
+	uri="${uri%%#*}"
+	case "${uri}" in
+	*\?*) printf '%s' "${uri#*\?}" | awk -v RS='&' -F'=' -v key="${key}" '$1 == key {print substr($0, length($1) + 2); exit}' ;;
+	esac
 }
 
 sub_uri_bool_value(){
@@ -7231,39 +7234,41 @@ sub_uri_join_host_port(){
 }
 
 add_vless_node(){
-	local decode_link="$1"
-	local decode_link=$(echo "${decode_link}" | urldecode)
+	local decode_link="${1%%#*}"
+	local authority="${decode_link%%\?*}"
 	local action="$2"
 	local strtype="$3"
-	unset x_server_raw x_server x_server_port x_remarks x_uuid x_host x_path x_encryption x_type
+	unset x_aid x_server_raw x_server x_server_port x_remarks x_uuid x_host x_path x_encryption x_type
 	unset x_headerType x_headtype_tcp x_headtype_kcp x_headtype_quic x_grpc_mode x_grpc_authority x_security_tmp x_security
 	unset x_alpn x_alpn_h2_tmp x_alpn_h3_tmp x_alpn_http_tmp x_alpn_h2 x_alpn_h3 x_alpn_http x_sni x_flow x_group x_group_hash x_kcp_seed
 	unset x_ai x_fp x_pbk x_pcs x_vcn x_sid x_spx
 
-	local _STRING_1=$(echo "${decode_link}" | awk -F"?" '{print $1}')
-	local _STRING_2=$(echo "${decode_link}" | awk -F"?" '{print $2}')
-
-	x_server_raw=$(echo "${decode_link}" | sed -n 's/.\+@\(.\+:[0-9]\+\).*/\1/p')
-	x_server="${x_server_raw%%:*}"
+	# 先按原始 URI 分段，再分别解码，避免路径里的 %3F、%26 和 %23 被当成分隔符。
+	x_server_raw="${authority#*@}"
+	x_server="${x_server_raw%:*}"
+	x_server="${x_server#\[}"
+	x_server="${x_server%\]}"
 	x_server_port="${x_server_raw##*:}"
-	x_uuid="${decode_link%%@*}"
-	#x_server=$(echo "${x_server_raw}" | awk -F':' '{print $1}')
-	#x_server_port=$(echo "${x_server_raw}" | awk -F':' '{print $2}')
-	#x_uuid=$(echo "${decode_link}" | awk -F"@" '{print $1}')
-
-	echo "${decode_link}" | grep -Eqo "#"
-	if [ "$?" != "0" ];then
+	x_uuid=$(printf '%s' "${authority%%@*}" | urldecode)
+	case "${authority}" in
+	*@*:[0-9]*) ;;
+	*) x_server="" ;;
+	esac
+	case "${x_server_port}" in
+	*[!0-9]*) x_server_port="" ;;
+	esac
+	if [ "${decode_link}" = "$1" ]; then
 		x_remarks=${x_server}
 	else
-		x_remarks=$(echo "${decode_link}" | awk -F"#" '{print $NF}')
+		x_remarks=$(printf '%s' "${1#*#}" | urldecode)
 	fi
-	
+
 	if [ "${strtype}" == "vmess" ];then
-		x_aid=$(echo "${_STRING_2}" |sed 's/&/\n/g;s/#/\n/g' | grep "alterId" | awk -F"=" '{print $2}')
+		x_aid=$(sub_uri_query_value "${decode_link}" "alterId" | urldecode)
 	fi
-	x_host=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "host" | awk -F"=" '{print $2}')
-	x_path=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "path" | awk -F"=" '{print $2}' | urldecode)
-	x_encryption=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "encryption" | awk -F"=" '{print $2}')
+	x_host=$(sub_uri_query_value "${decode_link}" "host" | urldecode)
+	x_path=$(sub_uri_query_value "${decode_link}" "path" | urldecode)
+	x_encryption=$(sub_uri_query_value "${decode_link}" "encryption" | urldecode)
 	if [ -z "${x_encryption}" ];then
 		if [ "${strtype}" = "vmess" ];then
 			x_encryption="auto"
@@ -7271,25 +7276,25 @@ add_vless_node(){
 			x_encryption="none"
 		fi
 	fi
-	x_type=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "type" | grep -v "header" | awk -F"=" '{print $2}')
+	x_type=$(sub_uri_query_value "${decode_link}" "type" | urldecode)
 	if [ -z "${x_type}" ];then
 		x_type="tcp"
 	fi
-	x_headerType=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "headerType" | awk -F"=" '{print $2}')
-	x_mode=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "mode" | awk -F"=" '{print $2}')
-	x_security=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "security" | awk -F"=" '{print $2}')
-	x_serviceName=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "serviceName" | awk -F"=" '{print $2}' | urldecode)
+	x_headerType=$(sub_uri_query_value "${decode_link}" "headerType" | urldecode)
+	x_mode=$(sub_uri_query_value "${decode_link}" "mode" | urldecode)
+	x_security=$(sub_uri_query_value "${decode_link}" "security" | urldecode)
+	x_serviceName=$(sub_uri_query_value "${decode_link}" "serviceName" | urldecode)
 	x_grpc_authority=$(sub_uri_query_value "${decode_link}" "authority" | urldecode)
-	x_sni=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "sni" | awk -F"=" '{print $2}')
-	x_flow=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "flow" | awk -F"=" '{print $2}')
+	x_sni=$(sub_uri_query_value "${decode_link}" "sni" | urldecode)
+	x_flow=$(sub_uri_query_value "${decode_link}" "flow" | urldecode)
 	x_ai=$(sub_uri_query_bool "${decode_link}" "allowInsecure")
 	[ -z "${x_ai}" ] && x_ai=$(sub_uri_query_bool "${decode_link}" "insecure")
-	x_fp=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "fp=" | awk -F"=" '{print $2}')
-	x_pbk=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "pbk=" | awk -F"=" '{print $2}')
+	x_fp=$(sub_uri_query_value "${decode_link}" "fp" | urldecode)
+	x_pbk=$(sub_uri_query_value "${decode_link}" "pbk" | urldecode)
 	x_pcs=$(sub_uri_query_value "${decode_link}" "pcs" | urldecode)
 	x_vcn=$(sub_uri_query_value "${decode_link}" "vcn" | urldecode)
-	x_sid=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "sid=" | awk -F"=" '{print $2}')
-	x_spx=$(echo "${_STRING_2}"|sed 's/&/\n/g;s/#/\n/g' | grep "spx=" | awk -F"=" '{print $2}' | urldecode)
+	x_sid=$(sub_uri_query_value "${decode_link}" "sid" | urldecode)
+	x_spx=$(sub_uri_query_value "${decode_link}" "spx" | urldecode)
 	case ${x_type} in
 	tcp)
 		# tcp协议设置【tcp伪装类型 (type)】
@@ -7383,11 +7388,11 @@ add_vless_node(){
 	# 底层传输安全：none, tls, xtls, reality
 	if [ "${x_security}" == "tls" -o "${x_security}" == "xtls" ];then
 		# alpn: h3; h2; http/1.1，此处在底层传输安全（network_security）为tls时使用
-		x_alpn=$(echo "${decode_link}" | awk -F"?" '{print $2}'|sed 's/&/\n/g;s/#/\n/g' | grep "alpn" | awk -F"=" '{print $2}' | urldecode)
+		x_alpn=$(sub_uri_query_value "${decode_link}" "alpn" | urldecode)
 		x_alpn_h2_tmp=$(echo "${x_alpn}" | grep "h2")
 		x_alpn_h3_tmp=$(printf '%s' "${x_alpn}" | grep -E '(^|[,[:space:]])h3([,[:space:]]|$)')
 		x_alpn_http_tmp=$(echo "${x_alpn}" | grep "http/1.1")
-		if [ -n "${x_alpn_h3_tmp}" ];then
+		if [ "${x_type}" = "xhttp" ] && [ "${x_security}" = "tls" ] && [ -n "${x_alpn_h3_tmp}" ];then
 			x_alpn_h3="1"
 			x_alpn_h2=""
 			x_alpn_http=""

@@ -850,6 +850,8 @@ wt_gen_vless_outbound() {
 		local xray_vcn=$(wt_node_get_plain xray_vcn ${nu})
 		local xray_network_security=$(wt_node_get_plain xray_network_security ${nu})
 		[ -z "${xray_network_security}" ] && xray_network_security="none"
+		local xray_network=$(wt_node_get_plain xray_network ${nu})
+		[ -z "${xray_network}" ] && xray_network="tcp"
 		local xray_xhttp_mode=$(wt_node_get_plain xray_xhttp_mode ${nu})
 
 		if [ "${xray_network_security}" == "none" ];then
@@ -864,7 +866,7 @@ wt_gen_vless_outbound() {
 			local xray_network_security_alpn_h2=$(wt_node_get_plain xray_network_security_alpn_h2 ${nu})
 			local xray_network_security_alpn_h3=$(wt_node_get_plain xray_network_security_alpn_h3 ${nu})
 			local xray_network_security_alpn_ht=$(wt_node_get_plain xray_network_security_alpn_http ${nu})
-			local apln=$(fss_xray_alpn_json "${xray_network_security_alpn_h3}" "${xray_network_security_alpn_h2}" "${xray_network_security_alpn_ht}")
+			local apln=$(fss_xray_alpn_json "${xray_network_security_alpn_h3}" "${xray_network_security_alpn_h2}" "${xray_network_security_alpn_ht}" "${xray_network}" "${xray_network_security}")
 
 			local _tmp="{
 					\"alpn\": ${apln}
@@ -895,8 +897,6 @@ wt_gen_vless_outbound() {
 					}"
 		fi
 
-		local xray_network=$(wt_node_get_plain xray_network ${nu})
-		[ -z "${xray_network}" ] && xray_network="tcp"
 		case "${xray_network}" in
 		tcp)
 			if [ "$(wt_node_get_plain xray_headtype_tcp ${nu})" == "http" ]; then
