@@ -1,4 +1,5 @@
 """RT-AX86U 388.11_0: no mktemp, cksum, od or shell command builtin."""
+import base64
 import hashlib
 import os
 from pathlib import Path
@@ -92,6 +93,29 @@ fss_export_current_node_env 24
 """)
         self.assertEqual(Path((self.root / "result").read_text()).stat().st_mode & 0o777, 0o700)
         self.assertEqual(list(self.root.glob("fss_*")), [])
+
+    def test_xhttp_h3_index_reused_without_mktemp(self):
+        node = (b'{"xray_network":"xhttp","xray_network_security":"tls",'
+                b'"xray_network_security_alpn_h3":"1"}')
+        self.run_script("""
+FSS_XHTTP_H3_CACHE_FILE="$TMPDIR/h3.ids"
+fss_detect_storage_schema() { echo 2; }
+dbus() {
+    case "$*" in
+        "get fss_node_config_ts") echo 100 ;;
+        "list fss_node_")
+            echo list >> calls
+            echo "fss_node_7=$BLOB" ;;
+        *) return 1 ;;
+    esac
+}
+echo 7 > selection
+fss_ids_have_xhttp_h3 selection
+echo 8 > selection
+if fss_ids_have_xhttp_h3 selection; then exit 1; fi
+[ "$(cat calls)" = list ]
+""", BLOB=base64.b64encode(node).decode())
+        self.assertEqual(list(self.root.glob("fss_xhttp_h3.*")), [])
 
     def test_identity_v1_matches_native_cksum(self):
         for value in ("", "abc", "本地节点\x1f东京", "a\nb\n", "x" * 1000):

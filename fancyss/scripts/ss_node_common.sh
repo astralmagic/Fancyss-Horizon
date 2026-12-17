@@ -3279,8 +3279,9 @@ fss_xhttp_h3_ids() {
 		| $id
 	') || return 1
 	[ "${ts}" = "$(fss_get_node_config_ts)" ] || return 1
-	if [ "${ts}" != "0" ] && tmp=$(mktemp "${cache}.XXXXXX"); then
-		printf '%s\n' "${ts}" "${matches}" > "${tmp}" && mv -f "${tmp}" "${cache}" || rm -f "${tmp}"
+	if [ "${ts}" != "0" ] && tmp=$(fss_mktemp_dir fss_xhttp_h3 "${cache%/*}"); then
+		printf '%s\n' "${ts}" "${matches}" > "${tmp}/ids" && mv -f "${tmp}/ids" "${cache}"
+		rm -rf "${tmp}"
 	fi
 	printf '%s\n' "${matches}"
 }
