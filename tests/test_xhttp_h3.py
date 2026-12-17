@@ -83,6 +83,56 @@ def run_node(script):
 
 
 class XhttpH3SubscriptionTests(unittest.TestCase):
+    def test_share_then_paste_preserves_encoded_path_and_ipv6(self):
+        functions = js_functions(
+            PAGE, "is_truthy_share_value", "append_share_query_param", "format_share_remote_host",
+            "build_xray_standard_link", "submit_subscription_uri_from_manager",
+        )
+        payload = run_node(functions + """
+            const db_ss = {}, $ = () => ({val: () => value});
+            $.trim = s => s.trim();
+            const Base64 = {encode: s => Buffer.from(s).toString("base64")};
+            function push_subscription_data(action, post) { console.log(post.ss_base64_links); }
+            const value = build_xray_standard_link({
+                name: "H3 #1", server: "2001:db8::1", port: "443", xray_prot: "vless",
+                xray_uuid: "11111111-1111-1111-1111-111111111111", xray_network: "xhttp",
+                xray_network_security: "tls", xray_network_security_alpn_h3: "1",
+                xray_network_path: "/x?ed=2560&next=%2Fx#n"
+            });
+            submit_subscription_uri_from_manager();
+        """)
+        alias = re.search(r"^alias urldecode=.*$", SUBSCRIBE.read_text(encoding="utf-8"), re.M)[0]
+        script = "shopt -s expand_aliases\n" + alias + "\n" + shell_functions(
+            SUBSCRIBE, "sub_uri_scheme", "sub_uri_body", "sub_uri_query_value",
+            "sub_uri_bool_value", "sub_uri_query_bool", "json_init", "json_add_string",
+            "json_write_object", "add_vless_node", "start_offline_update",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_bash(script + textwrap.dedent(f"""
+                DIR={json.dumps(tmp)}
+                SUB_MODE=2
+                SUB_AI=0
+                dbus() {{
+                    [ "$1" = get ] || return 0
+                    case "$2" in
+                        ss_base64_links) printf '%s' {json.dumps(payload)} ;;
+                        ss_basic_pkg_type) echo full ;;
+                    esac
+                }}
+                echo_date() {{ :; }}
+                sub_log_node_success() {{ :; }}
+                sub_filter_offline_duplicate_nodes() {{ :; }}
+                json2skipd() {{ cat "$DIR/$1.txt"; }}
+                sub_after_nodes_written() {{ :; }}
+                start_offline_update
+            """))
+        node = json.loads(result.stdout)
+        self.assertEqual(node["server"], "2001:db8::1")
+        self.assertEqual(node["name"], "H3 #1")
+        self.assertEqual(node["xray_network_path"], "/x?ed=2560&next=%2Fx#n")
+        self.assertEqual(node["xray_network_security"], "tls")
+        self.assertEqual(node["xray_network_security_alpn_h3"], "1")
+
     def test_vless_xhttp_h3_link_preserves_alpn(self):
         with tempfile.TemporaryDirectory() as tmp:
             link = (
@@ -108,11 +158,14 @@ class XhttpH3SubscriptionTests(unittest.TestCase):
                 SUB_MODE=2
                 SUB_AI=0
                 add_vless_node {json.dumps(link)} 2 vless
+                add_vless_node {json.dumps(link.replace("type=xhttp", "type=ws"))} 2 vless
                 """
             )
             run_bash(script)
-            node = json.loads((Path(tmp) / "offline_node_new.txt").read_text())
+            node, ws = map(json.loads, (Path(tmp) / "offline_node_new.txt").read_text().splitlines())
 
+        self.assertNotIn("xray_network_security_alpn_h3", ws)
+        self.assertEqual(ws["xray_network_security_alpn_h2"], "1")
         self.assertEqual(node["xray_network"], "xhttp")
         self.assertEqual(node["xray_network_security"], "tls")
         self.assertEqual(node["xray_network_security_alpn_h3"], "1")
@@ -153,6 +206,26 @@ class XhttpH3SubscriptionTests(unittest.TestCase):
         self.assertEqual(query["alpn"], ["h3"])
         self.assertEqual(query["mode"], ["stream-one"])
         self.assertEqual(query["path"], ["/xhttp"])
+        node["xray_network"] = "ws"
+        ws_uri = run_node(functions + f"\nprocess.stdout.write(build_xray_standard_link({json.dumps(node)}));")
+        self.assertEqual(parse_qs(urlsplit(ws_uri).query)["alpn"], ["h2,http/1.1"])
+
+    def test_stale_h3_flag_does_not_override_other_transports(self):
+        functions = js_functions(PAGE, "normalize_xray_alpn_selection")
+        saved = run_node(functions + """
+            const fields = {x_network: {value: "grpc"}, x_network_security: {value: "tls"},
+                x_network_security_alpn_h3: {checked: true}, x_network_security_alpn_h2: {checked: true},
+                x_network_security_alpn_http: {checked: true}};
+            function E(key) { return fields[key]; }
+            console.log(JSON.stringify(normalize_xray_alpn_selection("x")));
+        """)
+        self.assertEqual(json.loads(saved), {"h3": "", "h2": "1", "http": "1"})
+        result = run_bash(shell_function(COMMON, "fss_xray_alpn_json") + """
+            fss_xray_alpn_json 1 1 1 ws tls
+            fss_xray_alpn_json 1 1 0 grpc tls
+            fss_xray_alpn_json 1 0 0 xhttp reality
+        """)
+        self.assertEqual(list(map(json.loads, result.stdout.splitlines())), [["h2", "http/1.1"], ["h2"], None])
 
 
 class XhttpH3ConfigTests(unittest.TestCase):

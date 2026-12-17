@@ -616,9 +616,11 @@ fss_xray_alpn_json() {
 	local h3="${1:-}"
 	local h2="${2:-}"
 	local http="${3:-}"
+	local network="${4:-}"
+	local security="${5:-}"
 	local values=""
 
-	if [ "${h3}" = "1" ]; then
+	if [ "${network}" = "xhttp" ] && [ "${security}" = "tls" ] && [ "${h3}" = "1" ]; then
 		printf '%s\n' '["h3"]'
 		return 0
 	fi
@@ -3249,25 +3251,53 @@ fss_get_node_field_plain() {
 	printf '%s' "${value}"
 }
 
+fss_xhttp_h3_ids() {
+	local cache="${FSS_XHTTP_H3_CACHE_FILE:-/tmp/ss_xhttp_h3.ids}"
+	local ts="" cached_ts="" jq_bin="" matches="" tmp=""
+
+	# node-tool 的 JSON 缓存可能只包含本次测速的节点，不能用它判断全量配置。
+	ts=$(fss_get_node_config_ts) || return 1
+	if [ "${ts}" != "0" ] && [ -s "${cache}" ]; then
+		{
+			IFS= read -r cached_ts
+			if [ "${cached_ts}" = "${ts}" ]; then
+				cat
+				return $?
+			fi
+		} < "${cache}"
+	fi
+
+	jq_bin=$(fss_pick_jq_bin) || return 1
+	matches=$({ dbus list fss_node_ || printf '\n!read_error\n'; } | "${jq_bin}" -Rnr '
+		inputs
+		| if . == "!read_error" then error("DBus node list failed") else . end
+		| capture("^fss_node_(?<id>[0-9]+)=(?<blob>.*)$")
+		| .id as $id
+		| .blob | @base64d | fromjson
+		| select(.xray_network == "xhttp" and .xray_network_security == "tls"
+			and .xray_network_security_alpn_h3 == "1")
+		| $id
+	') || return 1
+	[ "${ts}" = "$(fss_get_node_config_ts)" ] || return 1
+	if [ "${ts}" != "0" ] && tmp=$(mktemp "${cache}.XXXXXX"); then
+		printf '%s\n' "${ts}" "${matches}" > "${tmp}" && mv -f "${tmp}" "${cache}" || rm -f "${tmp}"
+	fi
+	printf '%s\n' "${matches}"
+}
+
 fss_ids_have_xhttp_h3() {
 	local ids_file="$1"
-	local schema=""
-	local jq_bin=""
+	local schema="" matches=""
 
 	[ -f "${ids_file}" ] || return 1
 	schema=$(fss_detect_storage_schema) || return 1
 	if [ "${schema}" = "2" ]; then
-		fss_refresh_node_json_cache >/dev/null 2>&1 || return 1
-		jq_bin=$(fss_pick_jq_bin) || return 1
-		"${jq_bin}" -n --arg ids "$(cat "${ids_file}")" '
-			($ids | split("\n") | map(select(length > 0))) as $wanted
-			| inputs
-			| (input_filename | split("/")[-1] | rtrimstr(".json")) as $id
-			| select(($wanted | index($id)) != null)
-			| select(.xray_network == "xhttp" and .xray_network_security_alpn_h3 == "1")
-			| $id
-		' "${FSS_NODE_JSON_CACHE_DIR}"/*.json 2>/dev/null | grep -q .
-		return "$?"
+		# 检测失败时保守地走 Shell 生成，避免原生工具丢弃 H3。
+		matches=$(fss_xhttp_h3_ids) || return 0
+		[ -n "${matches}" ] || return 1
+		printf '%s\n' "${matches}" | awk 'NR == FNR { h3[$1] = 1; next }
+			$1 in h3 { found = 1; exit } END { exit !found }' - "${ids_file}"
+		return $?
 	fi
 	dbus list ssconf_basic_ 2>/dev/null | awk -F '=' '
 		NR == FNR { wanted[$1] = 1; next }
@@ -3279,11 +3309,12 @@ fss_ids_have_xhttp_h3() {
 			sub(/^ssconf_basic_/, "", field)
 			sub("_" id "$", "", field)
 			if (field == "xray_network") network[id] = $2
+			if (field == "xray_network_security") security[id] = $2
 			if (field == "xray_network_security_alpn_h3") h3[id] = $2
 		}
 		END {
 			for (id in wanted) {
-				if (network[id] == "xhttp" && h3[id] == "1") found = 1
+				if (network[id] == "xhttp" && security[id] == "tls" && h3[id] == "1") found = 1
 			}
 			exit !found
 		}

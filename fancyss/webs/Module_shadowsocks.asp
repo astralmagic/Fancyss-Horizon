@@ -13042,7 +13042,9 @@ function normalize_xray_alpn_selection(prefix) {
 	var h3Control = E(prefix + "_network_security_alpn_h3");
 	var h2Control = E(prefix + "_network_security_alpn_h2");
 	var httpControl = E(prefix + "_network_security_alpn_http");
-	var h3 = h3Control.checked;
+	var h3 = h3Control.checked && E(prefix + "_network").value == "xhttp" &&
+		E(prefix + "_network_security").value == "tls";
+	h3Control.checked = h3;
 	if (h3) {
 		h2Control.checked = false;
 		httpControl.checked = false;
@@ -13179,7 +13181,7 @@ function build_xray_standard_link(c) {
 	}
 	if (security == "tls") {
 		var alpn = [];
-		if (is_truthy_share_value(c["xray_network_security_alpn_h3"])) {
+		if (network == "xhttp" && is_truthy_share_value(c["xray_network_security_alpn_h3"])) {
 			alpn.push("h3");
 		} else {
 			if (is_truthy_share_value(c["xray_network_security_alpn_h2"])) {
@@ -17948,7 +17950,7 @@ function toggleKeyMask(o, show){
 																		{ title: '* pinnedPeerCertSha256', data:{show:'xray_on x_json_off x_tls_on'}, id:'ss_node_table_xray_pcs', type:'text', style:'width:400px', ph:'没有请留空'},
 																		{ title: '* verifyPeerCertByName', data:{show:'xray_on x_json_off x_tls_on'}, id:'ss_node_table_xray_vcn', type:'text', style:'width:400px', ph:'没有请留空'},
 																		{ title: '* alpn', data:{show:'xray_on x_json_off x_tls_on'}, multi: [
-																			{ suffix: '<input type="checkbox" id="ss_node_table_xray_network_security_alpn_h3">h3 (XHTTP，单独勾选)' },
+																			{ suffix: '<label data-show="x_xhttp_on"><input type="checkbox" id="ss_node_table_xray_network_security_alpn_h3">h3 (XHTTP，单独勾选)</label>' },
 																			{ suffix: '<input type="checkbox" id="ss_node_table_xray_network_security_alpn_h2">h2' },
 																			{ suffix: '<input type="checkbox" id="ss_node_table_xray_network_security_alpn_http">http/1.1' },
 																		]},
@@ -18073,7 +18075,7 @@ function toggleKeyMask(o, show){
 															{ title: '* pinnedPeerCertSha256', id:'ss_basic_xray_pcs', data:{show:'xray_on x_json_off x_tls_on'}, type:'text', style:'width:440px', ph:'没有请留空'},
 															{ title: '* verifyPeerCertByName', id:'ss_basic_xray_vcn', data:{show:'xray_on x_json_off x_tls_on'}, type:'text', ph:'没有请留空'},
 															{ title: '* alpn', id:'ss_basic_xray_network_security_alpn', data:{show:'xray_on x_json_off x_tls_on'}, multi: [
-																{ suffix: '<input type="checkbox" id="ss_basic_xray_network_security_alpn_h3">h3 (XHTTP，单独勾选)' },
+																{ suffix: '<label data-show="x_xhttp_on"><input type="checkbox" id="ss_basic_xray_network_security_alpn_h3">h3 (XHTTP，单独勾选)</label>' },
 																{ suffix: '<input type="checkbox" id="ss_basic_xray_network_security_alpn_h2">h2' },
 																{ suffix: '<input type="checkbox" id="ss_basic_xray_network_security_alpn_http">http/1.1' },
 															]},

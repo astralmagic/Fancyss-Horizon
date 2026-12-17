@@ -182,7 +182,7 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             meta_dir = root / "cache"
             meta_dir.mkdir()
             (meta_dir / "sub_abcd.meta").write_text(textwrap.dedent(f"""\
-                schema_version=4
+                schema_version=5
                 filter_signature=x
                 exclude_keywords=
                 include_keywords=
@@ -234,6 +234,7 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             functions = shell_functions(
                 COMMON,
                 "fss_pick_jq_bin",
+                "fss_xhttp_h3_ids",
                 "fss_ids_have_xhttp_h3",
                 "fss_node_tool_supports_command",
             )
@@ -242,17 +243,17 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             artifact = root / "artifacts/nodes/1_outbounds.json"
             artifact.parent.mkdir(parents=True)
             artifact.write_text("{}")
-            cache = root / "node_json_cache"
-            cache.mkdir()
-            (cache / "1.json").write_text(json.dumps({
+            blob = base64.b64encode(json.dumps({
                 "type": "4",
                 "xray_network": "xhttp",
+                "xray_network_security": "tls",
                 "xray_network_security_alpn_h3": "1",
-            }))
+            }).encode()).decode()
             script = functions + textwrap.dedent(f"""
-                FSS_NODE_JSON_CACHE_DIR={json.dumps(native_path(cache))}
+                FSS_XHTTP_H3_CACHE_FILE={json.dumps(native_path(root / 'h3.ids'))}
                 fss_detect_storage_schema() {{ printf 2; }}
-                fss_refresh_node_json_cache() {{ return 0; }}
+                fss_get_node_config_ts() {{ printf 100; }}
+                dbus() {{ echo 'fss_node_1={blob}'; }}
                 wt_pick_node_tool() {{ printf '%s' {json.dumps(native_path(fake_tool))}; }}
                 wt_cache_log() {{ :; }}
                 wt_log_node_tool_webtest_summary() {{ :; }}
@@ -293,8 +294,10 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
                 dbus() {{
                     printf '%s\n' \
                         'ssconf_basic_xray_network_1=xhttp' \
+                        'ssconf_basic_xray_network_security_1=tls' \
                         'ssconf_basic_xray_network_security_alpn_h3_1=1' \
                         'ssconf_basic_xray_network_2=xhttp' \
+                        'ssconf_basic_xray_network_security_2=tls' \
                         'ssconf_basic_xray_network_security_alpn_h3_2=0'
                 }}
                 fss_ids_have_xhttp_h3 {json.dumps(native_path(ids))} || exit 91
@@ -304,37 +307,57 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             run_native_shell(script)
 
     @unittest.skipUnless(os.name == "posix", "native cache detection requires Linux")
-    def test_h3_detection_uses_json_cache_not_per_node_dbus(self):
+    def test_h3_index_uses_one_bulk_read_per_config_and_ignores_partial_native_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cache = root / "node_json_cache"
-            cache.mkdir()
             ids = root / "ids.txt"
-            ids.write_text("".join(f"{index}\n" for index in range(1, 201)))
-            for index in range(1, 201):
-                node = {
-                    "type": "4",
-                    "xray_network": "xhttp",
-                    "xray_network_security_alpn_h3": "1" if index == 200 else "0",
-                    "xray_network_security_alpn_h2": "1",
-                }
-                (cache / f"{index}.json").write_text(json.dumps(node))
-            functions = shell_function(COMMON, "fss_ids_have_xhttp_h3")
-            functions += "\n" + shell_function(COMMON, "fss_pick_jq_bin")
-            if "fss_node_is_xhttp_h3()" in COMMON.read_text(encoding="utf-8"):
-                functions += "\n" + shell_function(COMMON, "fss_node_is_xhttp_h3")
+            ids.write_text("".join(f"{i}\n" for i in range(1, 3201)))
+            listing = root / "dbus.txt"
+            with listing.open("w") as stream:
+                for i in range(1, 3201):
+                    node = {
+                        "xray_network": "ws" if i == 1 else "xhttp",
+                        "xray_network_security": "tls",
+                        "xray_network_security_alpn_h3": "1" if i in (1, 3200) else "0",
+                    }
+                    blob = base64.b64encode(json.dumps(node).encode()).decode()
+                    stream.write(f"fss_node_{i}={blob}\n")
+            functions = shell_functions(
+                COMMON, "fss_pick_jq_bin", "fss_get_node_config_ts",
+                "fss_xhttp_h3_ids", "fss_ids_have_xhttp_h3",
+            )
             script = functions + textwrap.dedent(f"""
-                FSS_NODE_JSON_CACHE_DIR={json.dumps(native_path(cache))}
+                cd {json.dumps(tmp)} || exit 90
+                FSS_XHTTP_H3_CACHE_FILE=$PWD/h3.ids
+                FSS_NODE_JSON_CACHE_DIR=$PWD/partial
+                FSS_NODE_JSON_CACHE_META_FILE=$PWD/meta
+                db_version=100
                 fss_detect_storage_schema() {{ printf 2; }}
-                fss_refresh_node_json_cache() {{ return 0; }}
-                fss_get_node_field_plain() {{
-                    printf '%s\n' "$1" >> {json.dumps(native_path(root / 'dbus.log'))}
-                    return 1
+                dbus() {{
+                    case "$*" in
+                        "get fss_node_config_ts") echo "$db_version" ;;
+                        "list fss_node_") echo list >> calls; cat dbus.txt ;;
+                        *) echo unexpected >> calls; return 1 ;;
+                    esac
                 }}
-                fss_ids_have_xhttp_h3 {json.dumps(native_path(ids))} || exit 91
-                test ! -e {json.dumps(native_path(root / 'dbus.log'))} || {{ echo PER_NODE_DBUS_READS; exit 92; }}
-                printf '%s\n' 199 > {json.dumps(native_path(root / 'only-h2.ids'))}
-                ! fss_ids_have_xhttp_h3 {json.dumps(native_path(root / 'only-h2.ids'))} || exit 93
+                fss_ids_have_xhttp_h3 ids.txt || exit 91
+                mkdir partial
+                echo '{{}}' > partial/1.json
+                echo config_ts=123456 > meta
+                echo 1 > subset
+                ! fss_ids_have_xhttp_h3 subset || exit 92
+                echo 3200 > subset
+                fss_ids_have_xhttp_h3 subset || exit 93
+                test "$(cat calls)" = list || exit 94
+                db_version=101
+                head -n 3199 dbus.txt > changed && mv changed dbus.txt
+                ! fss_ids_have_xhttp_h3 ids.txt || exit 95
+                ! fss_ids_have_xhttp_h3 ids.txt || exit 96
+                test "$(wc -l < calls)" = 2 || exit 97
+                db_version=102
+                dbus() {{ [ "$1" = get ] && echo "$db_version"; }}
+                fss_ids_have_xhttp_h3 ids.txt || exit 98
+                test "$(head -1 h3.ids)" = 101 || exit 99
             """)
             run_native_shell(script)
 
@@ -366,7 +389,8 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
                 f"?encryption=none&security=tls&type=xhttp&alpn=h2#H2-{index}"
                 for index in range(1601)
             ]
-            lines = [simple, encoded, ipv6, *filler]
+            other = [encoded.replace("type=xhttp", f"type={net}") for net in ("ws", "grpc", "tcp")]
+            lines = [simple, encoded, ipv6, *other, *filler]
             input_file = root / "nodes.txt"
             input_file.write_text("\n".join(lines) + "\n")
             output_file = root / "nodes.jsonl"
@@ -376,13 +400,16 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             ], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             nodes = [json.loads(line) for line in output_file.read_text().splitlines()]
-            self.assertEqual(len(nodes), 1604)
+            self.assertEqual(len(nodes), len(lines))
             self.assertEqual(nodes[0]["xray_network_security_alpn_h3"], "1")
             self.assertEqual(nodes[1]["xray_network_security_alpn_h3"], "1")
             self.assertEqual(nodes[1]["xray_network_path"], "/x?ed=2560")
             self.assertNotIn("xray_network_security_alpn_h2", nodes[1])
             self.assertIn(nodes[2]["server"], ("2001:db8::1", "[2001:db8::1]"))
             self.assertEqual(nodes[2]["xray_network_security_alpn_h3"], "1")
+            for node in nodes[3:6]:
+                self.assertNotIn("xray_network_security_alpn_h3", node)
+                self.assertEqual(node["xray_network_security_alpn_h2"], "1")
 
             base64_file = root / "nodes-base64.txt"
             base64_file.write_text(base64.b64encode((simple + "\n" + encoded + "\n").encode()).decode())

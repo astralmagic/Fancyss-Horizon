@@ -5917,7 +5917,7 @@ creat_vless_json() {
 		#	ss_basic_xray_flow=""
 		#fi
 
-		local apln=$(fss_xray_alpn_json "${ss_basic_xray_network_security_alpn_h3}" "${ss_basic_xray_network_security_alpn_h2}" "${ss_basic_xray_network_security_alpn_http}")
+		local apln=$(fss_xray_alpn_json "${ss_basic_xray_network_security_alpn_h3}" "${ss_basic_xray_network_security_alpn_h2}" "${ss_basic_xray_network_security_alpn_http}" "${ss_basic_xray_network}" "${ss_basic_xray_network_security}")
 
 		# 如果sni空，host不空，用host代替
 		if [ -z "${ss_basic_xray_network_security_sni}" ];then
