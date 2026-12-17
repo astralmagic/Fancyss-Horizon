@@ -152,6 +152,68 @@ start_node_subscribe
 ''')
         self.assertEqual(result.stdout, "PRUNE_VERIFIED\n")
 
+    def test_sync_all_ignores_stale_selection_and_survives_a_failed_download(self):
+        for key in ("aaaaaaaaaaaa", "bbbbbbbbbbbb"):
+            self.save(dict(self.profile, id=key, name=key, url="https://example.invalid/" + key))
+        fns = shell_functions("fancyss/scripts/ss_node_subscribe.sh", "start_node_subscribe",
+                              "sub_prepare_enabled_profiles_file")
+        script = fns + f'''
+DIR="{self.root}/work"
+ACTIVE_SOURCE_TAGS="$DIR/active_tags"
+dbus set ss_subscribe_profile_selected=aaaaaaaaaaaa
+echo_date() {{ :; }}
+sub_refresh_node_state() {{ :; }}
+sub_reset_active_profile_context() {{ :; }}
+sub_reset_schema2_cache() {{ :; }}
+sub_collect_active_link_hashes_from_profiles_file() {{ :; }}
+sub_prune_subscribe_cache() {{ :; }}
+skipdb2json() {{ :; }}
+nodes2files() {{ :; }}
+nodes_stats() {{ :; }}
+sub_apply_active_profile_context() {{ :; }}
+get_online_rule_now() {{
+  cat >/dev/null
+  echo "$1"
+  [ "$sub_count" != 1 ]
+}}
+subscribe_failed() {{ :; }}
+subprof_mark_state_success() {{ :; }}
+subprof_mark_state_failure() {{ :; }}
+sub_preserve_unsynced_profile_sources() {{ echo UNEXPECTED_PRUNE; return 1; }}
+sub_refresh_runtime_dns_after_airport_special_change() {{ :; }}
+start_node_subscribe </dev/null
+echo "single=$SUB_SINGLE_PROFILE_SYNC failed=$SUB_HAS_FAILURE"
+'''
+        result = self.run_script(script)
+        self.assertEqual(sorted(result.stdout.splitlines()), [
+            "https://example.invalid/aaaaaaaaaaaa", "https://example.invalid/bbbbbbbbbbbb",
+            "single=0 failed=1"])
+        result = self.run_script('SUB_SELECTED_PROFILE_ID=bbbbbbbbbbbb\n' + script)
+        self.assertEqual(result.stdout.splitlines(), ["https://example.invalid/bbbbbbbbbbbb", "single=1 failed=1"])
+
+    def test_sync_scope_is_request_local_for_http_websocket_and_sslinks(self):
+        script = js_functions("sync_subscription_profiles", "push_subscription_data", "start_sslinks_auto_subscribe")
+        script += """
+const assert = require('node:assert/strict');
+const db_ss = {}, subscribeProfileMap = {}, requests = [], streams = [];
+let ws = false;
+const $ = {ajax: opts => requests.push(JSON.parse(opts.data))};
+const subscription_profile_can_sync = () => true, is_ws_available = () => ws;
+const set_sslinks_layer_overlay = () => {}, clear_text_file_poll_state = () => {};
+const open_subscription_log_layer = () => {};
+function start_subscription_log_stream(action, id, fallback) { streams.push([action,id]); fallback(); }
+sync_subscription_profiles('first');
+sync_subscription_profiles('');
+ws = true;
+sync_subscription_profiles('second');
+sync_subscription_profiles('');
+start_sslinks_auto_subscribe('third');
+assert.deepEqual(streams, [['3','second'],['3','']]);
+assert.deepEqual(requests.map(r=>r.params), [['3','first'],['3'],['3','second'],['3'],['3','third']]);
+for (const r of requests) assert.deepEqual(r.fields, {});
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_editor_saves_local_without_sync_and_online_with_sync(self):
         script = js_functions("subscription_profile_is_enabled", "subscription_profile_can_sync", "save_subscription_profile_from_editor")
         script += f'''
@@ -175,6 +237,94 @@ save_subscription_profile_from_editor(true);
 if(saved.length!==2 || synced.length!==1) throw Error('online conversion');
 '''
         subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+
+
+class ShuntPresetTests(unittest.TestCase):
+    def test_claude_verification_domains_in_generated_and_compiled_rules(self):
+        from test_game_partitions import compiled_categories
+        rules = ROOT / "rules_ng2"
+        packaged = ROOT / "fancyss/ss/rules_ng2"
+        spec = next(a for a in json.loads((rules / "meta/assets.json").read_text())["site"]
+                    if a["id"] == "claude")
+        fns = shell_functions("scripts/update_geodata_assets.sh", "normalize_site_tokens", "emit_source")
+        generated = run_shell("sh", fns + '\nemit_source site "$SPEC"', SPEC=json.dumps(spec["sources"][0]),
+                              REPO_ROOT=str(ROOT), RULES_ROOT=str(rules))
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        self.assertEqual(set(generated.stdout.splitlines()), set((rules / "site/claude.txt").read_text().splitlines()))
+        expected = {"full:challenges.cloudflare.com", "domain:withpersona.com", "domain:yoti.com"}
+        self.assertTrue(expected <= set((rules / "extra/ai.txt").read_text().splitlines()))
+        categories = compiled_categories()
+        counts = json.loads((rules / "meta/rule_counts.json").read_text())
+        for name in ("claude", "ai"):
+            self.assertTrue(expected <= categories[name])
+            self.assertNotIn("domain:cloudflare.com", categories[name])
+            self.assertNotIn("domain:challenges.cloudflare.com", categories[name])
+            self.assertEqual(counts["preset"][name]["site_count"], len(categories[name]))
+        self.assertFalse(categories["ai-other"] & expected)
+        for rel in ("site/claude.txt", "site/ai.txt", "extra/ai.txt", "dat/geosite.dat", "meta/rule_counts.json"):
+            self.assertEqual((packaged / rel).read_bytes(), (rules / rel).read_bytes(), rel)
+
+    def test_custom_preset_edit_invalidates_cached_routes(self):
+        script = js_functions("persist_shunt_custom_presets_state", "persist_shunt_local_fields")
+        script += """
+const assert = require('node:assert/strict');
+const db_ss = {ss_basic_shunt_rule_ts:'100', ss_basic_shunt_custom_presets:'old'};
+const $ = {extend:Object.assign, ajax:opts => opts.success({result:JSON.parse(opts.data).id})};
+const shuntCustomPresetsState = [], SHUNT_CUSTOM_PRESETS_FIELD_MAX = 4096;
+const encode_shunt_custom_presets_payload = () => 'edited';
+assert.ok(persist_shunt_custom_presets_state({}));
+assert.equal(db_ss.ss_basic_shunt_custom_presets, 'edited');
+assert.ok(Number(db_ss.ss_basic_shunt_rule_ts) > 100);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    def test_huggingface_custom_preset_with_claude_ipv6_reject(self):
+        def b64(text):
+            return base64.b64encode(text.encode()).decode()
+
+        domains = ["domain:huggingface.co", "domain:hf.co"]
+        preset = {"id": "custom_preset_123", "domain_b64": b64("\n".join(domains))}
+        with tempfile.TemporaryDirectory() as tmp:
+            # The editor stores a reusable custom set as a builtin preset reference.
+            script = r"""
+dbus() { :; }
+source "$SCRIPTS/ss_node_common.sh"
+source "$SCRIPTS/ss_node_shunt.sh"
+fss_pick_jq_bin() { echo jq; }
+ss_basic_mode=7
+ss_basic_proxy_ipv6=1
+ss_basic_proxy_ipv6_priority=fallback
+ss_basic_proxy_ipv6_outbound=node
+ss_basic_shunt_rule_backend=geodata
+fss_shunt_get_ipv6_proxy_target() { echo 25; }
+FSS_SHUNT_RUNTIME_ACTIVE_FILE="$KSROOT/active"
+FSS_SHUNT_RUNTIME_IPV6_FILE="$KSROOT/ipv6"
+FSS_SHUNT_RUNTIME_OUTBOUND_DIR="$KSROOT"
+echo '{}' > "$KSROOT/42_outbounds.json"
+echo '{}' > "$KSROOT/24_outbounds.json"
+echo 'claude|REJECT' > "$KSROOT/ipv6"
+echo "claude|24|$CLAUDE|builtin|claude|Claude" > "$KSROOT/active"
+echo "hf|42|$KSROOT/hf.domains|builtin|custom_preset_123|Huggingface" >> "$KSROOT/active"
+FSS_SHUNT_META_PRESETS_FILE="$PRESETS"
+fss_shunt_materialize_rule_domains builtin custom_preset_123 '' "$KSROOT/hf.domains" "$KSROOT/proxy" || exit 1
+fss_shunt_write_ipv6_dns_policy "$KSROOT/policy" || exit 2
+fss_shunt_emit_routing_rules_json > "$KSROOT/routes"
+"""
+            result = run_shell("bash", script, KSROOT=tmp, SCRIPTS=str(ROOT / "fancyss/scripts"),
+                               CLAUDE=str(ROOT / "rules_ng2/site/claude.txt"),
+                               PRESETS=str(ROOT / "rules_ng2/meta/presets.json"),
+                               ss_basic_shunt_custom_presets=b64(json.dumps([preset])))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "2")
+            self.assertEqual((Path(tmp) / "proxy").read_text().splitlines(), ["huggingface.co", "hf.co"])
+            policy = (Path(tmp) / "policy").read_text().splitlines()
+            for token in ("full:challenges.cloudflare.com", "domain:withpersona.com", "domain:yoti.com"):
+                self.assertIn("reject\t" + token, policy)
+            routes = json.loads("[" + (Path(tmp) / "routes").read_text() + "]")
+            self.assertEqual([(r["domain"], r["outboundTag"]) for r in routes],
+                             [(["geosite:CLAUDE"], "reject"), (["geosite:CLAUDE"], "proxy24"),
+                              (domains, "proxy42"), (domains, "proxy42")])
+            self.assertEqual([r["inboundTag"] for r in routes], [["tproxy-in-v6"], ["tproxy-in"]] * 2)
 
 
 class MerlinboxIPv6Tests(unittest.TestCase):
