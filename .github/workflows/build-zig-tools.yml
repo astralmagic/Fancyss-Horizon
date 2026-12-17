@@ -5,6 +5,7 @@ on:
     branches:
       - lts
     paths:
+      - 'tool/sub-tool'
       - 'tool/sub-tool/**'
       - 'tool/node-tool/**'
       - 'binaries/zig-linux-compat.sh'
@@ -14,6 +15,7 @@ on:
     branches:
       - lts
     paths:
+      - 'tool/sub-tool'
       - 'tool/sub-tool/**'
       - 'tool/node-tool/**'
       - 'binaries/zig-linux-compat.sh'
