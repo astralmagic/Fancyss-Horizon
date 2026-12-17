@@ -8043,10 +8043,7 @@ function save() {
 			dbus["ssconf_basic_xray_flow_" + node_sel] = xrayFlowVisible ? E("ss_basic_xray_flow").value : "";
 			if(E("ss_basic_xray_network_security").value == "tls"){
 				dbus["ssconf_basic_xray_network_security_ai_" + node_sel] = E("ss_basic_xray_network_security_ai").checked ? '1' : '';
-				var xrayAlpn = normalize_xray_alpn_selection("ss_basic_xray");
-				dbus["ssconf_basic_xray_network_security_alpn_h2_" + node_sel] = xrayAlpn.h2;
-				dbus["ssconf_basic_xray_network_security_alpn_h3_" + node_sel] = xrayAlpn.h3;
-				dbus["ssconf_basic_xray_network_security_alpn_http_" + node_sel] = xrayAlpn.http;
+				save_xray_alpn_fields("ss_basic_xray", dbus, node_sel);
 				dbus["ssconf_basic_xray_fingerprint_" + node_sel] = E("ss_basic_xray_fingerprint").value;
 			}else if(E("ss_basic_xray_network_security").value == "reality"){
 				dbus["ssconf_basic_xray_show_" + node_sel] = E("ss_basic_xray_show").checked ? '1' : '';
@@ -10222,10 +10219,7 @@ function add_ss_node_conf(flag) {
 			for (var i = 0; i < params5_2.length; i++) {
 				ns[p + "_" + params5_2[i] + "_" + node_id] = E("ss_node_table_" + params5_2[i]).checked ? '1' : '';
 			}
-			var xrayAlpn = normalize_xray_alpn_selection("ss_node_table_xray");
-			ns[p + "_xray_network_security_alpn_h2_" + node_id] = xrayAlpn.h2;
-			ns[p + "_xray_network_security_alpn_h3_" + node_id] = xrayAlpn.h3;
-			ns[p + "_xray_network_security_alpn_http_" + node_id] = xrayAlpn.http;
+			save_xray_alpn_fields("ss_node_table_xray", ns, node_id);
 			if (!should_show_xray_flow(E("ss_node_table_xray_network").value, E("ss_node_table_xray_network_security").value, "vless", E("ss_node_table_xray_encryption").value)) {
 				ns[p + "_xray_flow_" + node_id] = "";
 			}
@@ -11027,10 +11021,7 @@ function edit_ss_node_conf(flag) {
 			for (var i = 0; i < params5_2.length; i++) {
 				ns[p + "_" + params5_2[i] + "_" + edit_id] = E("ss_node_table_" + params5_2[i]).checked ? "1" : "";
 			}
-			var xrayAlpn = normalize_xray_alpn_selection("ss_node_table_xray");
-			ns[p + "_xray_network_security_alpn_h2_" + edit_id] = xrayAlpn.h2;
-			ns[p + "_xray_network_security_alpn_h3_" + edit_id] = xrayAlpn.h3;
-			ns[p + "_xray_network_security_alpn_http_" + edit_id] = xrayAlpn.http;
+			save_xray_alpn_fields("ss_node_table_xray", ns, edit_id);
 			if (!should_show_xray_flow(E("ss_node_table_xray_network").value, E("ss_node_table_xray_network_security").value, get_node_table_xray_protocol(), E("ss_node_table_xray_encryption").value)) {
 				ns[p + "_xray_flow_" + edit_id] = "";
 			}
@@ -13061,6 +13052,12 @@ function normalize_xray_alpn_selection(prefix) {
 		h2: !h3 && h2Control.checked ? "1" : "",
 		http: !h3 && httpControl.checked ? "1" : ""
 	};
+}
+function save_xray_alpn_fields(prefix, bag, nodeId) {
+	var alpn = normalize_xray_alpn_selection(prefix);
+	bag["ssconf_basic_xray_network_security_alpn_h2_" + nodeId] = alpn.h2;
+	bag["ssconf_basic_xray_network_security_alpn_h3_" + nodeId] = alpn.h3;
+	bag["ssconf_basic_xray_network_security_alpn_http_" + nodeId] = alpn.http;
 }
 function is_truthy_share_value(value) {
 	value = (value === null || typeof value == "undefined") ? "" : String(value).toLowerCase();

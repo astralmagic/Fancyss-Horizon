@@ -383,7 +383,7 @@ class XhttpH3StorageTests(unittest.TestCase):
             self.assertIn("dbus set ssconf_basic_xray_network_security_alpn_h3_7='1'", legacy)
 
     def test_node_table_add_and_edit_save_h3(self):
-        functions = js_functions(PAGE, "normalize_xray_alpn_selection", "add_ss_node_conf", "edit_ss_node_conf")
+        functions = js_functions(PAGE, "normalize_xray_alpn_selection", "save_xray_alpn_fields", "add_ss_node_conf", "edit_ss_node_conf")
         values = {
             "ss_node_table_mode": "2",
             "ss_node_table_name": "H3-node",
