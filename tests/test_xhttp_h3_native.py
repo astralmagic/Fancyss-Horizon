@@ -234,6 +234,7 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             functions = shell_functions(
                 COMMON,
                 "fss_pick_jq_bin",
+                "fss_mktemp_dir",
                 "fss_xhttp_h3_ids",
                 "fss_ids_have_xhttp_h3",
                 "fss_node_tool_supports_command",
@@ -323,7 +324,7 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
                     blob = base64.b64encode(json.dumps(node).encode()).decode()
                     stream.write(f"fss_node_{i}={blob}\n")
             functions = shell_functions(
-                COMMON, "fss_pick_jq_bin", "fss_get_node_config_ts",
+                COMMON, "fss_pick_jq_bin", "fss_get_node_config_ts", "fss_mktemp_dir",
                 "fss_xhttp_h3_ids", "fss_ids_have_xhttp_h3",
             )
             script = functions + textwrap.dedent(f"""
