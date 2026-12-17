@@ -74,7 +74,7 @@ function exercise(schema) {
         is_node_type_chain_supported is_node_id_chain_supported apply_dialer_proxy_to_node_bag
         get_node_storage_schema is_node_runtime_field is_node_bool_field sync_ipv6_proxy_ui
         refresh_ipv6_node_options refresh_webrtc_node_options save compfilter get_compare_store
-        get_node_type should_save_main_panel_node sync_shunt_current_node_selection normalize_xray_alpn_selection`.split(/\s+/);
+        get_node_type should_save_main_panel_node sync_shunt_current_node_selection normalize_xray_alpn_selection save_xray_alpn_fields`.split(/\s+/);
     ctx.$.inArray = (item, array) => array.indexOf(item);
     for (const match of page.matchAll(/^var NODE_(?:BOOL_FIELDS|RUNTIME_FIELDS|FIELD_REWRITE_LIST) = .*;$/gm)) {
         vm.runInContext(match[0], ctx);

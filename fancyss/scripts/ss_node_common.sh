@@ -1942,7 +1942,7 @@ fss_migrate_legacy_nodes() {
 	else
 		fss_report_progress "${progress_cb}" "阶段2/4：未检测到可用 node-tool，回退 shell 迁移流程..."
 	fi
-	if [ -n "${node_tool}" ];then
+	if [ -n "${node_tool}" ] && ! fss_legacy_nodes_have_xhttp_h3; then
 		fss_report_progress "${progress_cb}" "阶段2/4：使用 node-tool 快速迁移旧版节点数据..."
 		fss_clear_v2_nodes >/dev/null 2>&1 || true
 		dbus set fss_data_migrating=1
@@ -3247,6 +3247,35 @@ fss_get_node_field_plain() {
 	fi
 
 	printf '%s' "${value}"
+}
+
+fss_node_is_xhttp_h3() {
+	local node_id="$1"
+	local network=""
+	local alpn_h3=""
+
+	[ -n "${node_id}" ] || return 1
+	network=$(fss_get_node_field_plain "${node_id}" xray_network 2>/dev/null) || return 1
+	[ "${network}" = "xhttp" ] || return 1
+	alpn_h3=$(fss_get_node_field_plain "${node_id}" xray_network_security_alpn_h3 2>/dev/null) || return 1
+	[ "${alpn_h3}" = "1" ]
+}
+
+fss_ids_have_xhttp_h3() {
+	local ids_file="$1"
+	local node_id=""
+
+	[ -f "${ids_file}" ] || return 1
+	while IFS= read -r node_id
+	do
+		[ -n "${node_id}" ] || continue
+		fss_node_is_xhttp_h3 "${node_id}" && return 0
+	done < "${ids_file}"
+	return 1
+}
+
+fss_legacy_nodes_have_xhttp_h3() {
+	dbus list ssconf_basic_xray_network_security_alpn_h3_ 2>/dev/null | awk -F '=' '$2 == "1" { found = 1 } END { exit !found }'
 }
 
 fss_get_node_field_legacy() {

@@ -24,7 +24,7 @@ SUB_RAW_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/raw"
 SUB_PARSED_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/parsed"
 # 订阅缓存的 raw / parsed / meta 都放在持久化目录。
 # 每次调整 meta 结构或缓存判定语义时，递增 schema 即可触发重建。
-SUB_PARSED_CACHE_META_SCHEMA="4"
+SUB_PARSED_CACHE_META_SCHEMA="5"
 SUB_STORAGE_SCHEMA=""
 SUB_SCHEMA2_NATIVE_INITIALIZED=0
 NODES_SEQ=""
@@ -1583,6 +1583,16 @@ sub_keyword_patterns_can_use_tool(){
 	[ -n "${combined}" ] || return 0
 	printf '%s' "${combined}" | grep -Eq '[\[\]\(\)\{\}\*\+\?\^\$\\]' && return 1
 	return 0
+}
+
+sub_file_has_xhttp_h3() {
+	local file_path="$1"
+	[ -f "${file_path}" ] || return 1
+	urldecode < "${file_path}" | awk '
+		/(^|[?&])type=xhttp([&#]|$)/ { has_xhttp = 1 }
+		/(^|[?&])alpn=[^&#]*h3([,&#]|$)/ { has_h3 = 1 }
+		END { exit !(has_xhttp && has_h3) }
+	'
 }
 
 sub_try_parse_uri_lines_with_tool(){
@@ -8576,7 +8586,9 @@ get_online_rule_now(){
 	# 12. 开始解析并写入节点
 	local ONLINE_PARSED_FILE="${DIR}/online_${sub_count}_${SUB_SOURCE_TAG}.txt"
 	local PARSED_BY_SUB_TOOL="0"
-	if pick_sub_tool >/dev/null 2>&1;then
+	if sub_file_has_xhttp_h3 "${DIR}/sub_file_decode_${SUB_LINK_HASH:0:4}.txt"; then
+		echo_date "ℹ️检测到XHTTP H3节点，使用兼容解析器以保留ALPN。"
+	elif pick_sub_tool >/dev/null 2>&1;then
 		echo_date "🧩检测到sub-tool，尝试使用新解析器..."
 		if sub_try_parse_uri_lines_with_tool "${DIR}/sub_file_encode_${SUB_LINK_HASH:0:4}.txt" "${ONLINE_PARSED_FILE}" "${DOMAIN_MAPPED_GROUP}" "${SUB_SOURCE_TAG}" "${pkg_type}";then
 			PARSED_BY_SUB_TOOL="1"
