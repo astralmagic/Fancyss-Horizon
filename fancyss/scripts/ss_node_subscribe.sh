@@ -321,7 +321,7 @@ sub_collect_active_link_hashes_from_profiles_file() {
 
 sub_prepare_enabled_profiles_file() {
 	local output_file="$1"
-	local selected_id="${SUB_SELECTED_PROFILE_ID:-$(dbus get ${SUB_PROFILE_TMP_SYNC_ID_KEY})}"
+	local selected_id="$2"
 	local tmp_file=""
 
 	[ -n "${output_file}" ] || return 1
@@ -8785,7 +8785,9 @@ start_node_subscribe(){
 	echo_date "⚙️初始化订阅环境..."
 	sub_refresh_node_state
 	sub_reset_active_profile_context
-	selected_profile_id="${SUB_SELECTED_PROFILE_ID:-$(dbus get ${SUB_PROFILE_TMP_SYNC_ID_KEY})}"
+	# A previous single-profile WebSocket request may have left a selection in dbus.
+	# Only this invocation's arguments determine the scope of a sync.
+	selected_profile_id="${SUB_SELECTED_PROFILE_ID:-}"
 	SUB_SINGLE_PROFILE_SYNC=0
 	profiles_file="${DIR}/active_profiles.tsv"
 	if type subprof_enabled_profile_count_fast >/dev/null 2>&1; then
@@ -8852,7 +8854,7 @@ start_node_subscribe(){
 	: > "${ACTIVE_SOURCE_TAGS}"
 	active_hash_file="${DIR}/active_link_hashes.txt"
 	if [ "${use_profiles}" = "1" ]; then
-		sub_prepare_enabled_profiles_file "${profiles_file}" || {
+		sub_prepare_enabled_profiles_file "${profiles_file}" "${selected_profile_id}" || {
 			echo_date "⚠️生成订阅配置执行清单失败，终止本次订阅。"
 			return 1
 		}
@@ -8882,7 +8884,8 @@ start_node_subscribe(){
 	sub_count=0
 	if [ "${use_profiles}" = "1" ]; then
 		local profile_line=""
-		while IFS= read -r profile_line
+		# Keep the task list off stdin so download/parse helpers cannot consume later rows.
+		while IFS= read -r profile_line <&3
 		do
 			[ -n "${profile_line}" ] || continue
 			profile_id="$(printf '%s\n' "${profile_line}" | awk -F '\t' '{print $1}')"
@@ -8925,7 +8928,11 @@ start_node_subscribe(){
 				subscribe_failed
 				;;
 			esac
-		done < "${profiles_file}"
+		done 3< "${profiles_file}" </dev/null
+		if [ "${sub_count}" -ne "${online_url_nu}" ]; then
+			echo_date "⚠️订阅配置执行不完整，已处理 ${sub_count}/${online_url_nu} 个。"
+			SUB_HAS_FAILURE=1
+		fi
 	else
 		until [ "${sub_count}" == "${online_url_nu}" ]; do
 			let sub_count+=1
@@ -9377,7 +9384,7 @@ case $SH_ARG in
 	true > $LOG_FILE
 	[ "${WEB_ACTION}" == "1" ] && http_response "$1"
 	start_node_subscribe | tee -a $LOG_FILE
-	[ -z "${SUB_SELECTED_PROFILE_ID}" ] && dbus remove ${SUB_PROFILE_TMP_SYNC_ID_KEY} >/dev/null 2>&1 || true
+	[ -z "${SUB_PROFILE_TMP_SYNC_ID_KEY}" ] || dbus remove "${SUB_PROFILE_TMP_SYNC_ID_KEY}" >/dev/null 2>&1 || true
 	echo XU6J03M6 | tee -a $LOG_FILE
 	unset_lock
 	;;

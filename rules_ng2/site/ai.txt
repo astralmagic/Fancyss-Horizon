@@ -192,7 +192,9 @@ domain:typesafe.ai
 domain:us5.datadoghq.com
 domain:windsurf.build
 domain:windsurf.com
+domain:withpersona.com
 domain:x.ai
+domain:yoti.com
 domain:youmind.ai
 domain:youmind.com
 domain:youmind.site

@@ -15,4 +15,6 @@ full:o1158394.ingest.sentry.io
 
 # AI verification / anti-bot challenge endpoints (keep same egress as AI main sites)
 domain:hcaptcha.com
+domain:withpersona.com
+domain:yoti.com
 full:challenges.cloudflare.com
