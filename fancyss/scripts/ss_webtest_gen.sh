@@ -862,16 +862,9 @@ wt_gen_vless_outbound() {
 			local xray_network_security_ai=$(wt_node_get_plain xray_network_security_ai ${nu})
 			wt_warn_xray_allow_insecure "${nu}" "Xray(${xray_prot})" "${xray_network_security_ai}" "${xray_pcs}"
 			local xray_network_security_alpn_h2=$(wt_node_get_plain xray_network_security_alpn_h2 ${nu})
+			local xray_network_security_alpn_h3=$(wt_node_get_plain xray_network_security_alpn_h3 ${nu})
 			local xray_network_security_alpn_ht=$(wt_node_get_plain xray_network_security_alpn_http ${nu})
-			if [ "${xray_network_security_alpn_h2}" == "1" -a "${xray_network_security_alpn_ht}" == "1" ];then
-				local apln="[\"h2\",\"http/1.1\"]"
-			elif [ "${xray_network_security_alpn_h2}" != "1" -a "${xray_network_security_alpn_ht}" == "1" ];then
-				local apln="[\"http/1.1\"]"
-			elif [ "${xray_network_security_alpn_h2}" == "1" -a "${xray_network_security_alpn_ht}" != "1" ];then
-				local apln="[\"h2\"]"
-			else
-				local apln="null"
-			fi
+			local apln=$(fss_xray_alpn_json "${xray_network_security_alpn_h3}" "${xray_network_security_alpn_h2}" "${xray_network_security_alpn_ht}")
 
 			local _tmp="{
 					\"alpn\": ${apln}

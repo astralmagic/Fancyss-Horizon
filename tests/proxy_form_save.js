@@ -74,7 +74,7 @@ function exercise(schema) {
         is_node_type_chain_supported is_node_id_chain_supported apply_dialer_proxy_to_node_bag
         get_node_storage_schema is_node_runtime_field is_node_bool_field sync_ipv6_proxy_ui
         refresh_ipv6_node_options refresh_webrtc_node_options save compfilter get_compare_store
-        get_node_type should_save_main_panel_node sync_shunt_current_node_selection`.split(/\s+/);
+        get_node_type should_save_main_panel_node sync_shunt_current_node_selection normalize_xray_alpn_selection`.split(/\s+/);
     ctx.$.inArray = (item, array) => array.indexOf(item);
     for (const match of page.matchAll(/^var NODE_(?:BOOL_FIELDS|RUNTIME_FIELDS|FIELD_REWRITE_LIST) = .*;$/gm)) {
         vm.runInContext(match[0], ctx);
@@ -115,6 +115,54 @@ function exercise(schema) {
     fields.ssconf_basic_node.value = '1';
     ctx.ss_node_sel();
     saveAndCheck({ss_basic_proxy_ipv6_node: '2', ss_basic_block_webrtc_node: ''});
+
+    const savedNode2 = nodes['2'];
+    const savedStore = {...store};
+    const xrayNode = {
+        name: 'H3 main', type: '4', mode: '2', server: 'example.com', port: '443',
+        xray_prot: 'vless', xray_uuid: '11111111-1111-1111-1111-111111111111',
+        xray_alterid: '0', xray_encryption: 'none', xray_network: 'xhttp',
+        xray_headtype_tcp: 'none', xray_headtype_kcp: 'none', xray_headtype_quic: 'none',
+        xray_grpc_mode: 'gun', xray_xhttp_mode: 'stream-one',
+        xray_network_host: 'cdn.example.com', xray_network_path: '/xhttp',
+        xray_network_security: 'tls', xray_network_security_sni: 'example.com',
+        xray_network_security_alpn_h3: '0', xray_network_security_alpn_h2: '1',
+        xray_network_security_alpn_http: '1', xray_fingerprint: 'chrome',
+        xray_use_json: '0', xray_network_security_ai: '0', xray_show: '0',
+        xray_pcs: '', xray_vcn: '', xray_publickey: '', xray_shortid: '', xray_spiderx: '',
+    };
+    nodes['2'] = xrayNode;
+    for (const [key, value] of Object.entries(xrayNode)) {
+        store['ssconf_basic_' + key + '_2'] = value;
+    }
+    const xrayCheckboxFields = new Set(['xray_use_json', 'xray_network_security_ai',
+        'xray_network_security_alpn_h2', 'xray_network_security_alpn_h3',
+        'xray_network_security_alpn_http', 'xray_show']);
+    for (const key of Object.keys(xrayNode)) {
+        if (!key.startsWith('xray_')) continue;
+        const id = 'ss_basic_' + key;
+        fields[id] ||= {value: '', checked: false,
+            getAttribute: () => xrayCheckboxFields.has(key) ? 'checkbox' : null, appendChild() {}};
+    }
+    ctx.should_show_xray_flow = () => false;
+    ctx.get_dbus_data();
+    fields.ssconf_basic_node.value = '2';
+    ctx.ss_node_sel();
+    assert.equal(fields.ss_basic_xray_network_security_alpn_h3.checked, false);
+    assert.equal(fields.ss_basic_xray_network_security_alpn_h2.checked, true);
+    assert.equal(fields.ss_basic_xray_network_security_alpn_http.checked, true);
+    fields.ss_basic_xray_network_security_alpn_h3.checked = true;
+    submitted = undefined;
+    ctx.save();
+    assert.ok(submitted, 'Xray main panel save must submit a request');
+    assert.equal(submitted['ssconf_basic_xray_network_security_alpn_h3_2'], '1');
+    assert.equal(submitted['ssconf_basic_xray_network_security_alpn_h2_2'], '');
+    assert.equal(submitted['ssconf_basic_xray_network_security_alpn_http_2'], '');
+    assert.equal(fields.ss_basic_xray_network_security_alpn_h2.checked, false);
+    assert.equal(fields.ss_basic_xray_network_security_alpn_http.checked, false);
+    nodes['2'] = savedNode2;
+    for (const key of Object.keys(store)) delete store[key];
+    Object.assign(store, savedStore);
 
     if (schema === 2) {
         nodes['1']._dialer_proxy_unresolved = '1';
