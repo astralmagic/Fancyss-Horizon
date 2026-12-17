@@ -21,6 +21,7 @@ WEBTEST = ROOT / "fancyss/scripts/ss_webtest.sh"
 SHUNT = ROOT / "fancyss/scripts/ss_node_shunt.sh"
 COMMON = ROOT / "fancyss/scripts/ss_node_common.sh"
 NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.16-linux-x86_64"))
+SUB_TOOL = Path(os.environ.get("FSS_TEST_SUB_TOOL", ROOT / "binaries/sub-tool/sub-tool-v0.1.19-linux-x86_64"))
 MAGIC = b"magicv1 "
 
 
@@ -165,21 +166,13 @@ dbus() {{
 
 
 class XhttpH3NativeBoundaryTests(unittest.TestCase):
-    def test_subscription_h3_detection_and_old_cache_rejection(self):
+    def test_old_cache_schema_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            uri = root / "h3.txt"
-            uri.write_text(
-                "vless://11111111-1111-1111-1111-111111111111@example.com:443"
-                "?encryption=none&security=tls&type=xhttp&alpn=h3%2Ch2#H3\n"
-            )
-            plain = root / "h2.txt"
-            plain.write_text("vless://uuid@example.com:443?type=xhttp&alpn=h2#H2\n")
             source = SUBSCRIBE.read_text(encoding="utf-8")
             schema = re.search(r'SUB_PARSED_CACHE_META_SCHEMA="(\d+)"', source).group(1)
             functions = shell_functions(
                 SUBSCRIBE,
-                "sub_file_has_xhttp_h3",
                 "sub_get_parsed_cache_meta_file",
                 "sub_get_effective_sub_ai",
                 "sub_get_effective_hy2_context",
@@ -217,9 +210,6 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
                 HY2_TFO_SWITCH=
                 HY2_CG_OPT=
                 NODE_TOOL_CONF_FILE={json.dumps(native_path(root / 'missing'))}
-                urldecode() {{ sed 's/%2C/,/g'; }}
-                sub_file_has_xhttp_h3 {json.dumps(native_path(uri))} || exit 91
-                ! sub_file_has_xhttp_h3 {json.dumps(native_path(plain))} || exit 92
                 if sub_parsed_cache_meta_matches abcd; then
                     echo OLD_CACHE_ACCEPTED
                     exit 93
@@ -227,6 +217,7 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             """)
             run_native_shell(script)
 
+    @unittest.skipUnless(os.name == "posix", "native cache detection requires Linux")
     def test_webtest_and_shunt_bypass_node_tool_for_h3(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -242,7 +233,7 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             ids.write_text("1\n")
             functions = shell_functions(
                 COMMON,
-                "fss_node_is_xhttp_h3",
+                "fss_pick_jq_bin",
                 "fss_ids_have_xhttp_h3",
                 "fss_node_tool_supports_command",
             )
@@ -251,13 +242,17 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             artifact = root / "artifacts/nodes/1_outbounds.json"
             artifact.parent.mkdir(parents=True)
             artifact.write_text("{}")
+            cache = root / "node_json_cache"
+            cache.mkdir()
+            (cache / "1.json").write_text(json.dumps({
+                "type": "4",
+                "xray_network": "xhttp",
+                "xray_network_security_alpn_h3": "1",
+            }))
             script = functions + textwrap.dedent(f"""
-                fss_get_node_field_plain() {{
-                    case "$2" in
-                    xray_network) printf xhttp ;;
-                    xray_network_security_alpn_h3) printf 1 ;;
-                    esac
-                }}
+                FSS_NODE_JSON_CACHE_DIR={json.dumps(native_path(cache))}
+                fss_detect_storage_schema() {{ printf 2; }}
+                fss_refresh_node_json_cache() {{ return 0; }}
                 wt_pick_node_tool() {{ printf '%s' {json.dumps(native_path(fake_tool))}; }}
                 wt_cache_log() {{ :; }}
                 wt_log_node_tool_webtest_summary() {{ :; }}
@@ -286,6 +281,120 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
                 test ! -e {json.dumps(native_path(log))} || {{ echo NATIVE_WAS_CALLED; exit 93; }}
             """)
             run_native_shell(script)
+
+    def test_legacy_h3_detection_uses_single_dbus_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ids = root / "ids.txt"
+            ids.write_text("1\n2\n")
+            functions = shell_function(COMMON, "fss_ids_have_xhttp_h3")
+            script = functions + textwrap.dedent(f"""
+                fss_detect_storage_schema() {{ printf 1; }}
+                dbus() {{
+                    printf '%s\n' \
+                        'ssconf_basic_xray_network_1=xhttp' \
+                        'ssconf_basic_xray_network_security_alpn_h3_1=1' \
+                        'ssconf_basic_xray_network_2=xhttp' \
+                        'ssconf_basic_xray_network_security_alpn_h3_2=0'
+                }}
+                fss_ids_have_xhttp_h3 {json.dumps(native_path(ids))} || exit 91
+                printf '%s\n' 2 > {json.dumps(native_path(root / 'h2.ids'))}
+                ! fss_ids_have_xhttp_h3 {json.dumps(native_path(root / 'h2.ids'))} || exit 92
+            """)
+            run_native_shell(script)
+
+    @unittest.skipUnless(os.name == "posix", "native cache detection requires Linux")
+    def test_h3_detection_uses_json_cache_not_per_node_dbus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "node_json_cache"
+            cache.mkdir()
+            ids = root / "ids.txt"
+            ids.write_text("".join(f"{index}\n" for index in range(1, 201)))
+            for index in range(1, 201):
+                node = {
+                    "type": "4",
+                    "xray_network": "xhttp",
+                    "xray_network_security_alpn_h3": "1" if index == 200 else "0",
+                    "xray_network_security_alpn_h2": "1",
+                }
+                (cache / f"{index}.json").write_text(json.dumps(node))
+            functions = shell_function(COMMON, "fss_ids_have_xhttp_h3")
+            functions += "\n" + shell_function(COMMON, "fss_pick_jq_bin")
+            if "fss_node_is_xhttp_h3()" in COMMON.read_text(encoding="utf-8"):
+                functions += "\n" + shell_function(COMMON, "fss_node_is_xhttp_h3")
+            script = functions + textwrap.dedent(f"""
+                FSS_NODE_JSON_CACHE_DIR={json.dumps(native_path(cache))}
+                fss_detect_storage_schema() {{ printf 2; }}
+                fss_refresh_node_json_cache() {{ return 0; }}
+                fss_get_node_field_plain() {{
+                    printf '%s\n' "$1" >> {json.dumps(native_path(root / 'dbus.log'))}
+                    return 1
+                }}
+                fss_ids_have_xhttp_h3 {json.dumps(native_path(ids))} || exit 91
+                test ! -e {json.dumps(native_path(root / 'dbus.log'))} || {{ echo PER_NODE_DBUS_READS; exit 92; }}
+                printf '%s\n' 199 > {json.dumps(native_path(root / 'only-h2.ids'))}
+                ! fss_ids_have_xhttp_h3 {json.dumps(native_path(root / 'only-h2.ids'))} || exit 93
+            """)
+            run_native_shell(script)
+
+    def test_subscription_has_no_shell_h3_fallback(self):
+        source = SUBSCRIBE.read_text(encoding="utf-8")
+        self.assertNotIn("sub_file_has_xhttp_h3", source)
+        self.assertNotIn("使用兼容解析器以保留ALPN", source)
+
+    @unittest.skipUnless(os.name == "posix", "native sub-tool requires Linux")
+    def test_native_parser_preserves_h3_and_complex_uris(self):
+        if not SUB_TOOL.exists():
+            self.skipTest("native sub-tool fixture is unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            simple = (
+                "vless://11111111-1111-1111-1111-111111111111@example.com:443"
+                "?encryption=none&security=tls&type=xhttp&alpn=h3#simple"
+            )
+            encoded = (
+                "vless://11111111-1111-1111-1111-111111111111@example.net:443"
+                "?encryption=none&type=xhttp&path=%2Fx%3Fed%3D2560&security=tls&alpn=h3%2Ch2#encoded"
+            )
+            ipv6 = (
+                "vless://11111111-1111-1111-1111-111111111111@[2001:db8::1]:443"
+                "?encryption=none&security=tls&type=xhttp&alpn=h3#ipv6"
+            )
+            filler = [
+                f"vless://11111111-1111-1111-1111-111111111111@192.0.2.1:443"
+                f"?encryption=none&security=tls&type=xhttp&alpn=h2#H2-{index}"
+                for index in range(1601)
+            ]
+            lines = [simple, encoded, ipv6, *filler]
+            input_file = root / "nodes.txt"
+            input_file.write_text("\n".join(lines) + "\n")
+            output_file = root / "nodes.jsonl"
+            result = subprocess.run([
+                str(SUB_TOOL), "parse-uri-lines", "--input", str(input_file),
+                "--output", str(output_file), "--format", "fancyss",
+            ], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            nodes = [json.loads(line) for line in output_file.read_text().splitlines()]
+            self.assertEqual(len(nodes), 1604)
+            self.assertEqual(nodes[0]["xray_network_security_alpn_h3"], "1")
+            self.assertEqual(nodes[1]["xray_network_security_alpn_h3"], "1")
+            self.assertEqual(nodes[1]["xray_network_path"], "/x?ed=2560")
+            self.assertNotIn("xray_network_security_alpn_h2", nodes[1])
+            self.assertIn(nodes[2]["server"], ("2001:db8::1", "[2001:db8::1]"))
+            self.assertEqual(nodes[2]["xray_network_security_alpn_h3"], "1")
+
+            base64_file = root / "nodes-base64.txt"
+            base64_file.write_text(base64.b64encode((simple + "\n" + encoded + "\n").encode()).decode())
+            base64_output = root / "nodes-base64.jsonl"
+            result = subprocess.run([
+                str(SUB_TOOL), "parse-uri-lines", "--input", str(base64_file),
+                "--output", str(base64_output), "--format", "fancyss",
+            ], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            imported = [json.loads(line) for line in base64_output.read_text().splitlines()]
+            self.assertEqual(len(imported), 2)
+            self.assertTrue(all(node["xray_network_security_alpn_h3"] == "1" for node in imported))
 
     @unittest.skipUnless(os.name == "posix", "native migration requires a Linux UNIX socket")
     def test_native_migration_falls_back_and_preserves_h3(self):

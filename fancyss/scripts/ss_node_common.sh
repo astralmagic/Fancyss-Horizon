@@ -3249,29 +3249,45 @@ fss_get_node_field_plain() {
 	printf '%s' "${value}"
 }
 
-fss_node_is_xhttp_h3() {
-	local node_id="$1"
-	local network=""
-	local alpn_h3=""
-
-	[ -n "${node_id}" ] || return 1
-	network=$(fss_get_node_field_plain "${node_id}" xray_network 2>/dev/null) || return 1
-	[ "${network}" = "xhttp" ] || return 1
-	alpn_h3=$(fss_get_node_field_plain "${node_id}" xray_network_security_alpn_h3 2>/dev/null) || return 1
-	[ "${alpn_h3}" = "1" ]
-}
-
 fss_ids_have_xhttp_h3() {
 	local ids_file="$1"
-	local node_id=""
+	local schema=""
+	local jq_bin=""
 
 	[ -f "${ids_file}" ] || return 1
-	while IFS= read -r node_id
-	do
-		[ -n "${node_id}" ] || continue
-		fss_node_is_xhttp_h3 "${node_id}" && return 0
-	done < "${ids_file}"
-	return 1
+	schema=$(fss_detect_storage_schema) || return 1
+	if [ "${schema}" = "2" ]; then
+		fss_refresh_node_json_cache >/dev/null 2>&1 || return 1
+		jq_bin=$(fss_pick_jq_bin) || return 1
+		"${jq_bin}" -n --arg ids "$(cat "${ids_file}")" '
+			($ids | split("\n") | map(select(length > 0))) as $wanted
+			| inputs
+			| (input_filename | split("/")[-1] | rtrimstr(".json")) as $id
+			| select(($wanted | index($id)) != null)
+			| select(.xray_network == "xhttp" and .xray_network_security_alpn_h3 == "1")
+			| $id
+		' "${FSS_NODE_JSON_CACHE_DIR}"/*.json 2>/dev/null | grep -q .
+		return "$?"
+	fi
+	dbus list ssconf_basic_ 2>/dev/null | awk -F '=' '
+		NR == FNR { wanted[$1] = 1; next }
+		{
+			id = $1
+			sub(/^.*_/, "", id)
+			if (!(id in wanted)) next
+			field = $1
+			sub(/^ssconf_basic_/, "", field)
+			sub("_" id "$", "", field)
+			if (field == "xray_network") network[id] = $2
+			if (field == "xray_network_security_alpn_h3") h3[id] = $2
+		}
+		END {
+			for (id in wanted) {
+				if (network[id] == "xhttp" && h3[id] == "1") found = 1
+			}
+			exit !found
+		}
+	' "${ids_file}" -
 }
 
 fss_legacy_nodes_have_xhttp_h3() {
