@@ -24,7 +24,8 @@ SUB_RAW_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/raw"
 SUB_PARSED_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/parsed"
 # 订阅缓存的 raw / parsed / meta 都放在持久化目录。
 # 每次调整 meta 结构或缓存判定语义时，递增 schema 即可触发重建。
-SUB_PARSED_CACHE_META_SCHEMA="6"
+# sub-tool 0.1.22 adds VLESS XHTTP to YAML. Reparse sources that previously skipped it.
+SUB_PARSED_CACHE_META_SCHEMA="7"
 SUB_STORAGE_SCHEMA=""
 SUB_SCHEMA2_NATIVE_INITIALIZED=0
 NODES_SEQ=""
