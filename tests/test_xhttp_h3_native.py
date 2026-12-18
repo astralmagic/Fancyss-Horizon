@@ -21,7 +21,7 @@ WEBTEST = ROOT / "fancyss/scripts/ss_webtest.sh"
 SHUNT = ROOT / "fancyss/scripts/ss_node_shunt.sh"
 COMMON = ROOT / "fancyss/scripts/ss_node_common.sh"
 NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.16-linux-x86_64"))
-SUB_TOOL = Path(os.environ.get("FSS_TEST_SUB_TOOL", ROOT / "binaries/sub-tool/sub-tool-v0.1.21-linux-x86_64"))
+SUB_TOOL = Path(os.environ.get("FSS_TEST_SUB_TOOL", ROOT / "binaries/sub-tool/sub-tool-v0.1.22-linux-x86_64"))
 MAGIC = b"magicv1 "
 
 
@@ -182,7 +182,7 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             meta_dir = root / "cache"
             meta_dir.mkdir()
             (meta_dir / "sub_abcd.meta").write_text(textwrap.dedent(f"""\
-                schema_version=5
+                schema_version=6
                 filter_signature=x
                 exclude_keywords=
                 include_keywords=
@@ -375,7 +375,7 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             root = Path(tmp)
             simple = (
                 "vless://11111111-1111-1111-1111-111111111111@example.com:443"
-                "?encryption=none&security=tls&type=xhttp&alpn=h3#simple"
+                "?encryption=none&security=tls&type=xhttp&mode=stream-one&alpn=h3#simple"
             )
             encoded = (
                 "vless://11111111-1111-1111-1111-111111111111@example.net:443"
@@ -423,6 +423,44 @@ class XhttpH3NativeBoundaryTests(unittest.TestCase):
             imported = [json.loads(line) for line in base64_output.read_text().splitlines()]
             self.assertEqual(len(imported), 2)
             self.assertTrue(all(node["xray_network_security_alpn_h3"] == "1" for node in imported))
+            self.assertEqual(imported[0]["xray_xhttp_mode"], "stream-one")
+
+    def test_clash_xhttp_and_vless_import_agree(self):
+        if not SUB_TOOL.exists():
+            self.skipTest("native sub-tool fixture is unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            uri = (
+                "vless://11111111-1111-4111-8111-111111111111@192.0.2.1:443"
+                "?type=xhttp&security=tls&path=%2Ftest&mode=stream-one&alpn=h3&sni=tls.example#demo"
+            )
+            yaml = textwrap.dedent("""\
+                proxies:
+                  - name: demo
+                    type: vless
+                    server: 192.0.2.1
+                    port: 443
+                    uuid: 11111111-1111-4111-8111-111111111111
+                    tls: true
+                    servername: tls.example
+                    network: xhttp
+                    alpn: [h3]
+                    xhttp-opts:
+                      mode: stream-one
+                      path: /test
+            """)
+            for source in (uri, yaml):
+                (root / "input").write_text(source + "\n")
+                subprocess.run([str(SUB_TOOL), "parse-uri-lines", "--input", str(root / "input"),
+                                "--output", str(root / "nodes"), "--format", "fancyss",
+                                "--mode", "2", "--include-raw"], check=True, timeout=10)
+                node = json.loads((root / "nodes").read_text())
+                self.assertEqual(node["xray_xhttp_mode"], "stream-one")
+                self.assertEqual(node["xray_network_security_alpn_h3"], "1")
+                self.assertEqual(node["xray_network_security_sni"], "tls.example")
+                self.assertEqual(node["xray_network_path"], "/test")
+                self.assertEqual(node["mode"], "2")
+                (root / "nodes").unlink()
 
     @unittest.skipUnless(os.name == "posix", "native migration requires a Linux UNIX socket")
     def test_native_migration_falls_back_and_preserves_h3(self):
