@@ -1,15 +1,15 @@
 {
   "gfwlist": {
     "name": "gfwlist.gz",
-    "date": "2026-12-17 08:45",
-    "md5": "f1c53c849b93c0eb9f710ae5ce247df8",
-    "count": "6729"
+    "date": "2026-12-19 06:39",
+    "md5": "4c2e06eb38286336049e3e06538a0771",
+    "count": "6732"
   },
   "chnlist": {
     "name": "chnlist.gz",
-    "date": "2026-12-18 06:40",
-    "md5": "0198004fa93f10e4b9527e8800c4ae27",
-    "count": "108115",
+    "date": "2026-12-19 06:39",
+    "md5": "d2b28094006144b2b47d8bdf72adb773",
+    "count": "108087",
     "note": "merged from dnsmasq-china-list"
   },
   "chnroute": {
@@ -22,9 +22,9 @@
   },
   "chnroute6": {
     "name": "chnroute6.txt",
-    "date": "2026-12-18 06:40",
-    "md5": "65c612b85f9c119624ffa25eaeac9127",
-    "count": "2046",
+    "date": "2026-12-19 06:39",
+    "md5": "24b097bdfded57708b8eb843b9208d52",
+    "count": "2044",
     "source": "apnic"
   },
   "adslist": {
