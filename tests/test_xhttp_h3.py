@@ -455,8 +455,12 @@ class XhttpH3StorageTests(unittest.TestCase):
             legacy = run_bash(script).stdout
             self.assertIn("dbus set ssconf_basic_xray_network_security_alpn_h3_7='1'", legacy)
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_node_edit_waits_for_verified_readback(self):
+        subprocess.run(["node", "tests/node_edit_save.js"], check=True, cwd=ROOT, timeout=20)
+
     def test_node_table_add_and_edit_save_h3(self):
-        functions = js_functions(PAGE, "normalize_xray_alpn_selection", "save_xray_alpn_fields", "add_ss_node_conf", "edit_ss_node_conf")
+        functions = js_functions(PAGE, "normalize_xray_alpn_selection", "save_xray_alpn_fields", "add_ss_node_conf", "edit_ss_node_conf", "save_node_edits")
         values = {
             "ss_node_table_mode": "2",
             "ss_node_table_name": "H3-node",
@@ -485,7 +489,7 @@ fields.ss_node_table_xray_network_security_alpn_h2.checked = true;
 fields.ss_node_table_xray_network_security_alpn_http.checked = true;
 function E(id) {{ return id == 'ss_node_table_dialer_proxy' ? null : fields[id]; }}
 let submitted;
-function $(selector) {{ return {{val: () => fields[selector.slice(1)].value}}; }}
+function $(selector) {{ return {{val: () => fields[selector.slice(1)].value, prop() {{}}}}; }}
 $.trim = value => String(value ?? '').trim();
 $.extend = Object.assign;
 $.ajax = options => {{ submitted = JSON.parse(options.data).fields; }};
@@ -499,7 +503,7 @@ function should_show_xray_flow() {{ return false; }}
 function get_node_table_scroll_top() {{ return 0; }}
 function cancel_add_node() {{}}
 function alert(message) {{ throw Error(message); }}
-let edit_id = 7;
+let edit_id = 7, nodeEditPending = false;
 add_ss_node_conf('xray');
 const added = submitted;
 submitted = null;
