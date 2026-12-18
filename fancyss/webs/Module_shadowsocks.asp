@@ -716,6 +716,7 @@ var nodeT=304;
 var node_idx;
 var sel_mode;
 var edit_id;
+var nodeEditPending = false;
 var isMenuopen = 0;
 var _responseLen;
 var noChange = 0;
@@ -987,6 +988,7 @@ function get_fss_data(cb) {
 	});
 }
 function get_fss_node_data(cb) {
+	var refreshSeq = nodeTableRefreshSeq;
 	return $.ajax({
 		type: "GET",
 		url: "/_api/fss_node",
@@ -994,7 +996,7 @@ function get_fss_node_data(cb) {
 		cache: false,
 		success: function(data) {
 			var result = (data && data.result && data.result[0]) ? data.result[0] : {};
-			db_fss = $.extend({}, db_fss, result);
+			if (refreshSeq === nodeTableRefreshSeq) db_fss = $.extend({}, db_fss, result);
 			if (typeof cb === "function") {
 				cb(db_fss);
 			}
@@ -10085,6 +10087,7 @@ function show_add_node_panel(){
 	$('#add_fancyss_node_title').html("添加节点");
 }
 function cancel_add_node() {
+	if (nodeEditPending) return false;
 	//点击添加节点面板上的返回
 	hide_node_editor_overlay();
 	$("#add_fancyss_node").hide();
@@ -10772,6 +10775,7 @@ function schedule_schema2_node_cache_prune(nodeId) {
 	});
 }
 function edit_conf_table(o) {
+	if (nodeEditPending) return false;
 	var id = "";
 	var ids = [];
 	var p = "ssconf_basic";
@@ -11114,123 +11118,98 @@ function edit_ss_node_conf(flag) {
 	var filtered_ns = compfilter(get_compare_store(), ns);
 	var id = parseInt(Math.random() * 100000000);
 	var postData = build_schema2_postsave_request(id, filtered_ns) || {"id": id, "method": "dummy_script.sh", "params":[], "fields": filtered_ns };
-	$.ajax({
-		type: "POST",
-		cache:false,
-		url: "/_api/",
-		data: JSON.stringify(postData),
-		dataType: "json",
-		success: function(response) {
-			schedule_schema2_node_direct_refresh();
-			invalidate_schema2_webtest_results();
-			schedule_schema2_webtest_warm();
-			refresh_table();
-			E("ss_node_table_name").value = "";
-			E("ss_node_table_port").value = "";
-			E("ss_node_table_server").value = "";
-			E("ss_node_table_password").value = "";
-			E("ss_node_table_method").value = "aes-256-cfb";
-			E("ss_node_table_mode").value = "2";
-			E("ss_node_table_ss_obfs").value = "0"
-			E("ss_node_table_ss_obfs_host").value = "";
-			E("ss_node_table_rss_protocol").value = "origin";
-			E("ss_node_table_rss_protocol_param").value = "";
-			E("ss_node_table_rss_obfs").value = "plain";
-			E("ss_node_table_rss_obfs_param").value = "";
-			E("ss_node_table_v2ray_uuid").value = "";
-			E("ss_node_table_v2ray_alterid").value = "0";
-			E("ss_node_table_v2ray_grpc_authority").value = "";
-			E("ss_node_table_v2ray_json").value = "";
-			E("ss_node_table_xray_uuid").value = "";
-			E("ss_node_table_xray_encryption").value = "none";
-			E("ss_node_table_xray_grpc_authority").value = "";
-			E("ss_node_table_xray_json").value = "";
-			E("ss_node_table_trojan_ai").checked = false;
-			E("ss_node_table_trojan_uuid").value = "";
-			E("ss_node_table_trojan_sni").value = "";
-			E("ss_node_table_trojan_pcs").value = "";
-			E("ss_node_table_trojan_vcn").value = "";
-			E("ss_node_table_trojan_tfo").checked = false;
-			E("ss_node_table_naive_prot").value = "https";	//fancyss-full
-			E("ss_node_table_naive_server").value = "";		//fancyss-full
-			E("ss_node_table_naive_port").value = "443";	//fancyss-full
-				E("ss_node_table_naive_user").value = "";		//fancyss-full
-				E("ss_node_table_naive_pass").value = "";		//fancyss-full
-				E("ss_node_table_tuic_json").value = "";		//fancyss-full
-				E("ss_node_table_anytls_server").value = "";	//fancyss-full
-				E("ss_node_table_anytls_port").value = "443";	//fancyss-full
-				E("ss_node_table_anytls_pass").value = "";		//fancyss-full
-				E("ss_node_table_anytls_sni").value = "";		//fancyss-full
-				E("ss_node_table_anytls_ai").checked = false;	//fancyss-full
-				E("ss_node_table_hy2_server").value = "";
-			E("ss_node_table_hy2_port").value = "";
-			E("ss_node_table_hy2_pass").value = "";
-			E("ss_node_table_hy2_tfo").value = "";
-			E("ss_node_table_hy2_obfs").value = "0";
-			E("ss_node_table_hy2_obfs_pass").value = "";
-			E("ss_node_table_hy2_sni").value = "";
-			E("ss_node_table_hy2_pcs").value = "";
-			E("ss_node_table_hy2_vcn").value = "";
-			E("ss_node_table_hy2_ai").checked = false;
-			E("ss_node_table_hy2_cg").value = "brutal";
-			// refresh panel
-			refresh_node_panel(function() {
-				set_node_table_scroll_top(nodeTableScrollTop);
-			});
-		}
-	});
-	cancel_add_node();
+	return save_node_edits(postData, String(edit_id), nodeTableScrollTop);
 }
-function refresh_node_panel(cb) {
-	return $.ajax({
-		type: "GET",
-		url: "/_api/ss",
-		dataType: "json",
-		success: function(data) {
-			db_ss = data.result[0];
-			normalize_latency_val();
-			refresh_fss_bundle(function() {
-				generate_node_info();
-				refresh_options();
-				sync_shunt_state_from_dbus();
-				ss_node_sel();
-				refresh_shunt_ui();
-				if (typeof cb === "function") {
-					cb();
+
+// The postsave script may rewrite identity metadata. Verify the actual options,
+// including cleared fields, instead of comparing the serialized blobs.
+function node_edits_match(nodeId, fields, stored, schema2) {
+	if (!stored) return false;
+	if (!schema2) {
+		for (var key in fields) {
+			if (String(stored[key] || "") !== String(fields[key] || "")) return false;
+		}
+		return true;
+	}
+	var blobKey = "fss_node_" + nodeId;
+	if (!fields[blobKey]) return !!stored[blobKey];
+	var expected, actual;
+	try {
+		expected = JSON.parse(base64_decode_utf8(fields[blobKey]));
+		actual = JSON.parse(base64_decode_utf8(stored[blobKey]));
+	} catch (e) {
+		return false;
+	}
+	if (!expected || !actual) return false;
+	var keys = $.extend({}, expected, actual);
+	for (var field in keys) {
+		if ((field.charAt(0) == "_" && field != "_dialer_proxy") || is_node_runtime_field(field)) continue;
+		if (get_schema2_compare_field_value(expected, field) !== get_schema2_compare_field_value(actual, field)) return false;
+	}
+	return true;
+}
+
+function save_node_edits(postData, nodeId, scrollTop) {
+	if (nodeEditPending) return false;
+	nodeEditPending = true;
+	var schema2 = get_node_storage_schema() == 2;
+	var controls = $("#table_add_nodes :input:enabled, #cancel_Btn:enabled, #edit_node:enabled");
+	controls.prop("disabled", true);
+	E("edit_node").value = "保存中…";
+	function finish(message) {
+		nodeEditPending = false;
+		controls.prop("disabled", false);
+		E("edit_node").value = "修改";
+		if (message) alert(message);
+	}
+	function failed() {
+		finish("未能确认节点已保存。已保留本次修改，请检查连接后重试。");
+	}
+	$.ajax({
+		type: "POST", url: "/_api/", cache: false, timeout: 30000,
+		data: JSON.stringify(postData), dataType: "json",
+		error: failed,
+		success: function(response) {
+			if (!response || response.error || response.result === false || response.result == "busy" || response.result == "failed") {
+				failed();
+				return;
+			}
+			$.ajax({
+				type: "GET", url: schema2 ? "/_api/fss_node" : "/_api/ss",
+				cache: false, timeout: 15000, dataType: "json",
+				error: failed,
+				success: function(data) {
+					var stored = data && data.result && data.result[0];
+					if (!node_edits_match(nodeId, postData.fields, stored, schema2)) {
+						finish("路由器返回的节点配置与本次修改不一致。已保留输入，请重试。");
+						return;
+					}
+					// Render the verified snapshot once. Parallel refreshes can bring back the old node.
+					nodeTableRefreshSeq++;
+					if (schema2) {
+						db_fss = $.extend({}, db_fss, stored);
+					} else {
+						db_ss = stored;
+						normalize_latency_val();
+					}
+					finish();
+					cancel_add_node();
+					generate_node_info();
+					var selected = E("ssconf_basic_node").value;
+					refresh_options();
+					if (selected && confs[selected]) E("ssconf_basic_node").value = selected;
+					if (String(mainPanelNodeId) == nodeId) ss_node_sel();
+					schedule_schema2_node_direct_refresh();
+					invalidate_schema2_webtest_results();
+					schedule_schema2_webtest_warm();
+					refresh_html();
+					refresh_shunt_ui();
+					set_node_table_scroll_top(scrollTop);
 				}
 			});
-		},
-		error: function() {
-			if (typeof cb === "function") {
-				cb();
-			}
 		}
 	});
-	$(".latency_btn").each(function() {
-		var $btn = $(this);
-		if (disabled) {
-			if ($btn.data("orig-title") === undefined) {
-				$btn.data("orig-title", $btn.attr("title") || "");
-			}
-			if (title) {
-				$btn.attr("title", title);
-			}
-			$btn.css({
-				"pointer-events": "none",
-				"opacity": "0.35",
-				"cursor": "not-allowed"
-			});
-		} else {
-			if ($btn.data("orig-title") !== undefined) {
-				$btn.attr("title", $btn.data("orig-title"));
-			}
-			$btn.css({
-				"pointer-events": "",
-				"opacity": "",
-				"cursor": ""
-			});
-		}
-	});
+	return false;
 }
 function generate_node_info() {
 	if (get_node_storage_schema() == 2) {
