@@ -32,17 +32,25 @@ VERSION=version.json.js
 
 install_fancyss(){
 	echo_date "开始解压压缩包..."
-	if tar -ztf shadowsocks.tar.gz 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
-		echo_date "检测到更新包包含非法路径，已中止安装！"
-		rm -rf /tmp/shadowsocks*
+	local status
+	if ! tar -ztf shadowsocks.tar.gz > /tmp/fancyss_update_files.$$ ||
+	   ! awk '/(^\/|(^|\/)\.\.(\/|$))/ {exit 1}' /tmp/fancyss_update_files.$$; then
+		echo_date "更新包损坏或包含非法路径，已中止安装！"
+		rm -f /tmp/fancyss_update_files.$$
 		return 1
 	fi
-	tar -zxf shadowsocks.tar.gz
-	chmod a+x /tmp/shadowsocks/install.sh
+	rm -f /tmp/fancyss_update_files.$$
+	if ! rm -rf /tmp/shadowsocks || ! tar -zxf shadowsocks.tar.gz ||
+	   [ ! -s /tmp/shadowsocks/bin/xray ] || [ ! -s /tmp/shadowsocks/install.sh ]; then
+		echo_date "解压失败或缺少 Xray，保留原安装。"
+		return 1
+	fi
 	echo_date "开始安装更新文件..."
-	echo "$$" >/tmp/fancyss_self_update_installing
+	echo "$$" >/tmp/fancyss_self_update_installing || return 1
 	sh /tmp/shadowsocks/install.sh
-	rm -rf /tmp/shadowsocks*
+	status=$?
+	[ "$status" = 0 ] || echo_date "安装脚本执行失败（$status），请检查上方日志！"
+	return "$status"
 }
 
 restart_websocketd_after_update(){
@@ -71,14 +79,12 @@ update_ss(){
 	
 	if [ "$?" != "0" ];then
 		echo_date "没有检测到主服务器在线版本号，访问github服务器可能有点问题！"
-		echo "XU6J03M6"
-		exit 1
+		return 1
 	fi
 	run jq --tab . /tmp/version.json.js >/dev/null 2>&1
 	if [ "$?" != "0" ];then
 		echo_date "在线版本号获取错误！请检测你的网络！"
-		echo "XU6J03M6"
-		exit
+		return 1
 	fi
 	
 	fancyss_version_online=$(cat /tmp/version.json.js | run jq -r '.version')
@@ -91,7 +97,7 @@ update_ss(){
 			return 0
 		fi
 		echo_date "主服务器在线版本号：${fancyss_version_online} 高于本地版本号：${ss_basic_version_local}，开始更新！"
-		cd /tmp
+		cd /tmp || return 1
 		rm -rf /tmp/${PACKAGE}.tar.gz
 		echo_date "开启下载进程，从主服务器上下载更新包..."
 		echo_date "下载链接：${main_url}/${PACKAGE}.tar.gz"
@@ -108,22 +114,25 @@ update_ss(){
 		
 		if [ "$?" != "0" ];then
 			echo_date "下载失败！请检查你的网络！"
-			echo "XU6J03M6"
-			exit 1
+			return 1
 		fi
 		echo_date "${PACKAGE}.tar.gz 下载成功！"
-		mv ${PACKAGE}.tar.gz shadowsocks.tar.gz
+		mv "${PACKAGE}.tar.gz" shadowsocks.tar.gz || return 1
 		fancyss_size_download=$(ls -lh /tmp/shadowsocks.tar.gz |awk '{print $5}')
 		fancyss_md5_download=$(md5sum /tmp/shadowsocks.tar.gz | sed 's/ /\n/g'| sed -n 1p)
 		echo_date "安装包大小：${fancyss_size_download}"
 		echo_date "安装包md5校验值：${fancyss_md5_download}"
 		echo_date "安装包在线md5：${fancyss_md5_online}"
 		if [ "${fancyss_md5_download}" != "${fancyss_md5_online}" ]; then
+			rm -f /tmp/shadowsocks.tar.gz
 			echo_date "更新包md5校验不一致！估计是下载的时候出了什么状况，请等待一会儿再试..."
-			rm -rf /tmp/shadowsocks* >/dev/null 2>&1
+			return 1
 		else
 			echo_date "更新包md5校验一致！ 开始安装！..."
 			install_fancyss
+			local install_status=$?
+			rm -rf /tmp/shadowsocks /tmp/shadowsocks.tar.gz
+			return "$install_status"
 		fi
 	else
 		echo_date "主服务器在线版本号：${fancyss_version_online} 不高于本地版本号：${ss_basic_version_local}，无需更新！"
@@ -137,9 +146,18 @@ update)
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
 	(
+		if ! mkdir /tmp/fancyss_update.lock 2>/dev/null; then
+			echo_date "已有更新任务，请稍后再试。" >> /tmp/upload/ss_log.txt
+			echo XU6J03M6 >> /tmp/upload/ss_log.txt
+			exit 1
+		fi
+		trap 'rmdir /tmp/fancyss_update.lock' EXIT
 		update_ss >> /tmp/upload/ss_log.txt 2>&1
+		status=$?
+		[ "$status" = 0 ] || echo_date "插件更新失败。" >> /tmp/upload/ss_log.txt
 		echo XU6J03M6 >> /tmp/upload/ss_log.txt
 		restart_websocketd_after_update
+		exit "$status"
 	) &
 	;;
 esac
