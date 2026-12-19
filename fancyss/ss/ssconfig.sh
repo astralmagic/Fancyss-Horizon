@@ -5380,18 +5380,17 @@ create_dnsmasq_conf() {
 		echo "${ss_dnsmasq}" | base64_decode | tr -d '\r' | grep -E '^[[:space:]]*(#|$|(address|server|local|ipset|nftset|cname|host-record|bogus-nxdomain|rebind-domain-ok|cache-size|min-cache-ttl|max-cache-ttl|resolv-file|domain-needed|bogus-priv|no-negcache|strict-order|all-servers)([=[:space:]]|$))' | sort -u >>/tmp/custom.conf
 	fi
 
-	#ln_conf
-	if [ -f /tmp/custom.conf ]; then
-		#echo_date 创建域自定义dnsmasq配置文件软链接到/jffs/configs/dnsmasq.d/custom.conf
-		ln -sf /tmp/custom.conf /jffs/configs/dnsmasq.d/custom.conf
-	fi
-
 	# echo_date 创建dnsmasq.postconf软连接到/jffs/scripts/文件夹.
 	[ ! -L "/jffs/scripts/dnsmasq.postconf" ] && ln -sf /koolshare/ss/rules/dnsmasq.postconf /jffs/scripts/dnsmasq.postconf
 
 	VLAN_NU=$(ifconfig | grep -E "^br"|grep -v "br0"|wc -l)
 	if [ "${VLAN_NU}" -ge "1" ]; then
-		ln -sf /koolshare/ss/rules/dnsmasq.postconf /jffs/scripts/dnsmasq-sdn.postconf
+		ln -sf /koolshare/ss/rules/dnsmasq.postconf /jffs/scripts/dnsmasq-sdn.postconf || return 1
+	fi
+
+	if [ -f /tmp/custom.conf ]; then
+		mkdir -p /jffs/configs/dnsmasq.d || return 1
+		ln -sf /tmp/custom.conf /jffs/configs/dnsmasq.d/custom.conf || return 1
 	fi
 }
 
@@ -10449,7 +10448,7 @@ fss_dns_reload_snapshot() {
 	local snap_dir=""
 	local proc_root="${FSS_PROC_ROOT:-/proc}"
 	local prev_resolver=""
-	local filter_pid=""
+	local filter_pid="" ingress_port=""
 
 	if type fss_mktemp_dir >/dev/null 2>&1; then
 		snap_dir="$(fss_mktemp_dir fss_dns_reload)" || return 1
@@ -10541,6 +10540,27 @@ fss_dns_reload_snapshot() {
 		;;
 	esac
 
+	# dnsmasq.postconf reads the requested mode from DBus on every restart.
+	# Older clients can request a partial reload after changing who owns port 53.
+	# Check the live configuration before stopping DNS, including the filter frontend.
+	if [ -n "$filter_pid" ]; then
+		ingress_port="$(awk 'prev == "-listen" { sub(/^.*:/, ""); print; exit } { prev = $0 }' "$snap_dir/filter_cmdline" 2>/dev/null)"
+	elif [ "$prev_resolver" = "smartdns" ]; then
+		ingress_port="$(awk '$1 == "bind" { sub(/^.*:/, "", $2); print $2; exit }' "$snap_dir/smartdns_fancyss.conf")"
+	elif [ "$prev_resolver" = "chinadns-ng" ]; then
+		ingress_port="$(awk '$1 == "bind-port" { sub(/@.*/, "", $2); print $2; exit }' "$snap_dir/chinadns_ng.conf")"
+	fi
+	if [ -n "$filter_pid$prev_resolver" ]; then
+		case "$ingress_port:${ss_basic_dns_serverx:-0}" in
+		53:1|7913:0) ;;
+		*)
+			echo_date "[dns-reload] DNS 入口已变更或无法确认，跳过局部重载，需完整重启。" >&2
+			rm -rf "$snap_dir" >/dev/null 2>&1 || true
+			return 1
+			;;
+		esac
+	fi
+
 	printf '%s\n' "${snap_dir}"
 }
 
@@ -10610,9 +10630,18 @@ fss_dns_reload_restore() {
 				echo_date "[dns-reload] 回滚失败：无法恢复 /tmp/custom.conf，保留快照 ${snap_dir}。"
 				return 1
 			}
-			[ -d /jffs/configs/dnsmasq.d ] && ln -sf /tmp/custom.conf /jffs/configs/dnsmasq.d/custom.conf 2>/dev/null || true
+			local custom_link="/jffs/configs/dnsmasq.d/custom.conf"
+			if ! mkdir -p /jffs/configs/dnsmasq.d 2>/dev/null ||
+				! ln -sf /tmp/custom.conf "$custom_link" 2>/dev/null ||
+				[ "$(readlink "$custom_link" 2>/dev/null)" != "/tmp/custom.conf" ] || [ ! -f "$custom_link" ]; then
+				echo_date "[dns-reload] 回滚失败：无法恢复 $custom_link 软链接，保留快照 $snap_dir。"
+				return 1
+			fi
 		else
-			rm -f /tmp/custom.conf /jffs/configs/dnsmasq.d/custom.conf 2>/dev/null || true
+			rm -f /tmp/custom.conf /jffs/configs/dnsmasq.d/custom.conf 2>/dev/null || {
+				echo_date "[dns-reload] 回滚失败：无法移除新 dnsmasq 自定义配置，保留快照 $snap_dir。"
+				return 1
+			}
 		fi
 		restart_dnsmasq >/dev/null 2>&1 || {
 			echo_date "[dns-reload] 回滚失败：重启 dnsmasq 失败，保留快照 ${snap_dir}。"
@@ -11256,8 +11285,10 @@ reload_dns_process)
 	;;
 refresh_node_direct_dns)
 	set_lock
-	refresh_node_direct_dns
+	reload_rc=0
+	refresh_node_direct_dns || reload_rc=$?
 	unset_lock
+	exit "$reload_rc"
 	;;
 reload_scopes)
 	set_lock
