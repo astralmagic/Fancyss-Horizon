@@ -386,9 +386,26 @@ verify_chinadns_ng_binaries(){
 		return 1
 	fi
 
-	while IFS= read -r expected rel; do
-		[ -n "${expected}" ] && [ -n "${rel}" ] || continue
-		name="${rel##*/}"
+	local count=0 seen=" " extra=""
+	while read -r expected rel extra || [ -n "${expected}" ]; do
+		[ -n "${expected}" ] || continue
+		name="${rel#dist/}"
+		if [[ ! "${expected}" =~ ^[a-f0-9]{64}$ || -n "${extra}" || "${rel}" != "dist/${name}" || "${name}" == */* || "${seen}" == *" ${name} "* ]]; then
+			echo "!!! malformed or duplicate chinadns-ng checksum entry: ${rel}" >&2
+			return 1
+		fi
+		case "${name}" in
+			chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@debug|\
+			chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@fast+lto|\
+			chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@fast+lto.upx|\
+			chinadns-ng+wolfssl@arm-linux-musleabi@generic+v7a@fast+lto|\
+			chinadns-ng+wolfssl@arm-linux-musleabi@generic+v7a@fast+lto.upx|\
+			chinadns-ng+wolfssl@arm-linux-musleabi@generic+v5te+soft_float@fast+lto|\
+			chinadns-ng+wolfssl@arm-linux-musleabi@generic+v5te+soft_float@fast+lto.upx) ;;
+			*) echo "!!! unexpected chinadns-ng asset: ${name}" >&2; return 1 ;;
+		esac
+		seen="${seen}${name} "
+		count=$((count + 1))
 		if [ ! -f "${chng_dir}/${name}" ]; then
 			echo "!!! missing chinadns-ng binary: binaries/chinadns-ng/${name}" >&2
 			missing=1
@@ -406,6 +423,10 @@ verify_chinadns_ng_binaries(){
 			missing=1
 		fi
 	done < "${sums_file}"
+	if [ "${count}" -ne 7 ]; then
+		echo "!!! incomplete chinadns-ng checksums (expected 7, found ${count})" >&2
+		return 1
+	fi
 
 	local pair="" src="" dst=""
 	for pair in \

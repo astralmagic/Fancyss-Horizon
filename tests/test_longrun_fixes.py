@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -93,8 +94,6 @@ creat_xray_ss_json
 
     def test_chinadns_ng_2026_12_18_checksums_and_synced_bins(self):
         chng_dir = ROOT / "binaries/chinadns-ng"
-        if not (chng_dir / "SHA256SUMS").exists():
-            self.skipTest("binaries/chinadns-ng not present in sparse checkout")
         self.assertEqual((chng_dir / "latest.txt").read_text(encoding="utf-8").strip(), "2026.12.18")
         for line in (chng_dir / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
             line = line.strip()
@@ -106,13 +105,67 @@ creat_xray_ss_json
             self.assertTrue(p.exists(), f"Missing {p}")
             actual = hashlib.sha256(p.read_bytes()).hexdigest()
             self.assertEqual(actual, expected, f"SHA256 mismatch for {name}")
-        for src_name, arch in (
-            ("chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@fast+lto.upx", "hnd_v8"),
-            ("chinadns-ng+wolfssl@arm-linux-musleabi@generic+v7a@fast+lto.upx", "hnd"),
-        ):
-            dst = ROOT / f"fancyss/bin-{arch}/chinadns-ng"
-            if dst.exists():
-                self.assertEqual(dst.read_bytes(), (chng_dir / src_name).read_bytes(), f"Stale {dst}")
+        verify = "set -euo pipefail\nCURR_PATH=$PWD\n" + extract_shell_fn(
+            "build.sh", "verify_chinadns_ng_binaries"
+        ) + "\nverify_chinadns_ng_binaries || exit 1\n"
+        subprocess.run(["bash", "-c", verify], cwd=ROOT, check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets = root / "binaries/chinadns-ng"
+            shutil.copytree(chng_dir, assets)
+            (root / "fancyss").symlink_to(ROOT / "fancyss", target_is_directory=True)
+            manifest = assets / "SHA256SUMS"
+            lines = manifest.read_text().splitlines()
+            self.assertEqual(len(lines), 7)
+            for bad in ([], lines[1:], lines[:-1] + [lines[0]], ["invalid"] + lines[1:],
+                        ["0" * 64 + line[64:] for line in lines]):
+                manifest.write_text("\n".join(bad) + "\n")
+                self.assertNotEqual(subprocess.run(["bash", "-c", verify], cwd=root,
+                                    capture_output=True).returncode, 0)
+            manifest.write_text("\n".join(lines))  # No final LF.
+            subprocess.run(["bash", "-c", verify], cwd=root, check=True)
+            (assets / lines[0].split()[-1].split("/")[-1]).write_bytes(b"bad")
+            self.assertNotEqual(subprocess.run(["bash", "-c", verify], cwd=root,
+                                capture_output=True).returncode, 0)
+
+    def test_chinadns_generated_upstreams_and_groups_agree(self):
+        src = "fancyss/ss/ssconfig.sh"
+        functions = extract_shell_fn(src, "get_dns_selected_net", "get_dns_effective_net",
+                                     "get_dns", "parse_dns_addr_port", "format_dns_endpoint",
+                                     "get_proxy_type", "proxy_core_supports_udp", "chng_upstream")
+        generate = extract_shell_fn(src, "start_chinadns_ng").split("prepare_chng_hosts /tmp/etc")[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = functions + generate.replace("/tmp/", tmp + "/") + """
+}
+set_default(){ if [ -z "${!1}" ]; then printf -v "$1" '%s' "$2"; fi; }
+echo_date(){ :; }
+nvram(){ :; }
+ipset(){ :; }
+dbus(){ :; }
+__valid_ip46(){ return 0; }
+ss_basic_type=5
+INTERNET6=0
+ss_basic_chng_trust_dns_2_chk=0
+ss_basic_chng_trust_dns_3_chk=0
+ss_basic_chng_china_dns_2_chk=0
+ss_basic_chng_china_dns_3_chk=0
+ss_basic_chng_china_net_1_typ=tcp
+ss_basic_chng_china_tcp_1_opt=99
+ss_basic_chng_china_tcp_1_usr="$1"
+start_chinadns_ng
+"""
+            subprocess.run(["bash", "-c", script, "_", "223.5.5.5:5353"], check=True)
+            lines = [line.strip() for line in (Path(tmp) / "chinadns_ng.conf").read_text().splitlines()]
+            for key, upstream in (("trust-dns", "udp://127.0.0.1#1055?count=0?life=0"),
+                                  ("china-dns", "tcp://223.5.5.5#5353")):
+                self.assertIn(f"{key} {upstream}", lines)
+                self.assertIn(f"group-upstream {upstream}", lines)
+            check = functions + '\nget_dns(){ printf "%s" "$VALUE"; }\nVALUE=$1\nchng_upstream china 1'
+            for value in ("tls://dns.alidns.com@223.5.5.5", "tcp://[2001:db8::1]#5353"):
+                self.assertEqual(subprocess.check_output(["sh", "-c", check, "_", value], text=True), value)
+            for value in ("tcp://1.1.1.1#65536", "tcp://1.1.1.1#0", "tcp://1.1.1.1#53#54",
+                          "tcp://1.1.1.1#53\nextra", "tls://bad value", "tcp://1.1.1.1,other"):
+                self.assertNotEqual(subprocess.run(["sh", "-c", check, "_", value]).returncode, 0)
 
 
 if __name__ == "__main__":

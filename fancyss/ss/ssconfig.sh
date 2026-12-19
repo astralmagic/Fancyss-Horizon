@@ -2854,7 +2854,7 @@ fss_dns_sanitize_token() {
 	local raw="$1"
 	[ -n "${raw}" ] || return 1
 	case "${raw}" in
-		*[[:space:]]*|*'#'*|*';'*|*'"'*|*"'"*|*'`'*|*'$'*|*'\\'*|*'<'*|*'>'*|*'('|*')'*|*'|'*)
+		*[[:space:]]*|*'#'*|*';'*|*'"'*|*"'"*|*'`'*|*'$'*|*'\'*|*'<'*|*'>'*|*'('|*')'*|*'|'*)
 			return 1
 			;;
 	esac
@@ -3318,6 +3318,31 @@ prepare_chng_hosts() {
 	sed -i 's/\.[[:space:]]/ /g;s/\.$//' "${hosts_dir}/chng_hosts"
 }
 
+# ChinaDNS-NG uses #port, including on the loopback UDP relay. Validate one
+# endpoint before joining any groups so both kinds of directive use the same list.
+chng_upstream() {
+	local value="" address="" port=""
+	value="$(get_dns "$1" "$2")" || return 1
+	case "${value}" in
+	udp://*'?count=0?life=0') address="${value%[?]count=0[?]life=0}" ;;
+	tcp://*|tls://*) address="${value}" ;;
+	*) return 1 ;;
+	esac
+	address="${address#*://}"
+	case "${address}" in
+	*'#'*)
+		port="${address##*#}"
+		address="${address%#*}"
+		case "${port}" in ''|*[!0-9]*|??????*) return 1 ;; esac
+		[ "${port}" -gt 0 ] && [ "${port}" -le 65535 ] || return 1
+		;;
+	esac
+	case "${address}" in
+	''|*[!a-zA-Z0-9.:@_\[\]-]*) return 1 ;;
+	esac
+	printf '%s' "${value}"
+}
+
 start_chinadns_ng(){
 	# 0. set default var
 	local CDNS_LINE=""
@@ -3585,7 +3610,7 @@ start_chinadns_ng(){
 	# 4. 生成chinadns-ng的国内DNS
 	# 中国DNS-1 (直连) 🌏
 	if [ "${ss_basic_chng_china_dns_1_chk}" == "1" ];then
-		local CDNS_1=$(get_dns china 1)
+		local CDNS_1=$(chng_upstream china 1)
 		if [ "${ss_basic_dns_serverx}" == "1" ];then
 			echo_date "🔍️ → chinadns-ng (china) → ${CDNS_1%%\?*}"
 		else
@@ -3595,7 +3620,7 @@ start_chinadns_ng(){
 
 	# 中国DNS-2 (直连) 🌏
 	if [ "${ss_basic_chng_china_dns_2_chk}" == "1" ];then
-		local CDNS_2=$(get_dns china 2)
+		local CDNS_2=$(chng_upstream china 2)
 		if [ "${ss_basic_dns_serverx}" == "1" ];then
 			echo_date "🔍️ → chinadns-ng (china) → ${CDNS_2%%\?*}"
 		else
@@ -3605,7 +3630,7 @@ start_chinadns_ng(){
 
 	# 中国DNS-3 (直连) 🌏
 	if [ "${ss_basic_chng_china_dns_3_chk}" == "1" ];then
-		local CDNS_3=$(get_dns china 3)
+		local CDNS_3=$(chng_upstream china 3)
 		if [ "${ss_basic_dns_serverx}" == "1" ];then
 			echo_date "🔍️ → chinadns-ng (china) → ${CDNS_3%%\?*}"
 		else
@@ -3650,7 +3675,7 @@ start_chinadns_ng(){
 	local FDNS_SKIPPED_UDP_COUNT=0
 	# 可信DNS-1 (代理) 🚀
 	if [ "${ss_basic_chng_trust_dns_1_chk}" == "1" ];then
-		local FDNS_1=$(get_dns trust 1)
+		local FDNS_1=$(chng_upstream trust 1)
 		if [ -n "${FDNS_1}" ];then
 			if [ "${ss_basic_dns_serverx}" == "1" ];then
 				echo_date "🔍️ → chinadns-ng (trust) → $(get_proxy_type "$(get_dns_effective_net trust 1)") → ${FDNS_1%%\?*}"
@@ -3664,7 +3689,7 @@ start_chinadns_ng(){
 
 	# 可信DNS-2 (代理) 🚀
 	if [ "${ss_basic_chng_trust_dns_2_chk}" == "1" ];then
-		local FDNS_2=$(get_dns trust 2)
+		local FDNS_2=$(chng_upstream trust 2)
 		if [ -n "${FDNS_2}" ];then
 			if [ "${ss_basic_dns_serverx}" == "1" ];then
 				echo_date "🔍️ → chinadns-ng (trust) → $(get_proxy_type "$(get_dns_effective_net trust 2)") → ${FDNS_2%%\?*}"
@@ -3678,7 +3703,7 @@ start_chinadns_ng(){
 
 	# 可信DNS-3 (代理) 🚀
 	if [ "${ss_basic_chng_trust_dns_3_chk}" == "1" ];then
-		local FDNS_3=$(get_dns trust 3)
+		local FDNS_3=$(chng_upstream trust 3)
 		if [ -n "${FDNS_3}" ];then
 			if [ "${ss_basic_dns_serverx}" == "1" ];then
 				echo_date "🔍️ → chinadns-ng (trust) → $(get_proxy_type "$(get_dns_effective_net trust 3)") → ${FDNS_3%%\?*}"
@@ -3739,36 +3764,16 @@ start_chinadns_ng(){
 	# [ -n "$FDNS_3" ] && echo_date "FDNS_3: $FDNS_3"
 
 
-	if [ -n "${CDNS_1}" -a -n "${CDNS_2}" -a -n "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_1},${CDNS_2},${CDNS_3}
-	elif [ -n "${CDNS_1}" -a -n "${CDNS_2}" -a -z "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_1},${CDNS_2}
-	elif [ -n "${CDNS_1}" -a -z "${CDNS_2}" -a -n "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_1},${CDNS_3}
-	elif [ -z "${CDNS_1}" -a -n "${CDNS_2}" -a -n "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_2},${CDNS_3}
-	elif [ -n "${CDNS_1}" -a -z "${CDNS_2}" -a -z "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_1}
-	elif [ -z "${CDNS_1}" -a -n "${CDNS_2}" -a -z "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_2}
-	elif [ -z "${CDNS_1}" -a -z "${CDNS_2}" -a -n "$CDN{}S_3" ]; then
-		local CDNS_LINE=${CDNS_3}
-	fi
-	
-	if [ -n "${FDNS_1}" -a -n "${FDNS_2}" -a -n "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_1},${FDNS_2},${FDNS_3}
-	elif [ -n "${FDNS_1}" -a -n "${FDNS_2}" -a -z "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_1},${FDNS_2}
-	elif [ -n "${FDNS_1}" -a -z "${FDNS_2}" -a -n "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_1},${FDNS_3}
-	elif [ -z "${FDNS_1}" -a -n "${FDNS_2}" -a -n "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_2},${FDNS_3}
-	elif [ -n "${FDNS_1}" -a -z "${FDNS_2}" -a -z "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_1}
-	elif [ -z "${FDNS_1}" -a -n "${FDNS_2}" -a -z "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_2}
-	elif [ -z "${FDNS_1}" -a -z "${FDNS_2}" -a -n "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_3}
+	local _chng_upstream=""
+	for _chng_upstream in "${CDNS_1}" "${CDNS_2}" "${CDNS_3}"; do
+		[ -z "${_chng_upstream}" ] || CDNS_LINE="${CDNS_LINE}${CDNS_LINE:+,}${_chng_upstream}"
+	done
+	for _chng_upstream in "${FDNS_1}" "${FDNS_2}" "${FDNS_3}"; do
+		[ -z "${_chng_upstream}" ] || FDNS_LINE="${FDNS_LINE}${FDNS_LINE:+,}${_chng_upstream}"
+	done
+	if [ -z "${CDNS_LINE}" ] || [ -z "${FDNS_LINE}" ]; then
+		echo_date "❌chinadns-ng 缺少有效的国内或可信 DNS 上游，请检查地址及端口。"
+		return 1
 	fi
 
 	# 3. 给出警告，可信DNS里至少需要一个tcp/dot服务器（避免因全部使用udp服务器，而服务器不支持udp导致问题）
@@ -3806,14 +3811,12 @@ start_chinadns_ng(){
 	echo "# 国内上游" >>/tmp/chinadns_ng.conf
 	for _chng_upstream in "${CDNS_1}" "${CDNS_2}" "${CDNS_3}"; do
 		[ -n "${_chng_upstream}" ] || continue
-		_chng_upstream="$(fss_dns_sanitize_token "${_chng_upstream}")" || continue
 		echo "china-dns ${_chng_upstream}" >>/tmp/chinadns_ng.conf
 	done
 	echo "" >>/tmp/chinadns_ng.conf
 	echo "# 可信上游" >>/tmp/chinadns_ng.conf
 	for _chng_upstream in "${FDNS_1}" "${FDNS_2}" "${FDNS_3}"; do
 		[ -n "${_chng_upstream}" ] || continue
-		_chng_upstream="$(fss_dns_sanitize_token "${_chng_upstream}")" || continue
 		echo "trust-dns ${_chng_upstream}" >>/tmp/chinadns_ng.conf
 	done
 		
