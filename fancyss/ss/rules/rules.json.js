@@ -1,14 +1,14 @@
 {
   "gfwlist": {
     "name": "gfwlist.gz",
-    "date": "2026-12-19 18:40",
-    "md5": "fb1a215b8b081d17600b32f85ee8f401",
+    "date": "2026-12-20 05:54",
+    "md5": "b39645cd805f5886db61aef77a2b568b",
     "count": "6733"
   },
   "chnlist": {
     "name": "chnlist.gz",
-    "date": "2026-12-19 18:40",
-    "md5": "dc98db42c349ef428474fd1725361bbf",
+    "date": "2026-12-20 05:54",
+    "md5": "2f6f26bf75339a387ee231a71dc8e991",
     "count": "108079",
     "note": "merged from dnsmasq-china-list"
   },
@@ -29,9 +29,9 @@
   },
   "adslist": {
     "name": "adslist.gz",
-    "date": "2026-12-18 06:40",
-    "md5": "32cf989e26a5cb6ad5741a6a0e5e55bf",
-    "count": "110307",
+    "date": "2026-12-20 05:54",
+    "md5": "81bfa090e78d73d696d40bcef885e36f",
+    "count": "111214",
     "source": "anti-ad",
     "url": "https://anti-ad.net/domains.txt"
   },
