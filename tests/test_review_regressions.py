@@ -156,7 +156,7 @@ start_node_subscribe
         for key in ("aaaaaaaaaaaa", "bbbbbbbbbbbb"):
             self.save(dict(self.profile, id=key, name=key, url="https://example.invalid/" + key))
         fns = shell_functions("fancyss/scripts/ss_node_subscribe.sh", "start_node_subscribe",
-                              "sub_prepare_enabled_profiles_file")
+                              "sub_publish_subscription_results", "sub_prepare_enabled_profiles_file")
         script = fns + f'''
 DIR="{self.root}/work"
 ACTIVE_SOURCE_TAGS="$DIR/active_tags"
