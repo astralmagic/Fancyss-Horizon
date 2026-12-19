@@ -193,6 +193,7 @@ class InstallSpacePrecheckTests(unittest.TestCase):
                 "md5_file",
                 "install_fs_avail_kb",
                 "install_path_size_kb",
+                "install_path_size_kb_strict",
                 "install_reclaimable_jffs_kb",
                 "install_reclaimable_data_kb",
                 "install_data_offload_bins",
@@ -419,6 +420,48 @@ touch should_not_reach
         self.assertEqual(needs, [final_need, final_need])
         self.assertFalse(list(self.root.glob("fss_precheck_tree.*")))
         self.assertFalse(list(self.root.glob("fss_precheck_size.*.tar.gz")))
+
+    def test_du_failure_on_required_space_aborts_precheck_while_reclaim_degrades_to_zero(self):
+        # P1-3 regression: du failure/garbage/0 on required candidate package, tar, xray, or offload
+        # binary MUST fail precheck (never degrade to 0KB and pass!), while du failure on reclaimable
+        # old files safely degrades to 0KB.
+        self.make_exec_xray(self.pkg / "bin/xray", 400, "v2")
+        self.write_sized(self.pkg / "bin/hysteria2", 300)
+        self.write_sized(self.pkg / "ss/payload.bin", 500)
+        self.write_sized(self.ks / "ss/old.bin", 200)
+
+        for label, du_stub in (
+            ("all_fail", "du() { return 1; }"),
+            ("nan_output", "du() { echo 'NaN /tmp'; }"),
+            ("zero_output", "du() { echo '0 /tmp'; }"),
+            (
+                "tar_only_fail",
+                'du() { case "$*" in *fss_precheck_size*.tar.gz*) return 1 ;; *) command du "$@" ;; esac; }',
+            ),
+            (
+                "tree_only_fail",
+                'du() { case "$*" in *fss_precheck_tree*) return 1 ;; *) command du "$@" ;; esac; }',
+            ),
+        ):
+            with self.subTest(case=label):
+                res = self.run_precheck(
+                    "/dev/jffs 20000 10000 9000 50% /jffs\n/dev/data 20000 10000 5000 50% /data",
+                    f"{du_stub}\nprecheck_install_space readonly \"$DIR\"\n",
+                    fs_type="jffs2",
+                )
+                self.assertNotEqual(res.returncode, 0, res.stdout)
+                self.assertIn("du 读数异常", res.stdout)
+                self.assertFalse(list(self.root.glob("fss_precheck_tree.*")))
+                self.assertFalse(list(self.root.glob("fss_precheck_size.*.tar.gz")))
+
+        # Reclaimable du failure ONLY (required paths succeed) -> reclaim degrades to 0KB safely
+        res_reclaim_fail = self.run_precheck(
+            "/dev/jffs 20000 10000 9000 50% /jffs\n/dev/data 20000 10000 5000 50% /data",
+            f'du() {{ case "$*" in *{self.ks}*|*{self.data}*) return 1 ;; *) command du "$@" ;; esac; }}\nprecheck_install_space readonly "$DIR"\n',
+            fs_type="jffs2",
+        )
+        self.assertEqual(res_reclaim_fail.returncode, 0, res_reclaim_fail.stdout + res_reclaim_fail.stderr)
+        self.assertIn("可回收0KB", res_reclaim_fail.stdout)
 
 
 if __name__ == "__main__":

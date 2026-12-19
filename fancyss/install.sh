@@ -1570,6 +1570,22 @@ install_path_size_kb() {
 	esac
 }
 
+install_path_size_kb_strict() {
+	local target="$1"
+	local du_out="" kb=""
+	[ -n "${target}" ] && [ ! -L "${target}" ] && [ -e "${target}" ] || return 1
+	du_out="$(du -sk "${target}" 2>/dev/null)" || return 1
+	kb="$(printf '%s\n' "${du_out}" | awk '{print $1; exit}')"
+	case "${kb}" in
+	''|*[!0-9]*)
+		return 1
+		;;
+	esac
+	[ "${kb}" -gt 0 ] || return 1
+	printf '%s\n' "${kb}"
+	return 0
+}
+
 install_reclaimable_jffs_kb() {
 	local ks="${FSS_INSTALL_KS_ROOT:-/koolshare}"
 	local total=0 p="" sz=0
@@ -1698,7 +1714,10 @@ precheck_install_space() {
 			echo_date "安装前空间预检(readonly)失败：安装包缺少有效 Xray 核心。"
 			return 1
 		fi
-		xray_kb="$(install_path_size_kb "${xray_src}")"
+		if ! xray_kb="$(install_path_size_kb_strict "${xray_src}")"; then
+			echo_date "安装前空间预检(readonly)失败：无法获取新 Xray 核心大小（du 读数异常）。"
+			return 1
+		fi
 		new_md5="$(md5_file "${xray_src}" 2>/dev/null || true)"
 		cur_md5="$(md5_file "${xray_bin}" 2>/dev/null || true)"
 		if [ -f "${xray_bin}" ] && [ -x "${xray_bin}" ] && [ -n "${new_md5}" ] && [ "${new_md5}" = "${cur_md5}" ]; then
@@ -1747,7 +1766,10 @@ precheck_install_space() {
 		data_budget=$((data_avail - xray_data_need + reclaim_data))
 		for bin in $(install_data_offload_bins); do
 			if [ -f "${pkg_dir}/bin/${bin}" ] && [ ! -L "${pkg_dir}/bin/${bin}" ]; then
-				bin_kb="$(install_path_size_kb "${pkg_dir}/bin/${bin}")"
+				if ! bin_kb="$(install_path_size_kb_strict "${pkg_dir}/bin/${bin}")"; then
+					echo_date "安装前空间预检(${phase})失败：无法获取核心 ${bin} 大小（du 读数异常）。"
+					return 1
+				fi
 				if [ "${bin_kb}" -lt "$((data_budget - offload_data_need - 256))" ]; then
 					offload_data_need=$((offload_data_need + bin_kb))
 					excluded_bins="${excluded_bins} ${bin}"
@@ -1786,7 +1808,11 @@ precheck_install_space() {
 		rm -f "${tmp_pkg}/bin/${bin}" >/dev/null 2>&1 || true
 	done
 
-	jffs_tree_need="$(install_path_size_kb "${tmp_pkg}")"
+	if ! jffs_tree_need="$(install_path_size_kb_strict "${tmp_pkg}")"; then
+		rm -rf "${tmp_stage}" "${tmp_tar}" >/dev/null 2>&1 || true
+		echo_date "安装前空间预检(${phase})失败：无法获取候选安装目录大小（du 读数异常）。"
+		return 1
+	fi
 	jffs_fs_type="$(mount 2>/dev/null | awk '$3 == "/jffs" {print $5; exit}')"
 	case "${jffs_fs_type}" in
 	ext2|ext3|ext4)
@@ -1794,8 +1820,12 @@ precheck_install_space() {
 		space_basis="候选文件夹占用"
 		;;
 	*)
-		if tar -cz -f "${tmp_tar}" -C "${tmp_stage}" "shadowsocks" >/dev/null 2>&1 && [ -f "${tmp_tar}" ]; then
-			jffs_pack_need="$(install_path_size_kb "${tmp_tar}")"
+		if tar -cz -f "${tmp_tar}" -C "${tmp_stage}" "shadowsocks" >/dev/null 2>&1 && [ -s "${tmp_tar}" ]; then
+			if ! jffs_pack_need="$(install_path_size_kb_strict "${tmp_tar}")"; then
+				rm -rf "${tmp_stage}" "${tmp_tar}" >/dev/null 2>&1 || true
+				echo_date "安装前空间预检(${phase})失败：无法获取候选压缩包大小（du 读数异常）。"
+				return 1
+			fi
 		else
 			jffs_pack_need="${jffs_tree_need}"
 		fi
@@ -2111,17 +2141,22 @@ install_now(){
 		exit_install 1
 	fi
 	JFFS_FS_TYPE=$(mount | awk '$3 == "/jffs" {print $5; exit}')
-	SPACE_TREE_NEED=$(du -s /tmp/shadowsocks 2>/dev/null | awk '{print $1}')
+	if ! SPACE_TREE_NEED="$(install_path_size_kb_strict /tmp/shadowsocks)"; then
+		echo_date "无法获取候选安装目录大小（du 读数异常），退出安装！"
+		exit_install 1
+	fi
 	cd /tmp
 	tar -cz -f /tmp/test_size.tar.gz shadowsocks/
-	if [ -f "/tmp/test_size.tar.gz" ];then
-		SPACE_PACK_NEED=$(du -s /tmp/test_size.tar.gz | awk '{print $1}')
+	if [ -s "/tmp/test_size.tar.gz" ];then
+		if ! SPACE_PACK_NEED="$(install_path_size_kb_strict /tmp/test_size.tar.gz)"; then
+			rm -rf /tmp/test_size.tar.gz
+			echo_date "无法获取候选压缩包大小（du 读数异常），退出安装！"
+			exit_install 1
+		fi
 		rm -rf /tmp/test_size.tar.gz
 	else
-		SPACE_PACK_NEED=""
+		SPACE_PACK_NEED="${SPACE_TREE_NEED}"
 	fi
-	[ -n "${SPACE_TREE_NEED}" ] || SPACE_TREE_NEED=0
-	[ -n "${SPACE_PACK_NEED}" ] || SPACE_PACK_NEED=${SPACE_TREE_NEED}
 	case "${JFFS_FS_TYPE}" in
 		ext2|ext3|ext4)
 			SPACE_NEED=${SPACE_TREE_NEED}
