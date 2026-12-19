@@ -3390,76 +3390,57 @@ smartdns_write_chnlist_noipset_domains() {
 	local outfile="${1:-${dns_dir}/smartdns_chnlist_noipset.txt}"
 	local shunt_proxy_file="${2:-}"
 	local tmpfile="${outfile}.$$"
-	local rotlist_file=""
-	local tld_regex=""
+	local input=""
 
-	: > "${tmpfile}"
-	if [ ! -s "${dns_dir}/chnlist.txt" ]; then
-		mv -f "${tmpfile}" "${outfile}" 2>/dev/null || rm -f "${tmpfile}"
-		return 0
+	# Read each list directly. A shell pipeline would hide upstream errors on ash
+	# and could publish an empty list when a read or write failed.
+	set -- kind=proxy "$dns_dir/gfwlist.txt"
+	for input in "$dns_dir/black_list.txt" "$shunt_proxy_file"; do
+		[ -n "$input" ] && [ -f "$input" ] && set -- "$@" "$input"
+	done
+	if [ -s "$rules_dir/rotlist.txt" ]; then
+		set -- "$@" "$rules_dir/rotlist.txt"
+	elif [ -f "$dns_dir/rotlist.txt" ]; then
+		set -- "$@" "$dns_dir/rotlist.txt"
 	fi
-	if [ -s "${rules_dir}/rotlist.txt" ]; then
-		rotlist_file="${rules_dir}/rotlist.txt"
-	elif [ -s "${dns_dir}/rotlist.txt" ]; then
-		rotlist_file="${dns_dir}/rotlist.txt"
-	fi
+	[ -f "$dns_dir/white_list.txt" ] && set -- "$@" kind=white "$dns_dir/white_list.txt"
+	set -- "$@" kind=direct "$dns_dir/chnlist.txt"
 
-	# Derive explicit direct subdomains in chnlist (e.g. dl.google.com, fonts.googleapis.com, cn.bing.com)
-	# that have a parent domain in gfwlist/black_list/rotlist/shunt_proxy, excluding any domain that is
-	# explicitly listed in a proxy list or white_list itself.
-	tld_regex=$({
-		[ -s "${dns_dir}/gfwlist.txt" ] && cat "${dns_dir}/gfwlist.txt"
-		[ -s "${dns_dir}/black_list.txt" ] && cat "${dns_dir}/black_list.txt"
-		[ -n "${rotlist_file}" ] && cat "${rotlist_file}"
-		[ -n "${shunt_proxy_file}" ] && [ -s "${shunt_proxy_file}" ] && cat "${shunt_proxy_file}"
-	} | awk 'NF && index($0, ".") == 0 { d = tolower($0); if (d ~ /^[a-z0-9-]+$/ && !(d in seen)) { seen[d] = 1; printf "%s%s", (n++ ? "|" : ""), d } }')
-
-	{
-		echo "__SEC_P__"
-		[ -s "${dns_dir}/gfwlist.txt" ] && cat "${dns_dir}/gfwlist.txt"
-		[ -s "${dns_dir}/black_list.txt" ] && cat "${dns_dir}/black_list.txt"
-		[ -n "${rotlist_file}" ] && cat "${rotlist_file}"
-		[ -n "${shunt_proxy_file}" ] && [ -s "${shunt_proxy_file}" ] && cat "${shunt_proxy_file}"
-		echo "__SEC_W__"
-		[ -s "${dns_dir}/white_list.txt" ] && cat "${dns_dir}/white_list.txt"
-		echo "__SEC_C__"
-		grep '\..*\.' "${dns_dir}/chnlist.txt" 2>/dev/null || true
-		[ -n "${tld_regex}" ] && grep -E "\.(${tld_regex})$" "${dns_dir}/chnlist.txt" 2>/dev/null || true
-	} | tr -d '\r' | awk '
-		$0 == "__SEC_P__" { sec = 1; next }
-		$0 == "__SEC_W__" { sec = 2; next }
-		$0 == "__SEC_C__" { sec = 3; next }
+	# Only explicit direct children of proxy domains need an override. An exact
+	# match in the proxy list or the user whitelist takes precedence.
+	if ! awk '
+		kind == "direct" && !has_tld && $0 !~ /\..*\./ { next }
 		{
 			d = tolower($0)
 			sub(/^[ \t]+/, "", d)
-			sub(/[ \t]+$/, "", d)
+			sub(/[ \t\r]+$/, "", d)
 			if (d == "" || substr(d, 1, 1) == "#") next
-			if (sec == 1) {
-				p[d] = 1
-				o[d] = 1
+			if (kind == "proxy") {
+				if (index(d, ".") == 0) has_tld = 1
+				proxy[d] = 1
 				next
 			}
-			if (sec == 2) {
-				o[d] = 1
+			if (kind == "white") {
+				white[d] = 1
 				next
 			}
-			if (sec == 3) {
-				if ((d in seen) || (d in o)) next
-				orig = d
-				pos = index(d, ".")
-				while (pos > 0) {
-					d = substr(d, pos + 1)
-					if (d in p) {
-						seen[orig] = 1
-						print orig
-						break
-					}
-					pos = index(d, ".")
+			if ((d in proxy) || (d in white)) next
+			orig = d
+			while ((pos = index(d, ".")) > 0) {
+				d = substr(d, pos + 1)
+				if (d in proxy) {
+					print orig
+					break
 				}
 			}
 		}
-	' | sort -u > "${tmpfile}"
-	mv -f "${tmpfile}" "${outfile}" 2>/dev/null || rm -f "${tmpfile}"
+	' "$@" > "$tmpfile.raw" ||
+		! sort -u < "$tmpfile.raw" > "$tmpfile" ||
+		[ -d "$outfile" ] || ! mv -f "$tmpfile" "$outfile"; then
+		rm -f "$tmpfile.raw" "$tmpfile"
+		return 1
+	fi
+	rm -f "$tmpfile.raw"
 }
 
 smartdns_generate_runtime_conf() {
@@ -3525,8 +3506,9 @@ $(fss_airport_special_iter_active_tsv 2>/dev/null)
 	fi
 	[ -n "${shunt_proxy_file}" ] && [ -s "${shunt_proxy_file}" ] && echo "domain-set -name shunt_proxy -file ${shunt_proxy_file}" >> "${outfile}"
 	local noipset_file="${FSS_DNS_TMP_DIR:-/tmp}/smartdns_chnlist_noipset.txt"
-	if type smartdns_write_chnlist_noipset_domains >/dev/null 2>&1; then
-		smartdns_write_chnlist_noipset_domains "${noipset_file}" "${shunt_proxy_file}"
+	if ! smartdns_write_chnlist_noipset_domains "$noipset_file" "$shunt_proxy_file"; then
+		echo_date "[smartdns] 无法生成直连子域名单，已终止本次配置更新。"
+		return 1
 	fi
 	[ -s "${noipset_file}" ] && echo "domain-set -name chnlist_noipset -file ${noipset_file}" >> "${outfile}"
 
