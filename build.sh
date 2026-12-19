@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 MODULE=shadowsocks
 VERSION=$(cat ./fancyss/ss/version|sed -n 1p)
@@ -374,6 +375,77 @@ verify_zig_tool_binaries(){
 	return ${missing}
 }
 
+verify_chinadns_ng_binaries(){
+	local chng_dir="${CURR_PATH}/binaries/chinadns-ng"
+	local sums_file="${chng_dir}/SHA256SUMS"
+	local missing=0
+	local expected="" rel="" name="" actual=""
+
+	if [ ! -f "${sums_file}" ]; then
+		echo "!!! missing ${sums_file#${CURR_PATH}/}" >&2
+		return 1
+	fi
+
+	local count=0 seen=" " extra=""
+	while read -r expected rel extra || [ -n "${expected}" ]; do
+		[ -n "${expected}" ] || continue
+		name="${rel#dist/}"
+		if [[ ! "${expected}" =~ ^[a-f0-9]{64}$ || -n "${extra}" || "${rel}" != "dist/${name}" || "${name}" == */* || "${seen}" == *" ${name} "* ]]; then
+			echo "!!! malformed or duplicate chinadns-ng checksum entry: ${rel}" >&2
+			return 1
+		fi
+		case "${name}" in
+			chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@debug|\
+			chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@fast+lto|\
+			chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@fast+lto.upx|\
+			chinadns-ng+wolfssl@arm-linux-musleabi@generic+v7a@fast+lto|\
+			chinadns-ng+wolfssl@arm-linux-musleabi@generic+v7a@fast+lto.upx|\
+			chinadns-ng+wolfssl@arm-linux-musleabi@generic+v5te+soft_float@fast+lto|\
+			chinadns-ng+wolfssl@arm-linux-musleabi@generic+v5te+soft_float@fast+lto.upx) ;;
+			*) echo "!!! unexpected chinadns-ng asset: ${name}" >&2; return 1 ;;
+		esac
+		seen="${seen}${name} "
+		count=$((count + 1))
+		if [ ! -f "${chng_dir}/${name}" ]; then
+			echo "!!! missing chinadns-ng binary: binaries/chinadns-ng/${name}" >&2
+			missing=1
+			continue
+		fi
+		if command -v sha256sum >/dev/null 2>&1; then
+			actual="$(sha256sum "${chng_dir}/${name}" | awk '{print $1}')"
+		elif command -v shasum >/dev/null 2>&1; then
+			actual="$(shasum -a 256 "${chng_dir}/${name}" | awk '{print $1}')"
+		else
+			actual="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "${chng_dir}/${name}")"
+		fi
+		if [ "${actual}" != "${expected}" ]; then
+			echo "!!! chinadns-ng sha256 mismatch for ${name}: expected ${expected}, got ${actual}" >&2
+			missing=1
+		fi
+	done < "${sums_file}"
+	if [ "${count}" -ne 7 ]; then
+		echo "!!! incomplete chinadns-ng checksums (expected 7, found ${count})" >&2
+		return 1
+	fi
+
+	local pair="" src="" dst=""
+	for pair in \
+		"chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@fast+lto.upx:mtk" \
+		"chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@fast+lto.upx:hnd_v8" \
+		"chinadns-ng+wolfssl@arm-linux-musleabi@generic+v7a@fast+lto.upx:ipq32" \
+		"chinadns-ng+wolfssl@arm-linux-musleabi@generic+v7a@fast+lto.upx:hnd" \
+		"chinadns-ng+wolfssl@arm-linux-musleabi@generic+v7a@fast+lto.upx:qca" \
+		"chinadns-ng+wolfssl@arm-linux-musleabi@generic+v5te+soft_float@fast+lto.upx:arm"; do
+		src="${chng_dir}/${pair%%:*}"
+		dst="${CURR_PATH}/fancyss/bin-${pair##*:}/chinadns-ng"
+		if [ ! -x "${dst}" ] || ! cmp -s "${src}" "${dst}"; then
+			echo "!!! stale or missing synced chinadns-ng binary: ${dst#${CURR_PATH}/}" >&2
+			missing=1
+		fi
+	done
+	return ${missing}
+}
+
 build_shunt_dns_filter() {
 	local platform="$1"
 	local go_arch="" go_arm=""
@@ -648,7 +720,7 @@ pack_tarball(){
 	local out_file="$1"
 	local source_epoch="${BUILD_SOURCE_EPOCH:-1700000000}"
 	chmod -R go-w shadowsocks
-	if tar --version 2>/dev/null | grep -q "GNU tar";then
+	if tar --version 2>/dev/null | grep "GNU tar" >/dev/null;then
 		tar --sort=name --mtime="@${source_epoch}" --owner=0 --group=0 --numeric-owner -cf - shadowsocks | gzip -n -9 > "${out_file}"
 	else
 		COPYFILE_DISABLE=1 tar -cf - shadowsocks | gzip -n -9 > "${out_file}"
@@ -706,6 +778,7 @@ papare(){
 	cp_rules_ng2
 	sync_binary || exit 1
 	verify_zig_tool_binaries || exit 1
+	verify_chinadns_ng_binaries || exit 1
 	cat >${CURR_PATH}/packages/version_tmp.json.js <<-EOF
 	{
 	"name":"fancyss"

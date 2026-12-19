@@ -117,7 +117,7 @@ rm -rf /koolshare/bin/status-tool
 rm -rf /koolshare/bin/statusctl
 
 # 如果系统里有jq，删掉/koolshare/bin/jq
-if [ -n /usr/bin/jq ];then
+if [ -x /usr/bin/jq ];then
 	rm -rf /koolshare/bin/jq >/dev/null 2>&1
 fi
 

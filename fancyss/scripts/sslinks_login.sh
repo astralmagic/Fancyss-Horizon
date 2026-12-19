@@ -87,17 +87,16 @@ sslinks_write_profile() {
 			break
 		}
 	done)"
-	profile_payload="$("${jq_bin}" -cn \
+	profile_payload="$(printf '%s' "${subscribe_url}" | "${jq_bin}" -Rsc \
 		--arg id "${existing_profile_id}" \
 		--arg name "ssLinks" \
-		--arg url "${subscribe_url}" \
 		--arg subscribe_mode "$(dbus get ssr_subscribe_mode)" \
 		--arg ua "${SSLINKS_UA}" \
 		'{
 			version: 1,
 			id: $id,
 			name: $name,
-			url: $url,
+			url: .,
 			enabled: true,
 			subscribe_mode: (if ($subscribe_mode // "") == "" then "2" else $subscribe_mode end),
 			download: {policy: "auto"},
@@ -163,10 +162,7 @@ sslinks_login() {
 	local password=""
 	local jq_bin=""
 	local curl_bin=""
-	local login_file="/tmp/sslinks_login.$$"
-	local sub_file="/tmp/sslinks_subscribe.$$"
-	local login_payload=""
-	local auth_data=""
+	local login_payload="" login_response="" sub_response="" auth_data=""
 	local proxy_args=""
 	local subscribe_url=""
 	local sub_bak_url=""
@@ -191,65 +187,68 @@ sslinks_login() {
 		return 1
 	}
 
-	login_payload="$("${jq_bin}" -cn --arg email "${email}" --arg password "${password}" '{email:$email,password:$password}')"
+	# Pipe sensitive values to jq/curl and keep responses in this shell. No
+	# password or authorization header in argv, and no response files in /tmp.
+	login_payload="$(printf '%s' "${password}" | "${jq_bin}" -Rsc --arg email "${email}" '{email:$email,password:.}')" || {
+		sslinks_set_result '{"ok":false,"message":"无法生成 ssLinks 登录请求。"}'
+		return 1
+	}
 	proxy_args="$(sslinks_curl_proxy_args 2>/dev/null)" || {
 		sslinks_set_result '{"ok":false,"message":"当前测试模式需要先开启可用节点，未检测到 127.0.0.1:23456 socks5。"}'
 		return 1
 	}
-	if ! "${curl_bin}" ${proxy_args} -sS -L --connect-timeout 10 --max-time 30 \
+	login_response="$(printf '%s' "${login_payload}" | "${curl_bin}" ${proxy_args} -sS -L --connect-timeout 10 --max-time 30 \
 		-A "${SSLINKS_UA}" \
 		-H "ua: ${SSLINKS_UA}" \
 		-H "Content-Type: application/json" \
 		-H "Accept: application/json, text/plain, */*" \
-		--data-raw "${login_payload}" \
-		"https://ss.mba/api/v1/passport/auth/login" > "${login_file}" 2>/dev/null; then
+		--data-binary @- \
+		"https://ss.mba/api/v1/passport/auth/login" 2>/dev/null)" || {
 		sslinks_set_result '{"ok":false,"message":"连接 ssLinks 登录接口失败，请稍后重试。"}'
-		rm -f "${login_file}" "${sub_file}" >/dev/null 2>&1
 		return 1
-	fi
+	}
 
-	auth_data="$(cat "${login_file}" | "${jq_bin}" -r '.data.auth_data // empty' 2>/dev/null)"
-	if [ -z "${auth_data}" ]; then
-		result_json="$("${jq_bin}" -cn --arg msg "登录失败，请检查账号或密码。" '{ok:false,message:$msg}')"
-		sslinks_set_result "${result_json}"
-		rm -f "${login_file}" "${sub_file}" >/dev/null 2>&1
-		return 1
-	fi
+	auth_data="$(printf '%s' "${login_response}" | "${jq_bin}" -er '
+		.data.auth_data | select(type == "string" and length > 0)
+		| select(all(explode[]; . >= 32 and . != 34 and . != 92 and . != 127))
+	' 2>/dev/null)" || auth_data=""
+	case "${auth_data}" in
+	''|*'
+'*)
+		sslinks_set_result '{"ok":false,"message":"登录失败，请检查账号或密码。"}'
+		return 1 ;;
+	esac
 
-	if ! "${curl_bin}" ${proxy_args} -sS -L --connect-timeout 10 --max-time 30 \
+	sub_response="$(printf 'header = "authorization: %s"\n' "${auth_data}" | "${curl_bin}" ${proxy_args} -sS -L --connect-timeout 10 --max-time 30 \
 		-A "${SSLINKS_UA}" \
 		-H "ua: ${SSLINKS_UA}" \
 		-H "Accept: application/json, text/plain, */*" \
-		-H "authorization: ${auth_data}" \
-		"https://ss.mba/api/v1/user/getSubscribe" > "${sub_file}" 2>/dev/null; then
+		-K - \
+		"https://ss.mba/api/v1/user/getSubscribe" 2>/dev/null)" || {
 		sslinks_set_result '{"ok":false,"message":"登录成功，但获取订阅信息失败，请稍后重试。"}'
-		rm -f "${login_file}" "${sub_file}" >/dev/null 2>&1
 		return 1
-	fi
-
-	subscribe_url="$(cat "${sub_file}" | "${jq_bin}" -r '.data.subscribe_url // empty' 2>/dev/null | sed -n '1p')"
-	sub_bak_url="$(cat "${sub_file}" | "${jq_bin}" -r '.data.sub_bak_url // empty' 2>/dev/null | sed -n '1p')"
+	}
+	subscribe_url="$(printf '%s' "${sub_response}" | "${jq_bin}" -r '.data.subscribe_url // empty' 2>/dev/null | sed -n '1p')"
+	sub_bak_url="$(printf '%s' "${sub_response}" | "${jq_bin}" -r '.data.sub_bak_url // empty' 2>/dev/null | sed -n '1p')"
 	[ -n "${subscribe_url}" ] || subscribe_url="${sub_bak_url}"
 	if [ -z "${subscribe_url}" ]; then
 		result_json="$("${jq_bin}" -cn --arg msg "登录成功，但当前账号未返回有效订阅地址。" '{ok:false,message:$msg}')"
 		sslinks_set_result "${result_json}"
-		rm -f "${login_file}" "${sub_file}" >/dev/null 2>&1
 		return 1
 	fi
 	profile_id="$(sslinks_write_profile "${subscribe_url}" "${jq_bin}" 2>/dev/null)" || profile_id=""
 	[ -n "${profile_id}" ] || {
 		sslinks_set_result '{"ok":false,"message":"订阅信息获取成功，但写入 fancyss 订阅配置失败。"}'
-		rm -f "${login_file}" "${sub_file}" >/dev/null 2>&1
 		return 1
 	}
 
 	now_ts="$(date +%s 2>/dev/null)"
-	result_json="$(cat "${sub_file}" | "${jq_bin}" -c \
+	result_json="$(printf '%s' "${sub_response}" | "${jq_bin}" -c \
 		--arg profile_id "${profile_id}" \
-		--arg subscribe_url "${subscribe_url}" \
-		--arg sub_bak_url "${sub_bak_url}" \
 		--argjson now_ts "${now_ts:-0}" '
 		.data as $d
+		| (($d.sub_bak_url // "") | split("\n")[0] // "") as $sub_bak_url
+		| (($d.subscribe_url // "") | split("\n")[0] // "" | if . == "" then $sub_bak_url else . end) as $subscribe_url
 		| {
 			ok: true,
 			logged_in: true,
@@ -275,7 +274,6 @@ sslinks_login() {
 	[ -n "${result_json}" ] || result_json='{"ok":true,"message":"登录成功，已写入 ssLinks 订阅配置。"}'
 	sslinks_set_result "${result_json}"
 	sslinks_log "ssLinks 登录成功，已写入订阅配置：${profile_id}"
-	rm -f "${login_file}" "${sub_file}" >/dev/null 2>&1
 	return 0
 }
 
