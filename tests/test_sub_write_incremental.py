@@ -1369,6 +1369,50 @@ sub_node_tool_plan_has_data_change "{changed_plan}"
             self.assertNotIn("fss_node_2", srv.node_sets())
             self.assertEqual(b64_decode_json(srv.data["fss_node_4"])["server"], "m1.example.com")
 
+    def test_shared_host_credential_rotation_preserves_endpoint_ids_and_references(self):
+        current, first, _ = self._trojan_docs()
+        second = dict(current, port="8443", password="other")
+        for cmd in (["sync-source", "--source-tag", "aaaa"], ["json2node", "--mode", "replace"]):
+            for new_first in (False, True):
+                with self.subTest(cmd=cmd, new_first=new_first), tempfile.TemporaryDirectory() as tmp:
+                    srv = RecordingSkipdServer({"fss_data_schema": "2"})
+                    self.addCleanup(srv.close)
+                    inp = Path(tmp) / "nodes.jsonl"
+                    args = cmd + ["--input", str(inp), "--reuse-ids"]
+
+                    def write_nodes(docs):
+                        write_jsonl(inp, docs)
+                        srv.reset_ops()
+                        result = self._run_nt(srv, args)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
+                    def record(node_id):
+                        return b64_decode_json(srv.data[f"fss_node_{node_id}"])
+
+                    write_nodes([first, current])
+                    srv.data.update(fss_node_current="2", ssconf_basic_node="2",
+                                    fss_node_current_identity=record(2)["_identity"])
+                    for revision in (2, 3):
+                        # Add the other port, then rotate both passwords without explicit IDs.
+                        a = dict(current, password=f"new-{revision}")
+                        b = dict(second, password=f"other-{revision}")
+                        write_nodes([first, b, a] if new_first else [first, a, b])
+                        self.assertEqual(srv.node_removes(), [])
+                        self.assertCountEqual(srv.node_sets(), ["fss_node_2", "fss_node_3"])
+                        self.assertEqual((record(2)["port"], record(3)["port"]), ("443", "8443"))
+                        self.assertEqual((record(2)["_rev"], record(3)["_rev"]), (revision, revision - 1))
+                        self.assertEqual(srv.data["fss_node_current"], "2")
+                        self.assertEqual(srv.data["ssconf_basic_node"], "2")
+                        self.assertEqual(srv.data["fss_node_current_identity"], record(2)["_identity"])
+                        if revision == 2:
+                            srv.data.update(fss_node_failover_backup="3", ss_failover_s4_3="3",
+                                            fss_node_failover_identity=record(3)["_identity"])
+                    self.assertEqual(srv.data["fss_node_failover_backup"], "3")
+                    self.assertEqual(srv.data["ss_failover_s4_3"], "3")
+                    self.assertEqual(srv.data["fss_node_failover_identity"], record(3)["_identity"])
+                    write_nodes([first, b, a] if new_first else [first, a, b])
+                    self.assertEqual(srv.ops, [])
+
     def test_same_name_addition_and_port_edit_order_invariant(self):
         # Round-3 P1 regression: when current node ID 2 (hk1:443) edits port to 444 AND a new
         # same-name node (sg3:443) is added in the same batch, ID 2 and current selection MUST stay
