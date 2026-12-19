@@ -1661,13 +1661,14 @@ precheck_install_space() {
 	local xray_data="${xri_data:-${data_root}/xray}"
 	local xray_kb=0 xray_jffs_need=0 xray_data_need=0
 	local xray_plan="reused"
-	local offload_data_need=0 skipped_jffs_kb=0 bin="" bin_kb=0
-	local data_budget=0 tree_total_kb=0 jffs_tree_need=0 pack_total_kb="" jffs_pack_need=""
+	local offload_data_need=0 excluded_bins="" bin="" bin_kb=0
+	local data_budget=0 jffs_tree_need=0 jffs_pack_need=""
 	local jffs_fs_type="" jffs_base_need=0 space_basis="" margin=0
 	local jffs_peak_need=0 jffs_eff_avail=0 data_peak_need=0 data_eff_avail=0
 	local cur_md5="" new_md5="" cur_ws_md5="" new_ws_md5=""
 	local tmp_tar="${TMPDIR:-/tmp}/fss_precheck_size.$$.tar.gz"
-	local pkg_parent="" pkg_base=""
+	local tmp_stage="${TMPDIR:-/tmp}/fss_precheck_tree.$$"
+	local tmp_pkg="${tmp_stage}/shadowsocks"
 
 	if ! jffs_avail="$(install_fs_avail_kb /jffs)"; then
 		echo_date "安装前空间预检(${phase})失败：无法获取 /jffs 分区可用空间（df 读数异常）。"
@@ -1716,7 +1717,7 @@ precheck_install_space() {
 			xray_data_need=0
 		fi
 		# Exclude pkg_dir/bin/xray from non-Xray candidate tree size (accounted separately above).
-		skipped_jffs_kb=$((skipped_jffs_kb + xray_kb))
+		excluded_bins="${excluded_bins} xray"
 	else
 		if [ "${xri_reuse:-0}" = "1" ]; then
 			xray_plan="reused"
@@ -1725,7 +1726,7 @@ precheck_install_space() {
 		fi
 		# If caller left bin/xray in place in a partial test, avoid double counting.
 		if [ -f "${xray_src}" ] && [ ! -L "${xray_src}" ]; then
-			skipped_jffs_kb=$((skipped_jffs_kb + $(install_path_size_kb "${xray_src}")))
+			excluded_bins="${excluded_bins} xray"
 		fi
 	fi
 
@@ -1749,37 +1750,43 @@ precheck_install_space() {
 				bin_kb="$(install_path_size_kb "${pkg_dir}/bin/${bin}")"
 				if [ "${bin_kb}" -lt "$((data_budget - offload_data_need - 256))" ]; then
 					offload_data_need=$((offload_data_need + bin_kb))
+					excluded_bins="${excluded_bins} ${bin}"
 				fi
 			fi
 		done
 	fi
-	skipped_jffs_kb=$((skipped_jffs_kb + offload_data_need))
 
-	# Subtract binaries that install_now skips copying onto /jffs.
+	# Record binaries that install_now skips copying onto /jffs.
 	if [ -f "${pkg_dir}/bin/curl-fancyss" ] && [ -n "$(curl -V 2>/dev/null | grep -Eo proxy || true)" ]; then
-		skipped_jffs_kb=$((skipped_jffs_kb + $(install_path_size_kb "${pkg_dir}/bin/curl-fancyss")))
+		excluded_bins="${excluded_bins} curl-fancyss"
 	fi
 	if [ -f "${pkg_dir}/bin/jq" ] && [ -f /usr/bin/jq ]; then
-		skipped_jffs_kb=$((skipped_jffs_kb + $(install_path_size_kb "${pkg_dir}/bin/jq")))
+		excluded_bins="${excluded_bins} jq"
 	fi
 	if [ -f "${pkg_dir}/bin/uredir" ] && [ -n "$(which socat 2>/dev/null || true)" ]; then
-		skipped_jffs_kb=$((skipped_jffs_kb + $(install_path_size_kb "${pkg_dir}/bin/uredir")))
+		excluded_bins="${excluded_bins} uredir"
 	fi
 	if [ -f "${pkg_dir}/bin/websocketd" ] && [ -f "${ks}/bin/websocketd" ]; then
 		cur_ws_md5="$(md5_file "${ks}/bin/websocketd" 2>/dev/null || true)"
 		new_ws_md5="$(md5_file "${pkg_dir}/bin/websocketd" 2>/dev/null || true)"
 		if [ -n "${cur_ws_md5}" ] && [ "${cur_ws_md5}" = "${new_ws_md5}" ]; then
-			skipped_jffs_kb=$((skipped_jffs_kb + $(install_path_size_kb "${pkg_dir}/bin/websocketd")))
+			excluded_bins="${excluded_bins} websocketd"
 		fi
 	fi
 
-	tree_total_kb="$(install_path_size_kb "${pkg_dir}")"
-	if [ "${tree_total_kb}" -gt "${skipped_jffs_kb}" ]; then
-		jffs_tree_need=$((tree_total_kb - skipped_jffs_kb))
-	else
-		jffs_tree_need=0
+	# Measure the exact remaining candidate file set via a hardlinked mirror (0 extra tmpfs data)
+	# so JFFS2/UBIFS compressed size matches install_now's final tar -cz check identically.
+	rm -rf "${tmp_stage}" "${tmp_tar}" >/dev/null 2>&1 || true
+	if ! mkdir -p "${tmp_stage}" || ! { cp -al "${pkg_dir}" "${tmp_pkg}" 2>/dev/null || cp -a "${pkg_dir}" "${tmp_pkg}"; }; then
+		rm -rf "${tmp_stage}" "${tmp_tar}" >/dev/null 2>&1 || true
+		echo_date "安装前空间预检(${phase})失败：无法创建临时空间核算视图。"
+		return 1
 	fi
+	for bin in ${excluded_bins}; do
+		rm -f "${tmp_pkg}/bin/${bin}" >/dev/null 2>&1 || true
+	done
 
+	jffs_tree_need="$(install_path_size_kb "${tmp_pkg}")"
 	jffs_fs_type="$(mount 2>/dev/null | awk '$3 == "/jffs" {print $5; exit}')"
 	case "${jffs_fs_type}" in
 	ext2|ext3|ext4)
@@ -1787,25 +1794,16 @@ precheck_install_space() {
 		space_basis="候选文件夹占用"
 		;;
 	*)
-		pkg_parent="$(dirname "${pkg_dir}")"
-		pkg_base="$(basename "${pkg_dir}")"
-		if tar -cz -f "${tmp_tar}" -C "${pkg_parent}" "${pkg_base}" >/dev/null 2>&1 && [ -f "${tmp_tar}" ]; then
-			pack_total_kb="$(install_path_size_kb "${tmp_tar}")"
-			rm -f "${tmp_tar}" >/dev/null 2>&1 || true
-			if [ "${pack_total_kb}" -gt "${skipped_jffs_kb}" ]; then
-				jffs_pack_need=$((pack_total_kb - skipped_jffs_kb))
-			else
-				jffs_pack_need=0
-			fi
-			[ "${jffs_pack_need}" -gt "${jffs_tree_need}" ] && jffs_pack_need="${jffs_tree_need}"
+		if tar -cz -f "${tmp_tar}" -C "${tmp_stage}" "shadowsocks" >/dev/null 2>&1 && [ -f "${tmp_tar}" ]; then
+			jffs_pack_need="$(install_path_size_kb "${tmp_tar}")"
 		else
-			rm -f "${tmp_tar}" >/dev/null 2>&1 || true
 			jffs_pack_need="${jffs_tree_need}"
 		fi
 		jffs_base_need="${jffs_pack_need}"
-		space_basis="候选包估算大小"
+		space_basis="候选包大小"
 		;;
 	esac
+	rm -rf "${tmp_stage}" "${tmp_tar}" >/dev/null 2>&1 || true
 
 	margin=$((jffs_base_need / 10))
 	[ "${margin}" -lt 2048 ] && margin=2048

@@ -278,6 +278,7 @@ EOF
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertIn("Xray计划=stage:/data", res.stdout)
                 self.assertFalse(list(self.root.glob("fss_precheck_size.*.tar.gz")))
+                self.assertFalse(list(self.root.glob("fss_precheck_tree.*")))
 
         # 2. Same fresh install when /data is unavailable: must count Xray (400) + hysteria2 (300) + payload (200) + 2048 on /jffs
         res_nodata = self.run_precheck(
@@ -366,6 +367,56 @@ touch should_not_reach
                 self.assertNotEqual(res_bad.returncode, 0)
                 self.assertIn("df 读数异常", res_bad.stdout)
                 self.assertFalse(list(self.root.glob("fss_precheck_size.*.tar.gz")))
+                self.assertFalse(list(self.root.glob("fss_precheck_tree.*")))
+
+    def test_jffs2_precheck_matches_final_compressed_tar_size_exactly(self):
+        # P1-4 regression: subtracting uncompressed offload size from compressed tar underestimated JFFS2 need.
+        # Mix compressible offload bins (high compression ratio) with incompressible JFFS payload so any
+        # naive subtraction severely underestimates the remaining tar.gz size!
+        import os as _os
+        import re as _re
+
+        self.make_exec_xray(self.pkg / "bin/xray", 400, "same")
+        shutil.copy2(self.pkg / "bin/xray", self.ks / "bin/xray")
+        # Compressible 1000KB hysteria2 (goes to /data) — compresses down to ~4KB in tar.gz!
+        self.write_sized(self.pkg / "bin/hysteria2", 1000)
+        # Incompressible 600KB payload staying on /jffs — stays ~600KB in tar.gz!
+        (self.pkg / "ss/random.bin").write_bytes(_os.urandom(600 * 1024))
+
+        # Compute exact final check tar.gz size (shadowsocks without xray & hysteria2)
+        final_stage = self.root / "final_check/shadowsocks"
+        shutil.copytree(self.pkg, final_stage)
+        (final_stage / "bin/xray").unlink()
+        (final_stage / "bin/hysteria2").unlink()
+        final_tar = self.root / "final_check/test_size.tar.gz"
+        subprocess.run(["tar", "-cz", "-f", str(final_tar), "-C", str(self.root / "final_check"), "shadowsocks"], check=True)
+        final_pack_kb = int(subprocess.check_output(["du", "-sk", str(final_tar)], text=True).split()[0])
+        final_margin = max(2048, final_pack_kb // 10)
+        final_need = final_pack_kb + final_margin
+
+        # Test at final_need (tight boundary): precheck MUST reject (never pass precheck then fail final check!)
+        res_tight = self.run_precheck(
+            f"/dev/jffs 20000 10000 {final_need} 50% /jffs\n/dev/data 20000 10000 5000 50% /data",
+            'precheck_install_space readonly "$DIR"',
+            fs_type="jffs2",
+        )
+        self.assertNotEqual(res_tight.returncode, 0, res_tight.stdout)
+        m = _re.search(r"预计峰值需(\d+)KB（候选包大小(\d+)KB", res_tight.stdout)
+        self.assertIsNotNone(m, res_tight.stdout)
+        self.assertEqual(int(m.group(2)), final_pack_kb)
+        self.assertEqual(int(m.group(1)), final_need)
+
+        # Test at final_need + 1: BOTH readonly and post_stage MUST pass with identical exact need!
+        res_ok = self.run_precheck(
+            f"/dev/jffs 20000 10000 {final_need + 1} 50% /jffs\n/dev/data 20000 10000 5000 50% /data",
+            'precheck_install_space readonly "$DIR" && xri_stage "$DIR/bin/xray" && rm -f "$DIR/bin/xray" && precheck_install_space post_stage "$DIR" && xri_commit',
+            fs_type="jffs2",
+        )
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        needs = [int(x) for x in _re.findall(r"预计峰值需(\d+)KB", res_ok.stdout)]
+        self.assertEqual(needs, [final_need, final_need])
+        self.assertFalse(list(self.root.glob("fss_precheck_tree.*")))
+        self.assertFalse(list(self.root.glob("fss_precheck_size.*.tar.gz")))
 
 
 if __name__ == "__main__":
