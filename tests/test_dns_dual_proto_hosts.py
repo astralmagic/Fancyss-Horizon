@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -917,6 +918,115 @@ echo "FINAL_RC=$rc" >> "{log}"
                     self.assertNotIn("START_DNS_CALLED", events, events)
                     self.assertNotIn("RESTART_DNSMASQ_CALLED", events, events)
                     self.assertEqual(list(snap_root.iterdir()), [], f"Leaked partial snapshot: {list(snap_root.iterdir())}")
+
+    def test_restore_copy_failure_reports_rollback_error_and_preserves_snapshot_and_derived_files(self):
+        # Round-3 P2 regressions:
+        # 1) Restore copy failure MUST NOT log "已恢复原解析服务" and MUST preserve snap_dir!
+        # 2) Derived DNS files (smartdns_chnlist_noipset.txt, whitelist_ip.txt) MUST be snapshotted and restored!
+        ss_funcs = extract_shell_functions(
+            SSCONFIG,
+            "fss_dns_reload_snapshot",
+            "fss_dns_reload_restore",
+            "fss_dns_reload_cleanup",
+            "reload_dns_process",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "etc").mkdir()
+            (root / "smartdns_fancyss.conf").write_text("bind [::]:7913\nbind-tcp [::]:7913\n# old good\n")
+            (root / "etc/fss_hosts").write_text("192.168.50.1 router.asus.com\n")
+            (root / "smartdns_chnlist_noipset.txt").write_text("dl.google.com\nfonts.googleapis.com\n")
+            (root / "whitelist_ip.txt").write_text("whitelist-ip 1.1.1.0/24\n")
+            snap_root = root / "snaps"
+            snap_root.mkdir()
+            log = root / "events.log"
+            patched_ss = ss_funcs.replace("/tmp/", str(root) + "/")
+
+            # Case 1: Restore copy fails -> logs failure, does NOT claim restored, preserves snap_dir!
+            script_fail = patched_ss + f"""
+echo_date() {{ echo "LOG:$*" >> "{log}"; }}
+fss_mktemp_dir() {{ local d="{snap_root}/snap.$$"; mkdir -p "$d"; echo "$d"; }}
+ipv6_rule_policy_requires_restart() {{ return 1; }}
+fss_base_load_current_node_env() {{ :; }}
+refresh_runtime_context() {{ :; }}
+init_protocol_config_paths() {{ :; }}
+fss_require_base_dns() {{ :; }}
+init_current_node_server_state() {{ :; }}
+check_internet6_pre() {{ :; }}
+sync_dns_ipv6_policy() {{ :; }}
+pidof() {{ [ "$1" = "smartdns" ] && echo 444 || return 1; }}
+stop_dns_process() {{ echo "STOP" >> "{log}"; }}
+start_dns_x() {{
+    echo "bind [::]:7913\n# new broken" > "{root}/smartdns_fancyss.conf"
+    echo "fonts.googleapis.com" > "{root}/smartdns_chnlist_noipset.txt"
+    return 1
+}}
+cp() {{
+    case "$*" in
+    "-f {snap_root}/"*"/smartdns_fancyss.conf "*) return 1 ;;
+    *) command cp "$@" ;;
+    esac
+}}
+run_bg() {{ echo "RUN_BG:$*" >> "{log}"; }}
+detect_running_status3() {{ return 0; }}
+killall() {{ :; }}
+
+rc=0
+reload_dns_process || rc=$?
+echo "FINAL_RC=$rc" >> "{log}"
+"""
+            res_fail = run_bash(script_fail)
+            self.assertEqual(res_fail.returncode, 0, res_fail.stderr)
+            events_fail = log.read_text(encoding="utf-8")
+            self.assertIn("FINAL_RC=1", events_fail)
+            self.assertIn("回滚失败", events_fail)
+            self.assertNotIn("已恢复原解析服务", events_fail)
+            self.assertNotIn("RUN_BG:", events_fail)
+            preserved = list(snap_root.iterdir())
+            self.assertEqual(len(preserved), 1, f"Snapshot must be preserved on restore failure: {preserved}")
+            self.assertIn("# old good", (preserved[0] / "smartdns_fancyss.conf").read_text(encoding="utf-8"))
+
+            # Case 2: Normal restore -> restores smartdns_chnlist_noipset.txt & whitelist_ip.txt & cleans snapshot!
+            shutil.rmtree(preserved[0])
+            (root / "smartdns_fancyss.conf").write_text("bind [::]:7913\nbind-tcp [::]:7913\n# old good\n")
+            (root / "smartdns_chnlist_noipset.txt").write_text("dl.google.com\nfonts.googleapis.com\n")
+            (root / "whitelist_ip.txt").write_text("whitelist-ip 1.1.1.0/24\n")
+            log.unlink()
+            script_ok = patched_ss + f"""
+echo_date() {{ echo "LOG:$*" >> "{log}"; }}
+fss_mktemp_dir() {{ local d="{snap_root}/snap.$$"; mkdir -p "$d"; echo "$d"; }}
+ipv6_rule_policy_requires_restart() {{ return 1; }}
+fss_base_load_current_node_env() {{ :; }}
+refresh_runtime_context() {{ :; }}
+init_protocol_config_paths() {{ :; }}
+fss_require_base_dns() {{ :; }}
+init_current_node_server_state() {{ :; }}
+check_internet6_pre() {{ :; }}
+sync_dns_ipv6_policy() {{ :; }}
+pidof() {{ [ "$1" = "smartdns" ] && echo 444 || return 1; }}
+stop_dns_process() {{ echo "STOP" >> "{log}"; }}
+start_dns_x() {{
+    echo "# new broken" > "{root}/smartdns_fancyss.conf"
+    echo "fonts.googleapis.com" > "{root}/smartdns_chnlist_noipset.txt"
+    echo "whitelist-ip 9.9.9.0/24" > "{root}/whitelist_ip.txt"
+    return 1
+}}
+run_bg() {{ echo "RUN_BG:$*" >> "{log}"; }}
+detect_running_status3() {{ return 0; }}
+killall() {{ :; }}
+
+rc=0
+reload_dns_process || rc=$?
+echo "FINAL_RC=$rc" >> "{log}"
+"""
+            res_ok = run_bash(script_ok)
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            events_ok = log.read_text(encoding="utf-8")
+            self.assertIn("FINAL_RC=1", events_ok)
+            self.assertIn("已恢复原解析服务", events_ok)
+            self.assertEqual((root / "smartdns_chnlist_noipset.txt").read_text(encoding="utf-8"), "dl.google.com\nfonts.googleapis.com\n")
+            self.assertEqual((root / "whitelist_ip.txt").read_text(encoding="utf-8"), "whitelist-ip 1.1.1.0/24\n")
+            self.assertEqual(list(snap_root.iterdir()), [])
 
 
 if __name__ == "__main__":

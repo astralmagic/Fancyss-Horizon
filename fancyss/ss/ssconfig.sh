@@ -1726,9 +1726,14 @@ refresh_node_direct_dns() {
 	stop_dns_process
 	if ! restart_dnsmasq || ! start_dns_x; then
 		if [ -n "${snap_dir}" ] && type fss_dns_reload_restore >/dev/null 2>&1; then
-			fss_dns_reload_restore "${snap_dir}" || true
+			if fss_dns_reload_restore "${snap_dir}"; then
+				type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
+			else
+				echo_date "[dns-reload] 回滚未完成，已保留快照目录：${snap_dir}"
+			fi
+		else
+			[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
 		fi
-		[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
 		return 1
 	fi
 	[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
@@ -10417,6 +10422,18 @@ fss_dns_reload_snapshot() {
 			return 1
 		}
 	fi
+	if [ -f /tmp/whitelist_ip.txt ]; then
+		cp -f /tmp/whitelist_ip.txt "${snap_dir}/whitelist_ip.txt" 2>/dev/null || {
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		}
+	fi
+	if [ -f /tmp/smartdns_chnlist_noipset.txt ]; then
+		cp -f /tmp/smartdns_chnlist_noipset.txt "${snap_dir}/smartdns_chnlist_noipset.txt" 2>/dev/null || {
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		}
+	fi
 
 	case "${prev_resolver}" in
 	smartdns)
@@ -10456,28 +10473,68 @@ fss_dns_reload_restore() {
 	echo_date "[dns-reload] 新 DNS 启动失败，正在回滚至原解析服务（${prev_resolver:-none}）..."
 	stop_dns_process
 
-	[ -f "${snap_dir}/smartdns_fancyss.conf" ] && cp -f "${snap_dir}/smartdns_fancyss.conf" /tmp/smartdns_fancyss.conf 2>/dev/null || true
-	[ -f "${snap_dir}/chinadns_ng.conf" ] && cp -f "${snap_dir}/chinadns_ng.conf" /tmp/chinadns_ng.conf 2>/dev/null || true
+	if [ -f "${snap_dir}/smartdns_fancyss.conf" ]; then
+		cp -f "${snap_dir}/smartdns_fancyss.conf" /tmp/smartdns_fancyss.conf 2>/dev/null || {
+			echo_date "[dns-reload] 回滚失败：无法恢复 /tmp/smartdns_fancyss.conf，保留快照 ${snap_dir}。"
+			return 1
+		}
+	fi
+	if [ -f "${snap_dir}/chinadns_ng.conf" ]; then
+		cp -f "${snap_dir}/chinadns_ng.conf" /tmp/chinadns_ng.conf 2>/dev/null || {
+			echo_date "[dns-reload] 回滚失败：无法恢复 /tmp/chinadns_ng.conf，保留快照 ${snap_dir}。"
+			return 1
+		}
+	fi
 	if [ -f "${snap_dir}/fss_hosts" ]; then
-		mkdir -p /tmp/etc >/dev/null 2>&1 || true
-		cp -f "${snap_dir}/fss_hosts" /tmp/etc/fss_hosts 2>/dev/null || true
+		mkdir -p /tmp/etc 2>/dev/null && cp -f "${snap_dir}/fss_hosts" /tmp/etc/fss_hosts 2>/dev/null || {
+			echo_date "[dns-reload] 回滚失败：无法恢复 /tmp/etc/fss_hosts，保留快照 ${snap_dir}。"
+			return 1
+		}
 	fi
 	if [ -f "${snap_dir}/chng_hosts" ]; then
-		mkdir -p /tmp/etc >/dev/null 2>&1 || true
-		cp -f "${snap_dir}/chng_hosts" /tmp/etc/chng_hosts 2>/dev/null || true
+		mkdir -p /tmp/etc 2>/dev/null && cp -f "${snap_dir}/chng_hosts" /tmp/etc/chng_hosts 2>/dev/null || {
+			echo_date "[dns-reload] 回滚失败：无法恢复 /tmp/etc/chng_hosts，保留快照 ${snap_dir}。"
+			return 1
+		}
+	fi
+	if [ -f "${snap_dir}/whitelist_ip.txt" ]; then
+		cp -f "${snap_dir}/whitelist_ip.txt" /tmp/whitelist_ip.txt 2>/dev/null || {
+			echo_date "[dns-reload] 回滚失败：无法恢复 /tmp/whitelist_ip.txt，保留快照 ${snap_dir}。"
+			return 1
+		}
+	else
+		rm -f /tmp/whitelist_ip.txt 2>/dev/null || true
+	fi
+	if [ -f "${snap_dir}/smartdns_chnlist_noipset.txt" ]; then
+		cp -f "${snap_dir}/smartdns_chnlist_noipset.txt" /tmp/smartdns_chnlist_noipset.txt 2>/dev/null || {
+			echo_date "[dns-reload] 回滚失败：无法恢复 /tmp/smartdns_chnlist_noipset.txt，保留快照 ${snap_dir}。"
+			return 1
+		}
+	else
+		rm -f /tmp/smartdns_chnlist_noipset.txt 2>/dev/null || true
 	fi
 	if [ "${restore_dnsmasq}" = "1" ]; then
 		if [ -f "${snap_dir}/custom.conf" ]; then
-			cp -f "${snap_dir}/custom.conf" /tmp/custom.conf 2>/dev/null || true
+			cp -f "${snap_dir}/custom.conf" /tmp/custom.conf 2>/dev/null || {
+				echo_date "[dns-reload] 回滚失败：无法恢复 /tmp/custom.conf，保留快照 ${snap_dir}。"
+				return 1
+			}
+			[ -d /jffs/configs/dnsmasq.d ] && ln -sf /tmp/custom.conf /jffs/configs/dnsmasq.d/custom.conf 2>/dev/null || true
 		else
 			rm -f /tmp/custom.conf /jffs/configs/dnsmasq.d/custom.conf 2>/dev/null || true
 		fi
-		restart_dnsmasq >/dev/null 2>&1 || true
+		restart_dnsmasq >/dev/null 2>&1 || {
+			echo_date "[dns-reload] 回滚失败：重启 dnsmasq 失败，保留快照 ${snap_dir}。"
+			return 1
+		}
 	fi
 
 	case "${prev_resolver}" in
 	smartdns)
-		[ -s /tmp/smartdns_fancyss.conf ] || return 1
+		[ -s /tmp/smartdns_fancyss.conf ] || {
+			echo_date "[dns-reload] 回滚失败：缺少有效的 /tmp/smartdns_fancyss.conf，保留快照 ${snap_dir}。"
+			return 1
+		}
 		bind_spec="$(awk '$1 == "bind" { print $2; exit }' /tmp/smartdns_fancyss.conf 2>/dev/null)"
 		bind_port="${bind_spec##*:}"
 		bind_addr="${bind_spec%:*}"
@@ -10488,11 +10545,15 @@ fss_dns_reload_restore() {
 		run_bg smartdns -c /tmp/smartdns_fancyss.conf
 		detect_running_status3 "smartdns" "${bind_port}" "0" "1" "both" "${bind_addr}" "return" || {
 			killall smartdns >/dev/null 2>&1 || true
+			echo_date "[dns-reload] 回滚失败：原 smartdns 未能恢复监听，保留快照 ${snap_dir}。"
 			return 1
 		}
 		;;
 	chinadns-ng)
-		[ -s /tmp/chinadns_ng.conf ] || return 1
+		[ -s /tmp/chinadns_ng.conf ] || {
+			echo_date "[dns-reload] 回滚失败：缺少有效的 /tmp/chinadns_ng.conf，保留快照 ${snap_dir}。"
+			return 1
+		}
 		bind_addr="$(awk '$1 == "bind-addr" { print $2; exit }' /tmp/chinadns_ng.conf 2>/dev/null)"
 		bind_port="$(awk '$1 == "bind-port" { sub(/@.*$/, "", $2); print $2; exit }' /tmp/chinadns_ng.conf 2>/dev/null)"
 		[ -n "${bind_port}" ] || bind_port="7913"
@@ -10500,6 +10561,7 @@ fss_dns_reload_restore() {
 		env -i PATH="${PATH}" chinadns-ng -C /tmp/chinadns_ng.conf >/dev/null 2>&1 &
 		detect_running_status3 "chinadns-ng" "${bind_port}" "0" "1" "both" "${bind_addr}" "return" || {
 			killall chinadns-ng >/dev/null 2>&1 || true
+			echo_date "[dns-reload] 回滚失败：原 chinadns-ng 未能恢复监听，保留快照 ${snap_dir}。"
 			return 1
 		}
 		;;
@@ -10534,6 +10596,7 @@ fss_dns_reload_restore() {
 			-upstream "${filter_upstream}" -ingress-ready "${filter_ready}"
 		detect_running_status3 "fss-dns-filter" "${filter_port}" "0" "1" "both" "::" "return" || {
 			killall fss-dns-filter >/dev/null 2>&1 || true
+			echo_date "[dns-reload] 回滚失败：原 fss-dns-filter 未能恢复监听，保留快照 ${snap_dir}。"
 			return 1
 		}
 	fi
@@ -10592,9 +10655,14 @@ reload_dns_only() {
 	stop_dns_process
 	if ! create_dnsmasq_conf || ! restart_dnsmasq || ! start_dns_x; then
 		if [ -n "${snap_dir}" ] && type fss_dns_reload_restore >/dev/null 2>&1; then
-			fss_dns_reload_restore "${snap_dir}" "1" || true
+			if fss_dns_reload_restore "${snap_dir}" "1"; then
+				type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
+			else
+				echo_date "[dns-reload] 回滚未完成，已保留快照目录：${snap_dir}"
+			fi
+		else
+			[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
 		fi
-		[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
 		return 1
 	fi
 	[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
@@ -10626,9 +10694,14 @@ reload_dns_process() {
 	stop_dns_process
 	if ! start_dns_x; then
 		if [ -n "${snap_dir}" ] && type fss_dns_reload_restore >/dev/null 2>&1; then
-			fss_dns_reload_restore "${snap_dir}" "0" || true
+			if fss_dns_reload_restore "${snap_dir}" "0"; then
+				type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
+			else
+				echo_date "[dns-reload] 回滚未完成，已保留快照目录：${snap_dir}"
+			fi
+		else
+			[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
 		fi
-		[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
 		return 1
 	fi
 	[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
