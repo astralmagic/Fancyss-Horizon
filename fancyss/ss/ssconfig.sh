@@ -3084,6 +3084,9 @@ EOF
 		if grep -q '^domain-set -name shunt_proxy ' "${outfile}" 2>/dev/null; then
 			echo "address /domain-set:shunt_proxy/#6" >> "${outfile}"
 		fi
+		if grep -q '^domain-set -name chnlist_noipset ' "${outfile}" 2>/dev/null; then
+			echo "address /domain-set:chnlist_noipset/-6" >> "${outfile}"
+		fi
 		if [ "${has_node_direct}" = "1" ];then
 			echo "address /domain-set:node_direct/-6" >> "${outfile}"
 		fi
@@ -3381,6 +3384,65 @@ $(tr -d '\r' < "${dnsmasq_conf}" 2>/dev/null | awk -F '=' '/^[ \t]*addn-hosts=/ 
 	mv -f "${tmpfile}" "${outfile}" 2>/dev/null || rm -f "${tmpfile}"
 }
 
+smartdns_write_chnlist_noipset_domains() {
+	local dns_dir="${FSS_DNS_TMP_DIR:-/tmp}"
+	local rules_dir="${FSS_DNS_RULES_DIR:-/koolshare/ss/rules}"
+	local outfile="${1:-${dns_dir}/smartdns_chnlist_noipset.txt}"
+	local shunt_proxy_file="${2:-}"
+	local tmpfile="${outfile}.$$"
+	local input=""
+
+	# Read each list directly. A shell pipeline would hide upstream errors on ash
+	# and could publish an empty list when a read or write failed.
+	set -- kind=proxy "$dns_dir/gfwlist.txt"
+	for input in "$dns_dir/black_list.txt" "$shunt_proxy_file"; do
+		[ -n "$input" ] && [ -f "$input" ] && set -- "$@" "$input"
+	done
+	if [ -s "$rules_dir/rotlist.txt" ]; then
+		set -- "$@" "$rules_dir/rotlist.txt"
+	elif [ -f "$dns_dir/rotlist.txt" ]; then
+		set -- "$@" "$dns_dir/rotlist.txt"
+	fi
+	[ -f "$dns_dir/white_list.txt" ] && set -- "$@" kind=white "$dns_dir/white_list.txt"
+	set -- "$@" kind=direct "$dns_dir/chnlist.txt"
+
+	# Only explicit direct children of proxy domains need an override. An exact
+	# match in the proxy list or the user whitelist takes precedence.
+	if ! awk '
+		kind == "direct" && !has_tld && $0 !~ /\..*\./ { next }
+		{
+			d = tolower($0)
+			sub(/^[ \t]+/, "", d)
+			sub(/[ \t\r]+$/, "", d)
+			if (d == "" || substr(d, 1, 1) == "#") next
+			if (kind == "proxy") {
+				if (index(d, ".") == 0) has_tld = 1
+				proxy[d] = 1
+				next
+			}
+			if (kind == "white") {
+				white[d] = 1
+				next
+			}
+			if ((d in proxy) || (d in white)) next
+			orig = d
+			while ((pos = index(d, ".")) > 0) {
+				d = substr(d, pos + 1)
+				if (d in proxy) {
+					print orig
+					break
+				}
+			}
+		}
+	' "$@" > "$tmpfile.raw" ||
+		! sort -u < "$tmpfile.raw" > "$tmpfile" ||
+		[ -d "$outfile" ] || ! mv -f "$tmpfile" "$outfile"; then
+		rm -f "$tmpfile.raw" "$tmpfile"
+		return 1
+	fi
+	rm -f "$tmpfile.raw"
+}
+
 smartdns_generate_runtime_conf() {
 	local outfile="$1"
 	local mode="$2"
@@ -3443,6 +3505,12 @@ $(fss_airport_special_iter_active_tsv 2>/dev/null)
 		shunt_proxy_file="$(fss_shunt_get_proxy_domain_file 2>/dev/null)"
 	fi
 	[ -n "${shunt_proxy_file}" ] && [ -s "${shunt_proxy_file}" ] && echo "domain-set -name shunt_proxy -file ${shunt_proxy_file}" >> "${outfile}"
+	local noipset_file="${FSS_DNS_TMP_DIR:-/tmp}/smartdns_chnlist_noipset.txt"
+	if ! smartdns_write_chnlist_noipset_domains "$noipset_file" "$shunt_proxy_file"; then
+		echo_date "[smartdns] 无法生成直连子域名单，已终止本次配置更新。"
+		return 1
+	fi
+	[ -s "${noipset_file}" ] && echo "domain-set -name chnlist_noipset -file ${noipset_file}" >> "${outfile}"
 
 	[ "${mode}" = "3" ] && echo "conf-file /tmp/whitelist_ip.txt" >> "${outfile}"
 	echo "" >> "${outfile}"
@@ -3460,6 +3528,11 @@ domain-rules /domain-set:gfwlist/ -p #4:gfwlist,#6:gfwlist6 -c none -n gfw
 domain-rules /domain-set:black_list/ -p #4:black_list,#6:black_list6 -c none -n gfw
 domain-rules /domain-set:rotlist/ -p #4:router,#6:router6 -c none -n gfw
 EOF
+	# Explicit direct subdomains whose parent is in a proxy list must override parent proxy
+	# ipset/nameserver inheritance without overriding exact proxy matches.
+	if [ -s "${noipset_file}" ]; then
+		echo "domain-rules /domain-set:chnlist_noipset/ -p #4:chnlist,#6:chnlist6 -c ping,tcp:80,tcp:443 -r first-ping -d yes -n chn" >> "${outfile}"
+	fi
 	# Node direct domains and airport special/DNS groups must appear AFTER proxy lists
 	# and explicitly target ignlist/ignlist6 so overlapping proxy parent domains never
 	# leak proxy ipset or -n gfw inheritance into bootstrap/node resolution (anti-loop).
