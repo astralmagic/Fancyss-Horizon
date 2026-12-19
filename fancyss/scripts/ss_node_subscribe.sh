@@ -19,7 +19,6 @@ SUB_CHANGED_SOURCE_TAGS_FILE="$DIR/changed_source_tags.txt"
 SUB_REMOVED_SOURCE_TAGS_FILE="$DIR/removed_source_tags.txt"
 SCHEMA2_RAW_JSONL="$DIR/schema2_nodes_raw.txt"
 SCHEMA2_EXPORT_JSONL="$DIR/schema2_nodes_export.txt"
-SCHEMA2_BEFORE_EXPORT_JSONL="$DIR/schema2_nodes_before_rewrite.txt"
 SUB_RAW_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/raw"
 SUB_PARSED_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/parsed"
 # 订阅缓存的 raw / parsed / meta 都放在持久化目录。
@@ -103,9 +102,11 @@ sub_init_storage_schema(){
 	local schema=""
 	local legacy_count="0"
 
-	schema=$(dbus get fss_data_schema)
+	schema=$(dbus get fss_data_schema) || return 1
 	if [ "${schema}" = "2" ];then
-		fss_clear_legacy_nodes >/dev/null 2>&1 || true
+		if [ "$(fss_legacy_node_count)" -gt 0 ] 2>/dev/null;then
+			fss_clear_legacy_nodes >/dev/null 2>&1 || true
+		fi
 		SUB_STORAGE_SCHEMA="2"
 		return 0
 	fi
@@ -158,7 +159,7 @@ sub_refresh_runtime_caches_async(){
 	) &
 }
 
-sub_init_storage_schema
+sub_init_storage_schema || exit 1
 
 # 20230701: unset inherited hotplug/environment variables that may interfere with execution.
 unset usb2jffs_time_hour
@@ -504,7 +505,7 @@ sub_get_legacy_tag_from_url(){
 }
 
 sub_reset_schema2_cache(){
-	rm -f "${SCHEMA2_RAW_JSONL}" "${SCHEMA2_EXPORT_JSONL}" "${SCHEMA2_BEFORE_EXPORT_JSONL}"
+	rm -f "${SCHEMA2_RAW_JSONL}" "${SCHEMA2_EXPORT_JSONL}"
 }
 
 sub_mark_active_source_tag(){
@@ -2214,8 +2215,55 @@ sub_update_parsed_cache(){
 	[ -n "${sub_hash}" ] || return 1
 	[ -f "${parsed_file}" ] || return 1
 	cache_file=$(sub_get_parsed_cache_file "${sub_hash}") || return 1
-	cp -f "${parsed_file}" "${cache_file}"
+	cp -f "${parsed_file}" "${cache_file}" || return 1
 	sub_update_parsed_cache_meta "${sub_hash}" "${parsed_file}"
+}
+
+# 在当前来源的筛选、UA 等上下文中生成缓存；只有写入成功后才发布。
+sub_stage_source_cache(){
+	local SUB_RAW_CACHE_DIR="$DIR/pending/raw" SUB_PARSED_CACHE_DIR="$DIR/pending/parsed"
+	if ! sub_update_raw_cache "$1" "$2" || ! sub_update_parsed_cache "$1" "$3";then
+		rm -f "$SUB_RAW_CACHE_DIR/sub_$1.txt" "$SUB_PARSED_CACHE_DIR/sub_$1.txt" "$SUB_PARSED_CACHE_DIR/sub_$1.meta"
+		echo_date "⚠️订阅缓存暂存失败，跳过本来源的缓存更新。"
+	fi
+}
+
+sub_publish_subscription_results(){
+	local raw base parsed meta file id hash group tool path_used ua preset
+	if [ "$SUB_SINGLE_PROFILE_SYNC" != 1 ] && [ "$SUB_HAS_FAILURE" != 1 ];then
+		sub_prune_subscribe_cache "$1"
+	fi
+	for file in "$DIR"/pending/raw/sub_*.txt
+	do
+		[ -f "$file" ] || continue
+		base=${file##*/}
+		hash=${base#sub_}
+		hash=${hash%.txt}
+		raw=$(sub_get_raw_cache_file "$hash") || continue
+		parsed=$(sub_get_parsed_cache_file "$hash") || continue
+		meta=$(sub_get_parsed_cache_meta_file "$hash") || continue
+		# 最后发布 raw，避免新内容命中旧的解析缓存。
+		if ! (cp "$file" "$raw.tmp.$$" &&
+			cp "$DIR/pending/parsed/$base" "$parsed.tmp.$$" &&
+			cp "$DIR/pending/parsed/${base%.txt}.meta" "$meta.tmp.$$" &&
+			rm -f "$raw" &&
+			mv -f "$parsed.tmp.$$" "$parsed" &&
+			mv -f "$meta.tmp.$$" "$meta" &&
+			mv -f "$raw.tmp.$$" "$raw");then
+			rm -f "$raw.tmp.$$" "$parsed.tmp.$$" "$meta.tmp.$$"
+			echo_date "⚠️更新订阅缓存失败，下次订阅将重新检查。"
+		fi
+	done
+	for file in "$DIR"/pending/success.*
+	do
+		[ -f "$file" ] || continue
+		{
+			IFS= read -r id && IFS= read -r hash && IFS= read -r group &&
+			IFS= read -r tool && IFS= read -r path_used && IFS= read -r ua && IFS= read -r preset
+		} < "$file" || continue
+		subprof_mark_state_success "$id" "$hash" "$group" "$tool" "$path_used" "$ua" "$preset" || true
+	done
+	return 0
 }
 
 sub_raw_cache_same_as_current(){
@@ -2282,53 +2330,35 @@ sub_restore_from_parsed_cache(){
 	return 0
 }
 
+# 一次性读取节点，按顺序逐项核对。管道末端成功不能代表 dbus list 成功。
+sub_schema2_snapshot(){
+	local order="$1" output="$2" tmp="$2.tmp.$$"
+	if ! dbus list fss_node_ > "$tmp.list" || ! jq -Rnc --arg order "$order" '
+		(reduce inputs as $line ({}; if ($line | test("^fss_node_[0-9]+=")) then
+			($line | capture("^fss_node_(?<id>[0-9]+)=(?<blob>.*)$")) as $row
+			| .[$row.id] = $row.blob
+		else . end)) as $blobs
+		| (if $order == "" then ($blobs | keys_unsorted) else ($order | split(",")) end) as $ids
+		| if ($ids | length) != ($ids | unique | length) then error("duplicate ID") else $ids[] end
+		| . as $id
+		| ($blobs[$id] // error("missing node") | @base64d | fromjson)
+		| if type == "object" and ((._id // $id) | tostring) == $id
+		  then ._id = $id else error("invalid node") end
+	' "$tmp.list" > "$tmp" 2>/dev/null;then
+		rm -f "$tmp.list" "$tmp"
+		return 1
+	fi
+	rm -f "$tmp.list"
+	mv -f "$tmp" "$output"
+}
+
 sub_prepare_schema2_raw_jsonl(){
-	local blob_file order_file
+	local order
 	[ "${SUB_STORAGE_SCHEMA}" = "2" ] || return 1
 	[ -s "${SCHEMA2_RAW_JSONL}" ] && return 0
-	mkdir -p "${DIR}"
-	blob_file="${DIR}/schema2_node_blobs.txt"
-	order_file="${DIR}/schema2_node_order.txt"
-	dbus list fss_node_ 2>/dev/null | while IFS= read -r line
-	do
-		case "${line}" in
-		fss_node_[0-9]*=*)
-			local key="${line%%=*}"
-			local node_id="${key#fss_node_}"
-			local blob="${line#*=}"
-			printf '%s\t%s\n' "${node_id}" "${blob}"
-			;;
-		esac
-	done > "${blob_file}"
-	printf '%s' "$(dbus get fss_node_order)" | tr ',' '\n' | sed '/^$/d' > "${order_file}"
-	: > "${SCHEMA2_RAW_JSONL}"
-	if [ -s "${order_file}" ];then
-		awk -F '\t' '
-			NR == FNR { order[++count] = $1; next }
-			{ blob[$1] = $2 }
-			END {
-				for (i = 1; i <= count; i++) {
-					if (order[i] in blob) {
-						print blob[order[i]]
-					}
-				}
-			}
-		' "${order_file}" "${blob_file}" | while IFS= read -r blob
-		do
-			[ -n "${blob}" ] || continue
-			fss_b64_decode "${blob}"
-			echo
-		done > "${SCHEMA2_RAW_JSONL}"
-	else
-		awk -F '\t' '{print $2}' "${blob_file}" | while IFS= read -r blob
-		do
-			[ -n "${blob}" ] || continue
-			fss_b64_decode "${blob}"
-			echo
-		done > "${SCHEMA2_RAW_JSONL}"
-	fi
-	rm -f "${blob_file}" "${order_file}"
-	return 0
+	mkdir -p "${DIR}" || return 1
+	order=$(dbus get fss_node_order) || return 1
+	sub_schema2_snapshot "$order" "$SCHEMA2_RAW_JSONL"
 }
 
 sub_prepare_schema2_export_jsonl(){
@@ -4872,7 +4902,7 @@ sub_count_unique_groups(){
 sub_apply_existing_ids_by_identity(){
 	local input_file="$1"
 	local output_file="$2"
-	local source_map_file="${SCHEMA2_BEFORE_EXPORT_JSONL}"
+	local source_map_file="$3"
 
 	[ -f "${input_file}" ] || return 1
 	[ -n "${output_file}" ] || return 1
@@ -4880,14 +4910,7 @@ sub_apply_existing_ids_by_identity(){
 		cp -f "${input_file}" "${output_file}"
 		return 0
 	fi
-	if [ ! -s "${source_map_file}" ];then
-		sub_prepare_schema2_export_jsonl >/dev/null 2>&1 || true
-		source_map_file="${SCHEMA2_EXPORT_JSONL}"
-	fi
-	if [ ! -s "${source_map_file}" ];then
-		cp -f "${input_file}" "${output_file}"
-		return 0
-	fi
+	[ -s "$source_map_file" ] || return 1
 	run jq -n -c \
 		--slurpfile src "${source_map_file}" '
 		def ref($item):
@@ -4964,10 +4987,317 @@ sub_apply_existing_ids_by_identity(){
 				$node
 			end
 		)
-	' "${input_file}" > "${output_file}" 2>/dev/null || {
-		cp -f "${input_file}" "${output_file}"
-		return 0
+	' "${input_file}" > "${output_file}" 2>/dev/null || return 1
+	return 0
+}
+
+# 先收集所有旧值，再修改 skipd。两列值都加前缀，避免 read 合并空列。
+sub_schema2_stage(){
+	local txn="$1" key="$2" value="$3" old=""
+	old=$(dbus get "$key") || return 1
+	case "$4" in
+		present) [ -n "$old" ] || return 1 ;;
+		absent) [ -z "$old" ] || return 1 ;;
+		unchanged) [ "$old" = "$5" ] || return 1 ;;
+	esac
+	[ "$old" != "$value" ] || return 0
+	case "$old$value" in
+		*'	'*|*'
+'*) return 1 ;;
+	esac
+	printf '%s\t=%s\t=%s\n' "$key" "$old" "$value" >> "$txn/changes"
+}
+
+sub_schema2_install(){
+	local key="$1" value="$2" actual=""
+	if [ -n "$value" ];then
+		dbus set "$key=$value" || return 1
+	else
+		dbus remove "$key" || return 1
+	fi
+	actual=$(dbus get "$key") || return 1
+	[ "$actual" = "$value" ]
+}
+
+sub_rollback_schema2_writes(){
+	local txn="$1" key old rc=0
+	[ -n "$txn" ] && [ -f "$txn/undo" ] || return 1
+	trap '' HUP INT TERM
+	while IFS='	' read -r key old
+	do
+		sub_schema2_install "$key" "${old#=}" || rc=1
+	done < "$txn/undo"
+	if [ "$rc" = 1 ];then
+		echo_date "❌节点回滚未完成，请检查 skipd 和回滚文件 $txn/undo"
+		return 1
+	fi
+	rm -f "$txn/undo"
+}
+
+sub_schema2_commit(){
+	local txn="$1" input="$2" key old new
+	# 在子 shell 中捕获中断，避免覆盖订阅进程原有的清理逻辑。
+	(
+		: > "$txn/undo" || exit 1
+		trap 'sub_rollback_schema2_writes "$txn"; exit 1' HUP INT TERM
+		while IFS='	' read -r key old new
+		do
+			printf '%s\t%s\n' "$key" "$old" >> "$txn/undo" || exit 1
+			sub_schema2_install "$key" "${new#=}" || exit 1
+		done < "$txn/changes" || exit 1
+		mv -f "$txn/mapped" "$input" || exit 1
+		trap - HUP INT TERM
+	) || {
+		[ ! -f "$txn/undo" ] || (sub_rollback_schema2_writes "$txn")
+		return 1
 	}
+}
+
+sub_schema2_stage_ref(){
+	local txn="$1" kind="$2" order="$3" id="$4" identity="$5" key mirror legacy target=""
+	shift 5
+	case "$kind" in
+		current)
+			key=fss_node_current
+			mirror=ssconf_basic_node
+			legacy=fss_current_node_identity
+			;;
+		failover)
+			key=fss_node_failover_backup
+			mirror=ss_failover_s4_3
+			legacy=fss_failover_node_identity
+			;;
+	esac
+	case ",$order," in
+		*",$id,"*) target="$id" ;;
+	esac
+	if [ -z "$target" ] && [ -n "$identity" ];then
+		target=$(sub_find_node_id_by_identity_in_file "$txn/mapped" "$identity") || return 1
+	fi
+	if [ -z "$target" ] && [ -n "$1" ];then
+		target=$(sub_find_node_id_in_file "$txn/mapped" "$@") || return 1
+	fi
+	if [ -z "$target" ] && [ "$kind" = current ];then
+		target="${order%%,*}"
+	fi
+	identity=""
+	if [ -n "$target" ];then
+		case ",$order," in *",$target,"*) ;; *) return 1 ;; esac
+		identity=$(jq -r --arg id "$target" 'select(._id == $id) | ._identity // empty' "$txn/mapped") || return 1
+		if [ -z "$identity" ] && [ "$SUB_FAST_APPEND" = 1 ];then
+			local blob
+			blob=$(dbus get "fss_node_$target") || return 1
+			if [ -n "$blob" ];then
+				identity=$(printf '%s\n' "$blob" | jq -Rr '@base64d | fromjson | ._identity // empty') || return 1
+			fi
+		fi
+	fi
+	sub_schema2_stage "$txn" "$key" "$target" &&
+	sub_schema2_stage "$txn" "fss_node_${kind}_identity" "$identity" &&
+	sub_schema2_stage "$txn" "$legacy" "" &&
+	sub_schema2_stage "$txn" "$mirror" "$target"
+}
+
+sub_schema2_prepare(){
+	local txn="$1" reuse_file="$2" mode="$3" input_count="$4"
+	local old_order old_next next max_id reserved now_ts order="" id action stored exported expected current
+	old_order=$(dbus get fss_node_order) || return 1
+	old_next=$(dbus get fss_node_next_id) || return 1
+	next=${old_next:-1}
+	case "$next" in *[!0-9]*) return 1 ;; esac
+	case "$old_order" in ,*|*,|*,,*|*[!0-9,]*) return 1 ;; esac
+	printf '%s\n' "$old_order" | tr ',' '\n' | sed '/^$/d' > "$txn/ids" || return 1
+	awk '!/^[0-9]+$/ || seen[$0]++ {exit 1}' "$txn/ids" || return 1
+	: > "$txn/changes" || return 1
+
+	# 导出视图会去掉 _rev 和 _created_at，必须从原记录构建比较基线。
+	if [ "$mode" = replace ];then
+		sub_schema2_snapshot "$old_order" "$txn/raw" || return 1
+		# 缺失顺序却仍有节点时，不得把它们当成空库覆盖。
+		[ -n "$old_order" ] || [ ! -s "$txn/raw" ] || return 1
+		if ! sub_file_has_complete_numeric_ids "$reuse_file";then
+			sub_prepare_identity_view_file "$reuse_file" "$txn/identity" "" "" "" "" || return 1
+			if [ -s "$txn/raw" ];then
+				sub_prepare_identity_view_file "$txn/raw" "$txn/old_identity" "" "" "" "" || return 1
+				sub_apply_existing_ids_by_identity "$txn/identity" "$txn/reuse" "$txn/old_identity" || return 1
+			else
+				mv "$txn/identity" "$txn/reuse" || return 1
+			fi
+			reuse_file="$txn/reuse"
+		fi
+	else
+		# 追加只需保留已有 ID，不扫描整库的节点内容。
+		jq -Rc '{_id:.}' "$txn/ids" > "$txn/raw" || return 1
+		order="$old_order"
+	fi
+	max_id=$(awk '$1>m{m=$1} END{print m+0}' "$txn/ids") || return 1
+	reserved=$(jq -s 'map(._id // empty | tonumber?) | max // 0' "$reuse_file") || return 1
+	if [ "$reserved" -gt "$max_id" ];then max_id="$reserved";fi
+	if [ "$next" -le "$max_id" ];then next=$((max_id + 1));fi
+	now_ts=$(fss_now_ts_ms) || return 1
+	jq -nr --arg mode "$mode" --argjson next "$next" --argjson ts "$now_ts" --slurpfile old "$txn/raw" '
+		def normalize_json_config:
+			. as $raw
+			| if (($raw | type) != "string") or $raw == "" then
+				$raw
+			else
+				(
+					try ($raw | fromjson | tojson)
+					catch (
+						try ($raw | gsub("\\\\\""; "\"") | fromjson | tojson)
+						catch $raw
+					)
+				)
+			end;
+		def canonical:
+			if type == "object" then
+				to_entries | sort_by(.key) | map(.value |= canonical) | from_entries
+			elif type == "array" then
+				map(canonical)
+			else
+				.
+			end;
+		def legacy_b64_mode:
+			((._b64_mode // "") != "raw") and (((._source // "") == "") or ((._source // "") == "subscribe"));
+		def decode_b64_field($field):
+			if legacy_b64_mode and has($field) and (.[$field] // "") != "" then
+				.[$field] as $raw | .[$field] |= (try @base64d catch $raw)
+			else
+				.
+			end;
+		def norm_source:
+			((._source // "") | tostring) | if . == "" then "subscribe" else . end;
+		def norm_created($fallback):
+			(((._created_at // $fallback) | tonumber?) // $fallback) | if . < 1000000000000 then (. * 1000) else . end;
+		def clean_base:
+			with_entries(select(.value != "" and .value != null))
+				| decode_b64_field("password")
+				| decode_b64_field("naive_pass")
+				| decode_b64_field("v2ray_json")
+				| decode_b64_field("xray_json")
+				| decode_b64_field("tuic_json")
+				| if has("v2ray_json") then .v2ray_json |= normalize_json_config else . end
+				| if has("xray_json") then .xray_json |= normalize_json_config else . end
+				| if has("tuic_json") then .tuic_json |= normalize_json_config else . end
+				| del(._schema, ._rev, ._updated_at, ._migrated_from, ._b64_mode, .server_ip, .latency, .ping)
+				| if ((.type // "") == "4" and ((.xray_prot // "") == "")) then .xray_prot = "vless" else . end;
+		def compare_key($id; $src):
+			(clean_base | del(._created_at, ._source) + {"_id": ($id | tostring), "_source": $src}) | canonical | tojson | @base64;
+		(reduce $old[] as $item ({};
+			(($item._id // "") | tostring) as $id
+			| if ($id | test("^[0-9]+$")) then
+				($item | norm_source) as $src
+				| .[$id] = {
+					"cmp": ($item | compare_key($id; $src)),
+					"rev": ((($item._rev // 1) | tonumber?) // 1),
+					"created": ($item | norm_created($ts)),
+					"source": $src
+				}
+			else
+				.
+			end
+		)) as $old_meta_map
+		| reduce inputs as $node (
+			{next: $next, rows: []};
+			($node | clean_base) as $clean
+			| (($clean._id // "") | tostring) as $raw_id
+			| (if ($raw_id | test("^[0-9]+$")) then ($raw_id | tonumber) else .next end) as $id
+			| ($id | tostring) as $id_str
+			| ($old_meta_map[$id_str] // null) as $old_meta
+			| (if (($node._source // "") | tostring) != "" then (($node._source // "") | tostring) elif $old_meta != null then $old_meta.source else "subscribe" end) as $src
+			| (if $old_meta != null then $old_meta.created else ($clean | norm_created($ts)) end) as $created_ts
+			| ($node | compare_key($id_str; $src)) as $new_cmp
+			| (if ($old_meta != null and ($mode == "append" or $old_meta.cmp == $new_cmp)) then "keep" else "write" end) as $action
+			| (if $old_meta != null then ($old_meta.rev + 1) else 1 end) as $next_rev
+			| (($clean | del(._source, ._created_at) + {
+				"_id": $id_str,
+				"_b64_mode": "raw",
+				"_source": $src,
+				"_created_at": $created_ts
+			}) | tojson | @base64) as $export_b64
+			| (($clean | del(._source, ._created_at) + {
+				"_schema": 2,
+				"_id": $id_str,
+				"_rev": (if $action == "keep" and $old_meta != null then $old_meta.rev else $next_rev end),
+				"_b64_mode": "raw",
+				"_source": $src,
+				"_created_at": $created_ts,
+				"_updated_at": $ts
+			}) | tojson | @base64) as $stored_b64
+			| .rows += [[
+				$id_str,
+				$action,
+				$stored_b64,
+				$export_b64
+			]]
+			| .next = (if ($raw_id | test("^[0-9]+$")) then .next else (.next + 1) end)
+		)
+		| .rows[]
+		| @tsv
+	' "$reuse_file" > "$txn/plan" 2>/dev/null || return 1
+	awk -F '\t' -v count="$input_count" '
+		NF != 4 || $1 !~ /^[0-9]+$/ || seen[$1]++ || $2 !~ /^(keep|write)$/ || !$3 || !$4 {exit 1}
+		END {if (!NR || NR != count) exit 1}
+	' "$txn/plan" || return 1
+	jq -Rc 'split("\t")[3] | @base64d | fromjson' "$txn/plan" > "$txn/mapped" || return 1
+	while IFS='	' read -r id action stored exported
+	do
+		if [ "$action" = write ];then
+			case ",$old_order," in *",$id,"*) expected=present ;; *) expected=absent ;; esac
+			sub_schema2_stage "$txn" "fss_node_$id" "$stored" "$expected" || return 1
+		elif [ "$mode" = append ];then
+			continue
+		fi
+		order="${order:+$order,}$id"
+		if [ "$id" -gt "$max_id" ];then max_id="$id";fi
+	done < "$txn/plan"
+	sub_schema2_stage "$txn" fss_node_order "$order" unchanged "$old_order" || return 1
+	sub_schema2_stage "$txn" fss_data_schema 2 || return 1
+	if [ -z "$old_next" ] || [ "$old_next" -le "$max_id" ];then
+		sub_schema2_stage "$txn" fss_node_next_id "$((max_id + 1))" unchanged "$old_next" || return 1
+	fi
+	if [ "$mode" = replace ] && [ "$SUB_REWRITE_ALL" = 1 ];then
+		sub_schema2_stage_ref "$txn" current "$order" "$CURR_NODE" "$CURR_NODE_IDENTITY" \
+			"$CURR_NODE_NAME" "$CURR_NODE_TYPE" "$CURR_NODE_SERVER" "$CURR_NODE_PORT" || return 1
+		sub_schema2_stage_ref "$txn" failover "$order" "$FAILOVER_NODE" "$FAILOVER_NODE_IDENTITY" \
+			"$FAILOVER_NODE_NAME" "$FAILOVER_NODE_TYPE" "$FAILOVER_NODE_SERVER" "$FAILOVER_NODE_PORT" || return 1
+	elif [ "$SUB_SCHEMA2_MANAGE_REFS" = 1 ];then
+		current=$(dbus get fss_node_current) || return 1
+		if [ -z "$current" ];then
+			sub_schema2_stage_ref "$txn" current "$order" "" "" || return 1
+		fi
+	fi
+	# 最后才删除旧记录。删除和引用更新都进入同一份回滚日志。
+	if [ "$mode" = replace ];then
+		awk -F '\t' 'NR==FNR {keep[$1]=1; next} !($1 in keep)' "$txn/plan" "$txn/ids" > "$txn/remove" || return 1
+		while IFS= read -r id
+		do
+			sub_schema2_stage "$txn" "fss_node_$id" "" present || return 1
+		done < "$txn/remove"
+	fi
+	return 0
+}
+
+sub_schema2_fallback(){
+	local input="$1" mode="$2" count="$3" txn="$1.txn.$$" key rest
+	mkdir -m 700 "$txn" || return 1
+	if ! sub_schema2_prepare "$txn" "$input" "$mode" "$count" || ! sub_schema2_commit "$txn" "$input";then
+		[ -f "$txn/undo" ] || rm -rf "$txn"
+		return 1
+	fi
+	SUB_SCHEMA2_REFS_COMMITTED=1
+	fss_set_storage_schema_cache 2 >/dev/null 2>&1 || true
+	if [ -s "$txn/changes" ];then
+		SUB_SCHEMA2_LAST_TOUCHED=1
+		while IFS='	' read -r key rest
+		do
+			case "$key" in fss_node_[0-9]*) fss_clear_webtest_cache_node "${key#fss_node_}" ;; esac
+		done < "$txn/changes"
+		fss_clear_webtest_runtime_results
+		fss_touch_node_catalog_ts >/dev/null 2>&1
+		fss_touch_node_config_ts >/dev/null 2>&1
+	fi
+	rm -rf "$txn"
 	return 0
 }
 
@@ -4976,15 +5306,16 @@ sub_write_nodes_schema2(){
 	local node_tool=""
 	local normalized_tmp=""
 	local plan_tmp=""
-	local old_order_csv="" next_id max_id reserved_max imported_order="" mapped_file meta_file now_ts identity_file reuse_file
-	local old_export_file="${SCHEMA2_BEFORE_EXPORT_JSONL}"
-	local new_ids_file="${input_file}.new_ids"
-	local removed_ids_file="${input_file}.removed_ids"
-	local node_id stored_b64 export_b64 export_json existing_blob
-	local touched_any=0
-	local prepared_reuse_temp=0
+	local input_count
 
-	[ -f "${input_file}" ] || return 1
+	SUB_SCHEMA2_LAST_TOUCHED=0
+	sub_validate_jsonl_file "${input_file}" || return 1
+	input_count=$(jq -s 'length' "${input_file}" 2>/dev/null || echo 0)
+	case "${input_count}" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "${input_count}" -gt 0 ] || return 1
+
 	SUB_NODE_TOOL_PLAN_FILE_CURRENT=""
 	node_tool="$(pick_node_tool 2>/dev/null)" || node_tool=""
 	if [ -n "${node_tool}" ];then
@@ -4997,160 +5328,14 @@ sub_write_nodes_schema2(){
 				rm -f "${normalized_tmp}" >/dev/null 2>&1
 			fi
 			[ -f "${plan_tmp}" ] && SUB_NODE_TOOL_PLAN_FILE_CURRENT="${plan_tmp}"
+			SUB_SCHEMA2_LAST_TOUCHED=1
 			fss_mark_native_schema2_storage >/dev/null 2>&1 || true
 			fss_clear_webtest_runtime_results
 			return 0
 		fi
 		rm -f "${plan_tmp}" "${normalized_tmp}" >/dev/null 2>&1
 	fi
-	mapped_file="${input_file}.mapped"
-	meta_file="${input_file}.meta"
-	identity_file="${input_file}.identity"
-	reuse_file="${input_file}.reuse"
-	if [ ! -f "${old_export_file}" ];then
-		sub_prepare_schema2_export_jsonl >/dev/null 2>&1 || true
-		[ -s "${SCHEMA2_EXPORT_JSONL}" ] && cp -f "${SCHEMA2_EXPORT_JSONL}" "${old_export_file}"
-	fi
-	[ -f "${old_export_file}" ] || : > "${old_export_file}"
-	: > "${mapped_file}"
-	if sub_file_has_complete_numeric_ids "${input_file}";then
-		reuse_file="${input_file}"
-	else
-		sub_prepare_identity_view_file "${input_file}" "${identity_file}" "" "" "" "" || {
-			rm -f "${mapped_file}" "${identity_file}"
-			return 1
-		}
-		sub_apply_existing_ids_by_identity "${identity_file}" "${reuse_file}" || {
-			rm -f "${mapped_file}" "${identity_file}" "${reuse_file}"
-			return 1
-		}
-		prepared_reuse_temp=1
-	fi
-	old_order_csv=$(dbus get fss_node_order)
-	next_id=$(dbus get fss_node_next_id)
-	[ -n "${next_id}" ] || next_id=1
-	max_id=$(printf '%s' "${old_order_csv}" | tr ',' '\n' | sed '/^$/d' | sort -n | tail -n1)
-	[ -n "${max_id}" ] || max_id=0
-	reserved_max=$(jq -r '._id // empty' "${input_file}" 2>/dev/null | sed '/^$/d' | sort -n | tail -n1)
-	if [ -n "${reserved_max}" ] && [ "${reserved_max}" -gt "${max_id}" ] 2>/dev/null;then
-		max_id="${reserved_max}"
-	fi
-	if [ "${next_id}" -le "${max_id}" ] 2>/dev/null;then
-		next_id=$((max_id + 1))
-	fi
-	now_ts=$(fss_now_ts_ms)
-	jq -nr -r -c --argjson next "${next_id}" --argjson ts "${now_ts}" --slurpfile old "${old_export_file}" '
-		def legacy_b64_mode:
-			((._b64_mode // "") != "raw") and (((._source // "") == "") or ((._source // "") == "subscribe"));
-		def decode_b64_field($field):
-			if legacy_b64_mode and has($field) and (.[$field] // "") != "" then
-				.[$field] as $raw | .[$field] |= (try @base64d catch $raw)
-			else
-				.
-			end;
-		def clean:
-			with_entries(select(.value != "" and .value != null))
-				| decode_b64_field("password")
-				| decode_b64_field("naive_pass")
-				| decode_b64_field("v2ray_json")
-				| decode_b64_field("xray_json")
-				| decode_b64_field("tuic_json")
-				| del(._schema, ._rev, ._source, ._updated_at, ._migrated_from, .server_ip, .latency, .ping)
-				| if ((.type // "") == "4" and ((.xray_prot // "") == "")) then .xray_prot = "vless" else . end;
-		(reduce $old[] as $item ({};
-			(($item._id // "") | tostring) as $id
-			| if $id != "" then
-				.[$id] = (($item | clean) | tojson | @base64)
-			else
-				.
-			end
-		)) as $old_export_map
-		| reduce inputs as $node (
-			{next: $next, rows: []};
-			($node | clean) as $clean
-			| ($clean._id // "" | tostring) as $raw_id
-			| (if ($raw_id | test("^[0-9]+$")) then ($raw_id | tonumber) else .next end) as $id
-			| ($clean | tojson | @base64) as $export_b64
-			| ($old_export_map[($id | tostring)] // "") as $old_export_b64
-			| .rows += [[
-				($id | tostring),
-				(if $old_export_b64 == $export_b64 then
-					""
-				else
-					(($clean + {
-						"_schema": 2,
-						"_id": ($id | tostring),
-						"_rev": 1,
-						"_b64_mode": "raw",
-						"_source": "subscribe",
-						"_updated_at": $ts
-					} + {
-						"_created_at": (((($clean._created_at // $ts) | tonumber?) // $ts) | if . < 1000000000000 then (. * 1000) else . end)
-					}) | tojson | @base64)
-				end),
-				$export_b64
-			]]
-			| .next = (if ($raw_id | test("^[0-9]+$")) then .next else (.next + 1) end)
-		)
-		| .rows[]
-		| @tsv
-	' "${reuse_file}" > "${meta_file}" 2>/dev/null || {
-		rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${reuse_file}"
-		return 1
-	}
-	: > "${new_ids_file}"
-
-	while IFS='	' read -r node_id stored_b64 export_b64
-	do
-		[ -n "${node_id}" ] || continue
-		echo "${node_id}" >> "${new_ids_file}"
-		if [ -n "${stored_b64}" ];then
-			existing_blob="$(dbus get fss_node_${node_id})"
-			if [ -n "${existing_blob}" ] && [ "${existing_blob}" = "${stored_b64}" ];then
-				:
-			else
-				fss_clear_webtest_cache_node "${node_id}"
-				dbus set fss_node_${node_id}="${stored_b64}"
-				touched_any=1
-			fi
-		fi
-		export_json=$(fss_b64_decode "${export_b64}")
-		printf '%s\n' "${export_json}" >> "${mapped_file}"
-		imported_order="${imported_order}${imported_order:+,}${node_id}"
-		if [ "${node_id}" -gt "${max_id}" ] 2>/dev/null;then
-			max_id="${node_id}"
-		fi
-	done < "${meta_file}"
-	printf '%s' "${old_order_csv}" | tr ',' '\n' | sed '/^$/d' | while IFS= read -r node_id
-	do
-		[ -n "${node_id}" ] || continue
-		grep -Fxq "${node_id}" "${new_ids_file}" 2>/dev/null && continue
-		echo "${node_id}"
-	done > "${removed_ids_file}"
-	while IFS= read -r node_id
-	do
-		[ -n "${node_id}" ] || continue
-		fss_clear_webtest_cache_node "${node_id}"
-		dbus remove fss_node_${node_id}
-		touched_any=1
-	done < "${removed_ids_file}"
-	rm -f "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}"
-	[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
-
-	if [ -z "${imported_order}" ];then
-		rm -f "${mapped_file}"
-		return 1
-	fi
-	dbus set fss_node_order="${imported_order}"
-	dbus set fss_data_schema=2
-	fss_set_storage_schema_cache 2 >/dev/null 2>&1 || true
-	dbus set fss_node_next_id="$((max_id + 1))"
-	fss_mark_native_schema2_storage >/dev/null 2>&1 || true
-	[ "${touched_any}" = "1" ] && fss_clear_webtest_runtime_results
-	fss_touch_node_catalog_ts >/dev/null 2>&1
-	fss_touch_node_config_ts >/dev/null 2>&1
-	mv "${mapped_file}" "${input_file}"
-	return 0
+	sub_schema2_fallback "$input_file" replace "$input_count"
 }
 
 sub_can_fast_append_schema2(){
@@ -5185,14 +5370,10 @@ sub_append_nodes_schema2(){
 	local node_tool=""
 	local normalized_tmp=""
 	local plan_tmp=""
-	local assigned_file="${input_file}.append"
-	local meta_file="${input_file}.append.meta"
-	local new_ids_file="${input_file}.append.ids"
-	local old_order_csv="" next_id max_id imported_order=""
-	local now_ts node_id stored_b64 touched_any=0
 
+	SUB_SCHEMA2_LAST_TOUCHED=0
 	[ "${SUB_STORAGE_SCHEMA}" = "2" ] || return 1
-	[ -f "${input_file}" ] || return 1
+	sub_validate_jsonl_file "${input_file}" || return 1
 	SUB_NODE_TOOL_PLAN_FILE_CURRENT=""
 	node_tool="$(pick_node_tool 2>/dev/null)" || node_tool=""
 	if [ -n "${node_tool}" ];then
@@ -5206,6 +5387,7 @@ sub_append_nodes_schema2(){
 					rm -f "${normalized_tmp}" >/dev/null 2>&1
 				fi
 				[ -f "${plan_tmp}" ] && SUB_NODE_TOOL_PLAN_FILE_CURRENT="${plan_tmp}"
+				SUB_SCHEMA2_LAST_TOUCHED=1
 				fss_mark_native_schema2_storage >/dev/null 2>&1 || true
 				fss_clear_webtest_runtime_results
 				return 0
@@ -5218,6 +5400,7 @@ sub_append_nodes_schema2(){
 					rm -f "${normalized_tmp}" >/dev/null 2>&1
 				fi
 				[ -f "${plan_tmp}" ] && SUB_NODE_TOOL_PLAN_FILE_CURRENT="${plan_tmp}"
+				SUB_SCHEMA2_LAST_TOUCHED=1
 				fss_mark_native_schema2_storage >/dev/null 2>&1 || true
 				fss_clear_webtest_runtime_results
 				return 0
@@ -5225,178 +5408,9 @@ sub_append_nodes_schema2(){
 		fi
 		rm -f "${normalized_tmp}" "${plan_tmp}" >/dev/null 2>&1
 	fi
-
-	old_order_csv=$(dbus get fss_node_order)
-	next_id=$(dbus get fss_node_next_id)
-	[ -n "${next_id}" ] || next_id=1
-	max_id=$(printf '%s' "${old_order_csv}" | tr ',' '\n' | sed '/^$/d' | sort -n | tail -n1)
-	[ -n "${max_id}" ] || max_id=0
-	if [ "${next_id}" -le "${max_id}" ] 2>/dev/null;then
-		next_id=$((max_id + 1))
-	fi
-	now_ts=$(fss_now_ts_ms)
-
-	jq -nr -r -c --argjson next "${next_id}" --argjson ts "${now_ts}" '
-		def normalize_json_config:
-			. as $raw
-			| if (($raw | type) != "string") or $raw == "" then
-				$raw
-			else
-				(
-					try ($raw | fromjson | tojson)
-					catch (
-						try ($raw | gsub("\\\\\""; "\"") | fromjson | tojson)
-						catch $raw
-					)
-				)
-			end;
-		def legacy_b64_mode:
-			((._b64_mode // "") != "raw") and (((._source // "") == "") or ((._source // "") == "subscribe"));
-		def decode_b64_field($field):
-			if legacy_b64_mode and has($field) and (.[$field] // "") != "" then
-				.[$field] as $raw | .[$field] |= (try @base64d catch $raw)
-			else
-				.
-			end;
-		def clean:
-			with_entries(select(.value != "" and .value != null))
-			| decode_b64_field("password")
-			| decode_b64_field("naive_pass")
-			| decode_b64_field("v2ray_json")
-			| decode_b64_field("xray_json")
-			| decode_b64_field("tuic_json")
-			| if has("v2ray_json") then .v2ray_json |= normalize_json_config else . end
-			| if has("xray_json") then .xray_json |= normalize_json_config else . end
-			| if has("tuic_json") then .tuic_json |= normalize_json_config else . end
-			| del(
-				._schema,
-				._rev,
-				._updated_at,
-				._migrated_from,
-				._b64_mode,
-				.server_ip,
-				.latency,
-				.ping
-			)
-			| if ((.type // "") == "4" and ((.xray_prot // "") == "")) then .xray_prot = "vless" else . end;
-		(reduce inputs as $node (
-			{next: $next, out: []};
-			($node | clean) as $clean
-			| (($clean._id // "") | tostring) as $raw_id
-			| if ($raw_id | test("^[0-9]+$")) then
-				.out += [($clean | tojson)]
-			else
-				($clean + {
-					"_id": (.next | tostring),
-					"_created_at": (((($clean._created_at // $ts) | tonumber?) // $ts) | if . < 1000000000000 then (. * 1000) else . end)
-				}) as $assigned
-				| .out += [($assigned | tojson)]
-				| .next += 1
-			end
-		)).out[]
-	' "${input_file}" > "${assigned_file}" 2>/dev/null || {
-		rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}"
-		return 1
-	}
-
-	jq -nr -r -c --argjson max "${max_id}" --argjson ts "${now_ts}" '
-		def normalize_json_config:
-			. as $raw
-			| if (($raw | type) != "string") or $raw == "" then
-				$raw
-			else
-				(
-					try ($raw | fromjson | tojson)
-					catch (
-						try ($raw | gsub("\\\\\""; "\"") | fromjson | tojson)
-						catch $raw
-					)
-				)
-			end;
-		def legacy_b64_mode:
-			((._b64_mode // "") != "raw") and (((._source // "") == "") or ((._source // "") == "subscribe"));
-		def decode_b64_field($field):
-			if legacy_b64_mode and has($field) and (.[$field] // "") != "" then
-				.[$field] as $raw | .[$field] |= (try @base64d catch $raw)
-			else
-				.
-			end;
-		def clean:
-			with_entries(select(.value != "" and .value != null))
-			| decode_b64_field("password")
-			| decode_b64_field("naive_pass")
-			| decode_b64_field("v2ray_json")
-			| decode_b64_field("xray_json")
-			| decode_b64_field("tuic_json")
-			| if has("v2ray_json") then .v2ray_json |= normalize_json_config else . end
-			| if has("xray_json") then .xray_json |= normalize_json_config else . end
-			| if has("tuic_json") then .tuic_json |= normalize_json_config else . end
-			| del(
-				._schema,
-				._rev,
-				._updated_at,
-				._migrated_from,
-				._b64_mode,
-				.server_ip,
-				.latency,
-				.ping
-			)
-			| if ((.type // "") == "4" and ((.xray_prot // "") == "")) then .xray_prot = "vless" else . end;
-		foreach inputs as $node (null;
-			($node | clean) as $clean
-			| (($clean._id // "") | tostring) as $id
-			| select(($id | test("^[0-9]+$")) and (($id | tonumber) > $max))
-			| [
-				$id,
-				(($clean + {
-					"_schema": 2,
-					"_id": $id,
-					"_rev": 1,
-					"_b64_mode": "raw",
-					"_source": (((($clean._source // "") | tostring)) | if . == "" then "subscribe" else . end),
-					"_updated_at": $ts
-				} + {
-					"_created_at": (((($clean._created_at // $ts) | tonumber?) // $ts) | if . < 1000000000000 then (. * 1000) else . end)
-				}) | tojson | @base64)
-			] | @tsv
-		)
-	' "${assigned_file}" > "${meta_file}" 2>/dev/null || {
-		rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}"
-		return 1
-	}
-
-	: > "${new_ids_file}"
-	while IFS='	' read -r node_id stored_b64
-	do
-		[ -n "${node_id}" ] || continue
-		dbus set fss_node_${node_id}="${stored_b64}"
-		echo "${node_id}" >> "${new_ids_file}"
-		touched_any=1
-	done < "${meta_file}"
-
-	imported_order=$(printf '%s' "${old_order_csv}")
-	if [ -s "${new_ids_file}" ];then
-		while IFS= read -r node_id
-		do
-			[ -n "${node_id}" ] || continue
-			imported_order="${imported_order}${imported_order:+,}${node_id}"
-			if [ "${node_id}" -gt "${max_id}" ] 2>/dev/null;then
-				max_id="${node_id}"
-			fi
-		done < "${new_ids_file}"
-	fi
-
-	[ -n "${imported_order}" ] && dbus set fss_node_order="${imported_order}" || dbus remove fss_node_order
-	dbus set fss_data_schema=2
-	fss_set_storage_schema_cache 2 >/dev/null 2>&1 || true
-	dbus set fss_node_next_id="$((max_id + 1))"
-	fss_mark_native_schema2_storage >/dev/null 2>&1 || true
-	[ "${touched_any}" = "1" ] && fss_clear_webtest_runtime_results
-	fss_touch_node_catalog_ts >/dev/null 2>&1
-	fss_touch_node_config_ts >/dev/null 2>&1
-	mv -f "${assigned_file}" "${input_file}"
-	rm -f "${meta_file}" "${new_ids_file}"
-	return 0
+	local input_count
+	input_count=$(jq -s 'length' "$input_file") || return 1
+	sub_schema2_fallback "$input_file" append "$input_count"
 }
 
 sub_sync_single_source_schema2(){
@@ -5741,6 +5755,7 @@ decode_urllink(){
 
 json2skipd(){
 	local file_name=$1
+	local SUB_SCHEMA2_MANAGE_REFS=1 SUB_SCHEMA2_REFS_COMMITTED=0
 	if [ "${SUB_STORAGE_SCHEMA}" = "2" ];then
 		if [ "${SUB_FAST_APPEND}" = "1" ];then
 			sub_append_nodes_schema2 "${DIR}/${file_name}.txt" "${SUB_FAST_APPEND_REUSE}" || {
@@ -5751,7 +5766,7 @@ json2skipd(){
 			SUB_FAST_APPEND_USED=1
 			SUB_FAST_APPEND=0
 			SUB_FAST_APPEND_REUSE=1
-			if [ -z "$(fss_get_current_node_id)" ];then
+			if [ "$SUB_SCHEMA2_REFS_COMMITTED" != 1 ] && [ -z "$(fss_get_current_node_id)" ];then
 				local first_id=$(sub_list_node_ids | sed -n '1p')
 				[ -n "${first_id}" ] && fss_set_current_node_id "${first_id}"
 			fi
@@ -5761,14 +5776,15 @@ json2skipd(){
 			return 0
 		fi
 		sub_write_nodes_schema2 "${DIR}/${file_name}.txt" || return 1
-		if [ "${SUB_REWRITE_ALL}" = "1" ];then
+		if [ "$SUB_SCHEMA2_REFS_COMMITTED" = 1 ];then
+			SUB_REWRITE_ALL=0
+		elif [ "${SUB_REWRITE_ALL}" = "1" ];then
 			sub_restore_active_nodes_after_rewrite "${DIR}/${file_name}.txt"
 			SUB_REWRITE_ALL=0
 		elif [ -z "$(fss_get_current_node_id)" ];then
 			local first_id=$(sub_list_node_ids | sed -n '1p')
 			[ -n "${first_id}" ] && fss_set_current_node_id "${first_id}"
 		fi
-		fss_clear_webtest_runtime_results
 		echo_date "😀节点信息写入成功！"
 		sub_schedule_background_sync
 		sub_refresh_node_state
@@ -8726,8 +8742,7 @@ get_online_rule_now(){
 		if [ "${md5_loc}" == "${md5_new}" ];then
 			echo_date "🆚对比结果：本地节点已经是最新，跳过！"
 			rm -rf "${DIR}/online_${sub_count}_${SUB_SOURCE_TAG}.txt"
-			sub_update_raw_cache "${SUB_LINK_HASH}" "${decoded_file}"
-			sub_update_parsed_cache "${SUB_LINK_HASH}" "${ISLOCALFILE}"
+			sub_stage_source_cache "${SUB_LINK_HASH}" "${decoded_file}" "${ISLOCALFILE}"
 		else
 			sub_log_nodes_file_change_reason "${ISLOCALFILE}" "${DIR}/online_${sub_count}_${SUB_SOURCE_TAG}.txt"
 			if [ -n "${SUB_TOOL_DIFF_FILE_CURRENT}" ] && [ -f "${SUB_TOOL_DIFF_FILE_CURRENT}" ];then
@@ -8743,8 +8758,7 @@ get_online_rule_now(){
 				echo_date "⚠️更新本地订阅节点文件失败：${DIR}/online_${sub_count}_${SUB_SOURCE_TAG}.txt -> ${ISLOCALFILE}"
 				return 1
 			}
-			sub_update_raw_cache "${SUB_LINK_HASH}" "${decoded_file}"
-			sub_update_parsed_cache "${SUB_LINK_HASH}" "${ISLOCALFILE}"
+			sub_stage_source_cache "${SUB_LINK_HASH}" "${decoded_file}" "${ISLOCALFILE}"
 			sub_mark_changed_source_tag "${SUB_SOURCE_TAG}"
 			SUB_LOCAL_CHANGED=1
 		fi
@@ -8757,8 +8771,7 @@ get_online_rule_now(){
 			echo_date "⚠️写入本地订阅节点文件失败：${DIR}/online_${sub_count}_${SUB_SOURCE_TAG}.txt -> ${DIR}/local_${sub_count}_${SUB_SOURCE_TAG}.txt"
 			return 1
 		}
-		sub_update_raw_cache "${SUB_LINK_HASH}" "${decoded_file}"
-		sub_update_parsed_cache "${SUB_LINK_HASH}" "${DIR}/local_${sub_count}_${SUB_SOURCE_TAG}.txt"
+		sub_stage_source_cache "${SUB_LINK_HASH}" "${decoded_file}" "${DIR}/local_${sub_count}_${SUB_SOURCE_TAG}.txt"
 		sub_mark_changed_source_tag "${SUB_SOURCE_TAG}"
 		SUB_LOCAL_CHANGED=1
 		return 0
@@ -8851,6 +8864,7 @@ start_node_subscribe(){
 	# 2. 创建临时文件夹，用于存放订阅过程中的临时文件
 	mkdir -p $DIR
 	rm -rf $DIR/*
+	mkdir -m 700 "$DIR/pending" || return 1
 	sub_reset_schema2_cache
 	: > "${ACTIVE_SOURCE_TAGS}"
 	active_hash_file="${DIR}/active_link_hashes.txt"
@@ -8864,9 +8878,6 @@ start_node_subscribe(){
 		sub_collect_active_link_hashes_from_profiles_file "${active_hash_file}" "${profiles_file}"
 	else
 		sub_collect_active_link_hashes "${active_hash_file}" "${online_urls}"
-	fi
-	if [ "${SUB_SINGLE_PROFILE_SYNC}" != "1" ]; then
-		sub_prune_subscribe_cache "${active_hash_file}"
 	fi
 
 	# 3.订阅前检查节点是否储存正常，不需要了
@@ -8920,7 +8931,9 @@ start_node_subscribe(){
 			get_online_rule_now "${url}"
 			case $? in
 			0)
-				subprof_mark_state_success "${profile_id}" "${SUB_LAST_URL_HASH}" "${SUB_LAST_ONLINE_GROUP}" "${SUB_LAST_DOWNLOAD_TOOL}" "${SUB_LAST_DOWNLOAD_PATH}" "${SUB_ACTIVE_UA_MODE}" "${SUB_ACTIVE_UA_PRESET}" || true
+				printf '%s\n' "$profile_id" "$SUB_LAST_URL_HASH" "$(printf '%s' "$SUB_LAST_ONLINE_GROUP" | tr '\r\n' ' ')" \
+					"$SUB_LAST_DOWNLOAD_TOOL" "$SUB_LAST_DOWNLOAD_PATH" "$SUB_ACTIVE_UA_MODE" "$SUB_ACTIVE_UA_PRESET" \
+					> "$DIR/pending/success.$sub_count" || return 1
 				continue
 				;;
 			*)
@@ -8976,6 +8989,7 @@ start_node_subscribe(){
 	# 5. 写入所有节点
 	if [ "${SUB_LOCAL_CHANGED}" != "1" ];then
 		echo_date "ℹ️本次订阅没有任何节点发生变化，不进行写入，继续！"
+		sub_publish_subscription_results "$active_hash_file"
 		sub_refresh_runtime_dns_after_airport_special_change
 		echo_date "🧹一点点清理工作..."
 		echo_date "🎉所有订阅任务完成，请等待6秒，或者手动关闭本窗口！"
@@ -8986,6 +9000,7 @@ start_node_subscribe(){
 	if [ -n "${ISNEW}" ];then
 		echo_date "ℹ️正在评估本次写入方式..."
 		if [ "${SUB_STORAGE_SCHEMA}" = "2" ] && sub_try_sync_single_source_fast_path;then
+			sub_publish_subscription_results "$active_hash_file"
 			return 0
 		fi
 		echo_date "🧭未命中单来源快路径，回退全量写入流程..."
@@ -9015,6 +9030,7 @@ start_node_subscribe(){
 		else
 			echo_date "ℹ️本次订阅没有任何节点发生变化，不进行写入，继续！"
 		fi
+		sub_publish_subscription_results "$active_hash_file"
 		cp -f "$DIR/ss_nodes_new.txt" "${LOCAL_NODES_BAK}"
 		echo_date "🧹一点点清理工作..."
 		echo_date "🎉所有订阅任务完成，请等待6秒，或者手动关闭本窗口！"
