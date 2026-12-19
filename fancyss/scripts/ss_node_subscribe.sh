@@ -4971,20 +4971,65 @@ sub_apply_existing_ids_by_identity(){
 	return 0
 }
 
+sub_rollback_schema2_writes(){
+	local rollback_file="$1"
+	local prev_order="$2"
+	local prev_next_id="$3"
+	local prev_schema="$4"
+	local touched_meta="${5:-0}"
+	local rb_id="" rb_had="" rb_val=""
+
+	if [ -f "${rollback_file}" ];then
+		while IFS='	' read -r rb_id rb_had rb_val
+		do
+			[ -n "${rb_id}" ] || continue
+			if [ "${rb_had}" = "1" ] && [ -n "${rb_val}" ] && [ "${rb_val}" != "-" ];then
+				dbus set "fss_node_${rb_id}=${rb_val}" >/dev/null 2>&1 || true
+			else
+				dbus remove "fss_node_${rb_id}" >/dev/null 2>&1 || true
+			fi
+		done < "${rollback_file}"
+	fi
+	if [ "${touched_meta}" = "1" ];then
+		if [ -n "${prev_order}" ];then
+			dbus set fss_node_order="${prev_order}" >/dev/null 2>&1 || true
+		else
+			dbus remove fss_node_order >/dev/null 2>&1 || true
+		fi
+		if [ -n "${prev_next_id}" ];then
+			dbus set fss_node_next_id="${prev_next_id}" >/dev/null 2>&1 || true
+		else
+			dbus remove fss_node_next_id >/dev/null 2>&1 || true
+		fi
+		if [ -n "${prev_schema}" ];then
+			dbus set fss_data_schema="${prev_schema}" >/dev/null 2>&1 || true
+		fi
+	fi
+}
+
 sub_write_nodes_schema2(){
 	local input_file="$1"
 	local node_tool=""
 	local normalized_tmp=""
 	local plan_tmp=""
-	local old_order_csv="" next_id max_id reserved_max imported_order="" mapped_file meta_file now_ts identity_file reuse_file
+	local old_order_csv="" old_next_id="" old_schema="" next_id max_id reserved_max imported_order="" mapped_file meta_file now_ts identity_file reuse_file
 	local old_export_file="${SCHEMA2_BEFORE_EXPORT_JSONL}"
 	local new_ids_file="${input_file}.new_ids"
 	local removed_ids_file="${input_file}.removed_ids"
-	local node_id stored_b64 export_b64 export_json existing_blob
-	local touched_any=0
+	local rollback_file="${input_file}.rollback"
+	local node_id write_action stored_b64 export_b64 export_json existing_blob verify_blob
+	local input_count=0 plan_count=0 dup_count=0
+	local touched_any=0 order_changed=0 touched_meta=0
 	local prepared_reuse_temp=0
 
-	[ -f "${input_file}" ] || return 1
+	SUB_SCHEMA2_LAST_TOUCHED=0
+	sub_validate_jsonl_file "${input_file}" || return 1
+	input_count=$(jq -s 'length' "${input_file}" 2>/dev/null || echo 0)
+	case "${input_count}" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "${input_count}" -gt 0 ] || return 1
+
 	SUB_NODE_TOOL_PLAN_FILE_CURRENT=""
 	node_tool="$(pick_node_tool 2>/dev/null)" || node_tool=""
 	if [ -n "${node_tool}" ];then
@@ -4997,6 +5042,7 @@ sub_write_nodes_schema2(){
 				rm -f "${normalized_tmp}" >/dev/null 2>&1
 			fi
 			[ -f "${plan_tmp}" ] && SUB_NODE_TOOL_PLAN_FILE_CURRENT="${plan_tmp}"
+			SUB_SCHEMA2_LAST_TOUCHED=1
 			fss_mark_native_schema2_storage >/dev/null 2>&1 || true
 			fss_clear_webtest_runtime_results
 			return 0
@@ -5027,11 +5073,13 @@ sub_write_nodes_schema2(){
 		prepared_reuse_temp=1
 	fi
 	old_order_csv=$(dbus get fss_node_order)
-	next_id=$(dbus get fss_node_next_id)
+	old_next_id=$(dbus get fss_node_next_id)
+	old_schema=$(dbus get fss_data_schema)
+	next_id="${old_next_id}"
 	[ -n "${next_id}" ] || next_id=1
 	max_id=$(printf '%s' "${old_order_csv}" | tr ',' '\n' | sed '/^$/d' | sort -n | tail -n1)
 	[ -n "${max_id}" ] || max_id=0
-	reserved_max=$(jq -r '._id // empty' "${input_file}" 2>/dev/null | sed '/^$/d' | sort -n | tail -n1)
+	reserved_max=$(jq -r '._id // empty' "${reuse_file}" 2>/dev/null | sed '/^$/d' | sort -n | tail -n1)
 	if [ -n "${reserved_max}" ] && [ "${reserved_max}" -gt "${max_id}" ] 2>/dev/null;then
 		max_id="${reserved_max}"
 	fi
@@ -5040,6 +5088,27 @@ sub_write_nodes_schema2(){
 	fi
 	now_ts=$(fss_now_ts_ms)
 	jq -nr -r -c --argjson next "${next_id}" --argjson ts "${now_ts}" --slurpfile old "${old_export_file}" '
+		def normalize_json_config:
+			. as $raw
+			| if (($raw | type) != "string") or $raw == "" then
+				$raw
+			else
+				(
+					try ($raw | fromjson | tojson)
+					catch (
+						try ($raw | gsub("\\\\\""; "\"") | fromjson | tojson)
+						catch $raw
+					)
+				)
+			end;
+		def canonical:
+			if type == "object" then
+				to_entries | sort_by(.key) | map(.value |= canonical) | from_entries
+			elif type == "array" then
+				map(canonical)
+			else
+				.
+			end;
 		def legacy_b64_mode:
 			((._b64_mode // "") != "raw") and (((._source // "") == "") or ((._source // "") == "subscribe"));
 		def decode_b64_field($field):
@@ -5048,46 +5117,68 @@ sub_write_nodes_schema2(){
 			else
 				.
 			end;
-		def clean:
+		def norm_source:
+			((._source // "") | tostring) | if . == "" then "subscribe" else . end;
+		def norm_created($fallback):
+			(((._created_at // $fallback) | tonumber?) // $fallback) | if . < 1000000000000 then (. * 1000) else . end;
+		def clean_base:
 			with_entries(select(.value != "" and .value != null))
 				| decode_b64_field("password")
 				| decode_b64_field("naive_pass")
 				| decode_b64_field("v2ray_json")
 				| decode_b64_field("xray_json")
 				| decode_b64_field("tuic_json")
-				| del(._schema, ._rev, ._source, ._updated_at, ._migrated_from, .server_ip, .latency, .ping)
+				| if has("v2ray_json") then .v2ray_json |= normalize_json_config else . end
+				| if has("xray_json") then .xray_json |= normalize_json_config else . end
+				| if has("tuic_json") then .tuic_json |= normalize_json_config else . end
+				| del(._schema, ._rev, ._updated_at, ._migrated_from, ._b64_mode, .server_ip, .latency, .ping)
 				| if ((.type // "") == "4" and ((.xray_prot // "") == "")) then .xray_prot = "vless" else . end;
+		def compare_key($id; $src):
+			(clean_base | del(._created_at, ._source) + {"_id": ($id | tostring), "_source": $src}) | canonical | tojson | @base64;
 		(reduce $old[] as $item ({};
 			(($item._id // "") | tostring) as $id
-			| if $id != "" then
-				.[$id] = (($item | clean) | tojson | @base64)
+			| if ($id | test("^[0-9]+$")) then
+				($item | norm_source) as $src
+				| .[$id] = {
+					"cmp": ($item | compare_key($id; $src)),
+					"rev": ((($item._rev // 1) | tonumber?) // 1),
+					"created": ($item | norm_created($ts)),
+					"source": $src
+				}
 			else
 				.
 			end
-		)) as $old_export_map
+		)) as $old_meta_map
 		| reduce inputs as $node (
 			{next: $next, rows: []};
-			($node | clean) as $clean
-			| ($clean._id // "" | tostring) as $raw_id
+			($node | clean_base) as $clean
+			| (($clean._id // "") | tostring) as $raw_id
 			| (if ($raw_id | test("^[0-9]+$")) then ($raw_id | tonumber) else .next end) as $id
-			| ($clean | tojson | @base64) as $export_b64
-			| ($old_export_map[($id | tostring)] // "") as $old_export_b64
+			| ($id | tostring) as $id_str
+			| ($old_meta_map[$id_str] // null) as $old_meta
+			| (if (($node._source // "") | tostring) != "" then (($node._source // "") | tostring) elif $old_meta != null then $old_meta.source else "subscribe" end) as $src
+			| (if $old_meta != null then $old_meta.created else ($clean | norm_created($ts)) end) as $created_ts
+			| ($node | compare_key($id_str; $src)) as $new_cmp
+			| (if ($old_meta != null and $old_meta.cmp == $new_cmp) then "keep" else "write" end) as $action
+			| (if $old_meta != null then ($old_meta.rev + 1) else 1 end) as $next_rev
+			| (($clean | del(._source, ._created_at) + {
+				"_id": $id_str,
+				"_source": $src,
+				"_created_at": $created_ts
+			}) | tojson | @base64) as $export_b64
+			| (($clean | del(._source, ._created_at) + {
+				"_schema": 2,
+				"_id": $id_str,
+				"_rev": (if $action == "keep" and $old_meta != null then $old_meta.rev else $next_rev end),
+				"_b64_mode": "raw",
+				"_source": $src,
+				"_created_at": $created_ts,
+				"_updated_at": $ts
+			}) | tojson | @base64) as $stored_b64
 			| .rows += [[
-				($id | tostring),
-				(if $old_export_b64 == $export_b64 then
-					""
-				else
-					(($clean + {
-						"_schema": 2,
-						"_id": ($id | tostring),
-						"_rev": 1,
-						"_b64_mode": "raw",
-						"_source": "subscribe",
-						"_updated_at": $ts
-					} + {
-						"_created_at": (((($clean._created_at // $ts) | tonumber?) // $ts) | if . < 1000000000000 then (. * 1000) else . end)
-					}) | tojson | @base64)
-				end),
+				$id_str,
+				$action,
+				$stored_b64,
 				$export_b64
 			]]
 			| .next = (if ($raw_id | test("^[0-9]+$")) then .next else (.next + 1) end)
@@ -5095,32 +5186,135 @@ sub_write_nodes_schema2(){
 		| .rows[]
 		| @tsv
 	' "${reuse_file}" > "${meta_file}" 2>/dev/null || {
-		rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${reuse_file}"
+		rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+		[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
 		return 1
 	}
-	: > "${new_ids_file}"
 
-	while IFS='	' read -r node_id stored_b64 export_b64
+	# 写入前校验：条数、四列非空、动作合法、ID 纯数字且唯一
+	plan_count=$(wc -l < "${meta_file}" 2>/dev/null | tr -d ' ')
+	case "${plan_count}" in
+		''|*[!0-9]*) plan_count=0 ;;
+	esac
+	if [ "${plan_count}" -ne "${input_count}" ] || [ "${plan_count}" -le 0 ];then
+		rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+		[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+		return 1
+	fi
+
+	: > "${new_ids_file}"
+	while IFS='	' read -r node_id write_action stored_b64 export_b64
 	do
-		[ -n "${node_id}" ] || continue
+		case "${node_id}" in
+			''|*[!0-9]*)
+				rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+				[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+				return 1
+				;;
+		esac
+		case "${write_action}" in
+			keep|write) ;;
+			*)
+				rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+				[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+				return 1
+				;;
+		esac
+		if [ -z "${stored_b64}" ] || [ -z "${export_b64}" ];then
+			rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+			[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+			return 1
+		fi
 		echo "${node_id}" >> "${new_ids_file}"
-		if [ -n "${stored_b64}" ];then
-			existing_blob="$(dbus get fss_node_${node_id})"
-			if [ -n "${existing_blob}" ] && [ "${existing_blob}" = "${stored_b64}" ];then
-				:
+	done < "${meta_file}"
+
+	dup_count=$(sort "${new_ids_file}" | uniq -d | wc -l | tr -d ' ')
+	if [ "${dup_count:-0}" -ne 0 ];then
+		rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+		[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+		return 1
+	fi
+
+	: > "${rollback_file}"
+	while IFS='	' read -r node_id write_action stored_b64 export_b64
+	do
+		existing_blob="$(dbus get "fss_node_${node_id}" 2>/dev/null)"
+		if [ "${write_action}" = "write" ] || [ -z "${existing_blob}" ];then
+			if [ -n "${existing_blob}" ];then
+				printf '%s\t1\t%s\n' "${node_id}" "${existing_blob}" >> "${rollback_file}"
 			else
+				printf '%s\t0\t-\n' "${node_id}" >> "${rollback_file}"
+			fi
+			if [ "${existing_blob}" != "${stored_b64}" ];then
+				if ! dbus set "fss_node_${node_id}=${stored_b64}";then
+					sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 0
+					rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+					[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+					return 1
+				fi
+				verify_blob="$(dbus get "fss_node_${node_id}" 2>/dev/null)"
+				if [ "${verify_blob}" != "${stored_b64}" ];then
+					sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 0
+					rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+					[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+					return 1
+				fi
 				fss_clear_webtest_cache_node "${node_id}"
-				dbus set fss_node_${node_id}="${stored_b64}"
 				touched_any=1
 			fi
 		fi
 		export_json=$(fss_b64_decode "${export_b64}")
+		if [ -z "${export_json}" ];then
+			sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 0
+			rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+			[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+			return 1
+		fi
 		printf '%s\n' "${export_json}" >> "${mapped_file}"
 		imported_order="${imported_order}${imported_order:+,}${node_id}"
 		if [ "${node_id}" -gt "${max_id}" ] 2>/dev/null;then
 			max_id="${node_id}"
 		fi
 	done < "${meta_file}"
+
+	if [ -z "${imported_order}" ];then
+		sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 0
+		rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+		[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+		return 1
+	fi
+
+	# 新记录写入与校验全部完成后再更新顺序与删除旧节点
+	if [ "${imported_order}" != "${old_order_csv}" ];then
+		touched_meta=1
+		if ! dbus set fss_node_order="${imported_order}";then
+			sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 1
+			rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+			[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+			return 1
+		fi
+		order_changed=1
+	fi
+	if [ "${old_schema}" != "2" ];then
+		touched_meta=1
+		if ! dbus set fss_data_schema=2;then
+			sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 1
+			rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+			[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+			return 1
+		fi
+	fi
+	fss_set_storage_schema_cache 2 >/dev/null 2>&1 || true
+	if [ -z "${old_next_id}" ] || [ "${old_next_id}" -le "${max_id}" ] 2>/dev/null;then
+		touched_meta=1
+		if ! dbus set fss_node_next_id="$((max_id + 1))";then
+			sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 1
+			rm -f "${mapped_file}" "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
+			[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
+			return 1
+		fi
+	fi
+
 	printf '%s' "${old_order_csv}" | tr ',' '\n' | sed '/^$/d' | while IFS= read -r node_id
 	do
 		[ -n "${node_id}" ] || continue
@@ -5131,24 +5325,19 @@ sub_write_nodes_schema2(){
 	do
 		[ -n "${node_id}" ] || continue
 		fss_clear_webtest_cache_node "${node_id}"
-		dbus remove fss_node_${node_id}
+		dbus remove "fss_node_${node_id}"
 		touched_any=1
 	done < "${removed_ids_file}"
-	rm -f "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}"
+	rm -f "${meta_file}" "${identity_file}" "${new_ids_file}" "${removed_ids_file}" "${rollback_file}"
 	[ "${prepared_reuse_temp}" = "1" ] && rm -f "${reuse_file}"
 
-	if [ -z "${imported_order}" ];then
-		rm -f "${mapped_file}"
-		return 1
-	fi
-	dbus set fss_node_order="${imported_order}"
-	dbus set fss_data_schema=2
-	fss_set_storage_schema_cache 2 >/dev/null 2>&1 || true
-	dbus set fss_node_next_id="$((max_id + 1))"
 	fss_mark_native_schema2_storage >/dev/null 2>&1 || true
-	[ "${touched_any}" = "1" ] && fss_clear_webtest_runtime_results
-	fss_touch_node_catalog_ts >/dev/null 2>&1
-	fss_touch_node_config_ts >/dev/null 2>&1
+	if [ "${touched_any}" = "1" ] || [ "${order_changed}" = "1" ];then
+		SUB_SCHEMA2_LAST_TOUCHED=1
+		[ "${touched_any}" = "1" ] && fss_clear_webtest_runtime_results
+		fss_touch_node_catalog_ts >/dev/null 2>&1
+		fss_touch_node_config_ts >/dev/null 2>&1
+	fi
 	mv "${mapped_file}" "${input_file}"
 	return 0
 }
@@ -5188,11 +5377,13 @@ sub_append_nodes_schema2(){
 	local assigned_file="${input_file}.append"
 	local meta_file="${input_file}.append.meta"
 	local new_ids_file="${input_file}.append.ids"
-	local old_order_csv="" next_id max_id imported_order=""
-	local now_ts node_id stored_b64 touched_any=0
+	local rollback_file="${input_file}.append.rollback"
+	local old_order_csv="" old_next_id="" old_schema="" next_id max_id imported_order=""
+	local now_ts node_id stored_b64 verify_blob existing_blob touched_any=0 dup_count=0
 
+	SUB_SCHEMA2_LAST_TOUCHED=0
 	[ "${SUB_STORAGE_SCHEMA}" = "2" ] || return 1
-	[ -f "${input_file}" ] || return 1
+	sub_validate_jsonl_file "${input_file}" || return 1
 	SUB_NODE_TOOL_PLAN_FILE_CURRENT=""
 	node_tool="$(pick_node_tool 2>/dev/null)" || node_tool=""
 	if [ -n "${node_tool}" ];then
@@ -5206,6 +5397,7 @@ sub_append_nodes_schema2(){
 					rm -f "${normalized_tmp}" >/dev/null 2>&1
 				fi
 				[ -f "${plan_tmp}" ] && SUB_NODE_TOOL_PLAN_FILE_CURRENT="${plan_tmp}"
+				SUB_SCHEMA2_LAST_TOUCHED=1
 				fss_mark_native_schema2_storage >/dev/null 2>&1 || true
 				fss_clear_webtest_runtime_results
 				return 0
@@ -5218,6 +5410,7 @@ sub_append_nodes_schema2(){
 					rm -f "${normalized_tmp}" >/dev/null 2>&1
 				fi
 				[ -f "${plan_tmp}" ] && SUB_NODE_TOOL_PLAN_FILE_CURRENT="${plan_tmp}"
+				SUB_SCHEMA2_LAST_TOUCHED=1
 				fss_mark_native_schema2_storage >/dev/null 2>&1 || true
 				fss_clear_webtest_runtime_results
 				return 0
@@ -5227,7 +5420,9 @@ sub_append_nodes_schema2(){
 	fi
 
 	old_order_csv=$(dbus get fss_node_order)
-	next_id=$(dbus get fss_node_next_id)
+	old_next_id=$(dbus get fss_node_next_id)
+	old_schema=$(dbus get fss_data_schema)
+	next_id="${old_next_id}"
 	[ -n "${next_id}" ] || next_id=1
 	max_id=$(printf '%s' "${old_order_csv}" | tr ',' '\n' | sed '/^$/d' | sort -n | tail -n1)
 	[ -n "${max_id}" ] || max_id=0
@@ -5368,9 +5563,46 @@ sub_append_nodes_schema2(){
 	: > "${new_ids_file}"
 	while IFS='	' read -r node_id stored_b64
 	do
-		[ -n "${node_id}" ] || continue
-		dbus set fss_node_${node_id}="${stored_b64}"
+		case "${node_id}" in
+			''|*[!0-9]*)
+				rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}" "${rollback_file}"
+				return 1
+				;;
+		esac
+		if [ -z "${stored_b64}" ];then
+			rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}" "${rollback_file}"
+			return 1
+		fi
 		echo "${node_id}" >> "${new_ids_file}"
+	done < "${meta_file}"
+
+	dup_count=$(sort "${new_ids_file}" | uniq -d | wc -l | tr -d ' ')
+	if [ "${dup_count:-0}" -ne 0 ];then
+		rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}" "${rollback_file}"
+		return 1
+	fi
+
+	: > "${rollback_file}"
+	while IFS='	' read -r node_id stored_b64
+	do
+		[ -n "${node_id}" ] || continue
+		existing_blob="$(dbus get "fss_node_${node_id}" 2>/dev/null)"
+		if [ -n "${existing_blob}" ];then
+			printf '%s\t1\t%s\n' "${node_id}" "${existing_blob}" >> "${rollback_file}"
+		else
+			printf '%s\t0\t-\n' "${node_id}" >> "${rollback_file}"
+		fi
+		if ! dbus set "fss_node_${node_id}=${stored_b64}";then
+			sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 0
+			rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}" "${rollback_file}"
+			return 1
+		fi
+		verify_blob="$(dbus get "fss_node_${node_id}" 2>/dev/null)"
+		if [ "${verify_blob}" != "${stored_b64}" ];then
+			sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 0
+			rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}" "${rollback_file}"
+			return 1
+		fi
 		touched_any=1
 	done < "${meta_file}"
 
@@ -5386,16 +5618,41 @@ sub_append_nodes_schema2(){
 		done < "${new_ids_file}"
 	fi
 
-	[ -n "${imported_order}" ] && dbus set fss_node_order="${imported_order}" || dbus remove fss_node_order
-	dbus set fss_data_schema=2
+	if [ "${imported_order}" != "${old_order_csv}" ];then
+		if [ -n "${imported_order}" ];then
+			if ! dbus set fss_node_order="${imported_order}";then
+				sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 1
+				rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}" "${rollback_file}"
+				return 1
+			fi
+		else
+			dbus remove fss_node_order
+		fi
+	fi
+	if [ "${old_schema}" != "2" ];then
+		if ! dbus set fss_data_schema=2;then
+			sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 1
+			rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}" "${rollback_file}"
+			return 1
+		fi
+	fi
 	fss_set_storage_schema_cache 2 >/dev/null 2>&1 || true
-	dbus set fss_node_next_id="$((max_id + 1))"
+	if [ -z "${old_next_id}" ] || [ "${old_next_id}" -le "${max_id}" ] 2>/dev/null;then
+		if ! dbus set fss_node_next_id="$((max_id + 1))";then
+			sub_rollback_schema2_writes "${rollback_file}" "${old_order_csv}" "${old_next_id}" "${old_schema}" 1
+			rm -f "${assigned_file}" "${meta_file}" "${new_ids_file}" "${rollback_file}"
+			return 1
+		fi
+	fi
 	fss_mark_native_schema2_storage >/dev/null 2>&1 || true
-	[ "${touched_any}" = "1" ] && fss_clear_webtest_runtime_results
-	fss_touch_node_catalog_ts >/dev/null 2>&1
-	fss_touch_node_config_ts >/dev/null 2>&1
+	if [ "${touched_any}" = "1" ];then
+		SUB_SCHEMA2_LAST_TOUCHED=1
+		fss_clear_webtest_runtime_results
+		fss_touch_node_catalog_ts >/dev/null 2>&1
+		fss_touch_node_config_ts >/dev/null 2>&1
+	fi
 	mv -f "${assigned_file}" "${input_file}"
-	rm -f "${meta_file}" "${new_ids_file}"
+	rm -f "${meta_file}" "${new_ids_file}" "${rollback_file}"
 	return 0
 }
 
@@ -5768,7 +6025,7 @@ json2skipd(){
 			local first_id=$(sub_list_node_ids | sed -n '1p')
 			[ -n "${first_id}" ] && fss_set_current_node_id "${first_id}"
 		fi
-		fss_clear_webtest_runtime_results
+		[ "${SUB_SCHEMA2_LAST_TOUCHED:-1}" = "1" ] && fss_clear_webtest_runtime_results
 		echo_date "😀节点信息写入成功！"
 		sub_schedule_background_sync
 		sub_refresh_node_state
