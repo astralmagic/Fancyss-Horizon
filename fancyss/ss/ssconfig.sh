@@ -7912,8 +7912,8 @@ dns_hijack_control() {
 	local chain_prefix="SHADOWSOCKS_DNS"
 	local mangle_chain="SHADOWSOCKS"
 	local ensure_fn="ensure_chain"
-	local vlan_indexes="${VLAN_INDEXS}"
-	local vlan_index="" dest_ipaddr="" acl_nu="" acl="" ipaddr="" proxy_mode="" source_rule="" source_rule6=""
+	local vlan_indexes="${VLAN_INDEXS:-}"
+	local vlan_index="" dest_ipaddr="" acl_nu="" acl="" proxy_mode="" source_rule=""
 	local failed="0"
 
 	if [ "${type}" = "6" ]; then
@@ -7951,37 +7951,31 @@ dns_hijack_control() {
 		fi
 
 		if [ "${failed}" = "0" ]; then
-			acl_nu="$(get_acl_rule_indexes)"
-			if [ -n "${acl_nu}" ]; then
-				for acl in ${acl_nu}; do
-					ipaddr="$(eval echo \$ss_acl_ip_${acl})"
-					proxy_mode="$(eval echo \$ss_acl_mode_${acl})"
-					if [ "${proxy_mode}" = "0" ]; then
-						if [ "${type}" = "4" ]; then
-							source_rule="$(get_acl_source_rule4 "${acl}")"
-							if [ -n "${source_rule}" ]; then
-								"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" ${source_rule} -p udp -j RETURN || { failed="1"; break; }
-							fi
-						else
-							source_rule6="$(get_acl_source_rule6 "${acl}")"
-							if [ -n "${source_rule6}" ]; then
-								"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" ${source_rule6} -p udp -j RETURN || { failed="1"; break; }
-							elif acl_is_cidr_rule "${ipaddr}"; then
-								echo_date "IPv6 DNS劫持：ACL【${ipaddr}】为CIDR规则，无法按设备豁免DNS劫持，继续按IPv6默认DNS规则处理。"
-							else
-								echo_date "IPv6 DNS劫持：ACL【${ipaddr}】未获取到MAC地址，无法按设备豁免DNS劫持，继续按IPv6默认DNS规则处理。"
-							fi
-						fi
-					fi
-				done
-			fi
-		fi
-
-		if [ "${failed}" = "0" ]; then
+			# 与透明代理链使用相同的 ACL 顺序。先命中的代理主机不能被后面的直连网段豁免。
 			if [ "${type}" = "4" ]; then
-				"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" -p udp -j DNAT --to "${dest_ipaddr}:53" || failed="1"
+				set -- -j DNAT --to "${dest_ipaddr}:53"
 			else
-				"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" -p udp -j DNAT --to-destination "[${dest_ipaddr}]:53" || failed="1"
+				set -- -j DNAT --to-destination "[${dest_ipaddr}]:53"
+			fi
+			acl_nu="$(get_acl_rule_indexes)" || failed="1"
+			for acl in ${acl_nu}; do
+				proxy_mode="$(eval echo \$ss_acl_mode_${acl})"
+				if [ "${type}" = "4" ]; then
+					source_rule="$(get_acl_source_rule4 "${acl}")" || { failed="1"; break; }
+					[ -n "${source_rule}" ] || { failed="1"; break; }
+				else
+					source_rule="$(get_acl_source_rule6 "${acl}")" || source_rule=""
+				fi
+				# IPv6 与 resolve_ipv6_default_acl 一致，跳过 CIDR 和无 MAC 的设备。
+				[ -n "${source_rule}" ] || continue
+				if [ "${proxy_mode}" = "0" ]; then
+					"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" ${source_rule} -p udp -j RETURN || { failed="1"; break; }
+				else
+					"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" ${source_rule} -p udp "$@" || { failed="1"; break; }
+				fi
+			done
+			if [ "${failed}" = "0" ]; then
+				"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" -p udp "$@" || failed="1"
 			fi
 		fi
 
@@ -8922,12 +8916,6 @@ _start_ipv6_iptables() {
 	#-----------------------FOR NAT TCP---------------------
 	ensure_chain6 nat SHADOWSOCKS6 || return 1
 	append_if_not_exists6 nat -A SHADOWSOCKS6 -p tcp -m set --match-set ignlist6 dst -j RETURN || return 1
-	if [ "$ss_basic_dns_hijack" == "1" ]; then
-		for VLAN_INDEX in ${VLAN_INDEXS}
-		do
-			ensure_chain6 nat SHADOWSOCKS6_DNS_${VLAN_INDEX} || return 1
-		done
-	fi
 
 	ensure_chain6 nat SHADOWSOCKS6_GLO || return 1
 	append_if_not_exists6 nat -A SHADOWSOCKS6_GLO -p tcp -m set --match-set white_static6 dst -j RETURN || return 1

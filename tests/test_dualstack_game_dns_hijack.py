@@ -304,7 +304,7 @@ apply_acl_quic_filter_rule "host2" "-s 192.168.50.20" "3" "0"
 echo_date() { :; }
 get_acl_rule_indexes() { echo "1 2"; }
 acl_is_cidr_rule() { return 1; }
-get_acl_source_rule4() { [ "$1" = "1" ] && echo "-s 192.168.50.99"; }
+get_acl_source_rule4() { eval "echo -s \\$ss_acl_ip_$1"; }
 get_acl_source_rule6() { [ "$1" = "1" ] && echo "-m mac --mac-source AA:BB:CC:DD:EE:01"; }
 ss_acl_ip_1="192.168.50.99"
 ss_acl_mode_1="0"
@@ -325,11 +325,13 @@ dns_hijack_control 6 1 || exit 20
             v4_nat = st["iptables"]["nat"]
             self.assertEqual(
                 v4_nat["SHADOWSOCKS_DNS_0"],
-                ["-s 192.168.50.99 -p udp -j RETURN", "-p udp -j DNAT --to 192.168.50.1:53"],
+                ["-s 192.168.50.99 -p udp -j RETURN", "-s 192.168.50.88 -p udp -j DNAT --to 192.168.50.1:53",
+                 "-p udp -j DNAT --to 192.168.50.1:53"],
             )
             self.assertEqual(
                 v4_nat["SHADOWSOCKS_DNS_1"],
-                ["-s 192.168.50.99 -p udp -j RETURN", "-p udp -j DNAT --to 192.168.101.1:53"],
+                ["-s 192.168.50.99 -p udp -j RETURN", "-s 192.168.50.88 -p udp -j DNAT --to 192.168.101.1:53",
+                 "-p udp -j DNAT --to 192.168.101.1:53"],
             )
             v4_mangle = st["iptables"]["mangle"]["SHADOWSOCKS"]
             idx_tproxy = v4_mangle.index("-p udp -j SHADOWSOCKS_CHN")
@@ -357,6 +359,52 @@ dns_hijack_control 6 1 || exit 20
                 v6_mangle.index("-i br0 -p udp -m udp --dport 53 -j RETURN"),
                 v6_mangle.index("-p udp -j SHADOWSOCKS6_CHN"),
             )
+
+    def test_overlapping_acl_first_match_survives_reload_and_failed_rebuild(self):
+        fns = extract_shell_fn(
+            "fancyss/ss/ssconfig.sh", "ensure_chain_with_cmd", "ensure_chain", "ensure_chain6",
+            "cleanup_dns_hijack_bridge", "dns_hijack_control", "get_acl_source_rule4",
+            "get_acl_source_rule6", "factor",
+        ) + extract_shell_fn("fancyss/scripts/ss_base.sh", "acl_is_cidr_rule")
+        fixture = """
+echo_date() { :; }
+get_acl_rule_indexes() { echo "$ORDER"; }
+resolve_acl_mac() { echo "aa:bb:cc:dd:ee:01"; }
+ss_acl_ip_1=192.168.50.10
+ss_acl_mode_1=3
+ss_acl_ip_2=192.168.50.0/24
+ss_acl_mode_2=0
+ss_basic_dns_hijack=1
+mangle=1
+VLAN_INDEXS=0
+dns_hijack_control 4 1 || exit 1
+dns_hijack_control 6 1
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            state, env = self._make_mock_env(tmp, initial_state={
+                "iptables": {"mangle": {"SHADOWSOCKS": []}},
+                "ip6tables": {"mangle": {"SHADOWSOCKS6": []}},
+            })
+            proxy = "-m mac --mac-source aa:bb:cc:dd:ee:01 -p udp -j DNAT --to 192.168.50.1:53"
+            direct = "-s 192.168.50.0/24 -p udp -j RETURN"
+            for order, expected in (("1 2", [proxy, direct]), ("2 1", [direct, proxy])):
+                env["ORDER"] = order
+                subprocess.run(["bash", "-c", fns + fixture], env=env, check=True)
+                tables = json.loads(state.read_text())
+                self.assertEqual(tables["iptables"]["nat"]["SHADOWSOCKS_DNS_0"],
+                                 expected + ["-p udp -j DNAT --to 192.168.50.1:53"])
+                self.assertEqual(len(tables["iptables"]["nat"]["PREROUTING"]), 1)
+                self.assertEqual(len(tables["iptables"]["mangle"]["SHADOWSOCKS"]), 1)
+                v6 = tables["ip6tables"]["nat"]["SHADOWSOCKS6_DNS_0"]
+                self.assertEqual(len(v6), 2)
+                self.assertIn("--mac-source aa:bb:cc:dd:ee:01 -p udp -j DNAT", v6[0])
+            env["MOCK_IPTABLES_FAIL_MATCH"] = "-A SHADOWSOCKS_DNS_0 " + proxy
+            result = subprocess.run(["bash", "-c", fns + fixture], env=env)
+            self.assertNotEqual(result.returncode, 0)
+            v4 = json.loads(state.read_text())["iptables"]
+            self.assertEqual(v4["mangle"]["SHADOWSOCKS"], [])
+            self.assertEqual(v4["nat"]["PREROUTING"], [])
+            self.assertNotIn("SHADOWSOCKS_DNS_0", v4["nat"])
 
     def test_dns_hijack_failure_cleans_partial_rules_and_leaves_no_orphan_mangle_bypass(self):
         fns = extract_shell_fn(
