@@ -765,6 +765,47 @@ sub_append_nodes_schema2 "{append_file}" 1
             self.assertNotEqual(res_app_fail.returncode, 0)
             self.assertEqual(db.read_db(), before_fail_db)
 
+    def test_shell_fallback_pure_reorder_preserves_webtest_and_config_ts(self):
+        # P2-3 regression: Shell fallback pure reorder (1,2,3 -> 3,1,2) must update order & catalog_ts
+        # without clearing webtest runtime results or bumping config_ts.
+        with tempfile.TemporaryDirectory() as tmp:
+            db = MockDbusEnv(tmp)
+            side = Path(tmp) / "side.log"
+            side.write_text("", encoding="utf-8")
+            inp = Path(tmp) / "nodes.jsonl"
+            before = Path(tmp) / "before.jsonl"
+            before.write_text("", encoding="utf-8")
+
+            seed = trojan_fixture()
+            write_jsonl(inp, seed)
+            res1 = subprocess.run(
+                ["sh", "-c", build_harness() + f'SUB_STORAGE_SCHEMA=2\nMOCK_SIDE_EFFECTS="{side}"\nsub_write_nodes_schema2 "{inp}"\n'],
+                env=db.env(),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res1.returncode, 0, res1.stderr)
+            self.assertEqual(db.read_db()["fss_node_order"], "1,2,3")
+
+            # Reorder to 3,1,2 with identical node payloads
+            reordered = [seed[2], seed[0], seed[1]]
+            write_jsonl(inp, reordered)
+            db.reset_ops()
+            side.write_text("", encoding="utf-8")
+            res2 = subprocess.run(
+                ["sh", "-c", build_harness() + f'SUB_STORAGE_SCHEMA=2\nMOCK_SIDE_EFFECTS="{side}"\nsub_write_nodes_schema2 "{inp}"\n'],
+                env=db.env(),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertEqual(db.node_write_keys(), [])
+            self.assertEqual(db.read_db()["fss_node_order"], "3,1,2")
+            side_events = side.read_text(encoding="utf-8").splitlines()
+            self.assertIn("touch_catalog", side_events)
+            self.assertNotIn("clear_runtime", side_events)
+            self.assertNotIn("touch_config", side_events)
+
 
 SKIPD_MAGIC = b"magicv1 "
 
@@ -1181,47 +1222,6 @@ sub_node_tool_plan_has_data_change "{changed_plan}"
             self.assertNotIn("fss_node_2", srv.node_sets())
             self.assertEqual(srv.node_sets(), ["fss_node_3"])
             self.assertEqual(b64_decode_json(srv.data["fss_node_3"])["server"], "a2.example.com")
-
-    def test_shell_fallback_pure_reorder_preserves_webtest_and_config_ts(self):
-        # P2-3 regression: Shell fallback pure reorder (1,2,3 -> 3,1,2) must update order & catalog_ts
-        # without clearing webtest runtime results or bumping config_ts.
-        with tempfile.TemporaryDirectory() as tmp:
-            db = MockDbusEnv(tmp)
-            side = Path(tmp) / "side.log"
-            side.write_text("", encoding="utf-8")
-            inp = Path(tmp) / "nodes.jsonl"
-            before = Path(tmp) / "before.jsonl"
-            before.write_text("", encoding="utf-8")
-
-            seed = trojan_fixture()
-            write_jsonl(inp, seed)
-            res1 = subprocess.run(
-                ["sh", "-c", build_harness() + f'SUB_STORAGE_SCHEMA=2\nMOCK_SIDE_EFFECTS="{side}"\nsub_write_nodes_schema2 "{inp}"\n'],
-                env=db.env(),
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res1.returncode, 0, res1.stderr)
-            self.assertEqual(db.read_db()["fss_node_order"], "1,2,3")
-
-            # Reorder to 3,1,2 with identical node payloads
-            reordered = [seed[2], seed[0], seed[1]]
-            write_jsonl(inp, reordered)
-            db.reset_ops()
-            side.write_text("", encoding="utf-8")
-            res2 = subprocess.run(
-                ["sh", "-c", build_harness() + f'SUB_STORAGE_SCHEMA=2\nMOCK_SIDE_EFFECTS="{side}"\nsub_write_nodes_schema2 "{inp}"\n'],
-                env=db.env(),
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res2.returncode, 0, res2.stderr)
-            self.assertEqual(db.node_write_keys(), [])
-            self.assertEqual(db.read_db()["fss_node_order"], "3,1,2")
-            side_events = side.read_text(encoding="utf-8").splitlines()
-            self.assertIn("touch_catalog", side_events)
-            self.assertNotIn("clear_runtime", side_events)
-            self.assertNotIn("touch_config", side_events)
 
 
 if __name__ == "__main__":
