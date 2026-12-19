@@ -595,6 +595,90 @@ CONFIG="{cfg_replace}"; fancyss_mod
 
 
 class ReloadRollbackOnDualProtoConflictTests(unittest.TestCase):
+    def test_partial_reload_refuses_cross_mode_changes_before_stopping_dns(self):
+        funcs = extract_shell_functions(SSCONFIG, "fss_dns_reload_snapshot", "reload_dns_only")
+        for resolver in ("smartdns", "chinadns-ng", "filtered"):
+            for old, requested in ((7913, 1), (53, 0)):
+                with self.subTest(resolver=resolver, old=old), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    for name in ("chnlist.txt", "gfwlist.txt"):
+                        (root / name).touch()
+                    if resolver == "filtered":
+                        (root / "proc/555").mkdir(parents=True)
+                        (root / "proc/555/cmdline").write_bytes(f"fss-dns-filter\0-listen\0[::]:{old}\0".encode())
+                        (root / "smartdns_fancyss.conf").write_text("bind 127.0.0.1:10086\n")
+                    elif resolver == "smartdns":
+                        (root / "smartdns_fancyss.conf").write_text(f"bind [::]:{old}\n")
+                    else:
+                        (root / "chinadns_ng.conf").write_text(f"bind-port {old}@udp\n")
+                    script = funcs.replace("/tmp/", tmp + "/") + r"""
+FSS_PROC_ROOT="$ROOT/proc"
+ss_basic_status=1
+fss_mktemp_dir(){ mkdir "$ROOT/snap" && echo "$ROOT/snap"; }
+pidof(){
+    case "$RESOLVER:$1" in
+        filtered:fss-dns-filter) echo 555 ;;
+        filtered:smartdns|smartdns:smartdns|chinadns-ng:chinadns-ng) echo 444 ;;
+        *) return 1 ;;
+    esac
+}
+echo_date(){ echo "$*"; }
+ipv6_rule_policy_requires_restart(){ return 1; }
+fss_socks5_open_bin(){ echo xray; }
+fss_base_load_current_node_env(){ :; }
+refresh_runtime_context(){ :; }
+init_protocol_config_paths(){ :; }
+fss_require_base_dns(){ :; }
+init_current_node_server_state(){ :; }
+check_internet6_pre(){ :; }
+sync_dns_ipv6_policy(){ :; }
+dns_udp_relay_targets_match_runtime(){ :; }
+dns_domain_lists_match_runtime(){ :; }
+stop_dns_process(){ exit 91; }
+if reload_dns_only; then exit 92; fi
+"""
+                    result = run_bash(script, {"ROOT": tmp, "RESOLVER": resolver, "ss_basic_dns_serverx": str(requested)})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("DNS 入口", result.stderr)
+                    self.assertFalse((root / "snap").exists())
+
+    def test_restore_custom_link_failure_keeps_snapshot(self):
+        funcs = extract_shell_functions(SSCONFIG, "fss_dns_reload_restore")
+        for fault in ("ok", "denied", "wrong-target"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                snap = root / "snap"
+                snap.mkdir()
+                (snap / "resolver").write_text("smartdns\n")
+                (snap / "smartdns_fancyss.conf").write_text("bind [::]:7913\n")
+                (snap / "custom.conf").write_text("address=/printer.lan/192.168.1.12\n")
+                script = funcs.replace("/tmp/", tmp + "/").replace("/jffs/", tmp + "/jffs/") + r"""
+echo_date(){ echo "$*"; }
+stop_dns_process(){ :; }
+restart_dnsmasq(){ touch "$ROOT/restarted"; }
+run_bg(){ :; }
+detect_running_status3(){ :; }
+ln(){
+    case "$FAULT" in
+    denied) return 1 ;;
+    wrong-target) command ln -sf "$ROOT/snap/custom.conf" "$3" ;;
+    *) command ln "$@" ;;
+    esac
+}
+fss_dns_reload_restore "$ROOT/snap" 1
+"""
+                result = run_bash(script, {"ROOT": tmp, "FAULT": fault})
+                if fault == "ok":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((root / "jffs/configs/dnsmasq.d/custom.conf").resolve(), (root / "custom.conf").resolve())
+                    self.assertTrue((root / "restarted").exists())
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("回滚失败", result.stdout)
+                    self.assertNotIn("已恢复原解析服务", result.stdout)
+                    self.assertTrue((snap / "custom.conf").is_file())
+                    self.assertFalse((root / "restarted").exists())
+
     def test_reload_dns_only_and_process_restore_previous_resolver_and_filter_on_failure(self):
         funcs = extract_shell_functions(
             SSCONFIG,
@@ -627,7 +711,7 @@ class ReloadRollbackOnDualProtoConflictTests(unittest.TestCase):
             )
             log = root / "events.log"
 
-            patched = funcs.replace("/tmp/", str(root) + "/")
+            patched = funcs.replace("/tmp/", str(root) + "/").replace("/jffs/", str(root / "jffs") + "/")
             script = patched + f"""
 FSS_PROC_ROOT="{root / 'proc'}"
 ss_basic_status=1
@@ -747,6 +831,10 @@ fi
                 (root / "proc/net").mkdir(parents=True)
                 (root / "chnlist.txt").write_text("baidu.com\n")
                 (root / "gfwlist.txt").write_text("google.com\n")
+                (root / "proc/555").mkdir()
+                (root / "proc/555/cmdline").write_bytes(
+                    b"fss-dns-filter\0-listen\0[::]:7913\0-upstream\0" b"127.0.0.1:10086\0"
+                )
                 # Previous healthy smartdns was listening on 127.0.0.1:10086
                 (root / "smartdns_fancyss.conf").write_text(
                     "bind 127.0.0.1:10086\nbind-tcp 127.0.0.1:10086\n# previous good smartdns\n"
@@ -771,7 +859,7 @@ fi
                 log = root / "events.log"
                 snap_root = root / "snaps"
                 snap_root.mkdir()
-                patched_ss = ss_funcs.replace("/tmp/", str(root) + "/")
+                patched_ss = ss_funcs.replace("/tmp/", str(root) + "/").replace("/jffs/", str(root / "jffs") + "/")
 
                 script = base_funcs + "\n" + patched_ss + f"""
 FSS_PROC_ROOT="{root / 'proc'}"
@@ -808,6 +896,7 @@ restart_dnsmasq() {{ echo "RESTART_DNSMASQ" >> "{log}"; }}
 pidof() {{
     case "$1" in
     smartdns) echo 444 ;;
+    fss-dns-filter) echo 555 ;;
     *) return 1 ;;
     esac
 }}
@@ -817,7 +906,12 @@ smartdns_generate_runtime_conf() {{
     printf 'bind [::]:7913\\nbind-tcp [::]:7913\\n# broken new smartdns\\n' > "$out"
     echo "broken hosts" > "{root}/etc/fss_hosts"
 }}
-run_bg() {{ echo "RUN_BG:$*" >> "{log}"; }}
+run_bg() {{
+    echo "RUN_BG:$*" >> "{log}"
+    if [ "$1" = "fss-dns-filter" ]; then
+        printf 'tcp6 0 0 :::7913 :::* LISTEN 555/fss-dns-filter\\nudp6 0 0 :::7913 :::* 555/fss-dns-filter\\n' > "{netstat_state}"
+    fi
+}}
 killall() {{ echo "KILLALL:$*" >> "{log}"; }}
 
 rc=0
@@ -868,7 +962,7 @@ echo "FINAL_RC=$rc" >> "{log}"
                     snap_root.mkdir()
                     log = root / "events.log"
 
-                    patched_ss = ss_funcs.replace("/tmp/", str(root) + "/")
+                    patched_ss = ss_funcs.replace("/tmp/", str(root) + "/").replace("/jffs/", str(root / "jffs") + "/")
                     fault_stub = (
                         "fss_mktemp_dir() { return 1; }"
                         if fault == "mktemp_fail"
@@ -940,7 +1034,7 @@ echo "FINAL_RC=$rc" >> "{log}"
             snap_root = root / "snaps"
             snap_root.mkdir()
             log = root / "events.log"
-            patched_ss = ss_funcs.replace("/tmp/", str(root) + "/")
+            patched_ss = ss_funcs.replace("/tmp/", str(root) + "/").replace("/jffs/", str(root / "jffs") + "/")
 
             # Case 1: Restore copy fails -> logs failure, does NOT claim restored, preserves snap_dir!
             script_fail = patched_ss + f"""
