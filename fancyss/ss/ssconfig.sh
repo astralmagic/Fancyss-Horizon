@@ -7883,41 +7883,89 @@ lan_access_control() {
 	return 0
 }
 
-dns_hijack_control() {
-	local type=${1:-4}
-	if [ "${type}" == "4" ];then
-		local iptab=iptables
-		local chain_prefix=SHADOWSOCKS_DNS
-	elif [ "${type}" == "6" ];then
-		local iptab=ip6tables
-		local chain_prefix=SHADOWSOCKS6_DNS
+cleanup_dns_hijack_bridge() {
+	local type="${1:-4}"
+	local vlan_index="$2"
+	local iptab="iptables"
+	local chain_prefix="SHADOWSOCKS_DNS"
+	local mangle_chain="SHADOWSOCKS"
+	if [ "${type}" = "6" ]; then
+		iptab="ip6tables"
+		chain_prefix="SHADOWSOCKS6_DNS"
+		mangle_chain="SHADOWSOCKS6"
 	fi
-	
-	if [ "$ss_basic_dns_hijack" == "1" ]; then
-		for VLAN_INDEX in ${VLAN_INDEXS}
-		do
-			if [ "${type}" == "4" ];then
-				local dest_ipaddr=$(ifconfig br${VLAN_INDEX} | grep "inet addr" | awk '{print $2}'|awk -F ":" '{print $2}')
-			else
-				local dest_ipaddr=$(ip -6 addr show dev br${VLAN_INDEX} scope global 2>/dev/null | awk '/inet6/ {print $2}' | head -n1 | awk -F "/" '{print $1}')
-				if [ -z "${dest_ipaddr}" ];then
-					echo_date "IPv6 DNS劫持：未获取到br${VLAN_INDEX}的IPv6地址，跳过该接口。"
-					continue
-				fi
+	[ -n "${vlan_index}" ] || return 0
+	while "${iptab}" -t nat -C PREROUTING -i "br${vlan_index}" -p udp -m udp --dport 53 -j "${chain_prefix}_${vlan_index}" >/dev/null 2>&1; do
+		"${iptab}" -t nat -D PREROUTING -i "br${vlan_index}" -p udp -m udp --dport 53 -j "${chain_prefix}_${vlan_index}" >/dev/null 2>&1 || break
+	done
+	"${iptab}" -t nat -F "${chain_prefix}_${vlan_index}" >/dev/null 2>&1 || true
+	"${iptab}" -t nat -X "${chain_prefix}_${vlan_index}" >/dev/null 2>&1 || true
+	while "${iptab}" -t mangle -C "${mangle_chain}" -i "br${vlan_index}" -p udp -m udp --dport 53 -j RETURN >/dev/null 2>&1; do
+		"${iptab}" -t mangle -D "${mangle_chain}" -i "br${vlan_index}" -p udp -m udp --dport 53 -j RETURN >/dev/null 2>&1 || break
+	done
+}
+
+dns_hijack_control() {
+	local type="${1:-4}"
+	local inset_nu="${2:-1}"
+	local iptab="iptables"
+	local chain_prefix="SHADOWSOCKS_DNS"
+	local mangle_chain="SHADOWSOCKS"
+	local ensure_fn="ensure_chain"
+	local vlan_indexes="${VLAN_INDEXS}"
+	local vlan_index="" dest_ipaddr="" acl_nu="" acl="" ipaddr="" proxy_mode="" source_rule="" source_rule6=""
+	local failed="0"
+
+	if [ "${type}" = "6" ]; then
+		iptab="ip6tables"
+		chain_prefix="SHADOWSOCKS6_DNS"
+		mangle_chain="SHADOWSOCKS6"
+		ensure_fn="ensure_chain6"
+	fi
+
+	[ "${ss_basic_dns_hijack}" = "1" ] || return 0
+	if [ -z "${vlan_indexes}" ]; then
+		vlan_indexes="$(ifconfig 2>/dev/null | grep -E "^br" | awk '{print $1}' | sed 's/^br//g')"
+	fi
+
+	for vlan_index in ${vlan_indexes}
+	do
+		[ -n "${vlan_index}" ] || continue
+		if [ "${type}" = "4" ]; then
+			dest_ipaddr="$(ifconfig "br${vlan_index}" 2>/dev/null | grep "inet addr" | awk '{print $2}' | awk -F ":" '{print $2}' | head -n1)"
+			if [ -z "${dest_ipaddr}" ]; then
+				echo_date "IPv4 DNS劫持：未获取到br${vlan_index}的IPv4地址，跳过该接口。"
+				continue
 			fi
-			local acl_nu=$(get_acl_rule_indexes)
-			if [ -n "$acl_nu" ]; then
-				for acl in $acl_nu; do
-					ipaddr=$(eval echo \$ss_acl_ip_$acl)
-					proxy_mode=$(eval echo \$ss_acl_mode_$acl)
-					if [ "${proxy_mode}" == "0" ]; then
-						if [ "${type}" == "4" ];then
-							local source_rule=$(get_acl_source_rule4 ${acl})
-							${iptab} -t nat -A ${chain_prefix}_${VLAN_INDEX} ${source_rule} -p udp -j RETURN
+		else
+			dest_ipaddr="$(ip -6 addr show dev "br${vlan_index}" scope global 2>/dev/null | awk '/inet6/ {print $2}' | head -n1 | awk -F "/" '{print $1}')"
+			if [ -z "${dest_ipaddr}" ]; then
+				echo_date "IPv6 DNS劫持：未获取到br${vlan_index}的IPv6地址，跳过该接口。"
+				continue
+			fi
+		fi
+
+		failed="0"
+		if ! "${ensure_fn}" nat "${chain_prefix}_${vlan_index}" || ! "${iptab}" -t nat -F "${chain_prefix}_${vlan_index}" >/dev/null 2>&1; then
+			failed="1"
+		fi
+
+		if [ "${failed}" = "0" ]; then
+			acl_nu="$(get_acl_rule_indexes)"
+			if [ -n "${acl_nu}" ]; then
+				for acl in ${acl_nu}; do
+					ipaddr="$(eval echo \$ss_acl_ip_${acl})"
+					proxy_mode="$(eval echo \$ss_acl_mode_${acl})"
+					if [ "${proxy_mode}" = "0" ]; then
+						if [ "${type}" = "4" ]; then
+							source_rule="$(get_acl_source_rule4 "${acl}")"
+							if [ -n "${source_rule}" ]; then
+								"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" ${source_rule} -p udp -j RETURN || { failed="1"; break; }
+							fi
 						else
-							local source_rule6=$(get_acl_source_rule6 ${acl})
+							source_rule6="$(get_acl_source_rule6 "${acl}")"
 							if [ -n "${source_rule6}" ]; then
-								${iptab} -t nat -A ${chain_prefix}_${VLAN_INDEX} ${source_rule6} -p udp -j RETURN
+								"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" ${source_rule6} -p udp -j RETURN || { failed="1"; break; }
 							elif acl_is_cidr_rule "${ipaddr}"; then
 								echo_date "IPv6 DNS劫持：ACL【${ipaddr}】为CIDR规则，无法按设备豁免DNS劫持，继续按IPv6默认DNS规则处理。"
 							else
@@ -7927,13 +7975,37 @@ dns_hijack_control() {
 					fi
 				done
 			fi
-			if [ "${type}" == "4" ];then
-				${iptab} -t nat -A ${chain_prefix}_${VLAN_INDEX} -p udp -j DNAT --to ${dest_ipaddr}:53
+		fi
+
+		if [ "${failed}" = "0" ]; then
+			if [ "${type}" = "4" ]; then
+				"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" -p udp -j DNAT --to "${dest_ipaddr}:53" || failed="1"
 			else
-				${iptab} -t nat -A ${chain_prefix}_${VLAN_INDEX} -p udp -j DNAT --to-destination [${dest_ipaddr}]:53
+				"${iptab}" -t nat -A "${chain_prefix}_${vlan_index}" -p udp -j DNAT --to-destination "[${dest_ipaddr}]:53" || failed="1"
 			fi
-		done
-	fi
+		fi
+
+		if [ "${failed}" = "0" ]; then
+			if ! "${iptab}" -t nat -C PREROUTING -i "br${vlan_index}" -p udp -m udp --dport 53 -j "${chain_prefix}_${vlan_index}" >/dev/null 2>&1; then
+				"${iptab}" -t nat -I PREROUTING "${inset_nu}" -i "br${vlan_index}" -p udp -m udp --dport 53 -j "${chain_prefix}_${vlan_index}" || failed="1"
+			fi
+		fi
+
+		if [ "${failed}" = "0" ] && [ "${mangle}" = "1" ]; then
+			if ! "${iptab}" -t mangle -C "${mangle_chain}" -i "br${vlan_index}" -p udp -m udp --dport 53 -j RETURN >/dev/null 2>&1; then
+				"${iptab}" -t mangle -I "${mangle_chain}" 1 -i "br${vlan_index}" -p udp -m udp --dport 53 -j RETURN || failed="1"
+			fi
+		fi
+
+		if [ "${failed}" != "0" ]; then
+			cleanup_dns_hijack_bridge "${type}" "${vlan_index}"
+			echo_date "⚠️ IPv${type} DNS劫持在 br${vlan_index} 上配置失败，已清理半套规则避免仅绕过代理。"
+			return 1
+		fi
+
+		inset_nu=$((inset_nu + 1))
+	done
+	return 0
 }
 
 flush_iptables() {
@@ -8412,14 +8484,6 @@ _start_iptables() {
 	# 创建SHADOWSOCKS nat rule
 	ensure_chain nat SHADOWSOCKS 
 
-	if [ "$ss_basic_dns_hijack" == "1" ]; then
-		for VLAN_INDEX in $VLAN_INDEXS
-		do
-			# iptables -t nat -N SHADOWSOCKS_DNS_${VLAN_INDEX}
-			ensure_chain nat SHADOWSOCKS_DNS_${VLAN_INDEX} 
-		done
-	fi
-	
 	# 扩展
 	ensure_chain nat SHADOWSOCKS_EXT 
 	
@@ -8624,9 +8688,15 @@ _start_iptables() {
 	# {剩余流量} 过滤udp 443
 	append_if_not_exists filter -A SHADOWSOCKS_CHN -p udp -j REJECT --reject-with icmp-port-unreachable || return 1
 
-	# 创建游戏模式udp rule
+	# 创建游戏模式udp filter rule（与 nat/mangle SHADOWSOCKS_GAM 目的地址判定保持一致）
 	ensure_chain filter SHADOWSOCKS_GAM || return 1
-	# 游戏模式默认不过滤，创建一个空的就行
+	append_if_not_exists filter -A SHADOWSOCKS_GAM -p udp -m set --match-set black_static dst -j REJECT --reject-with icmp-port-unreachable || return 1
+	append_if_not_exists filter -A SHADOWSOCKS_GAM -p udp -m set --match-set black_list dst -j REJECT --reject-with icmp-port-unreachable || return 1
+	append_if_not_exists filter -A SHADOWSOCKS_GAM -p udp -m set --match-set chnlist dst -j RETURN || return 1
+	append_if_not_exists filter -A SHADOWSOCKS_GAM -p udp -m set --match-set chnroute dst -j RETURN || return 1
+	append_if_not_exists filter -A SHADOWSOCKS_GAM -p udp -m set --match-set white_static dst -j RETURN || return 1
+	append_if_not_exists filter -A SHADOWSOCKS_GAM -p udp -m set --match-set white_list dst -j RETURN || return 1
+	append_if_not_exists filter -A SHADOWSOCKS_GAM -p udp -j REJECT --reject-with icmp-port-unreachable || return 1
 
 	# 创建glo模式udp rule
 	ensure_chain filter SHADOWSOCKS_GLO || return 1
@@ -8656,8 +8726,6 @@ _start_iptables() {
 	# Block QUIC(UDP/443) to non-China destinations (HTTP/3) so clients fallback to TCP.
 	apply_quic_block || return 1
 	
-	# DNS 劫持
-	dns_hijack_control 4
 	#-----------------------FOR ROUTER---------------------
 	# router itself
 	if [ "${ss_basic_mode}" != "6" ];then
@@ -8699,14 +8767,8 @@ _start_iptables() {
 
 	if [ "$ss_basic_dns_hijack" == "1" ]; then
 		echo_date "开启DNS劫持功能功能，防止DNS污染..."
-		#INSET_NU_DNS=$(expr "${INSET_NU}" + 1)
 		local INSET_NU_DNS=$((${INSET_NU} + 1))
-		#append_if_not_exists nat -I PREROUTING "$INSET_NU_DNS" -p udp ! -s ${lan_ipaddr} --dport 53 -j SHADOWSOCKS_DNS
-		for VLAN_INDEX in ${VLAN_INDEXS}
-		do
-			iptables -t nat -I PREROUTING "${INSET_NU_DNS}" -i br${VLAN_INDEX} -p udp -m udp --dport 53 -j SHADOWSOCKS_DNS_${VLAN_INDEX}
-			let INSET_NU_DNS+=1
-		done
+		dns_hijack_control 4 "${INSET_NU_DNS}" || return 1
 	else
 		echo_date "DNS劫持功能未开启，建议开启！"
 	fi
@@ -8990,6 +9052,13 @@ _start_ipv6_iptables() {
 	append_if_not_exists6 filter -A SHADOWSOCKS6_CHN -p udp -j REJECT --reject-with icmp6-port-unreachable || return 1
 
 	ensure_chain6 filter SHADOWSOCKS6_GAM || return 1
+	append_if_not_exists6 filter -A SHADOWSOCKS6_GAM -p udp -m set --match-set black_static6 dst -j REJECT --reject-with icmp6-port-unreachable || return 1
+	append_if_not_exists6 filter -A SHADOWSOCKS6_GAM -p udp -m set --match-set black_list6 dst -j REJECT --reject-with icmp6-port-unreachable || return 1
+	append_if_not_exists6 filter -A SHADOWSOCKS6_GAM -p udp -m set --match-set chnlist6 dst -j RETURN || return 1
+	append_if_not_exists6 filter -A SHADOWSOCKS6_GAM -p udp -m set --match-set chnroute6 dst -j RETURN || return 1
+	append_if_not_exists6 filter -A SHADOWSOCKS6_GAM -p udp -m set --match-set white_static6 dst -j RETURN || return 1
+	append_if_not_exists6 filter -A SHADOWSOCKS6_GAM -p udp -m set --match-set white_list6 dst -j RETURN || return 1
+	append_if_not_exists6 filter -A SHADOWSOCKS6_GAM -p udp -j REJECT --reject-with icmp6-port-unreachable || return 1
 
 	ensure_chain6 filter SHADOWSOCKS6_GLO || return 1
 	append_if_not_exists6 filter -A SHADOWSOCKS6_GLO -p udp -m set --match-set white_static6 dst -j RETURN || return 1
@@ -9046,15 +9115,7 @@ _start_ipv6_iptables() {
 
 	if [ "$ss_basic_dns_hijack" == "1" ]; then
 		echo_date "开启IPv6 DNS劫持功能，防止IPv6 DNS污染..."
-		dns_hijack_control 6 || return 1
-		local INSET_NU_DNS6=1
-		for VLAN_INDEX in ${VLAN_INDEXS}
-		do
-			local br_ipv6=$(ip -6 addr show dev br${VLAN_INDEX} scope global 2>/dev/null | awk '/inet6/ {print $2}' | head -n1)
-			[ -z "${br_ipv6}" ] && continue
-			ip6tables -t nat -I PREROUTING "${INSET_NU_DNS6}" -i br${VLAN_INDEX} -p udp -m udp --dport 53 -j SHADOWSOCKS6_DNS_${VLAN_INDEX} >/dev/null 2>&1 || return 1
-			let INSET_NU_DNS6+=1
-		done
+		dns_hijack_control 6 1 || return 1
 	else
 		echo_date "IPv6 DNS劫持功能未开启，建议开启！"
 	fi
