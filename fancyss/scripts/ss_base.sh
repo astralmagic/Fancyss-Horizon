@@ -1068,8 +1068,10 @@ detect_running_status(){
 			PID2=$(cat ${PIDFILE})
 			if [ "$i" -lt 1 ]; then
 				echo_date "$1进程启动失败！请检查你的配置！"
+				[ "${FSS_DETECT_RETURN_ONLY:-0}" = "1" ] && return 1
 				#return 1
 				close_in_five flag
+				return 1
 			fi
 		done
 		echo_date "$1启动成功！pid：${PID2}"
@@ -1080,8 +1082,10 @@ detect_running_status(){
 			PID1=$(pidof ${BINNAME})
 			if [ "$i" -lt 1 ]; then
 				echo_date "$1进程启动失败，请检查你的配置！"
+				[ "${FSS_DETECT_RETURN_ONLY:-0}" = "1" ] && return 1
 				#return 1
 				close_in_five flag
+				return 1
 			fi
 		done
 		echo_date "$1启动成功，pid：${PID1}"
@@ -1104,8 +1108,10 @@ detect_running_status2(){
 		DPID=$(ps -w | grep "${BINNAME}" | grep -v "grep" | grep "${KEY}" | awk '{print $1}')
 		if [ "$i" -lt 1 ]; then
 			echo_date "$1进程启动失败，请检查你的配置！"
+			[ "${FSS_DETECT_RETURN_ONLY:-0}" = "1" ] && return 1
 			#return 1
 			close_in_five flag
+			return 1
 		fi
 	done
 	if [ -z "${SLIENT}" ];then
@@ -1149,8 +1155,7 @@ fss_listening_socket_inodes() {
 					return (is6 && (ip_hex == "00000000000000000000000001000000" || ip_hex == "00000000000000000000000000000001"))
 				}
 				if (want == "::") {
-					if (is6) return (ip_hex == "00000000000000000000000000000000")
-					return (ip_hex == "00000000")
+					return (is6 && ip_hex == "00000000000000000000000000000000")
 				}
 				if (want == "0.0.0.0") {
 					return (!is6 && ip_hex == "00000000")
@@ -1209,15 +1214,15 @@ fss_port_listened_by_bins_proto() {
 			count = split(bins, wanted, " ")
 			for (i = 1; i <= count; i++) names[wanted[i]] = 1
 		}
-		function host_matches(host, want) {
+		function host_matches(host, want, sock_proto) {
 			if (want == "") return 1
 			gsub(/^\[|\]$/, "", host)
 			host = tolower(host)
 			want = tolower(want)
 			if (want == "127.0.0.1") return (host == "127.0.0.1" || host == "::ffff:127.0.0.1")
 			if (want == "::1") return (host == "::1")
-			if (want == "::") return (host == "::" || host == "0.0.0.0" || host == "*" || host == "")
-			if (want == "0.0.0.0") return (host == "0.0.0.0" || host == "*")
+			if (want == "::") return (host == "::" || (sock_proto ~ /6$/ && (host == "*" || host == "")))
+			if (want == "0.0.0.0") return (host == "0.0.0.0" || (sock_proto !~ /6$/ && host == "*"))
 			return (host == want)
 		}
 		/^(tcp|udp)/ {
@@ -1229,7 +1234,7 @@ fss_port_listened_by_bins_proto() {
 			p = substr(addr, idx + 1)
 			if (p != port) next
 			host = substr(addr, 1, idx - 1)
-			if (!host_matches(host, bind_addr)) next
+			if (!host_matches(host, bind_addr, $1)) next
 			if ($1 ~ /^tcp/ && $6 != "LISTEN") next
 			if ($1 ~ /^udp/ && $5 !~ /:\*$/) next
 			if ($NF !~ /^[0-9]+\//) next
@@ -1464,6 +1469,7 @@ detect_running_status3(){
 	local FORCE=$4
 	local PROTO="${5:-any}"
 	local BIND_ADDR="${6:-}"
+	local ON_FAIL="${7:-}"
 	[ "${ss_basic_noruncheck}" == "1" -a -z "${FORCE}" ] && return
 	local i=50
 	local RET=""
@@ -1497,6 +1503,9 @@ detect_running_status3(){
 				echo_date "$1进程启动失败（${BIND_ADDR:-*}:${PORT} ${PROTO}），请检查你的配置！"
 			else
 				echo_date "$1进程启动失败，请检查你的配置！"
+			fi
+			if [ "${ON_FAIL}" = "return" ] || [ "${FSS_DETECT_RETURN_ONLY:-0}" = "1" ]; then
+				return 1
 			fi
 			#return 1
 			close_in_five flag

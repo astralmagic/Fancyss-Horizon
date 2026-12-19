@@ -112,6 +112,23 @@ class DualProtocolSocketCheckTests(unittest.TestCase):
             self.assertEqual(check_case(wildcard_both, "fss_port_listened_by_bins_proto 7913 both '::' chinadns-ng"), 0)
             self.assertNotEqual(check_case(wildcard_both, "fss_port_listened_by_bins_proto 7913 both '127.0.0.1' chinadns-ng"), 0)
 
+            # IPv4-only 0.0.0.0:7913 must FAIL when requiring IPv6 wildcard :: / [::],
+            # while passing when 0.0.0.0 is explicitly requested.
+            ipv4_only_both = (
+                "udp        0      0 0.0.0.0:7913            0.0.0.0:*                           100/smartdns\n"
+                "tcp        0      0 0.0.0.0:7913            0.0.0.0:*               LISTEN      100/smartdns"
+            )
+            self.assertEqual(check_case(ipv4_only_both, "fss_port_listened_by_bins_proto 7913 both '0.0.0.0' smartdns"), 0)
+            self.assertNotEqual(check_case(ipv4_only_both, "fss_port_listened_by_bins_proto 7913 both '::' smartdns"), 0)
+            self.assertNotEqual(check_case(ipv4_only_both, "fss_port_listened_by_bins_proto 7913 both '[::]' smartdns"), 0)
+
+            # Mixed IPv6 UDP + IPv4-only TCP must FAIL when requiring :: on both protocols
+            mixed_v4_tcp_v6_udp = (
+                "udp6       0      0 :::7913                 :::*                                100/smartdns\n"
+                "tcp        0      0 0.0.0.0:7913            0.0.0.0:*               LISTEN      100/smartdns"
+            )
+            self.assertNotEqual(check_case(mixed_v4_tcp_v6_udp, "fss_port_listened_by_bins_proto 7913 both '::' smartdns"), 0)
+
     def test_proc_fallback_checks_both_protocols_and_bind_addr(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -143,10 +160,12 @@ class DualProtocolSocketCheckTests(unittest.TestCase):
             (root / "proc/net/udp").write_text(
                 "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
                 "0: 0100007F:2766 00000000:0000 07 0:0 0:0 0 0 0 9101\n"
+                "1: 00000000:1EE9 00000000:0000 07 0:0 0:0 0 0 0 9201\n"
             )
             (root / "proc/net/tcp").write_text(
                 "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
                 "0: 0100007F:2766 00000000:0000 0A 0:0 0:0 0 0 0 9102\n"
+                "1: 00000000:1EE9 00000000:0000 0A 0:0 0:0 0 0 0 9202\n"
             )
             # Initially smartdns owns UDP 7913 (9001), blocker owns TCP 7913 (9002) -> conflict!
             (root / "proc/101/fd/3").symlink_to("socket:[9001]")
@@ -154,6 +173,9 @@ class DualProtocolSocketCheckTests(unittest.TestCase):
             # Loopback 10086 owned by smartdns on both UDP and TCP
             (root / "proc/101/fd/4").symlink_to("socket:[9101]")
             (root / "proc/101/fd/5").symlink_to("socket:[9102]")
+            # IPv4-only wildcard 0.0.0.0:7913 owned by smartdns on both UDP and TCP (must NOT satisfy ::)
+            (root / "proc/101/fd/7").symlink_to("socket:[9201]")
+            (root / "proc/101/fd/8").symlink_to("socket:[9202]")
 
             env = {
                 "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -163,7 +185,8 @@ class DualProtocolSocketCheckTests(unittest.TestCase):
 usleep() { :; }
 echo_date() { :; }
 close_in_five() { return 1; }
-# Single-protocol conflict on 7913 must reject
+# Single-protocol conflict on 7913 must reject :: even though IPv4 0.0.0.0:7913 is bound on both
+fss_port_listened_by_bins_proto 7913 both '0.0.0.0' smartdns || exit 9
 ! fss_port_listened_by_bins_proto 7913 both '::' smartdns || exit 10
 ! detect_running_status3 smartdns 7913 0 1 both '::' || exit 11
 # Loopback 10086 passes for 127.0.0.1 but fails for ::
@@ -650,9 +673,9 @@ fi
             events = log.read_text(encoding="utf-8").splitlines()
             self.assertIn("START_FAIL", events)
             self.assertIn(f"RUN_BG:smartdns -c {root}/smartdns_fancyss.conf", events)
-            self.assertIn("CHECK:smartdns 10086 0 1 both 127.0.0.1", events)
+            self.assertIn("CHECK:smartdns 10086 0 1 both 127.0.0.1 return", events)
             self.assertTrue(any(e.startswith("RUN_BG:fss-dns-filter -rules ") and "-listen [::]:7913 -upstream 127.0.0.1:10086" in e for e in events), events)
-            self.assertIn("CHECK:fss-dns-filter 7913 0 1 both ::", events)
+            self.assertIn("CHECK:fss-dns-filter 7913 0 1 both :: return", events)
             # Previous configs restored intact
             self.assertIn("# previous good smartdns", (root / "smartdns_fancyss.conf").read_text(encoding="utf-8"))
             self.assertIn("router.asus.com", (root / "etc/fss_hosts").read_text(encoding="utf-8"))
@@ -688,8 +711,136 @@ fi
             res2 = run_bash(script2)
             self.assertEqual(res2.returncode, 0, res2.stderr)
             events2 = log.read_text(encoding="utf-8").splitlines()
-            self.assertIn("CHECK:chinadns-ng 53 0 1 both ::", events2)
+            self.assertIn("CHECK:chinadns-ng 53 0 1 both :: return", events2)
             self.assertIn("# prev chng", (root / "chinadns_ng.conf").read_text(encoding="utf-8"))
+
+    def test_real_port_conflict_executes_rollback_cleanup_and_returns_nonzero_without_exiting(self):
+        """End-to-end test with real close_in_five, detect_running_status3,
+        fss_port_listened_by_bins_proto, start_smartdns, start_dns_x, and
+        reload_dns_process / reload_dns_only when TCP is bound by smartdns
+        and UDP is occupied by another process."""
+        base_funcs = extract_shell_functions(
+            BASE_SH,
+            "close_in_five",
+            "fss_listening_socket_inodes",
+            "fss_port_listened_by_bins",
+            "fss_port_listened_by_bins_proto",
+            "detect_running_status3",
+        )
+        ss_funcs = extract_shell_functions(
+            SSCONFIG,
+            "start_shunt_ipv6_dns_filter",
+            "start_smartdns",
+            "start_dns_x",
+            "fss_dns_reload_snapshot",
+            "fss_dns_reload_restore",
+            "fss_dns_reload_cleanup",
+            "reload_dns_only",
+            "reload_dns_process",
+        )
+
+        for mode in ("reload_dns_process", "reload_dns_only"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "etc").mkdir()
+                (root / "proc/net").mkdir(parents=True)
+                (root / "chnlist.txt").write_text("baidu.com\n")
+                (root / "gfwlist.txt").write_text("google.com\n")
+                # Previous healthy smartdns was listening on 127.0.0.1:10086
+                (root / "smartdns_fancyss.conf").write_text(
+                    "bind 127.0.0.1:10086\nbind-tcp 127.0.0.1:10086\n# previous good smartdns\n"
+                )
+                (root / "etc/fss_hosts").write_text("192.168.50.1 router.asus.com\n")
+                (root / "custom.conf").write_text("# prev custom\n")
+
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                netstat_state = root / "netstat.out"
+                # New reload targets [::]:7913 where TCP is smartdns but UDP is occupied by another process!
+                # Restored old config targets 127.0.0.1:10086 which is healthy on both TCP and UDP.
+                netstat_state.write_text(
+                    "tcp6       0      0 :::7913                 :::*                    LISTEN      444/smartdns\n"
+                    "udp6       0      0 :::7913                 :::*                                999/otherproc\n"
+                    "tcp        0      0 127.0.0.1:10086         0.0.0.0:*               LISTEN      444/smartdns\n"
+                    "udp        0      0 127.0.0.1:10086         0.0.0.0:*                           444/smartdns\n"
+                )
+                (bin_dir / "netstat").write_text(f"#!/bin/sh\ncat '{netstat_state}'\n")
+                (bin_dir / "netstat").chmod(0o755)
+
+                log = root / "events.log"
+                snap_root = root / "snaps"
+                snap_root.mkdir()
+                patched_ss = ss_funcs.replace("/tmp/", str(root) + "/")
+
+                script = base_funcs + "\n" + patched_ss + f"""
+FSS_PROC_ROOT="{root / 'proc'}"
+FSS_PARTIAL_RELOAD=1
+FSS_FAIL_CLOSED_RESTART=1
+ss_basic_status=1
+ss_basic_dns_plan=2
+ss_basic_smrt=1
+ss_basic_dns_serverx=0
+ss_basic_noruncheck=0
+FSS_SHUNT_DNS_FILTER_ACTIVE=0
+usleep() {{ :; }}
+echo_date() {{ echo "LOG:$*" >> "{log}"; }}
+unset_lock() {{ echo "UNSET_LOCK_CALLED" >> "{log}"; }}
+fss_mktemp_dir() {{ local d="{snap_root}/snap.$$"; mkdir -p "$d"; echo "$d"; }}
+fss_socks5_open_bin() {{ echo xray; }}
+ipv6_rule_policy_requires_restart() {{ return 1; }}
+fss_base_load_current_node_env() {{ :; }}
+refresh_runtime_context() {{ :; }}
+init_protocol_config_paths() {{ :; }}
+fss_require_base_dns() {{ :; }}
+init_current_node_server_state() {{ :; }}
+check_internet6_pre() {{ :; }}
+sync_dns_ipv6_policy() {{ :; }}
+dns_udp_relay_targets_match_runtime() {{ return 0; }}
+dns_domain_lists_match_runtime() {{ return 0; }}
+prepare_shunt_ipv6_dns_filter() {{ return 0; }}
+set_default() {{ eval "[ -n \\"\\${{$1}}\\" ] || $1=\\"$2\\""; }}
+get_runtime_proxy_mode() {{ echo 2; }}
+proxy_core_supports_udp() {{ return 0; }}
+fss_airport_special_active_labels_by_plan() {{ :; }}
+create_dnsmasq_conf() {{ echo "# new custom" > "{root}/custom.conf"; }}
+restart_dnsmasq() {{ echo "RESTART_DNSMASQ" >> "{log}"; }}
+pidof() {{
+    case "$1" in
+    smartdns) echo 444 ;;
+    *) return 1 ;;
+    esac
+}}
+stop_dns_process() {{ echo "STOP_DNS" >> "{log}"; }}
+smartdns_generate_runtime_conf() {{
+    local out="$1"
+    printf 'bind [::]:7913\\nbind-tcp [::]:7913\\n# broken new smartdns\\n' > "$out"
+    echo "broken hosts" > "{root}/etc/fss_hosts"
+}}
+run_bg() {{ echo "RUN_BG:$*" >> "{log}"; }}
+killall() {{ echo "KILLALL:$*" >> "{log}"; }}
+
+rc=0
+{mode} || rc=$?
+echo "FINAL_RC=$rc" >> "{log}"
+"""
+                res = run_bash(
+                    script,
+                    env={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                events = log.read_text(encoding="utf-8").splitlines()
+                # Must return 1 to caller without close_in_five aborting the shell
+                self.assertIn("FINAL_RC=1", events, events)
+                self.assertNotIn("UNSET_LOCK_CALLED", events, events)
+                # Failed smartdns process was cleaned up
+                self.assertIn("KILLALL:smartdns", events, events)
+                # Previous smartdns config & hosts were restored and restarted
+                self.assertIn("# previous good smartdns", (root / "smartdns_fancyss.conf").read_text(encoding="utf-8"))
+                self.assertIn("router.asus.com", (root / "etc/fss_hosts").read_text(encoding="utf-8"))
+                if mode == "reload_dns_only":
+                    self.assertEqual((root / "custom.conf").read_text(encoding="utf-8"), "# prev custom\n")
+                # Snapshot directory was cleaned up completely
+                self.assertEqual(list(snap_root.iterdir()), [], f"Leaked snapshots: {list(snap_root.iterdir())}")
 
 
 if __name__ == "__main__":
