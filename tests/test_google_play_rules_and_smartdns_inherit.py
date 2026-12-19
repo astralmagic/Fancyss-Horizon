@@ -424,10 +424,34 @@ smartdns_generate_runtime_conf "{conf}" "{mode}"
             self.assertEqual(derived_empty, set())
             self.assertNotIn("chnlist_noipset", conf_empty)
 
+    def test_derived_list_empty_tld_and_read_failure(self):
+        funcs = extract_shell_functions(SSCONFIG, "smartdns_write_chnlist_noipset_domains")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = dict(os.environ, FSS_DNS_TMP_DIR=tmp, FSS_DNS_RULES_DIR=tmp)
+            script = funcs + '\nsmartdns_write_chnlist_noipset_domains\n'
+            output = root / "smartdns_chnlist_noipset.txt"
+            (root / "gfwlist.txt").write_text("com\nexample.org")
+            (root / "white_list.txt").write_text("allowed.com\n")
+            direct = root / "chnlist.txt"
+            direct.write_text("allowed.com\nChina.COM\r\nexample.org\nwww.example.org")
+            subprocess.run(["sh", "-c", script], env=env, check=True)
+            self.assertEqual(output.read_text(), "china.com\nwww.example.org\n")
+            direct.unlink()
+            res = subprocess.run(["sh", "-c", script], env=env, capture_output=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(output.read_text(), "china.com\nwww.example.org\n")
+            direct.touch()
+            subprocess.run(["sh", "-c", script], env=env, check=True)
+            self.assertEqual(output.read_text(), "")
+            self.assertFalse(list(root.glob("smartdns_chnlist_noipset.txt.*")))
+
     def test_failed_dns_reload_rolls_back_derived_chnlist_noipset_with_smartdns_conf(self):
-        # Joint #72 + #73 P2 regression: when new SmartDNS startup fails after overwriting
-        # smartdns_chnlist_noipset.txt, rollback MUST restore both smartdns_fancyss.conf AND
-        # the prior smartdns_chnlist_noipset.txt (preserving dl.google.com direct exception).
+        for fault in ("port", "awk", "sort", "mv"):
+            with self.subTest(fault=fault):
+                self._check_failed_reload(fault)
+
+    def _check_failed_reload(self, fault):
         funcs = extract_shell_functions(
             SSCONFIG,
             "smartdns_format_addr",
@@ -486,7 +510,7 @@ smartdns_group_items_tsv() {{
 smartdns_generate_runtime_conf "{root}/smartdns_fancyss.conf" 1
 cp -f "{root}/smartdns_fancyss.conf" "{root}/initial_good.conf"
 
-# Step 2: new rule moves dl.google.com to proxy; start_smartdns fails port check, restore succeeds!
+# Move dl.google.com to proxy. Fail either generation or the new listener check.
 printf 'example.org\\ndl.google.com\\n' > "{shunt_proxy}"
 ipv6_rule_policy_requires_restart() {{ return 1; }}
 fss_base_load_current_node_env() {{ :; }}
@@ -498,13 +522,26 @@ check_internet6_pre() {{ :; }}
 sync_dns_ipv6_policy() {{ :; }}
 pidof() {{ [ "$1" = "smartdns" ] && echo 444 || return 1; }}
 stop_dns_process() {{ :; }}
-run_bg() {{ :; }}
+awk() {{
+    case "$FAULT:$1" in
+        awk:*'kind == "direct"'*) echo partial; return 1 ;;
+    esac
+    command awk "$@"
+}}
+sort() {{
+    if [ "$FAULT" = sort ] && [ "$1" = -u ]; then echo partial; return 1; fi
+    command sort "$@"
+}}
+mv() {{
+    if [ "$FAULT" = mv ] && [ "$3" = "{root}/smartdns_chnlist_noipset.txt" ]; then return 1; fi
+    command mv "$@"
+}}
+run_bg() {{ echo "START:$1" >> "{log}"; }}
 killall() {{ :; }}
 check_count=0
 detect_running_status3() {{
     check_count=$((check_count + 1))
-    # First check (new smartdns) fails; second check (restored old smartdns) succeeds
-    [ "$check_count" -ge 2 ]
+    [ "$FAULT" != port ] || [ "$check_count" -ge 2 ]
 }}
 start_dns_x() {{ start_smartdns 1; }}
 
@@ -512,9 +549,16 @@ rc=0
 reload_dns_process || rc=$?
 echo "FINAL_RC=$rc" >> "{log}"
 """
-            res = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True)
+            res = subprocess.run(
+                ["bash", "-e", "-c", script], env=dict(os.environ, FAULT=fault), capture_output=True, text=True
+            )
             self.assertEqual(res.returncode, 0, res.stderr)
             events = log.read_text(encoding="utf-8")
+            self.assertEqual(events.count("START:smartdns"), 2 if fault == "port" else 1, events)
+            self.assertFalse(list(root.glob("smartdns_chnlist_noipset.txt.*")))
+            self.assertFalse(list(root.glob("smartdns_fancyss.conf.*")))
+            if fault != "port":
+                self.assertIn("无法生成直连子域名单", events)
             self.assertIn("FINAL_RC=1", events)
             self.assertIn("已恢复原解析服务", events)
             self.assertEqual(
