@@ -50,7 +50,7 @@ ca-file $work/cert.pem
 domain-rules /outside.example/ -n airport_fixture
 CONF
 # Use the plugin's upstream generators, including its subscription DoH format.
-for fn in smartdns_format_addr smartdns_server_flags smartdns_append_server_line \
+for fn in fss_dns_sanitize_token smartdns_format_addr smartdns_server_flags smartdns_append_server_line \
           smartdns_airport_group_name smartdns_append_airport_node_servers_by_identity; do
     sed -n "/^${fn}() {/,/^}/p" "$root/fancyss/ss/ssconfig.sh" >> generators.sh
 done

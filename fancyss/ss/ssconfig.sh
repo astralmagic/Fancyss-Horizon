@@ -279,10 +279,24 @@ set_skin(){
 }
 
 get_time(){
-	local src=$1
-	local debug=$2
-	# Automatically Updates System Time According to the NIST Atomic Clock in a Linux Environment
-	nistTime=$(run curl-fancyss -4skI --connect-timeout 2 --max-time 2 "${src}" | grep "Date")
+	local src="$1"
+	local debug="$2"
+	local url="${src}"
+	local curl_tls_opt=""
+	local local_now=""
+	case "${url}" in
+		http://*|https://*) ;;
+		*) url="https://${url}" ;;
+	esac
+	local_now="$(date +%s 2>/dev/null || echo 0)"
+	case "${local_now}" in
+		''|*[!0-9]*) local_now=0 ;;
+	esac
+	# 路由器冷启动时钟停留在历史纪元时证书校验可能不可用，仅在时钟明显滞后时允许回退跳过校验
+	nistTime=$(run curl-fancyss -4sI --connect-timeout 2 --max-time 2 "${url}" | grep -i "^Date:")
+	if [ -z "${nistTime}" ] && [ "${local_now}" -lt 1700000000 ]; then
+		nistTime=$(run curl-fancyss -4skI --connect-timeout 2 --max-time 2 "${url}" | grep -i "^Date:")
+	fi
 	if [ -z "${nistTime}" ]; then
 		return 1
 	fi
@@ -349,7 +363,10 @@ compare_time(){
 	local TIMESTAMP_SOURCE=$1
 	local SERVER_TIMESTAMP=$2
 	local ROUTER_TIMESTAMP=$(date +%s)
-	if [ -z "${SERVER_TIMESTAMP}" ];then
+	case "${SERVER_TIMESTAMP}" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	if [ "${SERVER_TIMESTAMP}" -lt 1700000000 ];then
 		return 1
 	fi
 	local TIME_DIFF=$((${SERVER_TIMESTAMP} - ${ROUTER_TIMESTAMP}))
@@ -358,7 +375,7 @@ compare_time(){
 	echo_date "路由时间：$(date +'%Y-%m-%d %H:%M:%S' -d @${ROUTER_TIMESTAMP})，来源：$(get_model_name)"
 	if [ "${TIME_DIFF}" -ge "60" ];then
 		echo_date "*路由器时间和实际时间相差${TIME_DIFF}秒，重新设置路由器时间为：$(date +'%Y-%m-%d %H:%M:%S' -d @${SERVER_TIMESTAMP})！"
-		date -s @${SERVER_TIMESTAMP} >/dev/null 2>&1
+		date -s "@${SERVER_TIMESTAMP}" >/dev/null 2>&1
 		echo_date "路由器时间更新成功！"
 	elif [ "${TIME_DIFF}" -eq "0" ];then
 		echo_date "路由器时间和实际时间相同，继续！"
@@ -413,7 +430,10 @@ check_time(){
 	# get_time "www.jd.com" debug
 	# get_time "https://nist.time.gov/" debug
 	
-	local RET=$(run curl-fancyss -4sk --connect-timeout 2 --max-time 2 "http://worldtimeapi.org/api/timezone/Asia/Shanghai")
+	local RET=$(run curl-fancyss -4s --connect-timeout 2 --max-time 2 "https://worldtimeapi.org/api/timezone/Asia/Shanghai")
+	if [ -z "${RET}" ] && [ "$(date +%s 2>/dev/null || echo 0)" -lt 1700000000 ];then
+		RET=$(run curl-fancyss -4sk --connect-timeout 2 --max-time 2 "https://worldtimeapi.org/api/timezone/Asia/Shanghai")
+	fi
 	if [ -n "${RET}" ];then
 		if [ "${ss_basic_nochnipcheck}" != "1" ];then
 			REMOTE_IP_OUT_SRC="worldtimeapi.org"
@@ -1685,6 +1705,7 @@ refresh_node_direct_domain_file() {
 }
 
 refresh_node_direct_dns() {
+	ulimit -n 16384 >/dev/null 2>&1 || true
 	refresh_node_direct_domain_file || return 1
 	[ "${ss_basic_enable}" = "1" ] || return 0
 	case "${ss_basic_dns_plan}" in
@@ -2829,6 +2850,21 @@ smartdns_server_flags() {
 	esac
 }
 
+fss_dns_sanitize_token() {
+	local raw="$1"
+	[ -n "${raw}" ] || return 1
+	case "${raw}" in
+		*[[:space:]]*|*'#'*|*';'*|*'"'*|*"'"*|*'`'*|*'$'*|*'\'*|*'<'*|*'>'*|*'('|*')'*|*'|'*)
+			return 1
+			;;
+	esac
+	# Reject embedded control bytes (including CR/LF)
+	if printf '%s' "${raw}" | LC_ALL=C grep -q '[[:cntrl:]]' 2>/dev/null; then
+		return 1
+	fi
+	printf '%s' "${raw}"
+}
+
 smartdns_append_server_line() {
 	local outfile="$1"
 	local proto="$2"
@@ -2840,18 +2876,26 @@ smartdns_append_server_line() {
 	local use_proxy="$8"
 	local line=""
 	local extras="${flags}"
+	local safe_addr="" safe_port="" safe_host="" safe_host_ip=""
 	if [ "${use_proxy}" = "1" ];then
 		extras="${extras} -proxy fancy_proxy"
 	fi
 	case "${proto}" in
 	udp)
-		line="server $(smartdns_format_addr "${addr}" "${port}")"
+		safe_addr="$(fss_dns_sanitize_token "${addr}")" || return 0
+		[ -n "${port}" ] && { safe_port="$(fss_dns_sanitize_token "${port}")" || return 0; }
+		line="server $(smartdns_format_addr "${safe_addr}" "${safe_port}")"
 		;;
 	tcp)
-		line="server-tcp $(smartdns_format_addr "${addr}" "${port}")"
+		safe_addr="$(fss_dns_sanitize_token "${addr}")" || return 0
+		[ -n "${port}" ] && { safe_port="$(fss_dns_sanitize_token "${port}")" || return 0; }
+		line="server-tcp $(smartdns_format_addr "${safe_addr}" "${safe_port}")"
 		;;
 	dot)
-		line="server-tls ${host}"
+		safe_host="$(fss_dns_sanitize_token "${host}")" || return 0
+		safe_host_ip="$(fss_dns_sanitize_token "${host_ip}")" || return 0
+		[ -n "${port}" ] && { safe_port="$(fss_dns_sanitize_token "${port}")" || return 0; }
+		line="server-tls ${safe_host}"
 		;;
 	*)
 		return 0
@@ -2859,9 +2903,9 @@ smartdns_append_server_line() {
 	esac
 	[ -n "${extras}" ] && line="${line} ${extras}"
 	if [ "${proto}" = "dot" ];then
-		line="${line} -host-ip ${host_ip}"
-		if [ -n "${port}" ] && [ "${port}" != "853" ];then
-			line="${line} -port ${port}"
+		line="${line} -host-ip ${safe_host_ip}"
+		if [ -n "${safe_port}" ] && [ "${safe_port}" != "853" ];then
+			line="${line} -port ${safe_port}"
 		fi
 	fi
 	echo "${line}" >> "${outfile}"
@@ -2944,28 +2988,31 @@ smartdns_append_airport_node_servers_by_identity() {
 	fss_airport_runtime_iter_dns_items_tsv_by_identity "${airport_identity}" 2>/dev/null | while IFS="${sep}" read -r proto raw addr port host host_ip
 	do
 		[ -n "${proto}" ] || continue
+		local safe_raw="" safe_addr="" safe_port=""
 		case "${proto}" in
 		udp)
-			[ -n "${addr}" ] || continue
+			safe_addr="$(fss_dns_sanitize_token "${addr}")" || continue
 			[ -n "${port}" ] || port="53"
-			echo "server $(smartdns_format_addr "${addr}" "${port}") -group ${group_name} -exclude-default-group" >> "${outfile}"
+			safe_port="$(fss_dns_sanitize_token "${port}")" || continue
+			echo "server $(smartdns_format_addr "${safe_addr}" "${safe_port}") -group ${group_name} -exclude-default-group" >> "${outfile}"
 			;;
 		tcp)
-			[ -n "${addr}" ] || continue
+			safe_addr="$(fss_dns_sanitize_token "${addr}")" || continue
 			[ -n "${port}" ] || port="53"
-			echo "server-tcp $(smartdns_format_addr "${addr}" "${port}") -group ${group_name} -exclude-default-group" >> "${outfile}"
+			safe_port="$(fss_dns_sanitize_token "${port}")" || continue
+			echo "server-tcp $(smartdns_format_addr "${safe_addr}" "${safe_port}") -group ${group_name} -exclude-default-group" >> "${outfile}"
 			;;
 		tls)
-			[ -n "${raw}" ] || continue
-			echo "server-tls ${raw#tls://} -group ${group_name} -exclude-default-group" >> "${outfile}"
+			safe_raw="$(fss_dns_sanitize_token "${raw#tls://}")" || continue
+			echo "server-tls ${safe_raw} -group ${group_name} -exclude-default-group" >> "${outfile}"
 			;;
 		https)
-			[ -n "${raw}" ] || continue
-			echo "server-https ${raw} -group ${group_name} -exclude-default-group" >> "${outfile}"
+			safe_raw="$(fss_dns_sanitize_token "${raw}")" || continue
+			echo "server-https ${safe_raw} -group ${group_name} -exclude-default-group" >> "${outfile}"
 			;;
 		quic)
-			[ -n "${raw}" ] || continue
-			echo "server-quic ${raw} -group ${group_name} -exclude-default-group" >> "${outfile}"
+			safe_raw="$(fss_dns_sanitize_token "${raw}")" || continue
+			echo "server-quic ${safe_raw} -group ${group_name} -exclude-default-group" >> "${outfile}"
 			;;
 		esac
 	done
@@ -3271,6 +3318,31 @@ prepare_chng_hosts() {
 	sed -i 's/\.[[:space:]]/ /g;s/\.$//' "${hosts_dir}/chng_hosts"
 }
 
+# ChinaDNS-NG uses #port, including on the loopback UDP relay. Validate one
+# endpoint before joining any groups so both kinds of directive use the same list.
+chng_upstream() {
+	local value="" address="" port=""
+	value="$(get_dns "$1" "$2")" || return 1
+	case "${value}" in
+	udp://*'?count=0?life=0') address="${value%[?]count=0[?]life=0}" ;;
+	tcp://*|tls://*) address="${value}" ;;
+	*) return 1 ;;
+	esac
+	address="${address#*://}"
+	case "${address}" in
+	*'#'*)
+		port="${address##*#}"
+		address="${address%#*}"
+		case "${port}" in ''|*[!0-9]*|??????*) return 1 ;; esac
+		[ "${port}" -gt 0 ] && [ "${port}" -le 65535 ] || return 1
+		;;
+	esac
+	case "${address}" in
+	''|*[!a-zA-Z0-9.:@_\[\]-]*) return 1 ;;
+	esac
+	printf '%s' "${value}"
+}
+
 start_chinadns_ng(){
 	# 0. set default var
 	local CDNS_LINE=""
@@ -3446,10 +3518,10 @@ start_chinadns_ng(){
 		__valid_ip46 "${addr}"
 		if [ "$?" == "0" ]; then
 			# ipv4
-			ipset test chnroute ${addr} >/dev/null 2>&1
+			ipset test chnroute "${addr}" >/dev/null 2>&1
 			if [ "$?" != "0" ]; then
 				# 不是国内ip
-				ipset test ignlist ${addr} >/dev/null 2>&1
+				ipset test ignlist "${addr}" >/dev/null 2>&1
 				if [ "$?" != "0" ]; then
 					echo_date "⚠️ 检测到中国DNS-${dns_seq}的${dns_type} DNS：${dns_para}不是国内ip，切换为${dns_default}！"
 					eval "ss_basic_chng_china_${dns_type}_${dns_seq}_usr=\$dns_default"
@@ -3458,10 +3530,10 @@ start_chinadns_ng(){
 			fi
 		elif [ "$?" == "1" ]; then
 			# ipv6
-			ipset test chnroute6 ${addr} >/dev/null 2>&1
+			ipset test chnroute6 "${addr}" >/dev/null 2>&1
 			if [ "$?" != "0" ]; then
 				# 不是国内ip
-				ipset test ignlist6 ${addr} >/dev/null 2>&1
+				ipset test ignlist6 "${addr}" >/dev/null 2>&1
 				if [ "$?" != "0" ]; then
 					echo_date "⚠️ 检测到中国DNS-${dns_seq}的${dns_type} DNS：${dns_para}不是国内ip，切换为${dns_default}！"
 					eval "ss_basic_chng_china_${dns_type}_${dns_seq}_usr=\$dns_default"
@@ -3538,7 +3610,7 @@ start_chinadns_ng(){
 	# 4. 生成chinadns-ng的国内DNS
 	# 中国DNS-1 (直连) 🌏
 	if [ "${ss_basic_chng_china_dns_1_chk}" == "1" ];then
-		local CDNS_1=$(get_dns china 1)
+		local CDNS_1=$(chng_upstream china 1)
 		if [ "${ss_basic_dns_serverx}" == "1" ];then
 			echo_date "🔍️ → chinadns-ng (china) → ${CDNS_1%%\?*}"
 		else
@@ -3548,7 +3620,7 @@ start_chinadns_ng(){
 
 	# 中国DNS-2 (直连) 🌏
 	if [ "${ss_basic_chng_china_dns_2_chk}" == "1" ];then
-		local CDNS_2=$(get_dns china 2)
+		local CDNS_2=$(chng_upstream china 2)
 		if [ "${ss_basic_dns_serverx}" == "1" ];then
 			echo_date "🔍️ → chinadns-ng (china) → ${CDNS_2%%\?*}"
 		else
@@ -3558,7 +3630,7 @@ start_chinadns_ng(){
 
 	# 中国DNS-3 (直连) 🌏
 	if [ "${ss_basic_chng_china_dns_3_chk}" == "1" ];then
-		local CDNS_3=$(get_dns china 3)
+		local CDNS_3=$(chng_upstream china 3)
 		if [ "${ss_basic_dns_serverx}" == "1" ];then
 			echo_date "🔍️ → chinadns-ng (china) → ${CDNS_3%%\?*}"
 		else
@@ -3603,7 +3675,7 @@ start_chinadns_ng(){
 	local FDNS_SKIPPED_UDP_COUNT=0
 	# 可信DNS-1 (代理) 🚀
 	if [ "${ss_basic_chng_trust_dns_1_chk}" == "1" ];then
-		local FDNS_1=$(get_dns trust 1)
+		local FDNS_1=$(chng_upstream trust 1)
 		if [ -n "${FDNS_1}" ];then
 			if [ "${ss_basic_dns_serverx}" == "1" ];then
 				echo_date "🔍️ → chinadns-ng (trust) → $(get_proxy_type "$(get_dns_effective_net trust 1)") → ${FDNS_1%%\?*}"
@@ -3617,7 +3689,7 @@ start_chinadns_ng(){
 
 	# 可信DNS-2 (代理) 🚀
 	if [ "${ss_basic_chng_trust_dns_2_chk}" == "1" ];then
-		local FDNS_2=$(get_dns trust 2)
+		local FDNS_2=$(chng_upstream trust 2)
 		if [ -n "${FDNS_2}" ];then
 			if [ "${ss_basic_dns_serverx}" == "1" ];then
 				echo_date "🔍️ → chinadns-ng (trust) → $(get_proxy_type "$(get_dns_effective_net trust 2)") → ${FDNS_2%%\?*}"
@@ -3631,7 +3703,7 @@ start_chinadns_ng(){
 
 	# 可信DNS-3 (代理) 🚀
 	if [ "${ss_basic_chng_trust_dns_3_chk}" == "1" ];then
-		local FDNS_3=$(get_dns trust 3)
+		local FDNS_3=$(chng_upstream trust 3)
 		if [ -n "${FDNS_3}" ];then
 			if [ "${ss_basic_dns_serverx}" == "1" ];then
 				echo_date "🔍️ → chinadns-ng (trust) → $(get_proxy_type "$(get_dns_effective_net trust 3)") → ${FDNS_3%%\?*}"
@@ -3692,36 +3764,16 @@ start_chinadns_ng(){
 	# [ -n "$FDNS_3" ] && echo_date "FDNS_3: $FDNS_3"
 
 
-	if [ -n "${CDNS_1}" -a -n "${CDNS_2}" -a -n "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_1},${CDNS_2},${CDNS_3}
-	elif [ -n "${CDNS_1}" -a -n "${CDNS_2}" -a -z "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_1},${CDNS_2}
-	elif [ -n "${CDNS_1}" -a -z "${CDNS_2}" -a -n "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_1},${CDNS_3}
-	elif [ -z "${CDNS_1}" -a -n "${CDNS_2}" -a -n "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_2},${CDNS_3}
-	elif [ -n "${CDNS_1}" -a -z "${CDNS_2}" -a -z "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_1}
-	elif [ -z "${CDNS_1}" -a -n "${CDNS_2}" -a -z "${CDNS_3}" ]; then
-		local CDNS_LINE=${CDNS_2}
-	elif [ -z "${CDNS_1}" -a -z "${CDNS_2}" -a -n "$CDN{}S_3" ]; then
-		local CDNS_LINE=${CDNS_3}
-	fi
-	
-	if [ -n "${FDNS_1}" -a -n "${FDNS_2}" -a -n "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_1},${FDNS_2},${FDNS_3}
-	elif [ -n "${FDNS_1}" -a -n "${FDNS_2}" -a -z "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_1},${FDNS_2}
-	elif [ -n "${FDNS_1}" -a -z "${FDNS_2}" -a -n "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_1},${FDNS_3}
-	elif [ -z "${FDNS_1}" -a -n "${FDNS_2}" -a -n "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_2},${FDNS_3}
-	elif [ -n "${FDNS_1}" -a -z "${FDNS_2}" -a -z "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_1}
-	elif [ -z "${FDNS_1}" -a -n "${FDNS_2}" -a -z "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_2}
-	elif [ -z "${FDNS_1}" -a -z "${FDNS_2}" -a -n "${FDNS_3}" ]; then
-		local FDNS_LINE=${FDNS_3}
+	local _chng_upstream=""
+	for _chng_upstream in "${CDNS_1}" "${CDNS_2}" "${CDNS_3}"; do
+		[ -z "${_chng_upstream}" ] || CDNS_LINE="${CDNS_LINE}${CDNS_LINE:+,}${_chng_upstream}"
+	done
+	for _chng_upstream in "${FDNS_1}" "${FDNS_2}" "${FDNS_3}"; do
+		[ -z "${_chng_upstream}" ] || FDNS_LINE="${FDNS_LINE}${FDNS_LINE:+,}${_chng_upstream}"
+	done
+	if [ -z "${CDNS_LINE}" ] || [ -z "${FDNS_LINE}" ]; then
+		echo_date "❌chinadns-ng 缺少有效的国内或可信 DNS 上游，请检查地址及端口。"
+		return 1
 	fi
 
 	# 3. 给出警告，可信DNS里至少需要一个tcp/dot服务器（避免因全部使用udp服务器，而服务器不支持udp导致问题）
@@ -3757,14 +3809,16 @@ start_chinadns_ng(){
 	EOF
 
 	echo "# 国内上游" >>/tmp/chinadns_ng.conf
-	[ -n "$CDNS_1" ] && echo "china-dns $CDNS_1" >>/tmp/chinadns_ng.conf
-	[ -n "$CDNS_2" ] && echo "china-dns $CDNS_2" >>/tmp/chinadns_ng.conf
-	[ -n "$CDNS_3" ] && echo "china-dns $CDNS_3" >>/tmp/chinadns_ng.conf
+	for _chng_upstream in "${CDNS_1}" "${CDNS_2}" "${CDNS_3}"; do
+		[ -n "${_chng_upstream}" ] || continue
+		echo "china-dns ${_chng_upstream}" >>/tmp/chinadns_ng.conf
+	done
 	echo "" >>/tmp/chinadns_ng.conf
 	echo "# 可信上游" >>/tmp/chinadns_ng.conf
-	[ -n "$FDNS_1" ] && echo "trust-dns $FDNS_1" >>/tmp/chinadns_ng.conf
-	[ -n "$FDNS_2" ] && echo "trust-dns $FDNS_2" >>/tmp/chinadns_ng.conf
-	[ -n "$FDNS_3" ] && echo "trust-dns $FDNS_3" >>/tmp/chinadns_ng.conf
+	for _chng_upstream in "${FDNS_1}" "${FDNS_2}" "${FDNS_3}"; do
+		[ -n "${_chng_upstream}" ] || continue
+		echo "trust-dns ${_chng_upstream}" >>/tmp/chinadns_ng.conf
+	done
 		
 	if [ "${ss_basic_chng}" == "1" ];then
 		cat >>"/tmp/chinadns_ng.conf" <<-EOF
@@ -4836,7 +4890,7 @@ add_white_black() {
 	if [ "${ss_basic_mode}" != "6" ]; then
 		ip_tg="149.154.0.0/16 91.108.4.0/22 91.108.56.0/24 109.239.140.0/24 67.198.55.0/24"
 		for ip in ${ip_tg}; do
-			ipset -! add black_static $ip >/dev/null 2>&1
+			ipset -! add black_static "${ip}" >/dev/null 2>&1
 		done
 	fi
 
@@ -5802,11 +5856,11 @@ creat_xray_ss_json() {
 					"streamSettings": {
 						"network": "${_xray_ss_network}"
 						${_xray_ss_tcp_settings_line}
-					},
-					"sockopt": {
-						"tcpFastOpen": $(get_function_switch ${ss_basic_tfo}),
-						"tcpMptcp": false,
-						"tcpcongestion": "bbr"
+						,"sockopt": {
+							"tcpFastOpen": $(get_function_switch ${ss_basic_tfo}),
+							"tcpMptcp": false,
+							"tcpcongestion": "bbr"
+						}
 					}
 				}
 			]
@@ -5831,13 +5885,13 @@ creat_xray_ss_json() {
 						]
 					},
 					"streamSettings": {
-						"network": "raw"
-					},
-					"sockopt": {
-						"tcpFastOpen": $(get_function_switch ${ss_basic_tfo}),
-						"tcpMptcp": false,
-						"tcpcongestion": "bbr"
-					}			
+						"network": "raw",
+						"sockopt": {
+							"tcpFastOpen": $(get_function_switch ${ss_basic_tfo}),
+							"tcpMptcp": false,
+							"tcpcongestion": "bbr"
+						}
+					}
 				}
 			]
 			}
@@ -9997,6 +10051,7 @@ reload_dns_only() {
 	fi
 
 	echo_date "[partial-reload] 正在局部重载 DNS 服务（不中断代理主程序与防火墙）..."
+	ulimit -n 16384 >/dev/null 2>&1 || true
 	stop_dns_process
 	create_dnsmasq_conf || return 1
 	restart_dnsmasq || return 1
@@ -10009,6 +10064,7 @@ reload_dns_process() {
 	local FSS_PARTIAL_RELOAD=1
 	local FSS_FAIL_CLOSED_RESTART=1
 
+	ulimit -n 16384 >/dev/null 2>&1 || true
 	ipv6_rule_policy_requires_restart && return 1
 	fss_base_load_current_node_env || return 1
 	refresh_runtime_context
