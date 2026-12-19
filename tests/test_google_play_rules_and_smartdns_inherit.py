@@ -424,6 +424,107 @@ smartdns_generate_runtime_conf "{conf}" "{mode}"
             self.assertEqual(derived_empty, set())
             self.assertNotIn("chnlist_noipset", conf_empty)
 
+    def test_failed_dns_reload_rolls_back_derived_chnlist_noipset_with_smartdns_conf(self):
+        # Joint #72 + #73 P2 regression: when new SmartDNS startup fails after overwriting
+        # smartdns_chnlist_noipset.txt, rollback MUST restore both smartdns_fancyss.conf AND
+        # the prior smartdns_chnlist_noipset.txt (preserving dl.google.com direct exception).
+        funcs = extract_shell_functions(
+            SSCONFIG,
+            "smartdns_format_addr",
+            "smartdns_server_flags",
+            "fss_dns_sanitize_token",
+            "smartdns_append_server_line",
+            "smartdns_append_group_servers",
+            "smartdns_airport_group_name",
+            "smartdns_airport_dns_group_name",
+            "smartdns_append_airport_node_servers_by_identity",
+            "smartdns_append_ipv6_policy",
+            "smartdns_write_chnlist_noipset_domains",
+            "smartdns_generate_runtime_conf",
+            "start_smartdns",
+            "fss_dns_reload_snapshot",
+            "fss_dns_reload_restore",
+            "fss_dns_reload_cleanup",
+            "reload_dns_process",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rules_dir = root / "rules"
+            rules_dir.mkdir()
+            (root / "chnlist.txt").write_text("baidu.com\ndl.google.com\nfonts.googleapis.com\n")
+            (root / "gfwlist.txt").write_text("google.com\ngoogleapis.com\n")
+            (root / "black_list.txt").write_text("")
+            (root / "white_list.txt").write_text("")
+            shunt_proxy = root / "shunt_proxy.txt"
+            shunt_proxy.write_text("example.org\n")
+            snap_root = root / "snaps"
+            snap_root.mkdir()
+            log = root / "events.log"
+
+            patched = funcs.replace("/tmp/", str(root) + "/")
+            script = patched + f"""
+FSS_DNS_TMP_DIR="{root}"
+FSS_DNS_RULES_DIR="{rules_dir}"
+ss_basic_dns_serverx=0
+ss_basic_dns_plan=2
+ss_basic_smrt=1
+echo_date() {{ echo "LOG:$*" >> "{log}"; }}
+fss_mktemp_dir() {{ local d="{snap_root}/snap.$$"; mkdir -p "$d"; echo "$d"; }}
+get_runtime_proxy_mode() {{ echo 7; }}
+ipv6_proxy_allows_proxy_aaaa() {{ return 1; }}
+proxy_core_supports_udp() {{ return 0; }}
+fss_shunt_resolve_proxy_domain_file() {{ FSS_SHUNT_PROXY_DOMAIN_FILE_RESULT="{shunt_proxy}"; }}
+fss_airport_special_iter_active_tsv() {{ :; }}
+smartdns_group_items_tsv() {{
+    if [ "$1" = "chn" ]; then
+        printf '1\\037udp\\037ali\\037\\037\\037\\037223.5.5.5\\03753\\037\\037\\037\\037\\n'
+    else
+        printf '2\\037tcp\\037cf\\037\\037\\037\\0371.1.1.1\\03753\\037\\037\\037\\037\\n'
+    fi
+}}
+# Step 1: initial healthy generation (dl.google.com + fonts.googleapis.com)
+smartdns_generate_runtime_conf "{root}/smartdns_fancyss.conf" 1
+cp -f "{root}/smartdns_fancyss.conf" "{root}/initial_good.conf"
+
+# Step 2: new rule moves dl.google.com to proxy; start_smartdns fails port check, restore succeeds!
+printf 'example.org\\ndl.google.com\\n' > "{shunt_proxy}"
+ipv6_rule_policy_requires_restart() {{ return 1; }}
+fss_base_load_current_node_env() {{ :; }}
+refresh_runtime_context() {{ :; }}
+init_protocol_config_paths() {{ :; }}
+fss_require_base_dns() {{ :; }}
+init_current_node_server_state() {{ :; }}
+check_internet6_pre() {{ :; }}
+sync_dns_ipv6_policy() {{ :; }}
+pidof() {{ [ "$1" = "smartdns" ] && echo 444 || return 1; }}
+stop_dns_process() {{ :; }}
+run_bg() {{ :; }}
+killall() {{ :; }}
+check_count=0
+detect_running_status3() {{
+    check_count=$((check_count + 1))
+    # First check (new smartdns) fails; second check (restored old smartdns) succeeds
+    [ "$check_count" -ge 2 ]
+}}
+start_dns_x() {{ start_smartdns 1; }}
+
+rc=0
+reload_dns_process || rc=$?
+echo "FINAL_RC=$rc" >> "{log}"
+"""
+            res = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            events = log.read_text(encoding="utf-8")
+            self.assertIn("FINAL_RC=1", events)
+            self.assertIn("已恢复原解析服务", events)
+            self.assertEqual(
+                (root / "smartdns_fancyss.conf").read_text(encoding="utf-8"),
+                (root / "initial_good.conf").read_text(encoding="utf-8"),
+            )
+            restored_noipset = set((root / "smartdns_chnlist_noipset.txt").read_text(encoding="utf-8").splitlines())
+            self.assertEqual(restored_noipset, {"dl.google.com", "fonts.googleapis.com"})
+            self.assertEqual(list(snap_root.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()
