@@ -842,6 +842,82 @@ echo "FINAL_RC=$rc" >> "{log}"
                 # Snapshot directory was cleaned up completely
                 self.assertEqual(list(snap_root.iterdir()), [], f"Leaked snapshots: {list(snap_root.iterdir())}")
 
+    def test_snapshot_dir_or_copy_failure_aborts_before_stopping_running_dns(self):
+        # P2-1 regression: if snapshot creation or SmartDNS config copy fails, reload must abort
+        # cleanly BEFORE calling stop_dns_process and without leaking partial snapshot directories.
+        ss_funcs = extract_shell_functions(
+            SSCONFIG,
+            "fss_dns_reload_snapshot",
+            "fss_dns_reload_restore",
+            "fss_dns_reload_cleanup",
+            "reload_dns_only",
+            "reload_dns_process",
+            "refresh_node_direct_dns",
+        )
+        for mode in ("reload_dns_process", "reload_dns_only", "refresh_node_direct_dns"):
+            for fault in ("mktemp_fail", "copy_fail"):
+                with self.subTest(mode=mode, fault=fault), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    (root / "etc").mkdir()
+                    (root / "chnlist.txt").write_text("baidu.com\n")
+                    (root / "gfwlist.txt").write_text("google.com\n")
+                    (root / "smartdns_fancyss.conf").write_text("bind [::]:7913\nbind-tcp [::]:7913\n# good\n")
+                    (root / "etc/fss_hosts").write_text("192.168.50.1 router.asus.com\n")
+                    snap_root = root / "snaps"
+                    snap_root.mkdir()
+                    log = root / "events.log"
+
+                    patched_ss = ss_funcs.replace("/tmp/", str(root) + "/")
+                    fault_stub = (
+                        "fss_mktemp_dir() { return 1; }"
+                        if fault == "mktemp_fail"
+                        else f"""
+fss_mktemp_dir() {{ local d="{snap_root}/snap.$$"; mkdir -p "$d"; echo "$d"; }}
+cp() {{
+    case "$*" in
+    *smartdns_fancyss.conf*) return 1 ;;
+    *) command cp "$@" ;;
+    esac
+}}
+"""
+                    )
+                    script = patched_ss + f"""
+ss_basic_status=1
+ss_basic_enable=1
+ss_basic_dns_plan=2
+echo_date() {{ echo "LOG:$*" >> "{log}"; }}
+{fault_stub}
+fss_socks5_open_bin() {{ echo xray; }}
+ipv6_rule_policy_requires_restart() {{ return 1; }}
+fss_base_load_current_node_env() {{ :; }}
+refresh_runtime_context() {{ :; }}
+init_protocol_config_paths() {{ :; }}
+fss_require_base_dns() {{ :; }}
+init_current_node_server_state() {{ :; }}
+check_internet6_pre() {{ :; }}
+sync_dns_ipv6_policy() {{ :; }}
+dns_udp_relay_targets_match_runtime() {{ return 0; }}
+dns_domain_lists_match_runtime() {{ return 0; }}
+refresh_node_direct_domain_file() {{ return 0; }}
+pidof() {{ [ "$1" = "smartdns" ] && echo 444 || return 1; }}
+stop_dns_process() {{ echo "STOP_DNS_CALLED" >> "{log}"; }}
+start_dns_x() {{ echo "START_DNS_CALLED" >> "{log}"; }}
+create_dnsmasq_conf() {{ echo "CREATE_DNSMASQ_CALLED" >> "{log}"; }}
+restart_dnsmasq() {{ echo "RESTART_DNSMASQ_CALLED" >> "{log}"; }}
+
+rc=0
+{mode} || rc=$?
+echo "FINAL_RC=$rc" >> "{log}"
+"""
+                    res = run_bash(script)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    events = log.read_text(encoding="utf-8").splitlines()
+                    self.assertIn("FINAL_RC=1", events, events)
+                    self.assertNotIn("STOP_DNS_CALLED", events, events)
+                    self.assertNotIn("START_DNS_CALLED", events, events)
+                    self.assertNotIn("RESTART_DNSMASQ_CALLED", events, events)
+                    self.assertEqual(list(snap_root.iterdir()), [], f"Leaked partial snapshot: {list(snap_root.iterdir())}")
+
 
 if __name__ == "__main__":
     unittest.main()

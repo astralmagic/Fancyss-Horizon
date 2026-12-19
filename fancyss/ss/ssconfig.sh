@@ -1718,7 +1718,10 @@ refresh_node_direct_dns() {
 		;;
 	esac
 	if type fss_dns_reload_snapshot >/dev/null 2>&1; then
-		snap_dir="$(fss_dns_reload_snapshot 2>/dev/null || true)"
+		if ! snap_dir="$(fss_dns_reload_snapshot)" || [ -z "${snap_dir}" ] || [ ! -d "${snap_dir}" ]; then
+			echo_date "[dns-reload] 创建回滚快照失败，保留当前运行中的解析服务。"
+			return 1
+		fi
 	fi
 	stop_dns_process
 	if ! restart_dnsmasq || ! start_dns_x; then
@@ -10358,27 +10361,77 @@ fss_dns_reload_snapshot() {
 		snap_dir="/tmp/fss_dns_reload.$$"
 		mkdir -p "${snap_dir}" || return 1
 	fi
+	[ -n "${snap_dir}" ] && [ -d "${snap_dir}" ] || return 1
 
 	if pidof smartdns >/dev/null 2>&1; then
 		prev_resolver="smartdns"
 	elif pidof chinadns-ng >/dev/null 2>&1; then
 		prev_resolver="chinadns-ng"
 	fi
-	printf '%s\n' "${prev_resolver}" > "${snap_dir}/resolver"
+	if ! printf '%s\n' "${prev_resolver}" > "${snap_dir}/resolver"; then
+		rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+		return 1
+	fi
 
 	filter_pid="$(pidof fss-dns-filter 2>/dev/null | awk '{print $1}')"
 	if [ -n "${filter_pid}" ]; then
-		printf '1\n' > "${snap_dir}/filter_active"
+		if ! printf '1\n' > "${snap_dir}/filter_active"; then
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		fi
 		if [ -r "${proc_root}/${filter_pid}/cmdline" ]; then
-			tr '\0' '\n' < "${proc_root}/${filter_pid}/cmdline" > "${snap_dir}/filter_cmdline" 2>/dev/null || true
+			if ! tr '\0' '\n' < "${proc_root}/${filter_pid}/cmdline" > "${snap_dir}/filter_cmdline" 2>/dev/null; then
+				rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+				return 1
+			fi
 		fi
 	fi
 
-	[ -f /tmp/smartdns_fancyss.conf ] && cp -f /tmp/smartdns_fancyss.conf "${snap_dir}/smartdns_fancyss.conf" 2>/dev/null || true
-	[ -f /tmp/chinadns_ng.conf ] && cp -f /tmp/chinadns_ng.conf "${snap_dir}/chinadns_ng.conf" 2>/dev/null || true
-	[ -f /tmp/etc/fss_hosts ] && cp -f /tmp/etc/fss_hosts "${snap_dir}/fss_hosts" 2>/dev/null || true
-	[ -f /tmp/etc/chng_hosts ] && cp -f /tmp/etc/chng_hosts "${snap_dir}/chng_hosts" 2>/dev/null || true
-	[ -f /tmp/custom.conf ] && cp -f /tmp/custom.conf "${snap_dir}/custom.conf" 2>/dev/null || true
+	if [ -f /tmp/smartdns_fancyss.conf ]; then
+		cp -f /tmp/smartdns_fancyss.conf "${snap_dir}/smartdns_fancyss.conf" 2>/dev/null || {
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		}
+	fi
+	if [ -f /tmp/chinadns_ng.conf ]; then
+		cp -f /tmp/chinadns_ng.conf "${snap_dir}/chinadns_ng.conf" 2>/dev/null || {
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		}
+	fi
+	if [ -f /tmp/etc/fss_hosts ]; then
+		cp -f /tmp/etc/fss_hosts "${snap_dir}/fss_hosts" 2>/dev/null || {
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		}
+	fi
+	if [ -f /tmp/etc/chng_hosts ]; then
+		cp -f /tmp/etc/chng_hosts "${snap_dir}/chng_hosts" 2>/dev/null || {
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		}
+	fi
+	if [ -f /tmp/custom.conf ]; then
+		cp -f /tmp/custom.conf "${snap_dir}/custom.conf" 2>/dev/null || {
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		}
+	fi
+
+	case "${prev_resolver}" in
+	smartdns)
+		[ -s "${snap_dir}/smartdns_fancyss.conf" ] || {
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		}
+		;;
+	chinadns-ng)
+		[ -s "${snap_dir}/chinadns_ng.conf" ] || {
+			rm -rf "${snap_dir}" >/dev/null 2>&1 || true
+			return 1
+		}
+		;;
+	esac
 
 	printf '%s\n' "${snap_dir}"
 }
@@ -10531,7 +10584,10 @@ reload_dns_only() {
 	echo_date "[partial-reload] 正在局部重载 DNS 服务（不中断代理主程序与防火墙）..."
 	ulimit -n 16384 >/dev/null 2>&1 || true
 	if type fss_dns_reload_snapshot >/dev/null 2>&1; then
-		snap_dir="$(fss_dns_reload_snapshot 2>/dev/null || true)"
+		if ! snap_dir="$(fss_dns_reload_snapshot)" || [ -z "${snap_dir}" ] || [ ! -d "${snap_dir}" ]; then
+			echo_date "[dns-reload] 创建回滚快照失败，保留当前运行中的解析服务。"
+			return 1
+		fi
 	fi
 	stop_dns_process
 	if ! create_dnsmasq_conf || ! restart_dnsmasq || ! start_dns_x; then
@@ -10562,7 +10618,10 @@ reload_dns_process() {
 	check_internet6_pre || true
 	sync_dns_ipv6_policy
 	if type fss_dns_reload_snapshot >/dev/null 2>&1; then
-		snap_dir="$(fss_dns_reload_snapshot 2>/dev/null || true)"
+		if ! snap_dir="$(fss_dns_reload_snapshot)" || [ -z "${snap_dir}" ] || [ ! -d "${snap_dir}" ]; then
+			echo_date "[dns-reload] 创建回滚快照失败，保留当前运行中的解析服务。"
+			return 1
+		fi
 	fi
 	stop_dns_process
 	if ! start_dns_x; then
