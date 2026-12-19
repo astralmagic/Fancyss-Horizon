@@ -376,6 +376,8 @@ touch should_not_reach
         import os as _os
         import re as _re
 
+        # Ensure reclaimable JFFS is 0 across both APFS and Linux ext4 (empty dirs take 4KB on ext4)
+        shutil.rmtree(self.ks / "ss/postscripts", ignore_errors=True)
         self.make_exec_xray(self.pkg / "bin/xray", 400, "same")
         shutil.copy2(self.pkg / "bin/xray", self.ks / "bin/xray")
         # Compressible 1000KB hysteria2 (goes to /data) — compresses down to ~4KB in tar.gz!
