@@ -3,6 +3,7 @@
 # fancyss script for asuswrt/merlin based router with software center
 
 source /koolshare/scripts/base.sh
+. /koolshare/scripts/ss_xray_install.sh
 eval $(dbus export ss_basic_)
 alias echo_date='echo 【$(TZ=UTC-8 date -R +%Y%m%d\ %X)】:'
 run(){
@@ -51,12 +52,12 @@ get_latest_version(){
 	curl --connect-timeout 8 -fsSL "${url_main}/${VERSION_FILE}.txt" > /tmp/xray_latest_info.txt
 	if [ "$?" == "0" ];then
 		if [ -z "$(cat /tmp/xray_latest_info.txt)" ];then
-			echo_date "获取Xray最新版本信息失败！使用备用服务器检测！"
+			echo_date "获取Xray最新版本信息失败！"
 			failed_warning_xray
 		fi
 		XVERSION=$(tr -d '\r\n' < /tmp/xray_latest_info.txt | sed 's/^v//')
 		if ! printf '%s' "${XVERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$';then
-			echo_date "获取Xray最新版本信息格式异常！使用备用服务器检测！"
+			echo_date "获取Xray最新版本信息格式异常！"
 			failed_warning_xray
 		fi
 		
@@ -85,7 +86,7 @@ get_latest_version(){
 			echo_date "Xray已安装版本号等于更新版本，退出更新程序!"
 		fi
 	else
-		echo_date "获取Xray最新版本信息失败！使用备用服务器检测！"
+		echo_date "获取Xray最新版本信息失败！"
 		failed_warning_xray
 	fi
 }
@@ -96,87 +97,57 @@ failed_warning_xray(){
 }
 
 update_now(){
-	rm -rf /tmp/xray
-	mkdir -p /tmp/xray && cd /tmp/xray
-
-	echo_date "开始下载校验文件：md5sum.txt"
-	wget -4 --timeout=20 -qO - "${url_main}/$1/md5sum.txt" > /tmp/xray/md5sum.txt
-	if [ "$?" != "0" ];then
-		echo_date "md5sum.txt下载失败！"
-		md5sum_ok=0
-	else
-		md5sum_ok=1
-		echo_date "md5sum.txt下载成功..."
+	local tmp="/tmp/xray-update.$$" expected
+	[ -n "$ARCH" ] && mkdir -m 700 "$tmp" || return 1
+	echo_date "下载并校验 Xray $1 ($ARCH)..."
+	if ! curl -4fsSL --retry 2 --connect-timeout 8 --max-time 30 "$url_main/$1/md5sum.txt" -o "$tmp/md5sum.txt" ||
+	   ! curl -4fsSL --retry 2 --connect-timeout 8 --max-time 120 "$url_main/$1/xray_$ARCH" -o "$tmp/xray"; then
+		echo_date "Xray 下载失败，保留原核心。"
+		rm -rf "$tmp"
+		return 1
 	fi
-	
-	echo_date "开始下载xray程序"
-	echo_date "下载地址：${url_main}/$1/xray_${ARCH}"
-	wget -4 --timeout=20 --tries=1 "${url_main}/$1/xray_${ARCH}"
-	#curl -L -H "Cache-Control: no-cache" -o /tmp/xray/xray $url_main/$1/xray
-	if [ "$?" != "0" ];then
-		echo_date "xray下载失败！"
-		xray_ok=0
-	else
-		xray_ok=1
-		echo_date "xray程序下载成功..."
-		mv xray_${ARCH} xray
+	expected=$(awk -v name="xray_$ARCH" '$2 == name {print $1}' "$tmp/md5sum.txt")
+	if [ -z "$expected" ] || [ "$(xri_digest "$tmp/xray")" != "$expected" ]; then
+		echo_date "Xray 校验失败，保留原核心。"
+		rm -rf "$tmp"
+		return 1
 	fi
-
-	if [ "${md5sum_ok}" == "1" -a "${xray_ok}" == "1" ];then
-		check_md5sum
-	else
-		echo_date "使用备用服务器下载..."
-		echo_date "下载失败，请检查你的网络！"
-		exit 1
+	if ! xri_stage "$tmp/xray" || [ "$xri_md5" != "$expected" ]; then
+		echo_date "Xray 写入或执行检查失败，保留原核心。"
+		rm -rf "$tmp"
+		return 1
 	fi
-}
-
-check_md5sum(){
-	cd /tmp/xray
-	echo_date "校验下载的文件!"
-	XRAY_LOCAL_MD5=$(md5sum xray|awk '{print $1}')
-	XRAY_ONLINE_MD5=$(cat md5sum.txt|grep -w xray_${ARCH}|awk '{print $1}')
-	if [ "${XRAY_LOCAL_MD5}" == "${XRAY_ONLINE_MD5}" ];then
-		echo_date "文件校验通过!"
-		install_binary
-	else
-		echo_date "校验未通过，可能是下载过程出现了什么问题，请检查你的网络！"
-		exit 1
-	fi
+	rm -rf "$tmp"
+	install_binary
 }
 
 install_binary(){
-	echo_date "开始覆盖最新二进制!"
-	if [ "$(pidof xray)" ];then
-		echo_date "为了保证更新正确，先关闭xray主进程... "
-		xray_process=$(pidof xray)
-		if [ -n "$xray_process" ]; then
-			echo_date 关闭xray进程...
-			[ -f "/koolshare/perp/xray/rc.main" ] && perpctl d xray >/dev/null 2>&1
-			rm -rf /koolshare/perp/xray
-			killall xray >/dev/null 2>&1
-			kill -9 "$xray_process" >/dev/null 2>&1
-		fi
-		move_binary
+	local info
+	# Rename first. Existing processes keep the old inode until stopped.
+	if ! xri_activate; then
+		echo_date "Xray 安装失败，正在回滚核心。"
+		return 1
+	fi
+	if [ -n "$(pidof xray)" ]; then
+		[ -f "/koolshare/perp/xray/rc.main" ] && perpctl d xray >/dev/null 2>&1
+		rm -rf /koolshare/perp/xray
+		killall xray >/dev/null 2>&1
 		sleep 1
-		start_xray
-	else
-		move_binary
+		if [ -n "$(pidof xray)" ] || ! start_xray; then
+			echo_date "Xray 重启失败，尝试恢复原核心。"
+			trap - EXIT HUP INT TERM
+			xri_rollback || return 1
+			if [ -x "$xri_bin" ] && [ -z "$(pidof xray)" ]; then
+				start_xray || echo_date "原核心启动失败，请检查运行配置。"
+			fi
+			return 1
+		fi
 	fi
-}
-
-move_binary(){
-	echo_date "开始更新xray二进制文件... "
-	mv /tmp/xray/xray ${_TARGET_FILE}
-	chmod +x ${_TARGET_FILE}
-	if [ -f ${_TARGET_FILE} -a ! -f /koolshare/bin/xray ];then
-		ln -sf ${_TARGET_FILE} /koolshare/bin/xray
-	fi
-	XRAY_LOCAL_VER=$(run /koolshare/bin/xray -version 2>/dev/null | head -n 1 | cut -d " " -f2)
-	XRAY_LOCAL_DATE=$(run /koolshare/bin/xray -version 2>/dev/null | head -n 1 | cut -d " " -f5)
-	[ -n "$XRAY_LOCAL_VER" ] && dbus set ss_basic_xray_version="$XRAY_LOCAL_VER"
-	[ -n "$XRAY_LOCAL_DATE" ] && dbus set ss_basic_xray_date="$XRAY_LOCAL_DATE"
-	echo_date "xray二进制文件更新成功... "
+	xri_commit
+	info=$(run "$xri_bin" -version | head -n 1)
+	dbus set ss_basic_xray_version="$(echo "$info" | cut -d " " -f2)"
+	dbus set ss_basic_xray_date="$(echo "$info" | cut -d " " -f5)"
+	echo_date "Xray 二进制文件更新成功。"
 }
 
 start_xray() {
@@ -193,6 +164,7 @@ start_xray() {
 		cat >/koolshare/perp/xray/rc.main <<-EOF
 			#!/bin/sh
 			source /koolshare/scripts/base.sh
+. /koolshare/scripts/ss_xray_install.sh
 			CMD="xray run -c /koolshare/ss/xray.json"
 			
 			exec 2>&1
@@ -212,9 +184,9 @@ start_xray() {
 	until [ -n "$XPID" ]; do
 		i=$(($i - 1))
 		XPID=$(pidof xray)
-		if [ "$i" -lt 1 ]; then
+		if [ -z "$XPID" ] && [ "$i" -lt 1 ]; then
 			echo_date "Xray进程启动失败！"
-			close_in_five
+			return 1
 		fi
 		usleep 250000
 	done
@@ -228,8 +200,11 @@ case $2 in
 	echo_date "===================================================================" | tee -a /tmp/upload/ss_log.txt
 	echo_date "                xray程序更新" | tee -a /tmp/upload/ss_log.txt
 	echo_date "===================================================================" | tee -a /tmp/upload/ss_log.txt
-	get_latest_version latest_2 | tee -a /tmp/upload/ss_log.txt 2>&1
+	(get_latest_version latest_2) >> /tmp/upload/ss_log.txt 2>&1
+	status=$?
+	[ "$status" = 0 ] || echo_date "Xray 更新失败。" | tee -a /tmp/upload/ss_log.txt
 	echo_date "===================================================================" | tee -a /tmp/upload/ss_log.txt
 	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
+	exit "$status"
 	;;
 esac

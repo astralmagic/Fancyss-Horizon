@@ -1540,6 +1540,13 @@ cleanup_jffs_install_tmp(){
 	fi
 }
 
+install_copy(){
+	cp -rf "$@" || {
+		echo_date "复制安装文件到目标目录失败，请检查剩余空间。"
+		exit_install 1
+	}
+}
+
 install_now(){
 	# default value
 	local PLVER=$(cat ${DIR}/ss/version)
@@ -1560,6 +1567,17 @@ install_now(){
 	local DESCR="科学上网 ${PKG_TYPE} for AsusWRT/Merlin platform"
 	echo_date "安装版本：${PKG_NAME}_${PKG_ARCH}_${PKG_TYPE}_${PLVER}"
 	
+	# Stage before stopping services or removing any installed files.
+	if [ ! -r "${DIR}/scripts/ss_xray_install.sh" ]; then
+		echo_date "缺少 Xray 安装脚本，已中止升级。"
+		exit_install 1
+	fi
+	. "${DIR}/scripts/ss_xray_install.sh"
+	if ! xri_stage "${DIR}/bin/xray" || ! rm -f "${DIR}/bin/xray"; then
+		echo_date "Xray 缺失、写入失败或无法执行，已中止升级。"
+		exit_install 1
+	fi
+
 	# stop first
 	local ENABLE=$(dbus get ss_basic_enable)
 	if [ "${ENABLE}" == "1" -a -f "/koolshare/ss/ssconfig.sh" ];then
@@ -1619,7 +1637,6 @@ install_now(){
 	rm -rf /koolshare/bin/kcptun
 	rm -rf /koolshare/bin/chinadns-ng
 	rm -rf /koolshare/bin/fss-dns-filter
-	rm -rf /koolshare/bin/xray
 	rm -rf /koolshare/bin/curl-fancyss
 	rm -rf /koolshare/bin/hysteria2
 	rm -rf /koolshare/bin/haveged
@@ -1650,7 +1667,6 @@ install_now(){
 
 	# some file may exist in /data
 	if [ -d "/data" ];then
-		rm -rf /data/xray >/dev/null 2>&1
 		rm -rf /data/v2ray >/dev/null 2>&1
 		rm -rf /data/hysteria2 >/dev/null 2>&1
 		rm -rf /data/naive >/dev/null 2>&1
@@ -1757,7 +1773,7 @@ install_now(){
 		echo_date "检测/data分区剩余空间..."
 		local SPACE_DATA_AVAL1=$(df -Pk | awk '$NF == "/data" {print $4; exit}')
 		echo_date "/data分区剩余空间为：${SPACE_DATA_AVAL1}KB"
-		local _BINS="xray v2ray hysteria2 naive tuic-client anytls-zig sslocal rss-local rss-tunnel rss-redir"
+		local _BINS="v2ray hysteria2 naive tuic-client anytls-zig sslocal rss-local rss-tunnel rss-redir"
 		for _BIN in ${_BINS}
 		do
 			if [ -f "/tmp/shadowsocks/bin/${_BIN}" ];then
@@ -1766,9 +1782,12 @@ install_now(){
 				local BIN_SIZE=$(du /tmp/shadowsocks/bin/${_BIN} | awk '{print $1}')
 				if [ "${BIN_SIZE}" -lt "${SPACE_DATA_AVAL2}" ];then
 					echo_date "将${_BIN}安装到/data分区..."
-					mv /tmp/shadowsocks/bin/${_BIN} /data/
-					chmod +x /data/${_BIN} 
-					ln -sf /data/${_BIN} /koolshare/bin/${_BIN}
+					mv "/tmp/shadowsocks/bin/${_BIN}" /data/ &&
+						chmod +x "/data/${_BIN}" &&
+						ln -sf "/data/${_BIN}" "/koolshare/bin/${_BIN}" || {
+						echo_date "安装 ${_BIN} 到 /data 失败，退出安装。"
+						exit_install 1
+					}
 				fi
 				sync
 			fi
@@ -1820,24 +1839,28 @@ install_now(){
 
 	echo_date "复制相关二进制文件！此步时间可能较长！"
 	prepare_websocketd_for_copy
-	cp -rf /tmp/shadowsocks/bin/* /koolshare/bin/
+	install_copy /tmp/shadowsocks/bin/* /koolshare/bin/
 	
 	echo_date "复制相关的脚本文件！"
-	cp -rf /tmp/shadowsocks/ss /koolshare/
-	cp -rf /tmp/shadowsocks/scripts/* /koolshare/scripts/
-	cp -rf /tmp/shadowsocks/install.sh /koolshare/scripts/ss_install.sh
-	cp -rf /tmp/shadowsocks/uninstall.sh /koolshare/scripts/uninstall_shadowsocks.sh
+	install_copy /tmp/shadowsocks/ss /koolshare/
+	install_copy /tmp/shadowsocks/scripts/* /koolshare/scripts/
+	install_copy /tmp/shadowsocks/install.sh /koolshare/scripts/ss_install.sh
+	install_copy /tmp/shadowsocks/uninstall.sh /koolshare/scripts/uninstall_shadowsocks.sh
 	
 	echo_date "复制相关的网页文件！"
-	cp -rf /tmp/shadowsocks/webs/* /koolshare/webs/
-	sync_pkg_meta_runtime /tmp/shadowsocks/webs/Module_shadowsocks.asp
+	install_copy /tmp/shadowsocks/webs/* /koolshare/webs/
 	local _LAYJS_MD5=$(md5sum /koolshare/res/layer/layer.js | awk '{print $1}')
 	if [ -f "/koolshare/res/layer/layer.js" -a "${_LAYJS_MD5}" == "9d72838d6f33e45f058cc1fa00b7a5c7" ];then
-		mv -f /tmp/shadowsocks/res/layer.js /koolshare/res/layer/
+		mv -f /tmp/shadowsocks/res/layer.js /koolshare/res/layer/ || { echo_date "复制安装文件失败，请检查剩余空间。"; exit_install 1; }
 	else
 		rm /tmp/shadowsocks/res/layer.js >/dev/null 2>&1
 	fi
-	cp -rf /tmp/shadowsocks/res/* /koolshare/res/
+	install_copy /tmp/shadowsocks/res/* /koolshare/res/
+	if ! xri_activate; then
+		echo_date "Xray 安装后校验失败，正在回滚核心。"
+		exit_install 1
+	fi
+	sync_pkg_meta_runtime /tmp/shadowsocks/webs/Module_shadowsocks.asp
 	sync
 
 	# Permissions
@@ -2035,6 +2058,12 @@ install_now(){
 		invalidate_runtime_caches_after_install
 		fss_refresh_node_json_cache >/dev/null 2>&1 || true
 	fi
+
+	if ! xri_verify "$xri_bin"; then
+		echo_date "Xray 最终检查失败，正在回滚核心。"
+		exit_install 1
+	fi
+	xri_commit
 
 	# dbus value
 	echo_date "设置插件安装参数..."
