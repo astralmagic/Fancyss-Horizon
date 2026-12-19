@@ -210,6 +210,89 @@ exit 0
         if anytls_p.exists():
             self.assertNotIn("allow_truncation_attacks = true", anytls_p.read_text(encoding="utf-8"))
 
+    def test_uninstall_only_removes_koolshare_jq_when_system_jq_executable(self):
+        text = (ROOT / "fancyss/uninstall.sh").read_text(encoding="utf-8")
+        self.assertNotIn("if [ -n /usr/bin/jq ]", text)
+        self.assertIn("if [ -x /usr/bin/jq ]", text)
+
+    def test_dnsmasq_postconf_quotes_config_path_with_spaces(self):
+        text = (ROOT / "fancyss/ss/rules/dnsmasq.postconf").read_text(encoding="utf-8")
+        self.assertNotIn("cat ${CONFIG}", text)
+        self.assertNotIn(" ${CONFIG}\n", text)
+        self.assertIn('"${CONFIG}"', text)
+        res = subprocess.run(["sh", "-n", str(ROOT / "fancyss/ss/rules/dnsmasq.postconf")], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_sslinks_login_hides_password_and_token_from_curl_argv(self):
+        fns = extract_shell_fn("fancyss/scripts/sslinks_login.sh", "sslinks_login")
+        with tempfile.TemporaryDirectory() as tmp:
+            argv_log = Path(tmp) / "curl_argv.log"
+            fake_curl = Path(tmp) / "fake_curl"
+            fake_curl.write_text(
+                f"""#!/bin/sh
+printf '%s\\n' "$*" >> "{argv_log}"
+for arg in "$@"; do
+  case "$arg" in
+    *passport/auth/login*)
+      printf '{{"data":{{"auth_data":"Bearer SUPER_SECRET_TOKEN_123"}}}}'
+      exit 0
+      ;;
+    *user/getSubscribe*)
+      printf '{{"data":{{"subscribe_url":"https://sub.example.com/a"}}}}'
+      exit 0
+      ;;
+  esac
+done
+exit 1
+""",
+                encoding="utf-8",
+            )
+            fake_curl.chmod(0o755)
+            script = fns + f"""
+SSLINKS_EMAIL_KEY=e
+SSLINKS_PASSWORD_KEY=p
+SSLINKS_UA="fancyss-test"
+sslinks_jq_bin() {{ command -v jq; }}
+sslinks_curl_bin() {{ echo "{fake_curl}"; }}
+sslinks_curl_proxy_args() {{ echo ""; }}
+sslinks_set_result() {{ :; }}
+sslinks_write_profile() {{ echo "prof1"; }}
+dbus() {{
+  case "$2" in
+    e) echo "user@example.com" ;;
+    p) echo "MY_SUPER_SECRET_PASS" ;;
+  esac
+}}
+sslinks_login
+"""
+            res = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            logged = argv_log.read_text(encoding="utf-8")
+            self.assertNotIn("MY_SUPER_SECRET_PASS", logged)
+            self.assertNotIn("SUPER_SECRET_TOKEN_123", logged)
+            self.assertIn("--data-binary", logged)
+            self.assertIn("-K", logged)
+
+    def test_dns_token_sanitizer_blocks_config_injection(self):
+        fns = extract_shell_fn("fancyss/ss/ssconfig.sh", "fss_dns_sanitize_token")
+        script = fns + """
+fss_dns_sanitize_token "223.5.5.5:53" >/dev/null || exit 1
+fss_dns_sanitize_token "https://dns.alidns.com/dns-query" >/dev/null || exit 2
+fss_dns_sanitize_token "8.8.8.8 -group gfw" >/dev/null && exit 3
+fss_dns_sanitize_token "8.8.8.8;conf-file /tmp/evil" >/dev/null && exit 4
+fss_dns_sanitize_token "$(printf '8.8.8.8\\nconf-file /tmp/evil')" >/dev/null && exit 5
+exit 0
+"""
+        res = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_build_sh_strict_mode_and_chinadns_verification(self):
+        text = (ROOT / "build.sh").read_text(encoding="utf-8")
+        self.assertIn("set -euo pipefail", text[:200])
+        self.assertIn("verify_chinadns_ng_binaries", text)
+        res = subprocess.run(["bash", "-n", str(ROOT / "build.sh")], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,28 +11,30 @@ FSS_BASE_SKIP_DBUS_EXPORT=1
 FSS_BASE_READONLY_ACL=1
 source /koolshare/scripts/ss_base.sh
 unset FSS_BASE_SKIP_SHUNT_SOURCE FSS_BASE_EAGER_NODE_ENV FSS_BASE_SKIP_DBUS_EXPORT FSS_BASE_READONLY_ACL
-CONFIG=$1
-INDEX=$2
+CONFIG="$1"
+INDEX="$2"
 
 perpare(){
+	[ -n "${CONFIG}" ] && [ -f "${CONFIG}" ] || return 0
 	# remove config
-	[ -n "$(cat ${CONFIG}|grep no-resolv)" ] && sed -i '/no-resolv/d' ${CONFIG}
-	[ -n "$(cat ${CONFIG}|grep dhcp-script)" ] && sed -i '/dhcp-script/d' ${CONFIG}
-	[ -n "$(cat ${CONFIG}|grep servers-file)" ] && sed -i '/servers-file/d' ${CONFIG}
-	[ -n "$(cat ${CONFIG}|grep resolv-file)" ] && sed -i '/resolv-file/d' ${CONFIG}
+	grep -q 'no-resolv' "${CONFIG}" && sed -i '/no-resolv/d' "${CONFIG}"
+	grep -q 'dhcp-script' "${CONFIG}" && sed -i '/dhcp-script/d' "${CONFIG}"
+	grep -q 'servers-file' "${CONFIG}" && sed -i '/servers-file/d' "${CONFIG}"
+	grep -q 'resolv-file' "${CONFIG}" && sed -i '/resolv-file/d' "${CONFIG}"
 	
 	# add config
-	[ -z "$(cat ${CONFIG}|grep conf-dir=)" ] && echo "conf-dir=/jffs/configs/dnsmasq.d" >>${CONFIG}
+	grep -q 'conf-dir=' "${CONFIG}" || echo "conf-dir=/jffs/configs/dnsmasq.d" >> "${CONFIG}"
 }
 
 fancyss_mod(){
-	if [ "$(dbus get ss_basic_dns_serverx)" == "1" ];then
-		sed -i '1i\port=0' ${CONFIG}
-		pc_insert "dhcp-option" "dhcp-option=option:dns-server,0.0.0.0" ${CONFIG}
+	[ -n "${CONFIG}" ] && [ -f "${CONFIG}" ] || return 0
+	if [ "$(dbus get ss_basic_dns_serverx)" = "1" ];then
+		sed -i '1i\port=0' "${CONFIG}"
+		pc_insert "dhcp-option" "dhcp-option=option:dns-server,0.0.0.0" "${CONFIG}"
 	else
-		pc_replace "cache-size=1500" "cache-size=9999" ${CONFIG}
-		pc_insert "no-poll" "server=127.0.0.1#7913" ${CONFIG}
-		pc_insert "no-poll" "no-resolv" ${CONFIG}
+		pc_replace "cache-size=1500" "cache-size=9999" "${CONFIG}"
+		pc_insert "no-poll" "server=127.0.0.1#7913" "${CONFIG}"
+		pc_insert "no-poll" "no-resolv" "${CONFIG}"
 	fi
 }
 
