@@ -8432,7 +8432,7 @@ var PARTIAL_RELOAD_KEY_SCOPES = {
 	"ss_basic_smrt_chn_dns": "dns",
 	"ss_basic_smrt_gfw_dns": "dns",
 	"ss_basic_block_resov": "dns",
-	"ss_basic_dns_serverx": "dns",
+	"ss_basic_dns_serverx": "full",
 	"ss_basic_chng_ipv6_drop_direc": "dns",
 	"ss_basic_chng_ipv6_drop_proxy": "dns",
 	"ss_basic_proxy_ipv6": "full",
