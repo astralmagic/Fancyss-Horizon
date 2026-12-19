@@ -22,19 +22,8 @@ def extract_shell_fn(rel_path: str, *names: str) -> str:
         m = re.search(rf"^{re.escape(name)}\s*\(\)\s*\{{", text, re.M)
         if not m:
             raise AssertionError(f"Function {name} not found in {rel_path}")
-        start = m.start()
-        depth = 0
-        pos = m.end() - 1
-        while pos < len(text):
-            ch = text[pos]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    out.append(text[start : pos + 1])
-                    break
-            pos += 1
+        end = text.index("\n}", m.end()) + 2
+        out.append(text[m.start():end])
     return "\n\n".join(out) + "\n"
 
 
@@ -99,6 +88,9 @@ def should_fail(op, key):
 
 if cmd == "get":
     key = args[1] if len(args) > 1 else ""
+    if should_fail("get", key):
+        log_op("get", key, failed=True)
+        sys.exit(1)
     val = data.get(key, "")
     sys.stdout.write(str(val))
     sys.exit(0)
@@ -107,6 +99,9 @@ elif cmd == "set":
     if "=" not in spec:
         sys.exit(1)
     key, val = spec.split("=", 1)
+    if should_fail("silent_set", key):
+        log_op("set", key, val, failed=True)
+        sys.exit(0)
     if should_fail("set", key):
         log_op("set", key, val, failed=True)
         sys.exit(1)
@@ -116,6 +111,9 @@ elif cmd == "set":
     sys.exit(0)
 elif cmd == "remove":
     key = args[1] if len(args) > 1 else ""
+    if should_fail("silent_remove", key):
+        log_op("remove", key, failed=True)
+        sys.exit(0)
     if should_fail("remove", key):
         log_op("remove", key, failed=True)
         sys.exit(1)
@@ -125,6 +123,8 @@ elif cmd == "remove":
     sys.exit(0)
 elif cmd == "list":
     prefix = args[1] if len(args) > 1 else ""
+    if should_fail("list", prefix):
+        sys.exit(1)
     for k in sorted(data.keys()):
         if k.startswith(prefix):
             sys.stdout.write(f"{k}={data[k]}\\n")
@@ -234,7 +234,22 @@ def build_harness(node_tool_stub: str = 'pick_node_tool() { return 1; }') -> str
     fns = extract_shell_fn(
         "fancyss/scripts/ss_node_subscribe.sh",
         "sub_validate_jsonl_file",
+        "sub_schema2_snapshot",
+        "sub_prepare_schema2_raw_jsonl",
+        "sub_prepare_schema2_export_jsonl",
+        "sub_file_has_identity_fields",
+        "sub_prepare_identity_view_file",
+        "sub_apply_existing_ids_by_identity",
+        "json2skipd",
         "sub_file_has_complete_numeric_ids",
+        "sub_schema2_stage",
+        "sub_schema2_install",
+        "sub_schema2_commit",
+        "sub_schema2_stage_ref",
+        "sub_schema2_prepare",
+        "sub_schema2_fallback",
+        "sub_find_node_id_in_file",
+        "sub_find_node_id_by_identity_in_file",
         "sub_rollback_schema2_writes",
         "sub_write_nodes_schema2",
         "sub_append_nodes_schema2",
@@ -252,17 +267,8 @@ fss_set_storage_schema_cache() { :; }
 fss_mark_native_schema2_storage() { :; }
 fss_touch_node_catalog_ts() { printf 'touch_catalog\\n' >> "${MOCK_SIDE_EFFECTS}"; }
 fss_touch_node_config_ts() { printf 'touch_config\\n' >> "${MOCK_SIDE_EFFECTS}"; }
-sub_prepare_schema2_export_jsonl() {
-    : > "${SCHEMA2_EXPORT_JSONL}"
-    local order ids id blob
-    order="$(dbus get fss_node_order)"
-    for id in $(printf '%s' "${order}" | tr ',' ' '); do
-        blob="$(dbus get "fss_node_${id}")"
-        [ -n "${blob}" ] || continue
-        fss_b64_decode "${blob}" >> "${SCHEMA2_EXPORT_JSONL}"
-        printf '\\n' >> "${SCHEMA2_EXPORT_JSONL}"
-    done
-}
+run() { "$@"; }
+sub_schedule_background_sync() { echo scheduled; }
 sub_refresh_node_state() { :; }
 """
         + node_tool_stub
@@ -333,7 +339,7 @@ sub_write_nodes_schema2 "{input_file}"
             r2 = self._run_write(db, inp, before, side, extra_env={"MOCK_NOW_TS": "1760000002000"})
             self.assertEqual(r2.returncode, 0, r2.stderr)
             self.assertEqual(db.node_write_keys(), [], f"Expected 0 node writes, got ops={db.read_ops()}")
-            self.assertEqual(db.node_remove_keys(), [])
+            self.assertEqual(db.read_ops(), [])
             self.assertEqual(side.read_text(encoding="utf-8").strip(), "")
             exported2 = [json.loads(ln) for ln in inp.read_text(encoding="utf-8").splitlines() if ln.strip()]
             self.assertEqual(len(exported2), 3)
@@ -368,6 +374,217 @@ sub_write_nodes_schema2 "{input_file}"
             self.assertEqual(n2_after["_rev"], 2)
             self.assertEqual(n2_after["_source"], "subscribe")
             self.assertEqual(n2_after["_created_at"], n2_initial["_created_at"])
+
+    def _live_store(self):
+        rows = [
+            dict(row, _b64_mode="raw", _identity="id"+row["_id"],
+                 _identity_primary="p"+row["_id"], _identity_secondary="s"+row["_id"])
+            for row in trojan_fixture()
+        ]
+        initial = {
+            "fss_node_" + row["_id"]: b64_encode_json(dict(
+                row, _schema=2, _rev=8, _created_at=1700000000000, _updated_at=1750000000000,
+            )) for row in rows
+        }
+        initial.update(fss_node_order="1,2,3", fss_node_next_id="4", fss_data_schema="2",
+                       fss_node_current="2", fss_node_current_identity="id2", ssconf_basic_node="2",
+                       fss_node_failover_backup="3", fss_node_failover_identity="id3", ss_failover_s4_3="3")
+        return rows, initial
+
+    def test_real_export_drops_storage_metadata_but_edit_preserves_creation_and_increments_rev(self):
+        rows, initial = self._live_store()
+        with tempfile.TemporaryDirectory() as tmp:
+            db = MockDbusEnv(tmp, initial)
+            script = build_harness() + r"""
+SUB_STORAGE_SCHEMA=2
+SCHEMA2_BEFORE_EXPORT_JSONL="$DIR/before"
+SCHEMA2_EXPORT_JSONL="$DIR/export"
+SCHEMA2_RAW_JSONL="$DIR/raw"
+MOCK_SIDE_EFFECTS="$DIR/side"
+sub_prepare_schema2_export_jsonl || exit 1
+cp "$DIR/export" "$DIR/before" || exit 1
+sub_write_nodes_schema2 "$DIR/nodes"
+"""
+            inp = db.tmp / "nodes"
+            for port in ("443", "8443"):
+                rows[1]["port"] = port
+                write_jsonl(inp, rows)
+                res = subprocess.run(["sh", "-c", script], env=db.env({"DIR": tmp}), capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                before = (db.tmp / "before").read_text()
+                self.assertNotIn('"_rev"', before)
+                self.assertNotIn('"_created_at"', before)
+                self.assertEqual(len(before.splitlines()), 3)
+                self.assertEqual(len(inp.read_text().splitlines()), 3)
+                if port == "443":
+                    self.assertEqual(db.read_ops(), [])
+            self.assertEqual(db.node_write_keys(), ["fss_node_2"])
+            node = b64_decode_json(db.read_db()["fss_node_2"])
+            self.assertEqual((node["_rev"], node["_created_at"], node["port"]), (9, 1700000000000, "8443"))
+
+    def test_incomplete_list_and_invalid_stored_json_cannot_delete_nodes(self):
+        rows, initial = self._live_store()
+        for mode in ("list", "missing", "bad_blob", "mismatch"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                snapshot = dict(initial)
+                if mode == "missing":
+                    del snapshot["fss_node_2"]
+                elif mode == "bad_blob":
+                    snapshot["fss_node_2"] = "invalid"
+                elif mode == "mismatch":
+                    snapshot["fss_node_2"] = initial["fss_node_1"]
+                db = MockDbusEnv(tmp, snapshot)
+                inp = db.tmp / "input"
+                write_jsonl(inp, rows[:1])
+                res = self._run_write(db, inp, db.tmp / "before", db.tmp / "side",
+                                      extra_env={"MOCK_DBUS_FAIL_KEY": "fss_node_", "MOCK_DBUS_FAIL_OP": mode})
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(db.read_ops(), [])
+                self.assertEqual(db.read_db(), snapshot)
+
+    def test_idless_identity_match_and_new_node_use_distinct_stable_ids(self):
+        rows, initial = self._live_store()
+        with tempfile.TemporaryDirectory() as tmp:
+            db = MockDbusEnv(tmp, initial)
+            inp = db.tmp / "input"
+            for row in rows:
+                del row["_id"]
+            rows.append(dict(rows[0], name="new", _identity="new", _identity_primary="p4", _identity_secondary="s4"))
+            write_jsonl(inp, rows)
+            res = self._run_write(db, inp, db.tmp / "before", db.tmp / "side")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(db.node_write_keys(), ["fss_node_4"])
+            self.assertEqual(db.read_db()["fss_node_order"], "1,2,3,4")
+            self.assertEqual(db.read_db()["fss_node_next_id"], "5")
+
+    def test_failed_snapshot_or_orphan_id_aborts_before_any_write(self):
+        rows, initial = self._live_store()
+        for key, mode in [("fss_node_2", "replace"), ("fss_node_order", "replace"),
+                          ("fss_data_schema", "replace"), ("fss_node_next_id", "append"),
+                          ("fss_node_4", "append"), ("", "append")]:
+            with self.subTest(key=key, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                db = MockDbusEnv(tmp, initial if key else dict(initial, fss_node_4="orphan"))
+                snapshot = db.read_db()
+                inp = db.tmp / "input"
+                rows[1]["port"] = "8443"
+                write_jsonl(inp, rows[:2] if mode == "replace" else [dict(rows[0], _id="4")])
+                call = "sub_write_nodes_schema2" if mode == "replace" else "sub_append_nodes_schema2"
+                res = subprocess.run(["sh", "-c", build_harness() + f'SUB_STORAGE_SCHEMA=2\n{call} "{inp}"'],
+                                     env=db.env({"MOCK_DBUS_FAIL_OP": "get", "MOCK_DBUS_FAIL_KEY": key}),
+                                     capture_output=True, text=True)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(db.read_db(), snapshot)
+                self.assertEqual([op for op in db.read_ops() if op["op"] != "get"], [])
+
+    def test_failed_delete_or_reference_change_rolls_back_all_keys_and_does_not_publish(self):
+        rows, initial = self._live_store()
+        for op, key in [("set", "fss_node_current"), ("set", "fss_node_current_identity"),
+                        ("set", "ssconf_basic_node"), ("remove", "fss_node_failover_backup"),
+                        ("remove", "fss_node_failover_identity"), ("remove", "ss_failover_s4_3"),
+                        ("remove", "fss_node_3"), ("silent_set", "fss_node_current"),
+                        ("silent_remove", "fss_node_3"), ("", "")]:
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                db = MockDbusEnv(tmp, initial)
+                inp = db.tmp / "nodes.txt"
+                write_jsonl(inp, [dict(rows[0], port="8443")])
+                original = inp.read_bytes()
+                script = build_harness() + r"""
+MOCK_SIDE_EFFECTS="$DIR/side"
+SUB_STORAGE_SCHEMA=2
+SUB_REWRITE_ALL=1
+CURR_NODE=2
+CURR_NODE_IDENTITY=id2
+FAILOVER_NODE=3
+FAILOVER_NODE_IDENTITY=id3
+json2skipd nodes
+"""
+                res = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                                     env=db.env({"DIR": tmp, "MOCK_DBUS_FAIL_KEY": key, "MOCK_DBUS_FAIL_OP": op,
+                                                 "MOCK_DBUS_FAIL_ONCE_FILE": tmp + "/fail"}))
+                if key:
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertTrue((db.tmp / "fail").exists(), res.stderr)
+                    self.assertEqual(db.read_db(), initial)
+                    self.assertEqual(inp.read_bytes(), original)
+                    self.assertFalse((db.tmp / "side").exists())
+                    self.assertNotIn("scheduled", res.stdout)
+                else:
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    actual = db.read_db()
+                    self.assertEqual(actual["fss_node_order"], "1")
+                    self.assertEqual(actual["fss_node_current"], "1")
+                    self.assertEqual(actual["fss_node_current_identity"], "id1")
+                    self.assertEqual(actual["ssconf_basic_node"], "1")
+                    for removed in ("fss_node_failover_backup", "fss_node_failover_identity",
+                                    "ss_failover_s4_3", "fss_node_2", "fss_node_3"):
+                        self.assertNotIn(removed, actual)
+
+    def test_single_source_missing_tool_defers_cache_and_success_until_full_write(self):
+        rows, initial = self._live_store()
+        script = build_harness() + extract_shell_fn(
+            "fancyss/scripts/ss_node_subscribe.sh", "start_node_subscribe", "exit_sub",
+            "sub_get_raw_cache_file", "sub_get_parsed_cache_file", "sub_get_parsed_cache_meta_file",
+            "sub_update_raw_cache", "sub_update_parsed_cache", "sub_stage_source_cache",
+            "sub_publish_subscription_results", "clear_nodes",
+        ) + r"""
+SUB_STORAGE_SCHEMA=2
+DIR="$ROOT/work"
+MOCK_SIDE_EFFECTS="$ROOT/side"
+SUB_RAW_CACHE_DIR="$ROOT/raw"
+SUB_PARSED_CACHE_DIR="$ROOT/parsed"
+ACTIVE_SOURCE_TAGS="$DIR/tags"
+LOCAL_NODES_BAK="$DIR/before"
+SUB_SELECTED_PROFILE_ID=one
+subprof_enabled_profile_count_fast() { echo 1; }
+sub_prepare_enabled_profiles_file() { printf 'one\tname\thttps://example.invalid\n' > "$1"; }
+sub_reset_active_profile_context() { :; }
+sub_reset_schema2_cache() { :; }
+sub_collect_active_link_hashes_from_profiles_file() { :; }
+skipdb2json() { :; }
+nodes2files() { :; }
+nodes_stats() { :; }
+sub_apply_active_profile_context() { :; }
+sub_update_parsed_cache_meta() { echo meta > "$(sub_get_parsed_cache_meta_file "$1")"; }
+get_online_rule_now() {
+    SUB_LAST_URL_HASH=abc
+    SUB_LAST_ONLINE_GROUP="sample group"
+    SUB_LOCAL_CHANGED=1
+    cp "$ROOT/rows" "$DIR/local_1_abc.txt"
+    sub_stage_source_cache abc "$ROOT/decoded" "$DIR/local_1_abc.txt"
+}
+subprof_mark_state_success() { printf '%s %s %s %s\n' "$#" "$1" "$2" "$3" > "$ROOT/success"; }
+sub_get_single_changed_source_tag() { echo abc; }
+sub_find_local_source_file() { echo "$DIR/local_1_abc.txt"; }
+get_sub_group_fallback_by_hash() { :; }
+get_group_label_from_file() { :; }
+sub_capture_active_nodes() { CURR_NODE=2; FAILOVER_NODE=3; }
+pick_node_tool_command() { echo tried > "$ROOT/fast"; return 1; }
+sub_nodes_file_md5() { echo "$1"; }
+sub_can_fast_append_schema2() { return 1; }
+sub_after_nodes_written() { :; }
+start_node_subscribe
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            db = MockDbusEnv(tmp, initial)
+            write_jsonl(db.tmp / "rows", rows[:1])
+            (db.tmp / "decoded").write_text("new")
+            caches = [db.tmp / "raw/sub_abc.txt", db.tmp / "parsed/sub_abc.txt", db.tmp / "parsed/sub_abc.meta"]
+            for f in caches:
+                f.parent.mkdir(exist_ok=True)
+                f.write_text("old")
+            for fail in ("fss_node_3", ""):
+                res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=db.env(
+                    {"ROOT": tmp, "MOCK_DBUS_FAIL_OP": "remove", "MOCK_DBUS_FAIL_KEY": fail}))
+                self.assertTrue((db.tmp / "fast").exists(), res.stderr)
+                if fail:
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertEqual(db.read_db(), initial)
+                    self.assertFalse((db.tmp / "success").exists())
+                    self.assertEqual([f.read_text() for f in caches], ["old"] * 3)
+                else:
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual((db.tmp / "success").read_text(), "7 one abc sample group\n")
+                    self.assertEqual([f.read_text() for f in caches], ["new", (db.tmp / "rows").read_text(), "meta\n"])
 
     def test_node_tool_failure_falls_back_cleanly_to_incremental_shell_writer(self):
         with tempfile.TemporaryDirectory() as tmp:
