@@ -1086,6 +1086,143 @@ sub_node_tool_plan_has_data_change "{changed_plan}"
             )
             self.assertEqual(chk.returncode, 0, chk.stderr)
 
+    def test_append_same_name_different_server_preserves_both_subscribe_and_manual_nodes(self):
+        # P1-1 regression: appending two same-name different-server nodes without _profile_id
+        # must keep both records instead of overwriting the first node in the same batch.
+        for kind, source, extra in (
+            ("subscribe", "subscribe", {"group": "AirportA_aaaa"}),
+            ("manual", "user", {}),
+        ):
+            with self.subTest(kind=kind):
+                srv = RecordingSkipdServer({"fss_data_schema": "2"})
+                self.addCleanup(srv.close)
+                with tempfile.TemporaryDirectory() as tmp:
+                    inp = Path(tmp) / "dup.jsonl"
+                    docs = [
+                        {
+                            "name": "Same-Name-Node",
+                            "type": "5",
+                            "mode": "2",
+                            "server": "s1.example.com",
+                            "port": "443",
+                            "password": "p1",
+                            "_b64_mode": "raw",
+                            "_source": source,
+                            **extra,
+                        },
+                        {
+                            "name": "Same-Name-Node",
+                            "type": "5",
+                            "mode": "2",
+                            "server": "s2.example.com",
+                            "port": "443",
+                            "password": "p2",
+                            "_b64_mode": "raw",
+                            "_source": source,
+                            **extra,
+                        },
+                    ]
+                    write_jsonl(inp, docs)
+                    res = self._run_nt(srv, ["json2node", "--input", str(inp), "--mode", "append", "--reuse-ids"])
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    ids = srv.data["fss_node_order"].split(",")
+                    self.assertEqual(len(ids), 2, f"{kind} lost a same-name node: order={ids}")
+                    self.assertEqual(len(set(ids)), 2)
+                    servers = {b64_decode_json(srv.data[f"fss_node_{i}"])["server"] for i in ids}
+                    self.assertEqual(servers, {"s1.example.com", "s2.example.com"})
+
+    def test_sync_source_cannot_clobber_other_source_id_or_duplicate_order(self):
+        # P1-2 regression: syncing source A with an incoming node carrying _id=2 (owned by source B)
+        # must preserve source B's fss_node_2 and produce globally unique IDs in fss_node_order.
+        srv = RecordingSkipdServer({"fss_data_schema": "2"})
+        self.addCleanup(srv.close)
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp) / "nodes.jsonl"
+            node_a = {
+                "name": "A-1",
+                "type": "5",
+                "mode": "2",
+                "server": "a1.example.com",
+                "port": "443",
+                "password": "pa1",
+                "group": "SubA_1111",
+                "_b64_mode": "raw",
+                "_source": "subscribe",
+                "_profile_id": "1",
+            }
+            node_b = {
+                "name": "B-1",
+                "type": "5",
+                "mode": "2",
+                "server": "b1.example.com",
+                "port": "443",
+                "password": "pb1",
+                "group": "SubB_2222",
+                "_b64_mode": "raw",
+                "_source": "subscribe",
+                "_profile_id": "2",
+            }
+            write_jsonl(inp, [node_a, node_b])
+            res1 = self._run_nt(srv, ["json2node", "--input", str(inp), "--mode", "replace", "--reuse-ids"])
+            self.assertEqual(res1.returncode, 0, res1.stderr)
+            self.assertEqual(srv.data["fss_node_order"], "1,2")
+
+            # Sync source A with existing A-1 + new A-2 falsely carrying _id="2"
+            srv.reset_ops()
+            node_a2_spoof = dict(node_a, _id="2", name="A-2", server="a2.example.com", password="pa2")
+            write_jsonl(inp, [node_a, node_a2_spoof])
+            res2 = self._run_nt(srv, ["sync-source", "--source-tag", "1111", "--input", str(inp), "--reuse-ids"])
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            ids = srv.data["fss_node_order"].split(",")
+            self.assertEqual(len(ids), 3)
+            self.assertEqual(len(set(ids)), 3, f"duplicate IDs in fss_node_order: {ids}")
+            # Source B's node 2 MUST remain completely untouched!
+            self.assertEqual(b64_decode_json(srv.data["fss_node_2"])["server"], "b1.example.com")
+            self.assertNotIn("fss_node_2", srv.node_sets())
+            self.assertEqual(srv.node_sets(), ["fss_node_3"])
+            self.assertEqual(b64_decode_json(srv.data["fss_node_3"])["server"], "a2.example.com")
+
+    def test_shell_fallback_pure_reorder_preserves_webtest_and_config_ts(self):
+        # P2-3 regression: Shell fallback pure reorder (1,2,3 -> 3,1,2) must update order & catalog_ts
+        # without clearing webtest runtime results or bumping config_ts.
+        with tempfile.TemporaryDirectory() as tmp:
+            db = MockDbusEnv(tmp)
+            side = Path(tmp) / "side.log"
+            side.write_text("", encoding="utf-8")
+            inp = Path(tmp) / "nodes.jsonl"
+            before = Path(tmp) / "before.jsonl"
+            before.write_text("", encoding="utf-8")
+
+            seed = trojan_fixture()
+            write_jsonl(inp, seed)
+            res1 = subprocess.run(
+                ["sh", "-c", build_harness() + f'SUB_STORAGE_SCHEMA=2\nMOCK_SIDE_EFFECTS="{side}"\nsub_write_nodes_schema2 "{inp}"\n'],
+                env=db.env(),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res1.returncode, 0, res1.stderr)
+            self.assertEqual(db.read_db()["fss_node_order"], "1,2,3")
+
+            # Reorder to 3,1,2 with identical node payloads
+            reordered = [seed[2], seed[0], seed[1]]
+            write_jsonl(inp, reordered)
+            db.reset_ops()
+            side.write_text("", encoding="utf-8")
+            res2 = subprocess.run(
+                ["sh", "-c", build_harness() + f'SUB_STORAGE_SCHEMA=2\nMOCK_SIDE_EFFECTS="{side}"\nsub_write_nodes_schema2 "{inp}"\n'],
+                env=db.env(),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertEqual(db.node_write_keys(), [])
+            self.assertEqual(db.read_db()["fss_node_order"], "3,1,2")
+            side_events = side.read_text(encoding="utf-8").splitlines()
+            self.assertIn("touch_catalog", side_events)
+            self.assertNotIn("clear_runtime", side_events)
+            self.assertNotIn("touch_config", side_events)
+
 
 if __name__ == "__main__":
     unittest.main()
