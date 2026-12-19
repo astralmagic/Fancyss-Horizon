@@ -344,6 +344,7 @@ class ResolverConfigMatrixAndAntiLoopTests(unittest.TestCase):
             "smartdns_airport_dns_group_name",
             "smartdns_append_airport_node_servers_by_identity",
             "smartdns_append_ipv6_policy",
+            "smartdns_write_chnlist_noipset_domains",
             "smartdns_generate_runtime_conf",
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -351,6 +352,8 @@ class ResolverConfigMatrixAndAntiLoopTests(unittest.TestCase):
             etc = root / "etc"
             etc.mkdir()
             (etc / "hosts").write_text("192.168.50.1 router.asus.com asusrouter.com\n")
+            (root / "chnlist.txt").write_text("local.example.org\n")
+            (root / "gfwlist.txt").write_text("example.org\n")
             (root / "ss_node_domains.txt").write_text("node1.proxy.example\n")
             (root / "airport_domains.txt").write_text("sg1.airport.example\n")
             (root / "airport_dns.txt").write_text("doh.airport.example\n")
@@ -381,6 +384,8 @@ sed() {
 }
 """ + patched + f"""
 ss_basic_dns_serverx={serverx}
+FSS_DNS_TMP_DIR="{root}"
+FSS_DNS_RULES_DIR="{root}"
 FSS_SHUNT_DNS_FILTER_ACTIVE={filter_on}
 FSS_SHUNT_DNS_UPSTREAM_PORT=10086
 FSS_HOSTS_ETC_DIR="{etc}"
