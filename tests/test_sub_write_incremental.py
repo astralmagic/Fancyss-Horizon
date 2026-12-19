@@ -5,10 +5,13 @@ import base64
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
 import tempfile
+import threading
 import unittest
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -761,6 +764,327 @@ sub_append_nodes_schema2 "{append_file}" 1
             )
             self.assertNotEqual(res_app_fail.returncode, 0)
             self.assertEqual(db.read_db(), before_fail_db)
+
+
+SKIPD_MAGIC = b"magicv1 "
+
+
+def _recv_exact(conn: socket.socket, size: int) -> bytes:
+    buf = b""
+    while len(buf) < size:
+        chunk = conn.recv(size - len(buf))
+        if not chunk:
+            raise EOFError
+        buf += chunk
+    return buf
+
+
+def _send_frame(conn: socket.socket, body: str) -> None:
+    payload = body.encode("utf-8")
+    conn.sendall(SKIPD_MAGIC + f"{len(payload):07d} ".encode("ascii") + payload)
+
+
+class RecordingSkipdServer:
+    """Mock Unix-socket skipd daemon recording every set/remove by key."""
+
+    def __init__(self, initial: dict[str, str] | None = None):
+        self.data: dict[str, str] = dict(initial or {})
+        self.ops: list[tuple[str, str]] = []
+        self.lock = threading.Lock()
+        self.path = f"/tmp/fss-nt-{uuid.uuid4().hex}.sock"
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(self.path)
+        self.sock.listen()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket):
+        try:
+            while True:
+                header = _recv_exact(conn, 16)
+                size = int(header[8:15])
+                parts = _recv_exact(conn, size).decode("utf-8").rstrip("\n").split(" ", 2)
+                cmd = parts[0]
+                key = parts[1] if len(parts) > 1 else ""
+                val = parts[2] if len(parts) > 2 else ""
+                with self.lock:
+                    if cmd == "get":
+                        resp = f"get {key} {self.data.get(key, 'none')}\n"
+                    elif cmd == "list":
+                        for k in sorted(k for k in self.data if k.startswith(key)):
+                            _send_frame(conn, f"list {k} {self.data[k]}\n")
+                        resp = "__end__\n"
+                    elif cmd == "set":
+                        self.data[key] = val
+                        self.ops.append(("set", key))
+                        resp = f"set {key} {val}\n"
+                    elif cmd == "remove":
+                        self.data.pop(key, None)
+                        self.ops.append(("remove", key))
+                        resp = f"remove {key}\n"
+                    else:
+                        resp = f"{cmd} {key} {val}\n"
+                _send_frame(conn, resp)
+        except (EOFError, ConnectionError, BrokenPipeError):
+            pass
+        finally:
+            conn.close()
+
+    def reset_ops(self):
+        with self.lock:
+            self.ops.clear()
+
+    def node_sets(self) -> list[str]:
+        with self.lock:
+            return [k for op, k in self.ops if op == "set" and re.fullmatch(r"fss_node_[0-9]+", k)]
+
+    def node_removes(self) -> list[str]:
+        with self.lock:
+            return [k for op, k in self.ops if op == "remove" and re.fullmatch(r"fss_node_[0-9]+", k)]
+
+    def meta_ops(self) -> list[tuple[str, str]]:
+        with self.lock:
+            return [(op, k) for op, k in self.ops if not re.fullmatch(r"fss_node_[0-9]+", k)]
+
+    def close(self):
+        self.sock.close()
+        Path(self.path).unlink(missing_ok=True)
+
+
+def pick_native_node_tool() -> Path | None:
+    env_bin = os.environ.get("FSS_TEST_NODE_TOOL")
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+    default_linux = ROOT / "binaries/node-tool/node-tool-v0.1.17-linux-x86_64"
+    if default_linux.is_file() and os.access(default_linux, os.X_OK):
+        try:
+            r = subprocess.run([str(default_linux), "version"], capture_output=True, text=True, timeout=5)
+            if r.returncode == 0:
+                return default_linux
+        except OSError:
+            pass
+    return None
+
+
+class NativeNodeToolIncrementalWriteTests(unittest.TestCase):
+    def setUp(self):
+        self.node_tool = pick_native_node_tool()
+        if not self.node_tool:
+            self.skipTest("native runnable node-tool v0.1.17 binary not available on this host")
+
+    def _run_nt(self, srv: RecordingSkipdServer, args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(self.node_tool), *args, "--socket", srv.path],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    def _trojan_docs(self, port2: str = "443", shuffle: bool = False, extra_runtime: bool = False) -> list[dict]:
+        base = [
+            {
+                "name": "Trojan-HK-01",
+                "type": "5",
+                "mode": "2",
+                "server": "hk1.example.com",
+                "port": "443",
+                "password": "secret-pass-1",
+                "sni": "hk1.example.com",
+                "group": "AirportA_aaaa",
+                "_b64_mode": "raw",
+                "_source": "subscribe",
+                "_profile_id": "1",
+            },
+            {
+                "name": "Trojan-JP-02",
+                "type": "5",
+                "mode": "2",
+                "server": "jp2.example.com",
+                "port": port2,
+                "password": "secret-pass-2",
+                "sni": "jp2.example.com",
+                "group": "AirportA_aaaa",
+                "_b64_mode": "raw",
+                "_source": "subscribe",
+                "_profile_id": "1",
+            },
+            {
+                "name": "Trojan-SG-03",
+                "type": "5",
+                "mode": "2",
+                "server": "sg3.example.com",
+                "port": "443",
+                "password": "secret-pass-3",
+                "sni": "sg3.example.com",
+                "group": "AirportA_aaaa",
+                "_b64_mode": "raw",
+                "_source": "subscribe",
+                "_profile_id": "1",
+            },
+        ]
+        if extra_runtime:
+            for item in base:
+                item["latency"] = "33ms"
+                item["ping"] = "18"
+                item["server_ip"] = "203.0.113.9"
+        if shuffle:
+            base = [{k: item[k] for k in reversed(list(item.keys()))} for item in base]
+        return base
+
+    def _assert_incremental_cycle(self, cmd_kind: str):
+        srv = RecordingSkipdServer({"fss_data_schema": "2"})
+        self.addCleanup(srv.close)
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp) / "nodes.jsonl"
+            plan = Path(tmp) / "plan.tsv"
+
+            def invoke(docs: list[dict]):
+                write_jsonl(inp, docs)
+                if cmd_kind == "sync-source":
+                    args = ["sync-source", "--source-tag", "aaaa", "--input", str(inp), "--reuse-ids", "--plan-output", str(plan), "--plan-format", "shell"]
+                else:
+                    args = ["json2node", "--input", str(inp), "--mode", "replace", "--reuse-ids", "--plan-output", str(plan), "--plan-format", "shell"]
+                res = self._run_nt(srv, args)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                return res
+
+            # Round 1: initial import of 3 Trojan nodes
+            invoke(self._trojan_docs())
+            self.assertEqual(srv.node_sets(), ["fss_node_1", "fss_node_2", "fss_node_3"])
+            self.assertEqual(srv.data["fss_node_order"], "1,2,3")
+            n1_r1 = b64_decode_json(srv.data["fss_node_1"])
+            n2_r1 = b64_decode_json(srv.data["fss_node_2"])
+            n3_r1 = b64_decode_json(srv.data["fss_node_3"])
+            ts_cfg_r1 = srv.data["fss_node_config_ts"]
+            ts_cat_r1 = srv.data["fss_node_catalog_ts"]
+            self.assertEqual((n1_r1["_rev"], n2_r1["_rev"], n3_r1["_rev"]), (1, 1, 1))
+
+            # Round 2: identical replay with shuffled keys & runtime fields -> ZERO writes anywhere!
+            srv.reset_ops()
+            invoke(self._trojan_docs(shuffle=True, extra_runtime=True))
+            self.assertEqual(srv.node_sets(), [], f"{cmd_kind} rewrote unchanged nodes: {srv.ops}")
+            self.assertEqual(srv.node_removes(), [])
+            self.assertEqual(srv.meta_ops(), [], f"{cmd_kind} wrote unchanged metadata: {srv.meta_ops()}")
+            self.assertEqual(srv.data["fss_node_config_ts"], ts_cfg_r1)
+            self.assertEqual(srv.data["fss_node_catalog_ts"], ts_cat_r1)
+            self.assertEqual(b64_decode_json(srv.data["fss_node_1"])["_rev"], 1)
+            self.assertEqual(b64_decode_json(srv.data["fss_node_2"])["_rev"], 1)
+            self.assertEqual(b64_decode_json(srv.data["fss_node_3"])["_rev"], 1)
+
+            # Round 3: pure reorder (3,1,2) -> ZERO node writes, updates order + catalog_ts, keeps config_ts!
+            srv.reset_ops()
+            docs_reordered = self._trojan_docs()
+            invoke([docs_reordered[2], docs_reordered[0], docs_reordered[1]])
+            self.assertEqual(srv.node_sets(), [])
+            self.assertEqual(srv.node_removes(), [])
+            self.assertEqual(srv.data["fss_node_order"], "3,1,2")
+            self.assertEqual(srv.data["fss_node_config_ts"], ts_cfg_r1)
+            self.assertEqual([k for _, k in srv.meta_ops()], ["fss_node_order", "fss_node_catalog_ts"])
+
+            # Round 4: restore order + edit ONLY node 2 port -> ONLY 1 node write (fss_node_2), _rev 1->2, _created_at preserved!
+            srv.reset_ops()
+            invoke(self._trojan_docs(port2="8443"))
+            self.assertEqual(srv.node_sets(), ["fss_node_2"])
+            self.assertEqual(srv.node_removes(), [])
+            n1_r4 = b64_decode_json(srv.data["fss_node_1"])
+            n2_r4 = b64_decode_json(srv.data["fss_node_2"])
+            n3_r4 = b64_decode_json(srv.data["fss_node_3"])
+            self.assertEqual(n1_r4["_rev"], 1)
+            self.assertEqual(n2_r4["_rev"], 2)
+            self.assertEqual(n2_r4["_created_at"], n2_r1["_created_at"])
+            self.assertEqual(n2_r4["port"], "8443")
+            self.assertEqual(n3_r4["_rev"], 1)
+            self.assertIn(("set", "fss_node_config_ts"), srv.meta_ops())
+
+            # Round 5: delete node 3 & add node 4 -> ONLY fss_node_3 removed and fss_node_4 written!
+            srv.reset_ops()
+            docs_add_del = self._trojan_docs(port2="8443")[:2]
+            node4 = dict(docs_add_del[0], name="Trojan-US-04", server="us4.example.com")
+            docs_add_del.append(node4)
+            invoke(docs_add_del)
+            self.assertEqual(srv.node_removes(), ["fss_node_3"])
+            self.assertEqual(srv.node_sets(), ["fss_node_4"])
+
+    def test_sync_source_incremental_zero_and_single_writes(self):
+        self._assert_incremental_cycle("sync-source")
+
+    def test_json2node_replace_incremental_zero_and_single_writes(self):
+        self._assert_incremental_cycle("json2node")
+
+    def test_multi_subscription_same_name_isolation_and_shell_wrapper_preserves_webtest_on_noop(self):
+        srv = RecordingSkipdServer({"fss_data_schema": "2"})
+        self.addCleanup(srv.close)
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp) / "multi.jsonl"
+            plan = Path(tmp) / "plan.tsv"
+            sub_a = {
+                "name": "HK-01",
+                "type": "5",
+                "mode": "2",
+                "server": "a.example.com",
+                "port": "443",
+                "password": "pass-a",
+                "group": "SubA_1111",
+                "_b64_mode": "raw",
+                "_source": "subscribe",
+                "_profile_id": "1",
+            }
+            sub_b = {
+                "name": "HK-01",
+                "type": "5",
+                "mode": "2",
+                "server": "b.example.com",
+                "port": "443",
+                "password": "pass-b",
+                "group": "SubB_2222",
+                "_b64_mode": "raw",
+                "_source": "subscribe",
+                "_profile_id": "2",
+            }
+            write_jsonl(inp, [sub_a, sub_b])
+            res = self._run_nt(srv, ["json2node", "--input", str(inp), "--mode", "replace", "--reuse-ids", "--plan-output", str(plan), "--plan-format", "shell"])
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(srv.data["fss_node_order"], "1,2")
+
+            # Sync ONLY SubB with password change -> SubA (id 1) untouched, only SubB (id 2) written!
+            srv.reset_ops()
+            write_jsonl(inp, [dict(sub_b, password="pass-b-new")])
+            res2 = self._run_nt(srv, ["sync-source", "--source-tag", "2222", "--input", str(inp), "--reuse-ids", "--plan-output", str(plan), "--plan-format", "shell"])
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertEqual(srv.node_sets(), ["fss_node_2"])
+            self.assertEqual(b64_decode_json(srv.data["fss_node_1"])["password"], "pass-a")
+            self.assertEqual(b64_decode_json(srv.data["fss_node_2"])["password"], "pass-b-new")
+
+            # Verify Shell wrapper sub_write_nodes_schema2 preserves webtest results when plan reports 0 data changes
+            side = Path(tmp) / "side.log"
+            side.write_text("", encoding="utf-8")
+            noop_plan = Path(tmp) / "noop.plan"
+            noop_plan.write_text("summary\t0\t0\t0\t0\t2\t0\n", encoding="utf-8")
+            changed_plan = Path(tmp) / "changed.plan"
+            changed_plan.write_text("summary\t0\t1\t0\t0\t2\t0\n", encoding="utf-8")
+            helper = extract_shell_fn("fancyss/scripts/ss_node_subscribe.sh", "sub_node_tool_plan_has_data_change")
+            chk = subprocess.run(
+                [
+                    "sh", "-e", "-c",
+                    helper + f"""
+! sub_node_tool_plan_has_data_change "{noop_plan}"
+sub_node_tool_plan_has_data_change "{changed_plan}"
+""",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(chk.returncode, 0, chk.stderr)
 
 
 if __name__ == "__main__":
