@@ -165,8 +165,11 @@ sslinks_login() {
 	local curl_bin=""
 	local login_file="/tmp/sslinks_login.$$"
 	local sub_file="/tmp/sslinks_subscribe.$$"
+	local payload_file="/tmp/sslinks_payload.$$"
+	local curl_cfg_file="/tmp/sslinks_curl_cfg.$$"
 	local login_payload=""
 	local auth_data=""
+	local safe_auth_data=""
 	local proxy_args=""
 	local subscribe_url=""
 	local sub_bak_url=""
@@ -196,36 +199,42 @@ sslinks_login() {
 		sslinks_set_result '{"ok":false,"message":"当前测试模式需要先开启可用节点，未检测到 127.0.0.1:23456 socks5。"}'
 		return 1
 	}
+	rm -f "${payload_file}" "${curl_cfg_file}" >/dev/null 2>&1
+	(umask 077 && printf '%s' "${login_payload}" > "${payload_file}")
 	if ! "${curl_bin}" ${proxy_args} -sS -L --connect-timeout 10 --max-time 30 \
 		-A "${SSLINKS_UA}" \
 		-H "ua: ${SSLINKS_UA}" \
 		-H "Content-Type: application/json" \
 		-H "Accept: application/json, text/plain, */*" \
-		--data-raw "${login_payload}" \
+		--data-binary "@${payload_file}" \
 		"https://ss.mba/api/v1/passport/auth/login" > "${login_file}" 2>/dev/null; then
 		sslinks_set_result '{"ok":false,"message":"连接 ssLinks 登录接口失败，请稍后重试。"}'
-		rm -f "${login_file}" "${sub_file}" >/dev/null 2>&1
+		rm -f "${login_file}" "${sub_file}" "${payload_file}" "${curl_cfg_file}" >/dev/null 2>&1
 		return 1
 	fi
+	rm -f "${payload_file}" >/dev/null 2>&1
 
 	auth_data="$(cat "${login_file}" | "${jq_bin}" -r '.data.auth_data // empty' 2>/dev/null)"
-	if [ -z "${auth_data}" ]; then
+	safe_auth_data="$(printf '%s' "${auth_data}" | tr -d '\r\n"\\')"
+	if [ -z "${safe_auth_data}" ]; then
 		result_json="$("${jq_bin}" -cn --arg msg "登录失败，请检查账号或密码。" '{ok:false,message:$msg}')"
 		sslinks_set_result "${result_json}"
-		rm -f "${login_file}" "${sub_file}" >/dev/null 2>&1
+		rm -f "${login_file}" "${sub_file}" "${payload_file}" "${curl_cfg_file}" >/dev/null 2>&1
 		return 1
 	fi
 
+	(umask 077 && printf 'header = "authorization: %s"\n' "${safe_auth_data}" > "${curl_cfg_file}")
 	if ! "${curl_bin}" ${proxy_args} -sS -L --connect-timeout 10 --max-time 30 \
 		-A "${SSLINKS_UA}" \
 		-H "ua: ${SSLINKS_UA}" \
 		-H "Accept: application/json, text/plain, */*" \
-		-H "authorization: ${auth_data}" \
+		-K "${curl_cfg_file}" \
 		"https://ss.mba/api/v1/user/getSubscribe" > "${sub_file}" 2>/dev/null; then
 		sslinks_set_result '{"ok":false,"message":"登录成功，但获取订阅信息失败，请稍后重试。"}'
-		rm -f "${login_file}" "${sub_file}" >/dev/null 2>&1
+		rm -f "${login_file}" "${sub_file}" "${payload_file}" "${curl_cfg_file}" >/dev/null 2>&1
 		return 1
 	fi
+	rm -f "${curl_cfg_file}" >/dev/null 2>&1
 
 	subscribe_url="$(cat "${sub_file}" | "${jq_bin}" -r '.data.subscribe_url // empty' 2>/dev/null | sed -n '1p')"
 	sub_bak_url="$(cat "${sub_file}" | "${jq_bin}" -r '.data.sub_bak_url // empty' 2>/dev/null | sed -n '1p')"
