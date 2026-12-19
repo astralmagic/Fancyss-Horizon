@@ -1369,6 +1369,69 @@ sub_node_tool_plan_has_data_change "{changed_plan}"
             self.assertNotIn("fss_node_2", srv.node_sets())
             self.assertEqual(b64_decode_json(srv.data["fss_node_4"])["server"], "m1.example.com")
 
+    def test_same_name_addition_and_port_edit_order_invariant(self):
+        # Round-3 P1 regression: when current node ID 2 (hk1:443) edits port to 444 AND a new
+        # same-name node (sg3:443) is added in the same batch, ID 2 and current selection MUST stay
+        # bound to hk1:444 regardless of whether sg3 appears before or after hk1 in input.
+        for cmd_kind in ("sync-source", "replace"):
+            for new_first in (False, True):
+                with self.subTest(cmd_kind=cmd_kind, new_first=new_first), tempfile.TemporaryDirectory() as tmp:
+                    srv = RecordingSkipdServer({"fss_data_schema": "2"})
+                    self.addCleanup(srv.close)
+                    inp = Path(tmp) / "nodes.jsonl"
+                    n1 = {
+                        "name": "Node-1",
+                        "type": "5",
+                        "mode": "2",
+                        "server": "s1.example.com",
+                        "port": "443",
+                        "password": "p1",
+                        "group": "SubA_1111",
+                        "_b64_mode": "raw",
+                        "_source": "subscribe",
+                        "_profile_id": "1",
+                    }
+                    n2 = {
+                        "name": "HK-01",
+                        "type": "5",
+                        "mode": "2",
+                        "server": "hk1.example.com",
+                        "port": "443",
+                        "password": "p2",
+                        "group": "SubA_1111",
+                        "_b64_mode": "raw",
+                        "_source": "subscribe",
+                        "_profile_id": "1",
+                    }
+                    write_jsonl(inp, [n1, n2])
+                    res1 = self._run_nt(srv, ["json2node", "--input", str(inp), "--mode", "replace", "--reuse-ids"])
+                    self.assertEqual(res1.returncode, 0, res1.stderr)
+                    srv.data["fss_node_current"] = "2"
+                    srv.data["ssconf_basic_node"] = "2"
+                    srv.data["fss_node_current_identity"] = b64_decode_json(srv.data["fss_node_2"])["_identity"]
+
+                    srv.reset_ops()
+                    n2_edit = dict(n2, port="444")
+                    n_new = dict(n2, server="sg3.example.com", port="443", password="p3")
+                    batch = [n1, n_new, n2_edit] if new_first else [n1, n2_edit, n_new]
+                    write_jsonl(inp, batch)
+                    args = (
+                        ["sync-source", "--source-tag", "1111", "--input", str(inp), "--reuse-ids"]
+                        if cmd_kind == "sync-source"
+                        else ["json2node", "--input", str(inp), "--mode", "replace", "--reuse-ids"]
+                    )
+                    res2 = self._run_nt(srv, args)
+                    self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+                    self.assertEqual(srv.data["fss_node_current"], "2")
+                    self.assertEqual(srv.data["ssconf_basic_node"], "2")
+                    rec2 = b64_decode_json(srv.data["fss_node_2"])
+                    rec3 = b64_decode_json(srv.data["fss_node_3"])
+                    self.assertEqual(rec2["server"], "hk1.example.com")
+                    self.assertEqual(rec2["port"], "444")
+                    self.assertEqual(rec2["_rev"], 2)
+                    self.assertEqual(rec3["server"], "sg3.example.com")
+                    self.assertEqual(srv.node_removes(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
