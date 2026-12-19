@@ -5288,14 +5288,22 @@ sub_schema2_fallback(){
 	SUB_SCHEMA2_REFS_COMMITTED=1
 	fss_set_storage_schema_cache 2 >/dev/null 2>&1 || true
 	if [ -s "$txn/changes" ];then
+		local node_data_changed=0
 		SUB_SCHEMA2_LAST_TOUCHED=1
 		while IFS='	' read -r key rest
 		do
-			case "$key" in fss_node_[0-9]*) fss_clear_webtest_cache_node "${key#fss_node_}" ;; esac
+			case "$key" in
+			fss_node_[0-9]*)
+				node_data_changed=1
+				fss_clear_webtest_cache_node "${key#fss_node_}"
+				;;
+			esac
 		done < "$txn/changes"
-		fss_clear_webtest_runtime_results
 		fss_touch_node_catalog_ts >/dev/null 2>&1
-		fss_touch_node_config_ts >/dev/null 2>&1
+		if [ "${node_data_changed}" = "1" ];then
+			fss_clear_webtest_runtime_results
+			fss_touch_node_config_ts >/dev/null 2>&1
+		fi
 	fi
 	rm -rf "$txn"
 	return 0
