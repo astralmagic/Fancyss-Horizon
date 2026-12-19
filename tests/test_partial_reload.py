@@ -190,6 +190,12 @@ class FrontendPartialReloadRouterTests(unittest.TestCase):
         })
         self.assertEqual(res_both["action"], "start")
 
+    def test_dnsmasq_listener_mode_change_requires_full_restart(self):
+        for requested in ("0", "1"):
+            with self.subTest(requested=requested):
+                result = eval_js_router({"ss_basic_dns_serverx": requested, "ss_basic_dns_plan": "2"})
+                self.assertEqual(result["action"], "start")
+
     def test_l3_l4_dns_keys_and_dnsmasq_dedup(self):
         res_dns = eval_js_router({
             "ss_basic_dns_plan": "2",
