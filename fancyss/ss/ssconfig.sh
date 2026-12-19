@@ -1705,6 +1705,7 @@ refresh_node_direct_domain_file() {
 }
 
 refresh_node_direct_dns() {
+	local FSS_DETECT_RETURN_ONLY=1
 	local snap_dir=""
 	ulimit -n 16384 >/dev/null 2>&1 || true
 	refresh_node_direct_domain_file || return 1
@@ -2720,7 +2721,7 @@ start_shunt_ipv6_dns_filter() {
 	[ "${ss_basic_dns_serverx}" = "1" ] && port=53
 	run_bg fss-dns-filter -rules "${FSS_SHUNT_DNS_IPV6_FILE}" -listen "[::]:${port}" \
 		-upstream "127.0.0.1:${FSS_SHUNT_DNS_UPSTREAM_PORT}" -ingress-ready "${FSS_SHUNT_DNS_READY_FILE}"
-	if ! detect_running_status3 "fss-dns-filter" "${port}" "0" "1" "both" "::"; then
+	if ! detect_running_status3 "fss-dns-filter" "${port}" "0" "1" "both" "::" "return"; then
 		killall fss-dns-filter >/dev/null 2>&1 || true
 		return 1
 	fi
@@ -3580,7 +3581,7 @@ start_smartdns(){
 
 	echo_date "启动smartdns，使用smartdns配置文件：${smartdns_conf}"
 	run_bg smartdns -c ${smartdns_conf}
-	if ! detect_running_status3 "smartdns" "${listen_port}" "0" "${force_check}" "both" "${bind_addr}"; then
+	if ! detect_running_status3 "smartdns" "${listen_port}" "0" "${force_check}" "both" "${bind_addr}" "return"; then
 		killall smartdns >/dev/null 2>&1 || true
 		return 1
 	fi
@@ -4289,7 +4290,7 @@ start_chinadns_ng(){
 		env -i PATH="${PATH}" chinadns-ng -C /tmp/chinadns_ng.conf >/dev/null 2>&1 &
 	fi
 	
-	if ! detect_running_status3 "chinadns-ng" "${chng_bind_port}" "0" "${chng_force_check}" "both" "${chng_bind_addr}"; then
+	if ! detect_running_status3 "chinadns-ng" "${chng_bind_port}" "0" "${chng_force_check}" "both" "${chng_bind_addr}" "return"; then
 		killall chinadns-ng >/dev/null 2>&1 || true
 		return 1
 	fi
@@ -8497,7 +8498,7 @@ fallback_ipv6_proxy_to_ipv4() {
 	disable_ipv6_proxy_runtime
 	echo_date "↪ 已同步关闭前端的IPv6代理开关，并强制开启代理域名IPv6过滤。"
 	stop_dns_process
-	start_dns_x
+	start_dns_x || close_in_five flag
 	echo_date "✅ 已回退为IPv4代理模式，IPv4透明代理规则继续生效。"
 }
 
@@ -10388,6 +10389,7 @@ fss_dns_reload_cleanup() {
 }
 
 fss_dns_reload_restore() {
+	local FSS_DETECT_RETURN_ONLY=1
 	local snap_dir="$1"
 	local restore_dnsmasq="${2:-0}"
 	local prev_resolver=""
@@ -10431,7 +10433,7 @@ fss_dns_reload_restore() {
 		[ -n "${bind_port}" ] || bind_port="7913"
 		[ -n "${bind_addr}" ] || bind_addr="::"
 		run_bg smartdns -c /tmp/smartdns_fancyss.conf
-		detect_running_status3 "smartdns" "${bind_port}" "0" "1" "both" "${bind_addr}" || {
+		detect_running_status3 "smartdns" "${bind_port}" "0" "1" "both" "${bind_addr}" "return" || {
 			killall smartdns >/dev/null 2>&1 || true
 			return 1
 		}
@@ -10443,7 +10445,7 @@ fss_dns_reload_restore() {
 		[ -n "${bind_port}" ] || bind_port="7913"
 		[ -n "${bind_addr}" ] || bind_addr="::"
 		env -i PATH="${PATH}" chinadns-ng -C /tmp/chinadns_ng.conf >/dev/null 2>&1 &
-		detect_running_status3 "chinadns-ng" "${bind_port}" "0" "1" "both" "${bind_addr}" || {
+		detect_running_status3 "chinadns-ng" "${bind_port}" "0" "1" "both" "${bind_addr}" "return" || {
 			killall chinadns-ng >/dev/null 2>&1 || true
 			return 1
 		}
@@ -10477,7 +10479,7 @@ fss_dns_reload_restore() {
 		fi
 		run_bg fss-dns-filter -rules "${filter_rules}" -listen "${filter_listen}" \
 			-upstream "${filter_upstream}" -ingress-ready "${filter_ready}"
-		detect_running_status3 "fss-dns-filter" "${filter_port}" "0" "1" "both" "::" || {
+		detect_running_status3 "fss-dns-filter" "${filter_port}" "0" "1" "both" "::" "return" || {
 			killall fss-dns-filter >/dev/null 2>&1 || true
 			return 1
 		}
@@ -10487,6 +10489,7 @@ fss_dns_reload_restore() {
 }
 
 reload_dns_only() {
+	local FSS_DETECT_RETURN_ONLY=1
 	local socks5_open=""
 	local snap_dir=""
 	ipv6_rule_policy_requires_restart && return 1
@@ -10546,6 +10549,7 @@ reload_dns_only() {
 reload_dns_process() {
 	local FSS_PARTIAL_RELOAD=1
 	local FSS_FAIL_CLOSED_RESTART=1
+	local FSS_DETECT_RETURN_ONLY=1
 	local snap_dir=""
 
 	ulimit -n 16384 >/dev/null 2>&1 || true
