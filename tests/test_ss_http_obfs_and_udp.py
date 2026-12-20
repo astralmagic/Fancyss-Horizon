@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import platform
 import re
 import shutil
 import socket
+import socketserver
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -18,8 +21,147 @@ ROOT = Path(__file__).resolve().parents[1]
 SSCONFIG_SH = ROOT / "fancyss/ss/ssconfig.sh"
 WEBTEST_GEN_SH = ROOT / "fancyss/scripts/ss_webtest_gen.sh"
 WEBTEST_SH = ROOT / "fancyss/scripts/ss_webtest.sh"
-NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.19-linux-x86_64"))
+NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.20-linux-x86_64"))
 XRAY_AARCH64 = ROOT / "fancyss/bin-hnd_v8/xray"
+
+
+class _Process:
+    def __init__(self, cmd: list[str], log_path: Path, cwd: Path | None = None):
+        self.cmd = cmd
+        self.log_path = log_path
+        self.cwd = cwd
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.handle = None
+
+    def __enter__(self):
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = self.log_path.open("wb")
+        self.proc = subprocess.Popen(self.cmd, cwd=self.cwd, stdout=self.handle, stderr=subprocess.STDOUT)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=3)
+        if self.handle is not None:
+            self.handle.close()
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def log(self) -> str:
+        try:
+            return self.log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+
+class _EchoTcpServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class _EchoTcpHandler(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        while True:
+            data = self.request.recv(65536)
+            if not data:
+                return
+            self.request.sendall(data)
+
+
+@contextlib.contextmanager
+def _echo_server():
+    tcp = _EchoTcpServer(("127.0.0.1", 0), _EchoTcpHandler)
+    port = tcp.server_address[1]
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", port))
+    udp.settimeout(0.2)
+    stopped = threading.Event()
+
+    def serve_udp() -> None:
+        while not stopped.is_set():
+            try:
+                data, peer = udp.recvfrom(65536)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            udp.sendto(data, peer)
+
+    tcp_thread = threading.Thread(target=tcp.serve_forever, daemon=True)
+    udp_thread = threading.Thread(target=serve_udp, daemon=True)
+    tcp_thread.start()
+    udp_thread.start()
+    try:
+        yield port
+    finally:
+        stopped.set()
+        tcp.shutdown()
+        tcp.server_close()
+        tcp_thread.join(timeout=3)
+        udp.close()
+        udp_thread.join(timeout=3)
+
+
+def _free_bidirectional_port() -> int:
+    for _ in range(100):
+        tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        tcp.bind(("127.0.0.1", 0))
+        port = tcp.getsockname()[1]
+        tcp.close()
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            udp.bind(("127.0.0.1", port))
+            return port
+        except OSError:
+            continue
+        finally:
+            udp.close()
+    raise RuntimeError("could not reserve a TCP+UDP loopback port")
+
+
+def _wait_tcp_port(port: int, proc: _Process | None = None, timeout: float = 8.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc is not None and not proc.running:
+            raise AssertionError(f"process exited early:\n{proc.log()}")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(0.2)
+        try:
+            if sock.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        finally:
+            sock.close()
+        time.sleep(0.05)
+    detail = proc.log() if proc is not None else ""
+    raise AssertionError(f"timed out waiting for 127.0.0.1:{port}\n{detail}")
+
+
+def _http_obfs_tcp_settings(host: str) -> dict:
+    return {
+        "header": {
+            "type": "http",
+            "request": {
+                "version": "1.1",
+                "method": "GET",
+                "path": ["/"],
+                "headers": {
+                    "Host": [host],
+                    "User-Agent": ["Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/55.0.2883.75 Safari/537.36"],
+                    "Accept-Encoding": ["gzip, deflate"],
+                    "Connection": ["Upgrade"],
+                    "Upgrade": ["websocket"],
+                    "Pragma": ["no-cache"],
+                },
+            },
+        }
+    }
 
 
 def run_shell_script(script_body: str) -> subprocess.CompletedProcess[str]:
@@ -132,8 +274,12 @@ creat_xray_ss_json
             http_ob = http_cfg["outbounds"][0]
             self.assertNotIn("sockopt", http_ob)
             self.assertEqual(http_ob["settings"]["servers"][0]["password"], 'p"w\\2022')
-            self.assertTrue(http_ob["settings"]["servers"][0]["uot"])
+            # Xray v26.11.9 does not parse Shadowsocks "uot"; do not emit a
+            # misleading field or claim UDP-over-TCP support.
+            self.assertNotIn("uot", http_ob["settings"]["servers"][0])
             self.assertEqual(http_ob["streamSettings"]["network"], "tcp")
+            self.assertEqual(len(http_cfg["outbounds"]), 1)
+            self.assertNotIn("routing", http_cfg)
             self.assertTrue(http_ob["streamSettings"]["sockopt"]["tcpFastOpen"])
             assert_simple_obfs_http_headers(self, http_ob["streamSettings"]["tcpSettings"], "cdn.example.com")
 
@@ -147,14 +293,31 @@ creat_xray_ss_json
             self.assertNotIn("sockopt", tls_ob)
             self.assertEqual(tls_ob["settings"]["servers"][0]["address"], "127.0.0.1")
             self.assertEqual(tls_ob["settings"]["servers"][0]["port"], 18388)
-            self.assertTrue(tls_ob["settings"]["servers"][0]["uot"])
+            self.assertNotIn("uot", tls_ob["settings"]["servers"][0])
             self.assertEqual(tls_ob["streamSettings"]["network"], "raw")
             self.assertNotIn("tcpSettings", tls_ob["streamSettings"])
+            # UDP cannot traverse the local TCP-only obfs helper. It must use
+            # native Shadowsocks UDP directly to the server port instead.
+            self.assertEqual(len(tls_cfg["outbounds"]), 2)
+            tls_udp = tls_cfg["outbounds"][1]
+            self.assertEqual(tls_udp["tag"], "proxy-udp")
+            self.assertEqual(tls_udp["protocol"], "shadowsocks")
+            self.assertEqual(tls_udp["settings"]["servers"][0]["address"], "ss.example.com")
+            self.assertEqual(tls_udp["settings"]["servers"][0]["port"], 8388)
+            self.assertEqual(tls_udp["settings"]["servers"][0]["password"], 'p"w\\2022')
+            self.assertEqual(tls_udp["settings"]["servers"][0]["method"], "aes-256-gcm")
+            self.assertNotIn("uot", tls_udp["settings"]["servers"][0])
+            self.assertEqual(tls_udp["streamSettings"]["network"], "raw")
+            udp_rules = [
+                rule for rule in tls_cfg["routing"]["rules"]
+                if rule.get("outboundTag") == "proxy-udp"
+            ]
+            self.assertTrue(any(rule.get("network") == "udp" for rule in udp_rules), udp_rules)
 
             plain_cfg = json.loads((tmp / "plain.json").read_text(encoding="utf-8"))
             plain_ob = plain_cfg["outbounds"][0]
             self.assertNotIn("sockopt", plain_ob)
-            self.assertFalse(plain_ob["settings"]["servers"][0]["uot"])
+            self.assertNotIn("uot", plain_ob["settings"]["servers"][0])
             self.assertEqual(plain_ob["streamSettings"]["network"], "raw")
             self.assertNotIn("tcpSettings", plain_ob["streamSettings"])
             self.assertEqual(plain_ob["streamSettings"]["sockopt"]["tcpcongestion"], "bbr")
@@ -212,14 +375,14 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
             http_ob = json.loads((tmp / "wt_http.json").read_text(encoding="utf-8"))
             self.assertNotIn("sockopt", http_ob)
             self.assertEqual(http_ob["streamSettings"]["sockopt"]["tcpcongestion"], "bbr")
-            self.assertTrue(http_ob["settings"]["servers"][0]["uot"])
+            self.assertNotIn("uot", http_ob["settings"]["servers"][0])
             self.assertEqual(http_ob["streamSettings"]["network"], "tcp")
             assert_simple_obfs_http_headers(self, http_ob["streamSettings"]["tcpSettings"], "cdn.example.com")
 
             tls_ob = json.loads((tmp / "wt_tls.json").read_text(encoding="utf-8"))
             self.assertNotIn("sockopt", tls_ob)
             self.assertEqual(tls_ob["streamSettings"]["sockopt"]["tcpcongestion"], "bbr")
-            self.assertTrue(tls_ob["settings"]["servers"][0]["uot"])
+            self.assertNotIn("uot", tls_ob["settings"]["servers"][0])
             self.assertEqual(tls_ob["streamSettings"]["network"], "raw")
             self.assertTrue((tmp / "s2.sh").exists())
             self.assertTrue((tmp / "k2.sh").exists())
@@ -227,7 +390,7 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
             plain_ob = json.loads((tmp / "wt_plain.json").read_text(encoding="utf-8"))
             self.assertNotIn("sockopt", plain_ob)
             self.assertEqual(plain_ob["streamSettings"]["sockopt"]["tcpcongestion"], "bbr")
-            self.assertFalse(plain_ob["settings"]["servers"][0]["uot"])
+            self.assertNotIn("uot", plain_ob["settings"]["servers"][0])
             self.assertEqual(plain_ob["streamSettings"]["network"], "raw")
 
             if shutil.which("qemu-aarch64") and XRAY_AARCH64.exists():
@@ -254,7 +417,7 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
         if platform.system() != "Linux" or platform.machine() != "x86_64":
             self.skipTest("Native Linux x86_64 node-tool only runs on Linux x86_64")
         if not NODE_TOOL.exists():
-            self.skipTest("Native node-tool v0.1.19 binary not yet synced")
+            self.skipTest("Native node-tool v0.1.20 binary not yet synced")
 
         def b64(obj: dict) -> str:
             return base64.b64encode(json.dumps(obj).encode("utf-8")).decode("ascii")
@@ -342,7 +505,7 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
         try:
             ver_res = subprocess.run([str(NODE_TOOL), "version"], capture_output=True, text=True)
             self.assertEqual(ver_res.returncode, 0, ver_res.stdout + ver_res.stderr)
-            self.assertIn("0.1.19", ver_res.stdout)
+            self.assertIn("0.1.20", ver_res.stdout)
 
             nt_res = subprocess.run(
                 [
@@ -361,9 +524,253 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
             self.assertEqual(exported[0]["ss_obfs_host"], "cdn.example.com")
             self.assertEqual(exported[0]["password"], 'p"w\\2022')
             self.assertEqual(exported[1]["ss_obfs"], "0")
+
+            runtime_tmp = tempfile.TemporaryDirectory()
+            try:
+                runtime_dir = Path(runtime_tmp.name)
+                rr_res = subprocess.run(
+                    [
+                        str(NODE_TOOL),
+                        "runtime-artifact",
+                        "--profile", "webtest",
+                        "--output-dir", str(runtime_dir),
+                        "--socket", sock_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(rr_res.returncode, 0, rr_res.stdout + rr_res.stderr)
+                http_out = json.loads((runtime_dir / "nodes/1_outbounds.json").read_text(encoding="utf-8"))
+                plain_out = json.loads((runtime_dir / "nodes/2_outbounds.json").read_text(encoding="utf-8"))
+                for outbound, password in (
+                    (http_out, 'p"w\\2022'),
+                    (plain_out, "plain-password"),
+                ):
+                    server = outbound["settings"]["servers"][0]
+                    self.assertEqual(server["password"], password)
+                    self.assertNotIn("uot", server)
+                    self.assertIn("sockopt", outbound["streamSettings"])
+                    self.assertNotIn("sockopt", outbound)
+                assert_simple_obfs_http_headers(
+                    self, http_out["streamSettings"]["tcpSettings"], "cdn.example.com"
+                )
+            finally:
+                runtime_tmp.cleanup()
         finally:
             srv.close()
             Path(sock_path).unlink(missing_ok=True)
+
+    def test_real_simple_obfs_servers_and_shadowsocks_udp_policy(self):
+        if platform.system() != "Linux" or platform.machine() != "x86_64":
+            self.skipTest("Linux x86_64 with qemu-user and simple-obfs is required")
+        qemu = shutil.which("qemu-aarch64")
+        obfs_server = shutil.which("obfs-server")
+        obfs_local = shutil.which("obfs-local")
+        if not qemu or not obfs_server or not obfs_local or not XRAY_AARCH64.exists():
+            self.skipTest("qemu-aarch64, bundled Xray, and simple-obfs binaries are required")
+
+        method = "aes-256-gcm"
+        password = 'p"w\\2022'
+
+        def run_case(root: Path, mode: str, expect_udp: bool) -> None:
+            label = f"{mode}-udp-{'on' if expect_udp else 'off'}"
+            case = root / label
+            case.mkdir()
+            backend_port = _free_bidirectional_port()
+            public_port = _free_bidirectional_port()
+            client_port = _free_bidirectional_port()
+            obfs_local_port = _free_bidirectional_port() if mode == "tls" else 0
+
+            with _echo_server() as echo_port:
+                if mode == "plain":
+                    inbounds = [{
+                        "listen": "127.0.0.1",
+                        "port": public_port,
+                        "protocol": "shadowsocks",
+                        "settings": {"method": method, "password": password, "network": "tcp,udp"},
+                    }]
+                else:
+                    # Keep TCP on the obfs backend and, when enabled, native
+                    # Shadowsocks UDP on the public port. This models a real
+                    # SIP003 deployment where the plugin fronts TCP and the
+                    # Shadowsocks server still owns UDP on the public port.
+                    inbounds = [{
+                        "listen": "127.0.0.1",
+                        "port": backend_port,
+                        "protocol": "shadowsocks",
+                        "settings": {"method": method, "password": password, "network": "tcp"},
+                    }]
+                    if expect_udp:
+                        inbounds.append({
+                            "listen": "127.0.0.1",
+                            "port": public_port,
+                            "protocol": "shadowsocks",
+                            "settings": {"method": method, "password": password, "network": "udp"},
+                        })
+                server_cfg = case / "xray-server.json"
+                server_cfg.write_text(json.dumps({
+                    "log": {"loglevel": "warning"},
+                    "inbounds": inbounds,
+                    "outbounds": [{"protocol": "freedom"}],
+                }), encoding="utf-8")
+
+                with _Process([qemu, str(XRAY_AARCH64), "run", "-c", str(server_cfg)], case / "server.log") as server_proc:
+                    _wait_tcp_port(backend_port if mode != "plain" else public_port, server_proc)
+                    with contextlib.ExitStack() as stack:
+                        if mode != "plain":
+                            obfs_proc = stack.enter_context(_Process(
+                                [
+                                    obfs_server,
+                                    "-s", "127.0.0.1",
+                                    "-p", str(public_port),
+                                    "-r", f"127.0.0.1:{backend_port}",
+                                    "--obfs", mode,
+                                ],
+                                case / "obfs-server.log",
+                            ))
+                            _wait_tcp_port(public_port, obfs_proc)
+                        if mode == "tls":
+                            local_proc = stack.enter_context(_Process(
+                                [
+                                    obfs_local,
+                                    "-s", "127.0.0.1",
+                                    "-p", str(public_port),
+                                    "-l", str(obfs_local_port),
+                                    "--obfs", "tls",
+                                    "--obfs-host", "tls.example.com",
+                                ],
+                                case / "obfs-local.log",
+                            ))
+                            _wait_tcp_port(obfs_local_port, local_proc)
+
+                        if mode == "plain":
+                            primary = {
+                                "tag": "proxy",
+                                "protocol": "shadowsocks",
+                                "settings": {"servers": [{
+                                    "address": "127.0.0.1",
+                                    "port": public_port,
+                                    "password": password,
+                                    "method": method,
+                                }]},
+                                "streamSettings": {"network": "raw"},
+                            }
+                            outbounds = [primary]
+                            routing = None
+                        elif mode == "http":
+                            primary = {
+                                "tag": "proxy",
+                                "protocol": "shadowsocks",
+                                "settings": {"servers": [{
+                                    "address": "127.0.0.1",
+                                    "port": public_port,
+                                    "password": password,
+                                    "method": method,
+                                }]},
+                                "streamSettings": {
+                                    "network": "tcp",
+                                    "tcpSettings": _http_obfs_tcp_settings("cdn.example.com"),
+                                },
+                            }
+                            outbounds = [primary]
+                            routing = None
+                        else:
+                            primary = {
+                                "tag": "proxy",
+                                "protocol": "shadowsocks",
+                                "settings": {"servers": [{
+                                    "address": "127.0.0.1",
+                                    "port": obfs_local_port,
+                                    "password": password,
+                                    "method": method,
+                                }]},
+                                "streamSettings": {"network": "raw"},
+                            }
+                            udp_out = {
+                                "tag": "proxy-udp",
+                                "protocol": "shadowsocks",
+                                "settings": {"servers": [{
+                                    "address": "127.0.0.1",
+                                    "port": public_port,
+                                    "password": password,
+                                    "method": method,
+                                }]},
+                                "streamSettings": {"network": "raw"},
+                            }
+                            outbounds = [primary, udp_out]
+                            routing = {
+                                "domainStrategy": "AsIs",
+                                "rules": [{
+                                    "type": "field",
+                                    "network": "udp",
+                                    "outboundTag": "proxy-udp",
+                                }],
+                            }
+                        for outbound in outbounds:
+                            self.assertNotIn("uot", outbound["settings"]["servers"][0])
+
+                        client_cfg = case / "xray-client.json"
+                        client_doc = {
+                            "log": {"loglevel": "warning"},
+                            "inbounds": [{
+                                "listen": "127.0.0.1",
+                                "port": client_port,
+                                "protocol": "dokodemo-door",
+                                "settings": {
+                                    "address": "127.0.0.1",
+                                    "port": echo_port,
+                                    "network": "tcp,udp",
+                                },
+                            }],
+                            "outbounds": outbounds,
+                        }
+                        if routing is not None:
+                            client_doc["routing"] = routing
+                        client_cfg.write_text(json.dumps(client_doc), encoding="utf-8")
+                        client_proc = stack.enter_context(_Process(
+                            [qemu, str(XRAY_AARCH64), "run", "-c", str(client_cfg)],
+                            case / "client.log",
+                        ))
+                        _wait_tcp_port(client_port, client_proc)
+
+                        try:
+                            tcp_payload = f"tcp-{label}".encode()
+                            with socket.create_connection(("127.0.0.1", client_port), timeout=4) as conn:
+                                conn.settimeout(4)
+                                conn.sendall(tcp_payload)
+                                self.assertEqual(conn.recv(len(tcp_payload)), tcp_payload)
+
+                            udp_payload = f"udp-{label}".encode()
+                            udp_client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                            try:
+                                udp_client.settimeout(4 if expect_udp else 1.2)
+                                udp_client.sendto(udp_payload, ("127.0.0.1", client_port))
+                                if expect_udp:
+                                    data, _ = udp_client.recvfrom(65535)
+                                    self.assertEqual(data, udp_payload)
+                                else:
+                                    try:
+                                        data, _ = udp_client.recvfrom(65535)
+                                    except (ConnectionRefusedError, socket.timeout):
+                                        pass
+                                    else:
+                                        self.fail(f"disabled server UDP unexpectedly answered: {data!r}")
+                            finally:
+                                udp_client.close()
+                        except Exception as exc:
+                            self.fail(
+                                f"{label} failed: {exc}\n"
+                                f"--- client log ---\n{client_proc.log()}\n"
+                                f"--- server log ---\n{server_proc.log()}"
+                            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for mode in ("plain", "http", "tls"):
+                with self.subTest(mode=mode):
+                    run_case(root, mode, True)
+            with self.subTest(mode="tls", server_udp="disabled"):
+                run_case(root, "tls", False)
 
 
 if __name__ == "__main__":
