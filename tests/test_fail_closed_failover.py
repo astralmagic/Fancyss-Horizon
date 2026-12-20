@@ -166,6 +166,7 @@ class FailClosedRestartTests(unittest.TestCase):
             fn_code = functions(
                 SSCONFIG_PATH,
                 "apply_ss",
+                "preflight_ipv6_runtime_state",
                 "publish_ipv6_runtime_state",
                 "write_ipv6_runtime_state",
                 "read_ipv6_runtime_state",
@@ -203,7 +204,7 @@ verify_proxy_ingress_rules() {{ log_event verify_proxy_ingress_rules; return 0; 
 remove_fail_closed_guard() {{ log_event remove_fail_closed_guard; return 0; }}
 ipv6_proxy_runtime_mode() {{ echo "${{FSS_IPV6_RUNTIME_MODE:-tproxy}}"; }}
 ipv6_runtime_config_version() {{ echo version; }}
-stop_ipv6_delayed_recovery() {{ :; }}
+stop_ipv6_delayed_recovery() {{ log_event stop_watcher; }}
 schedule_ipv6_delayed_recovery() {{ log_event SCHEDULE; }}
 flush_iptables() {{ log_event flush_iptables; }}
 flush_ipset() {{ log_event FLUSH_IPSET_FORBIDDEN; }}
@@ -233,14 +234,17 @@ start_dns_x() {{
 }}
 get_proxy_server_ip() {{ log_event get_proxy_server_ip; }}
 load_iptables() {{ [ ! -e "$FSS_SHUNT_DNS_READY_FILE" ] && log_event load_iptables; }}
-auto_start() {{ [ -f "$FSS_SHUNT_DNS_READY_FILE" ]; }}
-write_cron_job() {{ :; }}
+auto_start() {{
+    if [ "$state_rc" = 0 ]; then [ -f "$FSS_SHUNT_DNS_READY_FILE" ] || exit 91; fi
+    log_event auto_start
+}}
+write_cron_job() {{ log_event cron; }}
 set_ss_reboot_job() {{ :; }}
 write_numbers() {{ :; }}
 finish_start() {{ :; }}
-ss_post_start() {{ :; }}
-check_status() {{ :; }}
-dbus() {{ :; }}
+ss_post_start() {{ log_event post_start; }}
+check_status() {{ log_event monitor; }}
+dbus() {{ log_event "dbus:$*"; }}
 
 {fn_code}
 
@@ -276,15 +280,51 @@ apply_ss
             # generation, or publish DNS readiness over the previous ready marker.
             state = Path(tmp) / "ipv6.state"
             self.assertIn("WAIT_STATE=ready", state.read_text())
-            failed = run_bash(script.replace("set -e", """
-FSS_IPV6_RUNTIME_MODE=reject_fw
-FSS_IPV6_WAIT_STATE=waiting
-mv() { return 1; }
-"""))
+            ready = state.read_text()
+            dns = Path(tmp) / "dns.ready"
+            event_log.write_text("")
+            failed = run_bash(script.replace("set -e", "mv() { return 1; }"))
             self.assertNotEqual(failed.returncode, 0)
-            self.assertFalse(state.exists())
-            self.assertFalse((Path(tmp) / "dns.ready").exists())
-            self.assertNotIn("SCHEDULE", event_log.read_text())
+            self.assertEqual(event_log.read_text(), "")
+            self.assertEqual(state.read_text(), ready)
+            self.assertTrue(dns.exists())
+            self.assertEqual(list(Path(tmp).glob("ipv6.state.*")), [])
+
+            # A filesystem can fail after preflight. Keep the live firewall, monitor
+            # and restart semantics, but never advertise DNS readiness or success.
+            for running in (0, 1):
+                for waiting in (False, True):
+                    with self.subTest(running=running, waiting=waiting):
+                        event_log.write_text("")
+                        state.write_text(ready if waiting else
+                                         "RUNTIME_MODE=reject_fw\nWAIT_STATE=waiting\nGENERATION=old\n")
+                        fail_commit = """
+mv() {
+    [ "$3" != "$FSS_IPV6_RUNTIME_STATE_FILE" ] || return 1
+    command mv "$@"
+}
+"""
+                        if waiting:
+                            fail_commit += "FSS_IPV6_RUNTIME_MODE=reject_fw FSS_IPV6_WAIT_STATE=waiting\n"
+                        failed = run_bash(script.replace("ss_basic_status=1", f"ss_basic_status={running}", 1)
+                                         .replace("set -e", fail_commit))
+                        self.assertNotEqual(failed.returncode, 0)
+                        self.assertFalse(state.exists())
+                        self.assertFalse(dns.exists())
+                        events = event_log.read_text().splitlines()
+                        self.assertIn("load_iptables", events)
+                        self.assertIn("monitor", events)
+                        self.assertIn("auto_start", events)
+                        self.assertIn("cron", events)
+                        self.assertIn("dbus:set ss_basic_status=1", events)
+                        for forbidden in ("SCHEDULE", "post_start", "FLUSH_IPSET_FORBIDDEN"):
+                            self.assertNotIn(forbidden, events)
+                        event_log.write_text("")
+                        retry = run_bash(script)
+                        self.assertEqual(retry.returncode, 0, retry.stderr)
+                        self.assertIn("install_fail_closed_guard", event_log.read_text())
+                        self.assertIn("WAIT_STATE=ready", state.read_text())
+                        self.assertTrue(dns.exists())
 
     def test_client_acl_write_failure_stops_firewall_reload(self):
         code = functions(SSCONFIG_PATH, "load_iptables", "firewall_profile", "_start_iptables", "lan_access_control",
@@ -1245,7 +1285,8 @@ failover_action 2
                 },
             }
             hot_code = functions(NODE_COMMON, "fss_mktemp_dir") + "\n" + functions(
-                HOT_RELOAD_SCRIPT, "hot_routes_match_runtime", "hot_replace_default_routes", "hot_switch_default_node",
+                HOT_RELOAD_SCRIPT, "hot_routes_match_runtime", "hot_replace_default_routes",
+                "hot_ipv6_recovery_pending", "hot_switch_default_node",
             )
             base_script = f"""
 HOT_NEED_DNS_RELOAD_FILE='{root}/need_dns'

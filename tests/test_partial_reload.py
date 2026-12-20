@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -619,7 +620,7 @@ hot_ensure_targets_loaded
             "fss_shunt_needs_ipv6_inbound",
         ])
         functions += "\n" + "\n".join(extract_shell_function(SS_SHUNT_HOT_PATH, name) for name in [
-            "hot_has_dedicated_ipv6", "hot_reload_apply",
+            "hot_ipv6_recovery_pending", "hot_has_dedicated_ipv6", "hot_reload_apply",
         ])
         dispatch = "\n".join(extract_shell_function(SS_CONFIG_PATH, name) for name in [
             "start_fancyss_shunt_hot", "reload_fancyss_scopes",
@@ -677,6 +678,52 @@ export ss_basic_mode=7 ss_basic_proxy_ipv6=1 ss_basic_proxy_ipv6_outbound="$1" R
                     self.assertEqual("热更新失败" in result.stdout, bool(api_rc))
                     self.assertEqual("BUILD" in result.stdout.splitlines(), not planned)
                     self.assertEqual("API" in result.stdout.splitlines(), not planned)
+
+    def test_shunt_hot_while_waiting_restarts_before_api_without_dns_change(self):
+        dispatch = "\n".join(extract_shell_function(SS_CONFIG_PATH, name) for name in [
+            "start_fancyss_shunt_hot", "reload_fancyss_scopes",
+        ])
+        hot = SS_SHUNT_HOT_PATH.read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helper = root / "hot"
+            helper.write_text(hot[hot.index("XRAY_API_SERVER="):hot.index("exec 9>>")] + r"""
+hot_require_ready() { :; }
+hot_log() { :; }
+hot_build_next_state() { echo BUILD; }
+hot_seed_exists() { :; }
+hot_proxy_domains_sig() { echo same; }
+hot_seed_matches_current() { return 1; }
+hot_ensure_targets_loaded() { :; }
+hot_build_stage_state() { :; }
+hot_apply_staged_rules() { echo API; }
+hot_remove_runtime_rules_except() { :; }
+hot_mark_applied_state() { :; }
+hot_reload_apply
+""")
+            helper.chmod(0o755)
+            (root / "applied_proxy_domains.sig").write_text("same\n")
+            script = dispatch.replace("/koolshare/scripts/ss_shunt_hot_reload.sh", str(helper)) + """
+export HOT_STATE_DIR=$PWD FSS_IPV6_RUNTIME_STATE_FILE=$PWD/state FIREWALL_PROFILE=$PWD/profile
+export ss_basic_mode=7 ss_basic_proxy_ipv6=1 ss_basic_proxy_ipv6_outbound=follow
+export ss_basic_shunt_rule_ts=101
+HOT_NEED_DNS_RELOAD_FILE=$PWD/need_dns_reload
+dbus() { echo 1; }
+echo_date() { echo "$*"; }
+start_fancyss() { echo RESTART; return "$RESTART_RC"; }
+start_fancyss_shunt_hot
+"""
+            for status, rc in (("waiting", 0), ("waiting", 7), ("missing", 0), ("ready", 0)):
+                with self.subTest(status=status, rc=rc):
+                    (root / "profile").write_text("7:xray:0:reject_fw\n" if status != "ready" else "7:xray:0\n")
+                    if status == "missing":
+                        (root / "state").unlink()
+                    else:
+                        (root / "state").write_text(f"WAIT_STATE={status}\nCONFIG_VER=old\n")
+                    res = subprocess.run(["sh", "-c", script], cwd=root, capture_output=True,
+                                         text=True, env=dict(os.environ, RESTART_RC=str(rc)))
+                    self.assertEqual(res.returncode, rc, res.stderr)
+                    self.assertEqual(res.stdout.splitlines(), ["BUILD", "API"] if status == "ready" else ["RESTART"])
 
     def test_shunt_hot_need_dns_flag_triggers_dns_scope_in_ss_config(self):
         fn = extract_shell_function(SS_CONFIG_PATH, "reload_fancyss_scopes")
