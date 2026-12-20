@@ -1,8 +1,8 @@
 # TUIC Client v2.x 兼容性评估与版本固定决策（Issue #12）
 
-> **评估日期**：2026-12-20  
-> **当前固定版本**：`tuic-client v1.8.11`（`arm64`: 1,693,136 B / 1.61 MiB；`armv7`: 1,063,684 B / 1.01 MiB，均已 UPX 压缩并带 `md5sum.txt`）  
-> **上游评估基线**：`Itsusinn/tuic` `v2.0.0` – `v2.5.0`（2026-12-19）；`hq450/fancyss` `v2.2.0-minimal`
+> - **评估日期**：2026-12-20
+> - **当前固定版本**：`tuic-client v1.8.11`（`arm64`: 1,693,136 B / 1.61 MiB；`armv7`: 1,063,684 B / 1.01 MiB，均已 UPX 压缩并带 `md5sum.txt`）
+> - **上游评估基线**：`Itsusinn/tuic` `v2.0.0` – `v2.5.0`（2026-12-19）；`hq450/fancyss` `v2.2.0-minimal`
 
 ---
 
