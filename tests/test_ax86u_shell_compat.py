@@ -192,6 +192,22 @@ echo 'b.example' > domains
 hot_reload_apply; [ -s dns ]
 """)
 
+    def test_hot_reload_checks_ordered_manifests_with_firmware_awk(self):
+        self.run_script(functions(HOT, "hot_remaining_rule_tags") + r"""
+hot_list_all_runtime_rule_tags() { cat live; }
+printf '%s\n' 'fss_web_domain|2|web.domains||||prepend' 'fss_default|1|||||append' > prior
+printf '%s\n' 'fss_addr_ip__20_1|DIRECT||addr.ips|||prepend' 'fss_default__20_1|1|||||append' > stage
+printf '%s\n' fss_in_socks '' fss_webrtc fss_web_domain fss_default > live
+hot_remaining_rule_tags prior > keep
+printf '%s\n' fss_in_socks '' fss_webrtc | cmp keep -
+printf '%s\n' fss_addr_ip__20_1 fss_default__20_1 >> live
+hot_remaining_rule_tags prior stage > keep
+printf '%s\n' fss_in_socks '' fss_webrtc fss_addr_ip__20_1 fss_default__20_1 | cmp keep -
+if hot_remaining_rule_tags stage prior; then exit 1; fi
+echo 'fss_web_domain|2|web.domains||||prepend' > prior
+if hot_remaining_rule_tags prior stage; then exit 1; fi
+""")
+
     def test_dns_comparison_and_hot_switch_use_private_staging(self):
         dns = functions(SSCONFIG_PATH, "dns_domain_lists_match_runtime").replace("/tmp/", "$PWD/")
         hot = functions(HOT, "hot_replace_default_routes")

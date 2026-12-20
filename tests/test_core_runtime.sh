@@ -112,4 +112,6 @@ for arch in armv7 arm64; do
     grep -F "Xray ${xray_tag#v} " <<< "$version"
     grep -F " ${xray_ref##*-} (go$go_version linux/$goarch)" <<< "$version"
     "$emulator" "./xray_$arch" run -test -c xray.json
+    FSS_XRAY_QEMU="$emulator" FSS_XRAY_BINARY="$work/xray_$arch" \
+        python3 "$root/tests/test_shunt_probe.py" -v ShuntProbeTests.test_xray_http_probe_and_client_routes
 done
