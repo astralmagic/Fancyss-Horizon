@@ -14,7 +14,7 @@ from test_ipv6_outbound import HOT_RELOAD_SH, ROOT, SHUNT_SH, extract_shell_func
 
 class ShuntProbeTests(unittest.TestCase):
     def test_apply_repeat_revert_only_touch_owned_tags(self):
-        # Exercise apply and revert with an file-backed API stub. Only change
+        # Exercise apply and revert with a file-backed API stub. Only change
         # the user target. Internal routes are absent from the hot state by design.
         hot = HOT_RELOAD_SH.read_text()
         script = hot[hot.index("XRAY_API_SERVER="):hot.index("exec 9>>")]
@@ -26,7 +26,10 @@ hot_ensure_targets_loaded() { :; }
 hot_proxy_domains_sig() { echo same; }
 hot_build_next_state() { cp "$ss_basic_shunt_rules" "$HOT_NEXT_FILE"; }
 hot_runtime_target_tag() { echo "proxy$1"; }
-dbus() { if [ "$1 $2" = "get ss_basic_shunt_rules" ]; then echo original; fi; }
+dbus() {
+    if [ "$1 $2" = "get ss_basic_shunt_rules" ]; then echo original; fi
+    if [ "$1" = set ]; then echo "$2" >> writes; fi
+}
 run() { "$@"; }
 api() {
     case "$1" in
@@ -50,6 +53,16 @@ ss_basic_shunt_rules=original
 ss_basic_shunt_rule_ts=100
 hot_reload_seed
 ss_basic_shunt_rules=changed
+# A short copy is still non-empty. Do not report a successful no-op, add
+# routes behind the old default or start writing the saved DBus settings.
+head -1 original > "$HOT_LAST_FILE"
+if hot_reload_apply; then exit 1; fi
+ss_basic_shunt_rule_ts=101
+if hot_reload_apply; then exit 1; fi
+if hot_reload_revert; then exit 1; fi
+test ! -e writes
+cmp cold live
+cp original "$HOT_LAST_FILE"
 for ss_basic_shunt_rule_ts in 101 101 102; do
     hot_reload_apply
     cat internal > expected
@@ -71,21 +84,29 @@ cmp cold live
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_stale_or_unreadable_runtime_does_not_authorize_removal(self):
-        fn = extract_shell_function(HOT_RELOAD_SH, "hot_remove_runtime_rules_except")
+        fn = "\n".join(extract_shell_function(HOT_RELOAD_SH, name) for name in (
+            "hot_check_runtime_manifests", "hot_remove_runtime_rules_except",
+        ))
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(["sh", "-c", fn + r"""
 HOT_LAST_FILE=previous
-echo 'fss_default|1' > previous
-echo 'fss_default__2|2' > staged
+echo 'fss_default|1|||||append' > previous
+echo 'fss_default__2|2|||||append' > staged
 hot_remove_rules_from_file() { echo removed; }
 hot_list_all_runtime_rule_tags() { cat live; }
-for tags in missing 'fss_default' 'fss_default__2' 'fss_default fss_default fss_default__2'; do
+for tags in missing 'fss_default' 'fss_default__2' 'fss_default fss_default fss_default__2' \
+    'fss_default__2 fss_default' 'fss_default__1 fss_default fss_default__2'; do
     [ "$tags" = missing ] || printf '%s\n' $tags > live
     if hot_remove_runtime_rules_except staged; then exit 1; fi
 done
+printf '%s\n' fss_webrtc fss_default fss_default__2 > live
+printf '%s\n' 'fss_webrtc|1|x||||prepend' 'fss_default|1|||||append' > previous
+if hot_remove_runtime_rules_except staged; then exit 1; fi
+echo 'fss_default|1|||||append' > previous
+hot_remove_runtime_rules_except staged || exit 1
 """], cwd=tmp, capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stdout, "removed\n")
 
     @unittest.skipUnless(os.getenv("FSS_XRAY_QEMU"), "requires unpacked HND Xray and QEMU")
     def test_xray_http_probe_and_client_routes(self):
