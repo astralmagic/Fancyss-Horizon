@@ -528,7 +528,7 @@ remove_fail_closed_guard
             "fss_decode_static_ip_list",
             "fss_collect_current_static_ip_lists",
             "fss_white_domain_sig",
-            "reconcile_fail_closed_ipsets",
+            "fss_stage_static_set", "reconcile_fail_closed_ipsets",
             "add_current_server_ip_to_ignlist",
         )
         fn_code += "\n" + functions(
