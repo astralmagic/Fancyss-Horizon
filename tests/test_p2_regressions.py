@@ -439,6 +439,69 @@ if out:
             self.assertNotEqual(res_missing.returncode, 0)
             self.assertIn("no local latest.txt pin exists", res_missing.stderr)
 
+            # Case 9: latest.txt with internal whitespace or symlink -> MUST abort non-zero and not follow symlink
+            arm64.write_bytes(b"pinned-arm64-v1811")
+            (v1_dir / "md5sum.txt").write_text(orig_md5)
+            (work / "latest.txt").write_text("v1.8 .11")
+            res_ws = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_ws.returncode, 0)
+            self.assertIn("internal whitespace", res_ws.stderr)
+
+            outside = t / "outside_pin.txt"
+            outside.write_text("v1.8.11")
+            (work / "latest.txt").unlink()
+            (work / "latest.txt").symlink_to(outside)
+            res_pin_sym = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_pin_sym.returncode, 0)
+            self.assertIn("must not be a symlink", res_pin_sym.stderr)
+            res_pin_sym_write = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, TARGET_TAG="v1.8.11", DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_pin_sym_write.returncode, 0)
+            self.assertIn("non-regular latest.txt", res_pin_sym_write.stderr)
+            self.assertEqual(outside.read_text(), "v1.8.11")
+
+            # Case 10: Upstream v1 release missing one or both SHA-256 digests -> MUST abort before downloading!
+            (work / "latest.txt").unlink()
+            for label, d64, dv7 in (
+                ("both_missing", None, None),
+                ("armv7_missing", "sha256:" + ("a" * 64), None),
+                ("arm64_malformed", "sha256:not-hex", "sha256:" + ("b" * 64)),
+            ):
+                with self.subTest(digest_case=label):
+                    a64 = {"name": "tuic-client-aarch64-linux-musl", "browser_download_url": "https://example.invalid/arm64"}
+                    av7 = {"name": "tuic-client-armv7-linux-musl", "browser_download_url": "https://example.invalid/armv7"}
+                    if d64 is not None:
+                        a64["digest"] = d64
+                    if dv7 is not None:
+                        av7["digest"] = dv7
+                    missing_digest_json = t / f"missing_{label}.json"
+                    missing_digest_json.write_text(json.dumps([
+                        {"tag_name": "v1.8.12", "draft": False, "prerelease": False, "assets": [a64, av7]}
+                    ]))
+                    res_md = subprocess.run(
+                        ["bash", str(script_copy)],
+                        env=dict(base_env, RELEASE_JSON_FILE=str(missing_digest_json), DRY_RUN_RESOLVE="0"),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(res_md.returncode, 0)
+                    self.assertIn("missing or invalid sha256 digest", res_md.stderr)
+                    self.assertFalse((work / "v1.8.12").exists())
+
     def test_smartdns_filters_rc_and_nightly_picks_release48_5(self):
         fixture = [
             {
