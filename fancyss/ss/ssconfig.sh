@@ -6376,7 +6376,7 @@ append_hy2_finalmask(){
 						{
 							"type": "salamander",
 							"settings": {
-								"password": "${ss_basic_hy2_obfs_pass}"
+								"password": "$(json_escape_str "${ss_basic_hy2_obfs_pass}")"
 							}
 						}]
 		EOF
@@ -7549,7 +7549,7 @@ creat_trojan_json(){
 				"protocol": "trojan",
 				"settings": {
 					"servers": [{
-					"address": "${ss_basic_server}",
+					"address": "$(json_escape_str "${ss_basic_server}")",
 					"port": ${ss_basic_port},
 					"password": "$(json_escape_str "${ss_basic_trojan_uuid}")"
 					}]
@@ -7690,7 +7690,7 @@ creat_hy2_json(){
 				"protocol": "hysteria",
 				"settings": {
 					"version": 2,
-					"address": "${ss_basic_server}",
+					"address": "$(json_escape_str "${ss_basic_server}")",
 					"port": $(get_hy2_port ${ss_basic_hy2_port})
 				},
 				"streamSettings": {
@@ -7701,7 +7701,7 @@ creat_hy2_json(){
 					}
 					,"security": "tls"
 					,"tlsSettings": {
-						"serverName": "${ss_basic_hy2_sni}"
+						"serverName": "$(json_escape_str "${ss_basic_hy2_sni}")"
 	EOF
 
 	cat >>"${HY2_CONFIG_TEMP}" <<-EOF
