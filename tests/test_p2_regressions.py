@@ -268,6 +268,244 @@ if out:
             self.assertFalse((work / "v1.8.11").exists())
             self.assertFalse(upx_log.exists())
 
+    def test_tuic_upstream_v2_only_reuses_verified_local_v1_and_aborts_on_corruption(self):
+        import hashlib
+
+        v2_only_fixture = [
+            {
+                "tag_name": "v2.5.0",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {
+                        "name": "tuic-client-aarch64-linux-musl",
+                        "browser_download_url": "https://example.invalid/250-arm64",
+                        "digest": "sha256:" + ("a" * 64),
+                    },
+                    {
+                        "name": "tuic-client-armv7-linux-musl",
+                        "browser_download_url": "https://example.invalid/250-armv7",
+                        "digest": "sha256:" + ("b" * 64),
+                    },
+                ],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            work = t / "work"
+            work.mkdir()
+            script_copy = work / "get_latest.sh"
+            script_copy.write_text((ROOT / "binaries/tuic-client/get_latest.sh").read_text())
+            script_copy.chmod(0o755)
+            json_file = t / "releases.json"
+            json_file.write_text(json.dumps(v2_only_fixture))
+
+            v1_dir = work / "v1.8.11"
+            v1_dir.mkdir()
+            arm64 = v1_dir / "tuic-client_arm64"
+            armv7 = v1_dir / "tuic-client_armv7"
+            arm64.write_bytes(b"pinned-arm64-v1811")
+            armv7.write_bytes(b"pinned-armv7-v1811")
+            arm64.chmod(0o755)
+            armv7.chmod(0o755)
+            (v1_dir / "md5sum.txt").write_text(
+                f"{hashlib.md5(arm64.read_bytes()).hexdigest()}  tuic-client_arm64\n"
+                f"{hashlib.md5(armv7.read_bytes()).hexdigest()}  tuic-client_armv7\n"
+            )
+            (work / "latest.txt").write_text("v1.8.11")
+
+            base_env = dict(os.environ, RELEASE_JSON_FILE=str(json_file), TARGET_TAG="")
+
+            # Case 1: Upstream returns only v2 -> verified local v1.8.11 is reused cleanly (both dry-run & normal, without UPX!)
+            res_dry = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="1"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+            self.assertIn("TAG=v1.8.11", res_dry.stdout)
+            self.assertIn("SOURCE=local_pinned", res_dry.stdout)
+
+            (work / "latest.txt").chmod(0o644)
+            orig_ino = (work / "latest.txt").stat().st_ino
+            res_reuse = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_reuse.returncode, 0, res_reuse.stderr)
+            self.assertIn("reusing verified pinned local v1 tuic release", res_reuse.stdout)
+            self.assertEqual((work / "latest.txt").read_text(), "v1.8.11")
+            self.assertEqual((work / "latest.txt").stat().st_ino, orig_ino)
+            self.assertEqual((work / "latest.txt").stat().st_mode & 0o777, 0o644)
+
+            # Case 2: API error object or empty release list -> MUST abort non-zero (never mask API errors as v2-only fallback)
+            err_json = t / "api_error.json"
+            err_json.write_text(json.dumps({"message": "API rate limit exceeded"}))
+            res_api_err = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, RELEASE_JSON_FILE=str(err_json), DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_api_err.returncode, 0)
+            self.assertIn("invalid upstream tuic release payload", res_api_err.stderr)
+
+            empty_json = t / "empty.json"
+            empty_json.write_text("[]")
+            res_empty = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, RELEASE_JSON_FILE=str(empty_json), DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_empty.returncode, 0)
+            self.assertIn("invalid or empty upstream tuic releases payload", res_empty.stderr)
+
+            # Case 3: FORCE_REDOWNLOAD=1 with v2-only upstream -> MUST abort non-zero
+            res_force = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, FORCE_REDOWNLOAD="1", DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_force.returncode, 0)
+            self.assertIn("FORCE_REDOWNLOAD=1", res_force.stderr)
+
+            # Case 4: Duplicate md5sum entry -> MUST abort non-zero
+            orig_md5 = (v1_dir / "md5sum.txt").read_text()
+            (v1_dir / "md5sum.txt").write_text(
+                orig_md5 + f"{hashlib.md5(arm64.read_bytes()).hexdigest()}  tuic-client_arm64\n"
+            )
+            res_dup = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_dup.returncode, 0)
+            self.assertIn("duplicate md5sum entry", res_dup.stderr)
+            (v1_dir / "md5sum.txt").write_text(orig_md5)
+
+            # Case 5: Symlinked md5sum.txt -> MUST abort non-zero
+            real_md5 = t / "real_md5.txt"
+            real_md5.write_text(orig_md5)
+            (v1_dir / "md5sum.txt").unlink()
+            (v1_dir / "md5sum.txt").symlink_to(real_md5)
+            res_sym = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_sym.returncode, 0)
+            (v1_dir / "md5sum.txt").unlink()
+            (v1_dir / "md5sum.txt").write_text(orig_md5)
+
+            # Case 6: 0-byte local binary with matching md5 -> MUST abort non-zero
+            arm64.write_bytes(b"")
+            (v1_dir / "md5sum.txt").write_text(
+                f"{hashlib.md5(b'').hexdigest()}  tuic-client_arm64\n"
+                f"{hashlib.md5(armv7.read_bytes()).hexdigest()}  tuic-client_armv7\n"
+            )
+            res_zero = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_zero.returncode, 0)
+            self.assertIn("is empty", res_zero.stderr)
+            arm64.write_bytes(b"pinned-arm64-v1811")
+            (v1_dir / "md5sum.txt").write_text(orig_md5)
+
+            # Case 7: Corrupted local binary -> MUST abort non-zero!
+            arm64.write_bytes(b"tampered-arm64")
+            res_bad_md5 = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_bad_md5.returncode, 0)
+            self.assertIn("md5 mismatch", res_bad_md5.stderr)
+
+            # Case 8: Missing latest.txt / missing local v1 pin -> MUST abort non-zero!
+            (work / "latest.txt").unlink()
+            res_missing = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_missing.returncode, 0)
+            self.assertIn("no local latest.txt pin exists", res_missing.stderr)
+
+            # Case 9: latest.txt with internal whitespace or symlink -> MUST abort non-zero and not follow symlink
+            arm64.write_bytes(b"pinned-arm64-v1811")
+            (v1_dir / "md5sum.txt").write_text(orig_md5)
+            (work / "latest.txt").write_text("v1.8 .11")
+            res_ws = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_ws.returncode, 0)
+            self.assertIn("internal whitespace", res_ws.stderr)
+
+            outside = t / "outside_pin.txt"
+            outside.write_text("v1.8.11")
+            (work / "latest.txt").unlink()
+            (work / "latest.txt").symlink_to(outside)
+            res_pin_sym = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_pin_sym.returncode, 0)
+            self.assertIn("must not be a symlink", res_pin_sym.stderr)
+            res_pin_sym_write = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, TARGET_TAG="v1.8.11", DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_pin_sym_write.returncode, 0)
+            self.assertIn("non-regular latest.txt", res_pin_sym_write.stderr)
+            self.assertEqual(outside.read_text(), "v1.8.11")
+
+            # Case 10: Upstream v1 release missing one or both SHA-256 digests -> MUST abort before downloading!
+            (work / "latest.txt").unlink()
+            for label, d64, dv7 in (
+                ("both_missing", None, None),
+                ("armv7_missing", "sha256:" + ("a" * 64), None),
+                ("arm64_malformed", "sha256:not-hex", "sha256:" + ("b" * 64)),
+            ):
+                with self.subTest(digest_case=label):
+                    a64 = {"name": "tuic-client-aarch64-linux-musl", "browser_download_url": "https://example.invalid/arm64"}
+                    av7 = {"name": "tuic-client-armv7-linux-musl", "browser_download_url": "https://example.invalid/armv7"}
+                    if d64 is not None:
+                        a64["digest"] = d64
+                    if dv7 is not None:
+                        av7["digest"] = dv7
+                    missing_digest_json = t / f"missing_{label}.json"
+                    missing_digest_json.write_text(json.dumps([
+                        {"tag_name": "v1.8.12", "draft": False, "prerelease": False, "assets": [a64, av7]}
+                    ]))
+                    res_md = subprocess.run(
+                        ["bash", str(script_copy)],
+                        env=dict(base_env, RELEASE_JSON_FILE=str(missing_digest_json), DRY_RUN_RESOLVE="0"),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(res_md.returncode, 0)
+                    self.assertIn("missing or invalid sha256 digest", res_md.stderr)
+                    self.assertFalse((work / "v1.8.12").exists())
+
     def test_smartdns_filters_rc_and_nightly_picks_release48_5(self):
         fixture = [
             {
