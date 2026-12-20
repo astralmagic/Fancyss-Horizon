@@ -5,6 +5,7 @@
 export FSS_BASE_EAGER_NODE_ENV=0
 export FSS_BASE_SKIP_SHUNT_SOURCE=1
 source /koolshare/scripts/ss_base.sh
+. /koolshare/scripts/ss_run_logged.sh
 [ -f /koolshare/scripts/ss_subscribe_profile_lib.sh ] && source /koolshare/scripts/ss_subscribe_profile_lib.sh
 unset FSS_BASE_EAGER_NODE_ENV
 unset FSS_BASE_SKIP_SHUNT_SOURCE
@@ -1042,8 +1043,14 @@ fallback_ipv6_transient_wait() {
 
 ipv6_runtime_config_version() {
 	local cfg_ipv6="${ss_basic_proxy_ipv6:-0}" config_ts=""
+	local node_ref="${ss_basic_proxy_ipv6_node:-}" resolved=""
 	# dbus export ss 不包含 Schema 2 的 fss_node_config_ts。所有入口使用同一读取方式。
 	config_ts="$(fss_get_node_config_ts)" || return 1
+	# Resolve the identity on both sides of the comparison, including fresh NAT/ACL processes.
+	if [ "${ss_basic_proxy_ipv6_outbound:-follow}" = "node" ] &&
+		resolved="$(ipv6_proxy_resolve_node_id 2>/dev/null)" && [ -n "${resolved}" ]; then
+		node_ref="${resolved}"
+	fi
 	[ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ] && cfg_ipv6="1"
 	printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
 		"${ss_basic_enable:-0}" \
@@ -1051,7 +1058,7 @@ ipv6_runtime_config_version() {
 		"${ssconf_basic_node:-}" \
 		"${cfg_ipv6}" \
 		"${ss_basic_proxy_ipv6_outbound:-follow}" \
-		"${ss_basic_proxy_ipv6_node:-}" \
+		"${node_ref}" \
 		"${ss_basic_proxy_ipv6_priority:-override}" \
 		"${ss_basic_shunt_rule_ts:-}" \
 		"${config_ts}"
@@ -1060,9 +1067,10 @@ ipv6_runtime_config_version() {
 write_ipv6_runtime_state() {
 	local state_file="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
 	local state_dir="" tmp_file="" rt_mode="" wait_state="" wait_reason="" want_mode="" cfg_ver="" now_ts="" gen=""
+	[ ! -d "${state_file}" ] || return 1
 	state_dir="$(dirname "${state_file}")"
 	[ -d "${state_dir}" ] || mkdir -p "${state_dir}" >/dev/null 2>&1 || return 1
-	rt_mode="$(ipv6_proxy_runtime_mode)"
+	rt_mode="$(ipv6_proxy_runtime_mode)" || return 1
 	wait_state="${FSS_IPV6_WAIT_STATE:-ready}"
 	[ "${wait_state}" = "waiting" ] || wait_state="ready"
 	wait_reason="${FSS_IPV6_WAIT_REASON:-}"
@@ -1078,20 +1086,32 @@ write_ipv6_runtime_state() {
 	fi
 	tmp_file="${state_file}.tmp.$$"
 	{
-		printf 'RUNTIME_MODE=%s\n' "${rt_mode}"
-		printf 'WAIT_STATE=%s\n' "${wait_state}"
-		printf 'WAIT_REASON=%s\n' "${wait_reason}"
-		printf 'WANT_MODE=%s\n' "${want_mode}"
-		printf 'SHUNT_INGRESS=%s\n' "${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-0}"
-		printf 'CONFIG_VER=%s\n' "${cfg_ver}"
-		printf 'GENERATION=%s\n' "${gen}"
-		printf 'UPDATED_AT=%s\n' "${now_ts}"
+		printf '%s\n' "RUNTIME_MODE=${rt_mode}" "WAIT_STATE=${wait_state}" \
+			"WAIT_REASON=${wait_reason}" "WANT_MODE=${want_mode}" \
+			"SHUNT_INGRESS=${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-0}" \
+			"CONFIG_VER=${cfg_ver}" "GENERATION=${gen}" "UPDATED_AT=${now_ts}"
 	} > "${tmp_file}" 2>/dev/null && mv -f "${tmp_file}" "${state_file}" 2>/dev/null || {
 		rm -f "${tmp_file}" >/dev/null 2>&1 || true
 		return 1
 	}
 	FSS_IPV6_RUNTIME_GENERATION="${gen}"
 	FSS_IPV6_RUNTIME_CONFIG_VER="${cfg_ver}"
+}
+
+publish_ipv6_runtime_state() {
+	if ! write_ipv6_runtime_state; then
+		# A previous waiting generation can still retry. Never leave a stale ready marker.
+		if ! read_ipv6_runtime_state || [ "${FSS_IPV6_STATE_WAIT_STATE}" != "waiting" ]; then
+			clear_ipv6_runtime_state
+		fi
+		echo_date "错误：无法保存 IPv6 运行状态，已中止启动或重载。"
+		return 1
+	fi
+	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
+		schedule_ipv6_delayed_recovery
+	else
+		stop_ipv6_delayed_recovery
+	fi
 }
 
 read_ipv6_runtime_state() {
@@ -1105,7 +1125,7 @@ read_ipv6_runtime_state() {
 	FSS_IPV6_STATE_CONFIG_VER=""
 	FSS_IPV6_STATE_GENERATION=""
 	FSS_IPV6_STATE_UPDATED_AT=""
-	[ -r "${state_file}" ] || return 1
+	[ -f "${state_file}" ] && [ -r "${state_file}" ] || return 1
 	while IFS='=' read -r key val; do
 		case "${key}" in
 		RUNTIME_MODE) FSS_IPV6_STATE_RUNTIME_MODE="${val}" ;;
@@ -2878,6 +2898,38 @@ fss_stage_static_set() {
 	sed -e '/^$/d' -e "s/^/add ${stage} /" "${file}"
 }
 
+# ipset restore commits swaps individually. Keep every old set until all swaps succeed.
+# Arguments after the restore file are live:stage pairs in commit order.
+fss_commit_staged_ipsets() {
+	local restore="$1" pair="" swapped="" keep="" stage="" rc=0
+	shift
+	ipset -R -! < "${restore}" >/dev/null 2>&1 || rc=1
+	if [ "${rc}" = "0" ]; then
+		for pair in "$@"; do
+			if ! ipset swap "${pair%:*}" "${pair#*:}" </dev/null >/dev/null 2>&1; then
+				printf '错误：交换 %s 失败，正在回滚。\n' "${pair%:*}" >&2
+				rc=1
+				break
+			fi
+			swapped="${pair} ${swapped}"
+		done
+	fi
+	if [ "${rc}" != "0" ]; then
+		for pair in ${swapped}; do
+			if ! ipset swap "${pair%:*}" "${pair#*:}" </dev/null >/dev/null 2>&1; then
+				keep="${keep} ${pair#*:}"
+				printf '错误：%s 回滚失败，旧集合保留在 %s，需检查运行状态。\n' "${pair%:*}" "${pair#*:}" >&2
+			fi
+		done
+	fi
+	for pair in "$@"; do
+		stage="${pair#*:}"
+		case " ${keep} " in *" ${stage} "*) continue ;; esac
+		ipset destroy "${stage}" </dev/null >/dev/null 2>&1 || true
+	done
+	return "${rc}"
+}
+
 fss_apply_static_ipsets_atomic() {
 	# 仅原子交换 black_static / black_static6 / white_static / white_static6，
 	# 绝不清空或替换 DNS 动态学习集合（black_list* / white_list*）。
@@ -2886,7 +2938,7 @@ fss_apply_static_ipsets_atomic() {
 	local has_provided_nodes="${2:-0}"
 	local tmp_dir=""
 	local cur_black_v4="" cur_black_v6="" cur_white_v4="" cur_white_v6=""
-	local s="" swapped="" rb_list="" keep=""
+	local rc=0
 
 	tmp_dir="$(fss_mktemp_dir fss_static_swap /tmp)" || return 1
 	cur_black_v4="${tmp_dir}/black.v4"
@@ -2910,40 +2962,11 @@ fss_apply_static_ipsets_atomic() {
 		rm -rf "${tmp_dir}"
 		return 1
 	fi
-	if ! ipset -R -! < "${tmp_dir}/restore" >/dev/null 2>&1; then
-		for s in black_static_tmp black_static6_tmp white_static_tmp white_static6_tmp; do
-			ipset destroy "${s}" </dev/null >/dev/null 2>&1 || true
-		done
-		rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
-		return 1
-	fi
-
-	# 阶段 2：逐个原子交换；若第 2/3/4 个交换失败，将前面已交换的集合换回原内容
-	for s in black_static black_static6 white_static white_static6; do
-		if ipset swap "${s}" "${s}_tmp" </dev/null >/dev/null 2>&1; then
-			swapped="${s} ${swapped}"
-		else
-			for rb_list in ${swapped}; do
-				if ! ipset swap "${rb_list}" "${rb_list}_tmp" </dev/null >/dev/null 2>&1; then
-					keep="${keep} ${rb_list}_tmp"
-					printf '错误：%s 回滚失败，旧集合保留在 %s_tmp，需检查运行状态。\n' "${rb_list}" "${rb_list}" >&2
-				fi
-			done
-			for rb_list in black_static_tmp black_static6_tmp white_static_tmp white_static6_tmp; do
-				case " ${keep} " in *" ${rb_list} "*) continue ;; esac
-				ipset destroy "${rb_list}" </dev/null >/dev/null 2>&1 || true
-			done
-			rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
-			return 1
-		fi
-	done
-
-	# 阶段 3：全部交换成功后清理临时集合
-	for s in black_static_tmp black_static6_tmp white_static_tmp white_static6_tmp; do
-		ipset destroy "${s}" </dev/null >/dev/null 2>&1 || true
-	done
+	fss_commit_staged_ipsets "${tmp_dir}/restore" \
+		black_static:black_static_tmp black_static6:black_static6_tmp \
+		white_static:white_static_tmp white_static6:white_static6_tmp || rc=1
 	rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
-	return 0
+	return "${rc}"
 }
 
 fss_white_domain_sig() {
@@ -2976,7 +2999,6 @@ reconcile_fail_closed_ipsets() {
 	#    清除已删除白名单域名的残留 IP（Fail-Closed 方向，不伤静态 white_static* 且不放行直连）；
 	# 3) 动态黑名单 black_list* 及 gfwlist* / chnlist* / router* 保持不断档，不因静态变更清空；
 	# 4) 任一步骤失败立即返回非零，保留保护链并中止后续步骤。
-	local ip=""
 	local rule_exit_addrs=""
 	if type fss_shunt_ipv6_rule_server_addrs >/dev/null 2>&1; then
 		rule_exit_addrs="$(fss_shunt_ipv6_rule_server_addrs)" || return 1
@@ -3037,37 +3059,18 @@ ${rule_exit_addrs}" "ignlist" "1" > "${tmp_dir}/ign" || exit 1
 			echo "flush white_list6_dyn_tmp" || exit 1
 		fi
 
-		echo "swap ignlist ignlist_fc_tmp" || exit 1
-		echo "swap ignlist6 ignlist6_fc_tmp" || exit 1
-		echo "swap black_static black_static_fc_tmp" || exit 1
-		echo "swap black_static6 black_static6_fc_tmp" || exit 1
-		echo "swap white_static white_static_fc_tmp" || exit 1
-		echo "swap white_static6 white_static6_fc_tmp" || exit 1
-		if [ "${reset_dynamic_white}" = "1" ]; then
-			echo "swap white_list white_list_dyn_tmp" || exit 1
-			echo "swap white_list6 white_list6_dyn_tmp" || exit 1
-		fi
-
-		echo "destroy ignlist_fc_tmp" || exit 1
-		echo "destroy ignlist6_fc_tmp" || exit 1
-		echo "destroy black_static_fc_tmp" || exit 1
-		echo "destroy black_static6_fc_tmp" || exit 1
-		echo "destroy white_static_fc_tmp" || exit 1
-		echo "destroy white_static6_fc_tmp" || exit 1
-		if [ "${reset_dynamic_white}" = "1" ]; then
-			echo "destroy white_list_dyn_tmp" || exit 1
-			echo "destroy white_list6_dyn_tmp" || exit 1
-		fi
-
 		echo "COMMIT" || exit 1
 	) > "${tmp_dir}/restore"; then
 		rm -rf "${tmp_dir}"
 		return 1
 	fi
-	if ! ipset -R -! < "${tmp_dir}/restore" >/dev/null 2>&1; then
-		for ip in ignlist_fc_tmp ignlist6_fc_tmp black_static_fc_tmp black_static6_fc_tmp white_static_fc_tmp white_static6_fc_tmp white_list_dyn_tmp white_list6_dyn_tmp; do
-			ipset destroy "${ip}" </dev/null >/dev/null 2>&1 || true
-		done
+	set -- ignlist:ignlist_fc_tmp ignlist6:ignlist6_fc_tmp \
+		black_static:black_static_fc_tmp black_static6:black_static6_fc_tmp \
+		white_static:white_static_fc_tmp white_static6:white_static6_fc_tmp
+	if [ "${reset_dynamic_white}" = "1" ]; then
+		set -- "$@" white_list:white_list_dyn_tmp white_list6:white_list6_dyn_tmp
+	fi
+	if ! fss_commit_staged_ipsets "${tmp_dir}/restore" "$@"; then
 		rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
 		return 1
 	fi
@@ -10727,14 +10730,7 @@ apply_ss() {
 			close_in_five flag
 		fi
 	fi
-	if type write_ipv6_runtime_state >/dev/null 2>&1; then
-		write_ipv6_runtime_state || echo_date "警告：写入 IPv6 运行状态文件失败。"
-	fi
-	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
-		type schedule_ipv6_delayed_recovery >/dev/null 2>&1 && schedule_ipv6_delayed_recovery
-	else
-		type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
-	fi
+	publish_ipv6_runtime_state || return 1
 	if [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-}" = "1" ]; then
 		if ! touch "${FSS_SHUNT_DNS_READY_FILE}"; then
 			echo_date "错误：无法启用分流 IPv6 DNS 引流。"
@@ -10852,6 +10848,11 @@ restore_firewall_ipv6_mode() {
 			;;
 		esac
 	fi
+	# Missing state after a failed publication must not silently undo a live reject fallback.
+	if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-follow}" = "follow" ] &&
+		grep -q ':reject_fw$' "${FIREWALL_PROFILE:-/var/run/fancyss_firewall_profile}" 2>/dev/null; then
+		return 1
+	fi
 	[ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-follow}" != "follow" ] || return 0
 	local profile=""
 	read -r profile < "${FIREWALL_PROFILE}" || return 1
@@ -10876,6 +10877,7 @@ recover_ipv6() {
 	ss_basic_proxy_ipv6="$(dbus get ss_basic_proxy_ipv6 2>/dev/null)"
 	ss_basic_proxy_ipv6_outbound="$(dbus get ss_basic_proxy_ipv6_outbound 2>/dev/null)"
 	ss_basic_proxy_ipv6_node="$(dbus get ss_basic_proxy_ipv6_node 2>/dev/null)"
+	ss_basic_proxy_ipv6_node_identity="$(dbus get ss_basic_proxy_ipv6_node_identity 2>/dev/null)"
 	ss_basic_proxy_ipv6_priority="$(dbus get ss_basic_proxy_ipv6_priority 2>/dev/null)"
 	ss_basic_shunt_rule_ts="$(dbus get ss_basic_shunt_rule_ts 2>/dev/null)"
 	if [ "${ss_basic_enable}" != "1" ] || [ "${ss_basic_status}" != "1" ]; then
@@ -10977,16 +10979,17 @@ apply_ss_by_nat() {
 	fi
 	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
 		reload_waiting_ipv6_firewall || return 1
-	else
-		flush_iptables
-		load_iptables || return 1
-	fi
-	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ] && type schedule_ipv6_delayed_recovery >/dev/null 2>&1; then
 		local nat_pid_file="${FSS_IPV6_RECOVER_PID_FILE:-/var/run/fss_ipv6_recover.pid}"
 		local nat_pid=""
 		[ -r "${nat_pid_file}" ] && read -r nat_pid < "${nat_pid_file}" 2>/dev/null || nat_pid=""
 		if [ -z "${nat_pid}" ] || ! kill -0 "${nat_pid}" >/dev/null 2>&1; then
-			schedule_ipv6_delayed_recovery
+			schedule_ipv6_delayed_recovery || return 1
+		fi
+	else
+		flush_iptables
+		load_iptables || return 1
+		if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
+			publish_ipv6_runtime_state || return 1
 		fi
 	fi
 	echo_date
@@ -11075,6 +11078,9 @@ reload_iptables_only() {
 		echo_date "[partial-reload] 防火墙规则加载失败，回退完整重启。"
 		return 1
 	}
+	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
+		publish_ipv6_runtime_state || return 1
+	fi
 	echo_date "[partial-reload] 防火墙 / ACL 规则重载完成。"
 	return 0
 }
@@ -11540,7 +11546,11 @@ reload_dns_only() {
 				FSS_IPV6_RUNTIME_MODE="${FSS_IPV6_STATE_RUNTIME_MODE}"
 				FSS_IPV6_WAIT_STATE="ready"
 			fi
+		elif [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
+			return 1
 		fi
+	elif [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && grep -q ':reject_fw$' "${FIREWALL_PROFILE:-/var/run/fancyss_firewall_profile}" 2>/dev/null; then
+		return 1
 	fi
 	check_internet6_pre || true
 	sync_dns_ipv6_policy
@@ -11615,7 +11625,11 @@ reload_dns_process() {
 				FSS_IPV6_RUNTIME_MODE="${FSS_IPV6_STATE_RUNTIME_MODE}"
 				FSS_IPV6_WAIT_STATE="ready"
 			fi
+		elif [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
+			return 1
 		fi
+	elif [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && grep -q ':reject_fw$' "${FIREWALL_PROFILE:-/var/run/fancyss_firewall_profile}" 2>/dev/null; then
+		return 1
 	fi
 	check_internet6_pre || true
 	sync_dns_ipv6_policy
@@ -11842,6 +11856,7 @@ reload_proxy_only() {
 # Run under koolss.lock. Configuration generation reads the candidate locally until recovery succeeds.
 failover_switch() {
 	local reason="$1" previous="$2" target="$3"
+	local next_rule_ts=""
 	local FSS_FAILOVER_TARGET_NODE="" default_spec=""
 	local ss_basic_shunt_default_node="${ss_basic_shunt_default_node}"
 	local rollback_ok=1 old_default="" old_identity="" recovery="" hot="/koolshare/scripts/ss_shunt_hot_reload.sh"
@@ -11869,6 +11884,8 @@ failover_switch() {
 		esac
 		old_default="$(dbus get "${FSS_SHUNT_DEFAULT_NODE_DBUS_KEY}")" || return 1
 		old_identity="$(dbus get "${FSS_SHUNT_DEFAULT_NODE_IDENTITY_DBUS_KEY}")" || return 1
+		next_rule_ts="$(fss_next_ts_ms "${ss_basic_shunt_rule_ts:-}")" || return 1
+		[ -n "${next_rule_ts}" ] || return 1
 		ss_basic_shunt_default_node="${target}"
 	fi
 	FSS_FAILOVER_TARGET_NODE="${target}"
@@ -11888,17 +11905,22 @@ failover_switch() {
 		fi
 	fi
 	if [ -z "${recovery}" ]; then
-		( unset_lock() { :; }; apply_ss ) || return 2
+		# Bind the new watcher to the exact timestamp that will be committed under the lock.
+		(
+			unset_lock() { :; }
+			[ "${ss_basic_mode}" != "7" ] || ss_basic_shunt_rule_ts="${next_rule_ts}"
+			apply_ss
+		) || return 2
 		recovery=full
 	fi
 
 	FSS_FAILOVER_TARGET_NODE=""
 	if fss_set_current_node_id "${target}" &&
 		{ [ "${ss_basic_mode}" != "7" ] || fss_shunt_store_default_node "${target}"; } &&
-		{ [ "${reason}" != "switch_backup" ] || fss_set_failover_node_id "${previous}"; }; then
+		{ [ "${reason}" != "switch_backup" ] || fss_set_failover_node_id "${previous}"; } &&
+		{ [ "${ss_basic_mode}" != "7" ] || dbus set ss_basic_shunt_rule_ts="${next_rule_ts}"; }; then
 		if [ "${ss_basic_mode}" = "7" ]; then
 			rm -f "${dns_flag}"
-			dbus set ss_basic_shunt_rule_ts="$(date +%s)_$$"
 			if [ "${ss_basic_shunt_hot_reload}" = "1" ] && [ "${recovery}" != "hot" ]; then
 				sh "${hot}" seed || echo_date "[failover] 分流热更新基线需重建。"
 			fi
@@ -12014,6 +12036,7 @@ case $ACTION in
 start)
 	# start on wan-start or post-mount (USB2JFFS)
 	set_lock
+	start_rc=0
 	if [ "$ss_basic_enable" = "1" ]; then
 		case "$0" in
 		*M99shadowsocks.sh)
@@ -12030,12 +12053,13 @@ start)
 			;;
 		esac
 		start_ws
-		apply_ss 2>&1 | tee -a "$LOG_FILE" | tee -a "/tmp/upload/ss_wan_log.txt"
+		fss_run_logged "$LOG_FILE" /tmp/upload/ss_wan_log.txt apply_ss || start_rc=$?
 		echo XU6J03M6 | tee -a "$LOG_FILE"
 	else
 		logger "[软件中心]: 科学上网插件未开启，不启动！"
 	fi
 	unset_lock
+	exit "${start_rc}"
 	;;
 stop)
 	set_lock
@@ -12065,6 +12089,7 @@ flush_nat)
 		;;
 start_nat)
 	# start on nat-start
+	start_rc=0
 	SOCKS5_OPEN=$(fss_socks5_open_bin 2>/dev/null)
 	if [ -z "${SOCKS5_OPEN}" ];then
 		# 代理程序没有运行，可能是刚开机，不继续
@@ -12074,10 +12099,11 @@ start_nat)
 	if [ "$ss_basic_enable" = "1" ]; then
 		logger "[软件中心]: nat-start触发fancyss重启！"
 		true >"$LOG_FILE"
-		apply_ss_by_nat 2>&1 | tee -a "$LOG_FILE" | tee -a "/tmp/upload/ss_nat_log.txt"
+		fss_run_logged "$LOG_FILE" /tmp/upload/ss_nat_log.txt apply_ss_by_nat || start_rc=$?
 		echo XU6J03M6 | tee -a "$LOG_FILE"
 	fi
 	unset_lock
+	exit "${start_rc}"
 	;;
 restart_chinadns_ng)
 	if ipv6_rule_policy_requires_restart; then

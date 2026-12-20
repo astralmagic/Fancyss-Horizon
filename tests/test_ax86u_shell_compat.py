@@ -125,7 +125,7 @@ if fss_ids_have_xhttp_h3 selection; then exit 1; fi
                                  f"{int(crc):08x}")
 
     def test_blank_baseline_rebuilt_once_and_retained_on_failure(self):
-        code = functions(SSCONFIG_PATH, "fss_white_domain_sig", "fss_decode_static_ip_list", "fss_stage_static_set", "reconcile_fail_closed_ipsets",
+        code = functions(SSCONFIG_PATH, "fss_white_domain_sig", "fss_decode_static_ip_list", "fss_stage_static_set", "fss_commit_staged_ipsets", "reconcile_fail_closed_ipsets",
                          "fss_record_white_domain_baseline")
         self.run_script(code + """
 FSS_WHITE_DOMAIN_FILE=$PWD/domains
@@ -137,7 +137,10 @@ printf 'b.example\\na.example\\nb.example\\n' > domains
 fss_collect_current_static_ip_lists() { for f in "$@"; do : > "$f"; done; }
 fss_static_ignlist_v4() { :; }; fss_static_ignlist_v6() { :; }
 add_current_server_ip_to_ignlist() { :; }
-ipset() { cat > restore; [ "${FAIL_RESTORE:-0}" = 0 ]; }
+ipset() {
+    if [ "$1" = -R ]; then cat > restore; else echo "$*" >> restore; fi
+    [ "${FAIL_RESTORE:-0}" = 0 ]
+}
 FAIL_RESTORE=1
 if reconcile_fail_closed_ipsets; then exit 1; fi
 [ ! -s signature ] || [ -z "$(cat signature)" ]
