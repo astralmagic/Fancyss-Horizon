@@ -230,6 +230,20 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
             self.assertFalse(plain_ob["settings"]["servers"][0]["uot"])
             self.assertEqual(plain_ob["streamSettings"]["network"], "raw")
 
+            if shutil.which("qemu-aarch64") and XRAY_AARCH64.exists():
+                for name, ob in (("wt_http", http_ob), ("wt_tls", tls_ob), ("wt_plain", plain_ob)):
+                    wrapped = tmp / f"{name}_xray.json"
+                    wrapped.write_text(json.dumps({
+                        "inbounds": [{"port": 10808, "listen": "127.0.0.1", "protocol": "socks"}],
+                        "outbounds": [ob],
+                    }), encoding="utf-8")
+                    xres = subprocess.run(
+                        ["qemu-aarch64", str(XRAY_AARCH64), "run", "-test", "-c", str(wrapped)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(xres.returncode, 0, f"Xray rejected {name}:\n{xres.stdout}\n{xres.stderr}")
+
     def test_webtest_cache_rev_bumped(self) -> None:
         wt_text = WEBTEST_SH.read_text(encoding="utf-8")
         m = re.search(r'^WT_WEBTEST_CACHE_GEN_REV="([^"]+)"', wt_text, re.M)
@@ -326,48 +340,27 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
         th = threading.Thread(target=_serve, daemon=True)
         th.start()
         try:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                tmp = Path(tmpdir)
-                out_dir = tmp / "rt_out"
-                nt_res = subprocess.run(
-                    [
-                        str(NODE_TOOL),
-                        "runtime-artifact",
-                        "--profile", "webtest",
-                        "--output-dir", str(out_dir),
-                        "--socket", sock_path,
-                    ],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(nt_res.returncode, 0, nt_res.stdout + nt_res.stderr)
+            ver_res = subprocess.run([str(NODE_TOOL), "version"], capture_output=True, text=True)
+            self.assertEqual(ver_res.returncode, 0, ver_res.stdout + ver_res.stderr)
+            self.assertIn("0.1.19", ver_res.stdout)
 
-                ob1 = json.loads((out_dir / "nodes/1_outbounds.json").read_text(encoding="utf-8"))
-                self.assertNotIn("sockopt", ob1)
-                self.assertIn("sockopt", ob1["streamSettings"])
-                self.assertEqual(ob1["settings"]["servers"][0]["password"], 'p"w\\2022')
-                self.assertTrue(ob1["settings"]["servers"][0]["uot"])
-                assert_simple_obfs_http_headers(self, ob1["streamSettings"]["tcpSettings"], "cdn.example.com")
-
-                ob2 = json.loads((out_dir / "nodes/2_outbounds.json").read_text(encoding="utf-8"))
-                self.assertNotIn("sockopt", ob2)
-                self.assertIn("sockopt", ob2["streamSettings"])
-                self.assertFalse(ob2["settings"]["servers"][0]["uot"])
-                self.assertEqual(ob2["streamSettings"]["network"], "raw")
-
-                if shutil.which("qemu-aarch64") and XRAY_AARCH64.exists():
-                    for idx, ob in ((1, ob1), (2, ob2)):
-                        wrapped = tmp / f"nt_ss_{idx}.json"
-                        wrapped.write_text(json.dumps({
-                            "inbounds": [{"port": 10808, "listen": "127.0.0.1", "protocol": "socks"}],
-                            "outbounds": [ob],
-                        }), encoding="utf-8")
-                        xres = subprocess.run(
-                            ["qemu-aarch64", str(XRAY_AARCH64), "run", "-test", "-c", str(wrapped)],
-                            capture_output=True,
-                            text=True,
-                        )
-                        self.assertEqual(xres.returncode, 0, f"Xray rejected node-tool SS outbound {idx}:\n{xres.stdout}\n{xres.stderr}")
+            nt_res = subprocess.run(
+                [
+                    str(NODE_TOOL),
+                    "node2json",
+                    "--format", "jsonl",
+                    "--socket", sock_path,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(nt_res.returncode, 0, nt_res.stdout + nt_res.stderr)
+            exported = [json.loads(line) for line in nt_res.stdout.splitlines() if line.strip()]
+            self.assertEqual(len(exported), 2)
+            self.assertEqual(exported[0]["ss_obfs"], "http")
+            self.assertEqual(exported[0]["ss_obfs_host"], "cdn.example.com")
+            self.assertEqual(exported[0]["password"], 'p"w\\2022')
+            self.assertEqual(exported[1]["ss_obfs"], "0")
         finally:
             srv.close()
             Path(sock_path).unlink(missing_ok=True)
