@@ -959,7 +959,7 @@ apply_ss_by_nat
         self.assertIn("kill -9 ${haveged_pid}", ssconfig)
 
         # Simulate M99shadowsocks.sh start with vs without running socks5 daemon
-        case_match = re.search(r"case \$ACTION in\nstart\).*?unset_lock\n\t;;", ssconfig, re.S)
+        case_match = re.search(r"case \$ACTION in\nstart\).*?\n\t;;", ssconfig, re.S)
         self.assertIsNotNone(case_match)
         start_arm = case_match.group(0) + "\nesac\n"
         with tempfile.TemporaryDirectory() as tmp:
@@ -969,6 +969,7 @@ apply_ss_by_nat
                 f'''#!/bin/sh
 ACTION=start
 ss_basic_enable=1
+. "{ROOT}/fancyss/scripts/ss_run_logged.sh"
 LOG_FILE="{t}/log.txt"
 mkdir -p /tmp/upload 2>/dev/null || true
 set_lock() {{ :; }}

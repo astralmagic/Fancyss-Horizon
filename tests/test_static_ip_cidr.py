@@ -7,33 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_partial_reload import extract_shell_function as extract_function
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SSCONFIG = ROOT / "fancyss/ss/ssconfig.sh"
 NODE_COMMON = ROOT / "fancyss/scripts/ss_node_common.sh"
 ASP_PATH = ROOT / "fancyss/webs/Module_shadowsocks.asp"
-
-
-def extract_function(path: Path, name: str) -> str:
-    text = path.read_text(encoding="utf-8")
-    pattern = re.compile(rf"^{re.escape(name)}\s*\(\)\s*\{{", re.M)
-    m = pattern.search(text)
-    if not m:
-        raise AssertionError(f"function {name} not found in {path}")
-    start = m.start()
-    lines = text[start:].splitlines(True)
-    out = []
-    depth = 0
-    started = False
-    for line in lines:
-        out.append(line)
-        stripped = line.split("#", 1)[0]
-        depth += stripped.count("{") - stripped.count("}")
-        if "{" in stripped:
-            started = True
-        if started and depth == 0:
-            break
-    return "".join(out)
 
 
 def extract_js_functions(path: Path, *names: str) -> str:
@@ -194,7 +174,7 @@ fss_collect_current_static_ip_lists "{bv4}" "{bv6}" "{wv4}" "{wv6}"
     def test_preparation_errors_do_not_reach_ipset_on_either_path(self):
         code = "\n".join(extract_function(SSCONFIG, name) for name in (
             "fss_decode_static_ip_list", "fss_collect_current_static_ip_lists",
-            "fss_stage_static_set", "fss_apply_static_ipsets_atomic", "reconcile_fail_closed_ipsets",
+            "fss_stage_static_set", "fss_commit_staged_ipsets", "fss_apply_static_ipsets_atomic", "reconcile_fail_closed_ipsets",
         ))
         script = code + r"""
 cd "$WORK" || exit 10
@@ -247,7 +227,12 @@ if "$ENTRY"; then exit 11; fi
                 extract_function(SSCONFIG, "fss_decode_static_ip_list"),
                 extract_function(SSCONFIG, "fss_collect_current_static_ip_lists"),
                 extract_function(SSCONFIG, "fss_stage_static_set"),
+                extract_function(SSCONFIG, "fss_commit_staged_ipsets"),
                 extract_function(SSCONFIG, "fss_apply_static_ipsets_atomic"),
+                extract_function(SSCONFIG, "fss_static_ignlist_v4"),
+                extract_function(SSCONFIG, "fss_static_ignlist_v6"),
+                extract_function(SSCONFIG, "fss_white_domain_sig"),
+                extract_function(SSCONFIG, "reconcile_fail_closed_ipsets"),
                 extract_function(NODE_COMMON, "fss_mktemp_dir"),
             ]
         )
@@ -322,7 +307,9 @@ sys.exit(0)
                 "white_list6": ["2400:da00::dyn"],
             }
 
-            def run_case(extra_env):
+            def run_case(extra_env, entry="fss_apply_static_ipsets_atomic"):
+                (t / "signature").write_text("previous\n")
+                (t / "domains").touch()
                 state_file.write_text(json.dumps(initial_state))
                 script = f"""
 set -u
@@ -334,8 +321,14 @@ ISP_DNS1="223.5.5.5"
 ISP_DNS2="2400:3200::1"
 ss_wan_black_ip="{black_b64}"
 ss_wan_white_ip="{white_b64}"
+FSS_WHITE_DOMAIN_FILE="{t}/domains"
+FSS_WHITE_DOMAIN_SIG_FILE="{t}/signature"
+ss_basic_server_ip="203.0.113.55"
+FSS_STATIC_WHITE_SNAP_V4="{t}/legacy4"
+FSS_STATIC_WHITE_SNAP_V6="{t}/legacy6"
+add_current_server_ip_to_ignlist() {{ :; }}
 {fn_code}
-fss_apply_static_ipsets_atomic
+{entry}
 """
                 env = dict(MOCK_IPSET_STATE=str(state_file), **extra_env)
                 res = run_bash(script, env=env)
@@ -384,6 +377,29 @@ fss_apply_static_ipsets_atomic
                 self.assertEqual(actual[key], initial_state[key])
             self.assertEqual(set(actual) - set(initial_state), {"black_static_tmp"})
 
+            # Full restart also swaps ignlist and (after a domain change) dynamic white lists.
+            entry = "reconcile_fail_closed_ipsets"
+            initial_state.update(ignlist=["10.1.1.1"], ignlist6=["fd00::1"], white_list=["192.0.2.9"])
+            for target in ("ignlist6", "black_static6", "white_static6", "white_list6"):
+                with self.subTest(target=target):
+                    failed, actual = run_case({"FAIL_SWAP_TARGET": target}, entry)
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertIn(target, failed.stderr)
+                    self.assertEqual(actual, initial_state)
+                    self.assertEqual((t / "signature").read_text(), "previous\n")
+            failed, actual = run_case({"FAIL_SWAP_TARGET": "white_list6", "FAIL_ROLLBACK": "black_static"}, entry)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("black_static 回滚失败", failed.stderr)
+            self.assertEqual(actual.pop("black_static_fc_tmp"), initial_state["black_static"])
+            self.assertIn("198.51.100.20", actual.pop("black_static"))
+            self.assertEqual(actual, {k: v for k, v in initial_state.items() if k != "black_static"})
+            succeeded, actual = run_case({}, entry)
+            self.assertEqual(succeeded.returncode, 0, succeeded.stderr)
+            self.assertEqual(actual["black_list6"], initial_state["black_list6"])
+            self.assertEqual(actual["white_list6"], [])
+            self.assertEqual((t / "signature").read_text(), "empty\n")
+            self.assertFalse(any(k.endswith("_tmp") for k in actual))
+
     def test_reconcile_fail_closed_orders_creates_before_swaps_and_rejects_invalid_entries(self):
         fn_code = "\n".join(
             [
@@ -393,6 +409,7 @@ fss_apply_static_ipsets_atomic
                 extract_function(SSCONFIG, "fss_collect_current_static_ip_lists"),
                 extract_function(SSCONFIG, "fss_white_domain_sig"),
                 extract_function(SSCONFIG, "fss_stage_static_set"),
+                extract_function(SSCONFIG, "fss_commit_staged_ipsets"),
                 extract_function(SSCONFIG, "reconcile_fail_closed_ipsets"),
                 extract_function(NODE_COMMON, "fss_mktemp_dir"),
                 extract_function(NODE_COMMON, "fss_content_signature"),
@@ -430,7 +447,7 @@ ipset() {{
         cat > "{captured}"
         return 0
     fi
-    return 0
+    echo "$*" >> "{captured}"
 }}
 {fn_code}
 reconcile_fail_closed_ipsets
