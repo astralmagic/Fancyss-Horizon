@@ -326,6 +326,7 @@ sys.exit(0)
                 script = f"""
 set -u
 PATH="{t}:$PATH"
+FSS_IPSET_BACKUP_DIR="{t}/owned"
 base64_decode() {{ python3 -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read()).decode())'; }}
 fss_list_node_server_ips() {{ printf '203.0.113.55\\n2001:db8::55\\n'; }}
 ss_basic_mode=2
@@ -414,7 +415,9 @@ add_current_server_ip_to_ignlist() {{ :; }}
 
             # Reuse the same simulated kernel across invocations, including the
             # previously retained rollback copy and an unrelated set.
-            initial_state["black_static_fc_tmp_bak_other"] = ["192.0.2.123"]
+            for prefix in ("black_static_fc_tmp", "black_static_tmp"):
+                for suffix in ("_other", "0", "01", "2026"):
+                    initial_state[prefix + "_bak" + suffix] = ["192.0.2.123"]
             for entry, stage in (("reconcile_fail_closed_ipsets", "black_static_fc_tmp"),
                                  ("fss_apply_static_ipsets_atomic", "black_static_tmp")):
                 with self.subTest(entry=entry):
@@ -442,6 +445,13 @@ add_current_server_ip_to_ignlist() {{ :; }}
                     self.assertEqual(ok.returncode, 0, ok.stderr)
                     self.assertEqual(set(actual), set(initial_state))
                     self.assertEqual(actual["black_static_fc_tmp_bak_other"], ["192.0.2.123"])
+                    self.assertEqual(list((t / "owned").iterdir()), [])
+                    # Once a name is free, a new external set must not inherit ownership.
+                    actual[stage + "_bak1"] = ["192.0.2.77"]
+                    state_file.write_text(json.dumps(actual))
+                    ok, actual = run_case({}, entry, retry=True)
+                    self.assertEqual(ok.returncode, 0, ok.stderr)
+                    self.assertEqual(actual[stage + "_bak1"], ["192.0.2.77"])
 
     def test_reconcile_fail_closed_orders_creates_before_swaps_and_rejects_invalid_entries(self):
         fn_code = "\n".join(

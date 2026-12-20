@@ -407,6 +407,10 @@ GET_IPV6_PROXY_DESC(){
 			WAIT_REASON) _wait_reason="${_v}" ;;
 			esac
 		done < "${state_file}"
+		if [ "${_wait_state}" = waiting ] && [ "${_wait_reason}" = dns_not_ready ]; then
+			echo "分流 IPv6 DNS 未就绪（等待恢复）"
+			return 0
+		fi
 		if [ "${_wait_state}" = "waiting" ]; then
 			wait_suffix="【等待WAN IPv6恢复：${_wait_reason:-wan_not_ready}，防泄漏保护中】"
 		fi

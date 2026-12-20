@@ -63,6 +63,7 @@ CORE_IPV6_FUNCS = extract_ssconfig(
     "ipv6_runtime_config_version",
     "write_ipv6_runtime_state",
     "publish_ipv6_runtime_state",
+    "record_running_status",
     "read_ipv6_runtime_state",
     "clear_ipv6_runtime_state",
     "stop_ipv6_delayed_recovery",
@@ -690,7 +691,7 @@ class TestIPv6RuntimeTransitions(unittest.TestCase):
         self.code = "\n".join([
             CORE_IPV6_FUNCS, extract_ssconfig(
                 "load_iptables", "start_ipv6_proxy_rules", "reload_iptables_only",
-                "ipv6_proxy_resolve_node_id", "failover_switch",
+                "ipv6_proxy_resolve_node_id", "preflight_ipv6_runtime_state", "failover_switch",
             ).replace("/tmp/fancyss_shunt_hot_reload/need_dns_reload", "./need_dns_reload"),
             extract_shell_function(BASE_SH, "fss_status_proxy_ipv6_flag"),
             extract_shell_function(STATUS_RESET_SH, "status_proxy_ipv6_flag"),
@@ -712,7 +713,7 @@ dbus() {
         get:ss_basic_mode) echo "$MODE" ;;
         get:ss_basic_proxy_ipv6_outbound) echo "$OUTBOUND" ;;
         get:ss_basic_proxy_ipv6_node) echo "$NODE" ;;
-        get:ss_basic_proxy_ipv6_node_identity) echo "$IDENTITY" ;;
+        get:ss_basic_proxy_ipv6_node_identity) [ -z "$FAIL_IDENTITY" ] || return 1; echo "$IDENTITY" ;;
         get:fss_node_config_ts) echo 555 ;;
         get:ss_basic_shunt_rule_ts) cat ts ;;
         set:ss_basic_shunt_rule_ts=*) [ -z "$FAIL_TS" ] && echo "${2#*=}" > ts ;;
@@ -785,6 +786,235 @@ esac
         result = run_sh(self.code, cwd=self.root, env=env)
         self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
         return result.stdout.strip()
+
+    def service(self, action, rc, *, fault="", wan="1", running="1", mode="7"):
+        # Use the real dispatcher and service lifecycle in fresh shells. Log the
+        # selected default on each simulated proxy start, independently of DBus.
+        source = SSCONFIG_PATH.read_text()
+        dispatch = source[source.index("case $ACTION in\nstart)"):]
+        script = "\n".join([
+            self.code.split('case "$STEP" in')[0],
+            extract_ssconfig("apply_ss"),
+            extract_shell_function(BASE_SH, "close_in_five"),
+            extract_shell_function(BASE_SH, "fss_base_load_current_node_env"),
+            extract_shell_function(BASE_SH.with_name("ss_node_common.sh"), "fss_resolve_current_node_id"),
+            *(extract_shell_function(BASE_SH.with_name("ss_node_shunt.sh"), name)
+              for name in ("fss_shunt_get_current_node_id", "fss_shunt_resolve_default_node_id",
+                           "fss_shunt_get_default_node_id")),
+        ]).replace("/koolshare/scripts/ss_shunt_hot_reload.sh", "./hot")
+        script += r"""
+FSS_GLOBAL_BASIC_MODE=$MODE
+ss_basic_shunt_hot_reload=0
+ss_failover_enable=0
+FSS_SHUNT_DNS_READY_FILE=$PWD/dns.ready
+mkdir -p upload
+LOG_FILE=$PWD/upload/log
+[ -f status ] || echo "$RUNNING" > status
+ss_basic_status=$(cat status)
+dbus() {
+    case "$1:$2" in
+        get:ss_basic_status) cat status ;;
+        get:ss_basic_mode) echo "$MODE" ;;
+        get:ss_basic_enable|get:ss_basic_proxy_ipv6) echo 1 ;;
+        get:ss_basic_proxy_ipv6_outbound) echo follow ;;
+        get:fss_node_current) cat current ;;
+        set:ss_basic_shunt_rule_ts=*) [ "$FAULT" != selection ] || return 1; echo "${2#*=}" >ts ;;
+        get:ss_basic_shunt_rule_ts) cat ts ;;
+        get:fss_node_config_ts) echo 555 ;;
+        set:ss_basic_status=1)
+            echo status >> events
+            case "$FAULT" in
+                dbus) return 1 ;;
+                lost) return 0 ;;
+                once) if [ ! -f once ]; then : >once; return 1; fi ;;
+            esac
+            echo 1 >status ;;
+    esac
+}
+fss_set_current_node_id() {
+    [ "$FAULT:$1" != selection:24 ] || return 1
+    [ "$FAULT" = silent ] || echo "$1" >current
+}
+set_lock() { echo lock >>events; }
+unset_lock() { echo unlock >>events; }
+start_ws() { :; }
+fss_detect_storage_schema() { echo 2; }
+fss_export_current_node_env() { ss_basic_type=4; }
+fss_base_apply_node_derived_env() { :; }
+fss_get_failover_node_id() { :; }
+shunt_hot_restart_eligible() { return 1; }
+should_bootstrap_dns_before_proxy() { return 1; }
+ss_pre_stop() { :; }
+stop_status() { echo stop >>events; }
+kill_process() { echo stopped >live; }
+kill_proxy_only() { kill_process; }
+remove_ss_trigger_job() { :; }
+remove_ss_reboot_job() { :; }
+kill_cron_job() { :; }
+resolv_server_ip() { :; }
+add_current_server_ip_to_ignlist() { :; }
+load_module() { :; }
+creat_ipset() { :; }
+create_dnsmasq_conf() { :; }
+add_white_black() { :; }
+creat_vless_json() { echo "$ssconf_basic_node" >config; }
+creat_shunt_json() { fss_shunt_get_default_node_id >config; }
+prepare_shunt_ipv6_ingress() { :; }
+prepare_system() {
+    [ "$FAULT:$ssconf_basic_node" != rollback:24 ] || return 1
+    check_ipv6_proxy_prerequisites
+}
+start_xray() { cat config >live; echo "start:$(cat live)" >>events; }
+restart_dnsmasq() { :; }
+start_dns_x() { if [ "$MODE" = 7 ]; then FSS_SHUNT_DNS_FILTER_ACTIVE=1; fi; }
+get_proxy_server_ip() { :; }
+install_fail_closed_guard() { : >guard; echo guard >>events; }
+reconcile_fail_closed_ipsets() { :; }
+load_iptables() { firewall_profile >profile; }
+verify_proxy_ingress_rules() { :; }
+remove_fail_closed_guard() { rm -f guard; }
+auto_start() { :; }
+write_cron_job() { echo cron >>events; }
+set_ss_reboot_job() { :; }
+write_numbers() { :; }
+finish_start() { echo success >>events; }
+ss_post_start() { echo post >>events; }
+check_status() { echo monitor >>events; }
+disable_ss() { echo disabled >>events; }
+sleep() { :; }
+mv() {
+    case "$FAULT" in
+        early) return 1 ;;
+        log)
+            if [ "$3" = "$FSS_IPV6_RUNTIME_STATE_FILE" ] && [ -d upload ]; then
+                command mv upload moved
+                return 1
+            fi ;;
+        persistent|rollback)
+            if [ -f outage ] || [ "$3" = "$FSS_IPV6_RUNTIME_STATE_FILE" ]; then
+                : >outage; return 1
+            fi ;;
+    esac
+    command mv "$@"
+}
+touch() { [ "$FAULT" != dns ] || return 1; command touch "$@"; }
+case "$ACTION" in
+    failover_switch) set -- failover_switch switch_next 24 34 ;;
+    recover_ipv6) set -- recover_ipv6 "$(cat generation)" "$(cat version)" ;;
+esac
+"""
+        script += dispatch
+        result = run_sh(script, cwd=self.root, env=dict(
+            ACTION=action, MODE=mode, OUTBOUND="follow", FAULT=fault, RUNNING=running, WAN=wan))
+        log = self.root / "upload" / "log"
+        self.assertEqual(result.returncode, rc, result.stdout + result.stderr +
+                         (log.read_text() if log.exists() else ""))
+        return (self.root / "events").read_text().splitlines()
+
+    def test_early_preflight_failure_leaves_the_original_service_intact(self):
+        (self.root / "live").write_text("24\n")
+        (self.root / "dns.ready").touch()
+        events = self.service("failover_switch", 1, fault="early")
+        self.assertEqual(events, ["lock", "unlock"])
+        self.assertTrue((self.root / "dns.ready").exists())
+        self.assertEqual((self.root / "live").read_text(), "24\n")
+
+    def test_dispatcher_commits_only_a_verified_selection(self):
+        events = self.service("failover_switch", 2, fault="silent")
+        self.assertEqual((self.root / "current").read_text(), "24\n")
+        self.assertEqual((self.root / "live").read_text(), "24\n")
+        self.assertEqual(events.count("monitor"), 1)
+        self.service("failover_switch", 0)
+        self.assertEqual((self.root / "current").read_text(), "34\n")
+        self.assertEqual((self.root / "live").read_text(), "34\n")
+
+    def test_unconfirmed_dbus_rollback_blocks_the_candidate(self):
+        events = self.service("failover_switch", 3, fault="selection")
+        self.assertTrue((self.root / "guard").exists())
+        self.assertFalse((self.root / "dns.ready").exists())
+        self.assertEqual((self.root / "live").read_text(), "stopped\n")
+        self.assertEqual(events[-1], "unlock")
+
+    def test_failover_rolls_back_under_lock_even_during_state_outage(self):
+        events = self.service("failover_switch", 2, fault="persistent")
+        self.assertEqual([e for e in events if e.startswith("start:")], ["start:34", "start:24"])
+        self.assertEqual((self.root / "live").read_text(), (self.root / "current").read_text())
+        self.assertEqual(events.count("unlock"), 1)
+        self.assertEqual(events[-1], "unlock")
+        self.assertIn("monitor", events)
+        self.assertNotIn("post", events)
+        self.assertFalse((self.root / "guard").exists())
+        self.assertFalse((self.root / "dns.ready").exists())
+
+    def test_log_directory_loss_cannot_skip_rollback(self):
+        events = self.service("failover_switch", 2, fault="log")
+        self.assertEqual((self.root / "live").read_text(), "24\n")
+        self.assertEqual(events[-1], "unlock")
+
+    def test_single_node_failover_uses_the_same_guarded_rollback(self):
+        events = self.service("failover_switch", 2, fault="persistent", mode="2")
+        self.assertEqual([e for e in events if e.startswith("start:")], ["start:34", "start:24"])
+        self.assertIn("monitor", events)
+        self.assertFalse((self.root / "guard").exists())
+
+    def test_rollback_failure_stops_candidate_and_keeps_guard(self):
+        events = self.service("failover_switch", 2, fault="rollback")
+        self.assertIn("start:34", events)
+        self.assertEqual((self.root / "live").read_text().strip(), "stopped")
+        self.assertTrue((self.root / "guard").exists())
+        self.assertFalse((self.root / "dns.ready").exists())
+        self.assertEqual(events[-1], "unlock")
+
+    def test_dns_ready_failure_preserves_supervision_on_start_and_restart(self):
+        for running in ("0", "1"):
+            with self.subTest(running=running):
+                (self.root / "status").write_text(running)
+                (self.root / "events").write_text("")
+                events = self.service("restart", 1, fault="dns")
+                self.assertIn("WAIT_STATE=waiting", self.state.read_text())
+                self.assertIn("WAIT_REASON=dns_not_ready", self.state.read_text())
+                self.assertEqual(events.count("schedule"), 1)
+                self.assertIn("0\n0\n分流 IPv6 DNS 未就绪", self.step("status", MODE="7"))
+                self.assertFalse((self.root / "dns.ready").exists())
+                self.assertEqual((self.root / "status").read_text().strip(), "1")
+                self.assertTrue({"monitor", "cron"} <= set(events))
+                self.assertFalse({"disabled", "success", "post"} & set(events))
+                self.service("recover_ipv6", 0)
+                self.assertIn("WAIT_STATE=ready", self.state.read_text())
+                self.assertTrue((self.root / "dns.ready").exists())
+
+    def test_manual_restart_after_failed_status_commit_is_guarded(self):
+        events = self.service("restart", 1, running="0", fault="dbus")
+        self.assertNotIn("post", events)
+        self.assertFalse((self.root / "dns.ready").exists())
+        self.assertTrue((self.root / "state.status_pending").exists())
+        events = self.service("restart", 0)
+        self.assertIn("guard", events)
+        self.assertFalse((self.root / "state.status_pending").exists())
+
+    def test_status_write_retry_precedes_callbacks_and_watcher(self):
+        events = self.service("restart", 0, running="0", fault="once", wan="0")
+        self.assertEqual(events.count("status"), 2)
+        self.assertLess(events.index("status"), events.index("schedule"))
+        self.assertLess(events.index("schedule"), events.index("post"))
+        self.service("recover_ipv6", 0)
+        self.assertIn("WAIT_STATE=ready", self.state.read_text())
+
+    def test_lost_status_write_preserves_waiter_and_guarded_retry(self):
+        for fault in ("dbus", "lost"):
+            with self.subTest(fault=fault):
+                (self.root / "status").write_text("0")
+                (self.root / "events").write_text("")
+                events = self.service("restart", 1, fault=fault, wan="0")
+                self.assertNotIn("post", events)
+                self.assertIn("monitor", events)
+                self.assertIn("schedule", events)
+                self.service("recover_ipv6", 1, fault=fault)
+                self.assertIn("WAIT_STATE=waiting", self.state.read_text())
+                events = self.service("recover_ipv6", 0)
+                self.assertIn("guard", events)
+                self.assertIn("WAIT_STATE=ready", self.state.read_text())
+                self.assertEqual((self.root / "status").read_text().strip(), "1")
 
     def test_ready_reload_fallback_publishes_and_schedules_once(self):
         for entry in ("apply_ss_by_nat", "reload_iptables_only"):
@@ -891,6 +1121,22 @@ reload_fancyss_scopes reload_shunt_hot
         self.assertIn("WAIT_STATE=ready", self.state.read_text())
         self.assertEqual((self.root / "events").read_text().splitlines(),
                          ["reject", "schedule", "apply:24", "schedule", "apply:24"])
+
+    def test_identity_read_error_retries_without_rebuilding_from_raw_id(self):
+        for mode in ("2", "7"):
+            with self.subTest(mode=mode):
+                env = dict(MODE=mode, OUTBOUND="node", NODE="89", IDENTITY="id_89")
+                self.step("seed", WAN="0", **env)
+                before = self.state.read_text()
+                state = dict(line.split("=", 1) for line in before.splitlines())
+                (self.root / "generation").write_text(state["GENERATION"])
+                (self.root / "version").write_text(state["CONFIG_VER"])
+                changed = dict(env, IDENTITY="id_90")
+                self.step("recover", rc=1, FAIL_IDENTITY="1", **changed)
+                self.step("restore", rc=1, FAIL_IDENTITY="1", **dict(env, IDENTITY=""))
+                self.step("recover", rc=2, **changed)
+                self.assertEqual(self.state.read_text(), before)
+                self.assertFalse((self.root / "events").exists())
 
     def test_missing_identity_cannot_match_an_old_numeric_id(self):
         for mode in ("2", "7"):

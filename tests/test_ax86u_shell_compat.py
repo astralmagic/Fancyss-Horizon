@@ -255,6 +255,7 @@ echo_date() { echo "$*"; }; check_internet4; check_internet6
 
     def test_state_preflight_and_retained_ipsets_on_firmware_shell(self):
         self.run_script(functions(SSCONFIG_PATH, "preflight_ipv6_runtime_state", "fss_commit_staged_ipsets") + r"""
+FSS_IPSET_BACKUP_DIR=$PWD/owned
 FSS_IPV6_RUNTIME_STATE_FILE=$PWD/current
 echo live > current
 preflight_ipv6_runtime_state
@@ -271,6 +272,8 @@ ipset() {
 }
 : > restore
 if fss_commit_staged_ipsets restore black_static:black_static_tmp; then exit 1; fi
+[ "$(cat owned/black_static_tmp_bak2)" = black_static_tmp ]
+[ ! -e owned/black_static_tmp_bak1 ]
 printf '%s\n' 'rename black_static_tmp black_static_tmp_bak2' 'destroy black_static_tmp' | cmp - operations
 """)
 

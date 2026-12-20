@@ -1689,7 +1689,8 @@ fss_shunt_resolve_ipv6_node_id() {
 	local node_id="${ss_basic_proxy_ipv6_node:-}"
 	local identity="${ss_basic_proxy_ipv6_node_identity:-}"
 	[ -n "${node_id}" ] || node_id="$(dbus get ss_basic_proxy_ipv6_node 2>/dev/null)"
-	[ -n "${identity}" ] || identity="$(dbus get ss_basic_proxy_ipv6_node_identity 2>/dev/null)"
+	# An empty value permits legacy ID-only references. A failed read does not.
+	[ -n "${identity}" ] || identity="$(dbus get ss_basic_proxy_ipv6_node_identity 2>/dev/null)" || return 1
 	if [ -n "${identity}" ] && { [ -z "${node_id}" ] || [ "$(fss_get_node_identity_by_id "${node_id}" 2>/dev/null)" != "${identity}" ]; }; then
 		node_id="$(fss_find_node_id_by_identity "${identity}" 2>/dev/null)" || return 1
 	fi
