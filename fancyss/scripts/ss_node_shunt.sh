@@ -1663,29 +1663,6 @@ EOF2
 	printf '        {"type":"field","ruleTag":"fss_in_dns_udp","inboundTag":[%s],"outboundTag":"proxy%s"}' "${tags}" "$1"
 }
 
-fss_shunt_host_from_url() {
-	local url="$1"
-	local host=""
-
-	[ -n "${url}" ] || return 1
-	host="${url#*://}"
-	host="${host%%/*}"
-	host="${host%%\?*}"
-	host="${host%%#*}"
-	host="${host##*@}"
-	case "${host}" in
-	\[*\]*)
-		host="${host#\[}"
-		host="${host%%\]*}"
-		;;
-	*:*)
-		host="${host%%:*}"
-		;;
-	esac
-	[ -n "${host}" ] || return 1
-	printf '%s\n' "${host}"
-}
-
 fss_shunt_get_ipv6_outbound_mode() {
 	case "${ss_basic_proxy_ipv6_outbound}" in
 	node|reject|direct)
@@ -1811,42 +1788,25 @@ fss_shunt_rule_ipv6_tag() {
 
 fss_shunt_emit_status_probe_route_rule() {
 	local current_id="$1" ipv6_only="${2:-0}"
-	local domains_tmp="${TMPDIR:-/tmp}/fss_shunt_status_domains.$$"
-	local host=""
-	local values_json=""
-	local ipv6_target=""
-	local runtime_out=""
+	local ipv6_target="" runtime_out=""
 
-	: > "${domains_tmp}" || return 0
-	for url in "${ss_basic_furl}" "${ss_basic_curl}"
-	do
-		host="$(fss_shunt_host_from_url "${url}" 2>/dev/null)" || host=""
-		[ -n "${host}" ] || continue
-		printf '%s\n' "${host}" >> "${domains_tmp}"
-	done
-	if [ -s "${domains_tmp}" ]; then
-		sort -u "${domains_tmp}" -o "${domains_tmp}" 2>/dev/null || true
-		values_json="$(fss_shunt_json_array_from_file "${domains_tmp}" '')"
+	# IPv4-only status-tool uses socks-in. Dual-stack probes connect to the
+	# original A/AAAA addresses. OUTPUT REDIRECT lands on loopback, whereas
+	# LAN PREROUTING lands on the ingress interface. Never reserve a hostname.
+	[ "${ss_basic_proxy_ipv6:-0}" = "1" ] || return 0
+	local probe='"network":"tcp","localIP":["127.0.0.1","::1"],"attrs":{":method":"^HEAD$","user-agent":"^status-tool/"}'
+	if [ "${ipv6_only}" != "1" ]; then
+		printf '        {"type":"field","ruleTag":"fss_in_status_probe","inboundTag":["tproxy-in"],%s,"outboundTag":"proxy%s"}' "${probe}" "${current_id}"
+		# Keep explicit per-rule IPv6 policies ahead of the global IPv6 probe.
+		[ ! -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ] || return 0
 	fi
-	rm -f "${domains_tmp}" >/dev/null 2>&1
-	[ -n "${values_json}" ] && [ "${values_json}" != "[]" ] || return 0
-	if fss_shunt_needs_ipv6_inbound; then
-		if [ "${ipv6_only}" != "1" ]; then
-			printf '        {"type":"field","ruleTag":"fss_status_probe","inboundTag":["tproxy-in"],"domain":%s,"outboundTag":"proxy%s"}' "${values_json}" "${current_id}"
-			# In per-rule mode the IPv6 probe must not precede an explicit domain rule.
-			[ ! -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ] || return 0
-		fi
-		if [ "$(fss_shunt_get_ipv6_outbound_mode)" = "node" ]; then
-			ipv6_target="$(fss_shunt_get_ipv6_proxy_target 2>/dev/null)"
-			runtime_out="${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}/${ipv6_target}_outbounds.json"
-			if [ -n "${ipv6_target}" ] && [ -s "${runtime_out}" ]; then
-				[ "${ipv6_only}" = "1" ] || printf ',\n'
-				printf '        {"type":"field","ruleTag":"fss_in_status_probe_v6","inboundTag":["tproxy-in-v6"],"domain":%s,"outboundTag":"proxy%s"}' "${values_json}" "${ipv6_target}"
-			fi
-		fi
-	elif [ "${ipv6_only}" != "1" ]; then
-		printf '        {"type":"field","ruleTag":"fss_status_probe","domain":%s,"outboundTag":"proxy%s"}' "${values_json}" "${current_id}"
-	fi
+	fss_shunt_needs_ipv6_inbound || return 0
+	[ "$(fss_shunt_get_ipv6_outbound_mode)" = "node" ] || return 0
+	ipv6_target="$(fss_shunt_get_ipv6_proxy_target 2>/dev/null)"
+	runtime_out="${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}/${ipv6_target}_outbounds.json"
+	[ -n "${ipv6_target}" ] && [ -s "${runtime_out}" ] || return 0
+	[ "${ipv6_only}" = "1" ] || printf ',\n'
+	printf '        {"type":"field","ruleTag":"fss_in_status_probe_v6","inboundTag":["tproxy-in-v6"],%s,"outboundTag":"proxy%s"}' "${probe}" "${ipv6_target}"
 }
 
 fss_shunt_get_webrtc_proxy_target() {

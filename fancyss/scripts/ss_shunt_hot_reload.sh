@@ -513,41 +513,44 @@ hot_list_all_runtime_rule_tags() {
 	return "${cat_rc}"
 }
 
-hot_runtime_managed_rule_tags() {
-	local all_tags=""
-	all_tags="$(hot_list_all_runtime_rule_tags)" || return 1
-	printf '%s\n' "${all_tags}" | awk '/^fss_/ && !/^fss_in_/'
+# Check the loaded manifests and print the precise rule order expected after
+# removing the first one, including independent rules and the untagged API.
+hot_remaining_rule_tags() {
+	local file="" live=""
+	for file in "$@"; do
+		[ -s "${file}" ] || return 1
+	done
+	live="$(hot_list_all_runtime_rule_tags)" || return 1
+	# Each manifest ends with its own catch-all. A truncated copy could leave
+	# the old catch-all ahead of every newly appended rule. Never authorize
+	# deletion of internal routes, even if their tags appear in a damaged file.
+	printf '%s\n' "${live}" | awk -F '|' -v files="$#" '
+		FILENAME != "-" {
+			if (NF != 7 || $2 == "" || finished[FILENAME] || $1 in expected) bad=1
+			if ($1 ~ /^fss_default(__[0-9_]+)?$/ && $7 == "append") {
+				finished[FILENAME]=1
+				defaults++
+			} else if ($1 !~ /^fss_.+_(domain|ip)(__[0-9_]+)?$/ || $7 != "prepend") bad=1
+			expected[$1]=++total
+			if (FILENAME == ARGV[1]) remove[$1]=1
+			next
+		}
+		!($1 in remove) { print }
+		$1 in expected { if (expected[$1] != ++matched) bad=1; next }
+		/^fss_default(__[0-9_]+)?$/ || /^fss_status_probe(_s_[0-9_]+)?$/ { bad=1 }
+		END {
+			exit (bad || defaults != files || matched != total) ? 1 : 0
+		}
+	' "$@" -
 }
 
 hot_remove_runtime_rules_except() {
-	local keep_file="$1"
-	local runtime_tags_file="${HOT_STATE_DIR}/runtime_tags.$$"
-	local reverse_file="${HOT_STATE_DIR}/runtime_reverse.$$"
-	local old_tag=""
-
-	hot_runtime_managed_rule_tags > "${runtime_tags_file}" 2>/dev/null || true
-	[ -s "${runtime_tags_file}" ] || {
-		rm -f "${runtime_tags_file}" >/dev/null 2>&1
-		return 0
-	}
-	hot_reverse_rules_file "${runtime_tags_file}" "${reverse_file}" || {
-		rm -f "${runtime_tags_file}" >/dev/null 2>&1
-		return 1
-	}
-	while IFS= read -r old_tag
-	do
-		[ -n "${old_tag}" ] || continue
-		if [ -n "${keep_file}" ] && [ -f "${keep_file}" ] && grep -q '^'"${old_tag}"'|' "${keep_file}" 2>/dev/null; then
-			continue
-		fi
-		hot_log "删除旧规则：${old_tag}"
-		hot_remove_rule "${old_tag}" || {
-			rm -f "${runtime_tags_file}" "${reverse_file}" >/dev/null 2>&1
-			return 1
-		}
-	done < "${reverse_file}"
-	rm -f "${runtime_tags_file}" "${reverse_file}" >/dev/null 2>&1
-	return 0
+	local expected="" actual=""
+	expected="$(hot_remaining_rule_tags "${HOT_LAST_FILE}" "$@")" || return 1
+	hot_remove_rules_from_file "${HOT_LAST_FILE}" 1 || return 1
+	# xapi-tool treats an empty gRPC response as success. Confirm the change.
+	actual="$(hot_list_all_runtime_rule_tags)" || return 1
+	[ "${actual}" = "${expected}" ]
 }
 
 hot_apply_rules_from_file() {
@@ -570,12 +573,9 @@ hot_apply_rules_from_file() {
 	return 0
 }
 
-hot_remove_all_managed_rules() {
-	hot_remove_rules_from_file "${HOT_LAST_FILE}"
-}
-
 hot_apply_all_rules() {
-	hot_apply_rules_from_file "${HOT_NEXT_FILE}"
+	hot_apply_rules_from_file "${HOT_NEXT_FILE}" || return 1
+	hot_remaining_rule_tags "${HOT_NEXT_FILE}" >/dev/null
 }
 
 hot_remove_staged_rules() {
@@ -589,8 +589,8 @@ hot_apply_staged_rules() {
 hot_seed_state() {
 	local sig=""
 	sig="$(hot_proxy_domains_sig)" || return 1
-	cp -f "${HOT_NEXT_FILE}" "${HOT_BASE_FILE}" >/dev/null 2>&1
-	cp -f "${HOT_NEXT_FILE}" "${HOT_LAST_FILE}" >/dev/null 2>&1
+	cp -f "${HOT_NEXT_FILE}" "${HOT_BASE_FILE}" >/dev/null 2>&1 || return 1
+	cp -f "${HOT_NEXT_FILE}" "${HOT_LAST_FILE}" >/dev/null 2>&1 || return 1
 	printf '%s\n' "$(hot_current_rule_ts)" > "${HOT_BASE_RULE_TS_FILE}"
 	printf '%s\n' "$(hot_current_rule_ts)" > "${HOT_APPLIED_RULE_TS_FILE}"
 	dbus get ss_basic_shunt_rules > "${HOT_BASE_RULES_B64_FILE}"
@@ -607,7 +607,9 @@ hot_current_rule_ts() {
 }
 
 hot_seed_exists() {
-	[ -s "${HOT_BASE_FILE}" ] && [ -s "${HOT_BASE_RULE_TS_FILE}" ] && [ -s "${HOT_LAST_FILE}" ] && [ -s "${HOT_APPLIED_RULE_TS_FILE}" ] && [ -f "${HOT_BASE_RULES_B64_FILE}" ] && [ -f "${HOT_BASE_DEFAULT_FILE}" ]
+	[ -s "${HOT_BASE_FILE}" ] && [ -s "${HOT_BASE_RULE_TS_FILE}" ] &&
+		[ -s "${HOT_APPLIED_RULE_TS_FILE}" ] && [ -f "${HOT_BASE_RULES_B64_FILE}" ] &&
+		[ -f "${HOT_BASE_DEFAULT_FILE}" ] && hot_remaining_rule_tags "${HOT_LAST_FILE}" >/dev/null
 }
 
 hot_seed_matches_current() {
@@ -625,8 +627,8 @@ hot_clear_state() {
 
 hot_mark_applied_state() {
 	local src_file="$1" sig="$2"
-	cp -f "${src_file}" "${HOT_LAST_FILE}" >/dev/null 2>&1
-	printf '%s\n' "$(hot_current_rule_ts)" > "${HOT_APPLIED_RULE_TS_FILE}"
+	cp -f "${src_file}" "${HOT_LAST_FILE}" >/dev/null 2>&1 || return 1
+	printf '%s\n' "$(hot_current_rule_ts)" > "${HOT_APPLIED_RULE_TS_FILE}" || return 1
 	printf '%s\n' "${sig}" > "${HOT_APPLIED_PROXY_DOMAINS_SIG_FILE}"
 }
 
@@ -696,6 +698,12 @@ hot_reload_apply() {
 
 	rm -f "${HOT_NEED_DNS_RELOAD_FILE}" >/dev/null 2>&1 || true
 	hot_require_ready || return 1
+	# Older configurations have unscoped domain probes. Rebuild them instead of
+	# carrying a legacy rule across an upgrade, even for a no-op hot reload.
+	if grep -Eq '"ruleTag"[[:space:]]*:[[:space:]]*"fss_status_probe(_s_[0-9_]+)?"' "${XRAY_RUNTIME_CONF}" 2>/dev/null; then
+		hot_log "旧版检测规则需要完整重建。"
+		return 10
+	fi
 	if hot_has_dedicated_ipv6; then
 		# ss_config.sh treats status 10 as a planned restart, before any API writes.
 		hot_log "当前或待应用的配置使用独立 IPv6 入口（tproxy-in-v6）。跳过热更新，完整重启以同步双栈路由和 DNS 策略。"
@@ -708,7 +716,7 @@ hot_reload_apply() {
 	}
 
 	if ! hot_seed_exists; then
-		hot_log "缺少热重载基线，无法直接应用热更新。"
+		hot_log "热重载基线缺失或与运行中规则不符，无法直接应用热更新。"
 		return 1
 	fi
 	prev_proxy_sig="$(sed -n '1p' "${HOT_APPLIED_PROXY_DOMAINS_SIG_FILE}" 2>/dev/null)"
@@ -719,7 +727,8 @@ hot_reload_apply() {
 	fi
 	if hot_seed_matches_current; then
 		hot_log "当前规则与已记录基线一致，无需重复热重载。"
-		hot_mark_applied_state "${HOT_NEXT_FILE}" "${next_proxy_sig}"
+		# The running tags still carry their generation suffix, also used by revert.
+		printf '%s\n' "${next_proxy_sig}" > "${HOT_APPLIED_PROXY_DOMAINS_SIG_FILE}"
 		return $?
 	fi
 
@@ -757,8 +766,8 @@ hot_reload_seed() {
 
 hot_reload_revert() {
 	hot_require_ready || return 1
-	[ -s "${HOT_BASE_FILE}" ] || {
-		hot_log "缺少热重载基线，无法回滚。"
+	hot_seed_exists || {
+		hot_log "热重载基线缺失或与运行中规则不符，无法回滚。"
 		return 1
 	}
 	if hot_has_dedicated_ipv6 || (
@@ -794,7 +803,7 @@ hot_reload_revert() {
 		hot_log "回滚时重建基线状态失败。"
 		return 1
 	}
-	hot_remove_all_managed_rules || {
+	hot_remove_runtime_rules_except || {
 		hot_log "回滚时删除旧规则失败。"
 		return 1
 	}
@@ -871,9 +880,10 @@ hot_replace_default_routes() {
 			def tagged($name): (.ruleTag // "") | test("^fss_" + $name + "(_s_[0-9_]+)?$");
 			.routing.rules as $rules
 			| select(any(.outbounds[]; .tag == $target) and any(.outbounds[]; .tag == $fallback))
+			| select(all($rules[]; (tagged("status_probe") | not)))
 			| ($rules | map(select(tagged("in_socks")))) as $socks
 			| ($rules | map(select(tagged("in_dns_udp")))) as $dns
-			| ($rules | map(select(tagged("status_probe")))) as $probe
+			| ($rules | map(select(tagged("in_status_probe")))) as $probe
 			| ($rules | map(select(tagged("default")))) as $default
 			| select(($socks | length) == 1 and $socks[0].inboundTag == ["socks-in"] and ($default | length) == 1)
 			| select(([.inbounds[]?.tag | strings | select(startswith("dns_udp_"))] | sort)

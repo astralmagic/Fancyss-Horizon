@@ -1,5 +1,6 @@
 """Regression tests for Issue #41 (shunt proxy domain merge) and Issue #42 (fail-closed restart & failover)."""
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -1208,7 +1209,9 @@ failover_action 2
                         {"type": "field", "ruleTag": "fss_in_socks", "inboundTag": ["socks-in"], "outboundTag": "proxy24"},
                         {"type": "field", "inboundTag": ["api-in"], "outboundTag": "api"},
                         {"type": "field", "ruleTag": "fss_in_dns_udp", "inboundTag": ["dns_udp_1055"], "outboundTag": "proxy24"},
-                        {"type": "field", "ruleTag": "fss_status_probe", "domain": ["www.google.com"], "outboundTag": "proxy24"},
+                        {"type": "field", "ruleTag": "fss_in_status_probe", "inboundTag": ["tproxy-in"],
+                         "network": "tcp", "localIP": ["127.0.0.1", "::1"],
+                         "attrs": {":method": "^HEAD$", "user-agent": "^status-tool/"}, "outboundTag": "proxy24"},
                         {"type": "field", "ruleTag": "fss_webrtc", "port": "3478", "outboundTag": "proxy24"},
                         # Overlapping custom rules matching probe domain & DNS upstream IP!
                         {"type": "field", "ruleTag": "fss_rule_overlap_probe", "domain": ["www.google.com"], "outboundTag": "direct"},
@@ -1280,9 +1283,13 @@ xray() {{
             self.assertEqual(rt_conf.read_bytes(), live_conf.read_bytes())
             live_rules = json.loads(live_conf.read_text())["routing"]["rules"]
 
-            def xray_first_match(inbound="", domain="", ip="", port=""):
+            def xray_first_match(inbound="", domain="", ip="", port="", local_ip="", attrs=None):
                 for r in live_rules:
                     if "inboundTag" in r and inbound not in r["inboundTag"]:
+                        continue
+                    if "localIP" in r and local_ip not in r["localIP"]:
+                        continue
+                    if any(not re.search(regex, (attrs or {}).get(k, "")) for k, regex in r.get("attrs", {}).items()):
                         continue
                     if "domain" in r and domain not in r["domain"]:
                         continue
@@ -1297,6 +1304,11 @@ xray() {{
             # socks-in & dns_udp_1055 MUST STILL match proxy34 FIRST!
             self.assertEqual(xray_first_match(inbound="socks-in", domain="www.google.com"), "proxy34")
             self.assertEqual(xray_first_match(inbound="dns_udp_1055", ip="8.8.8.8"), "proxy34")
+            self.assertEqual(xray_first_match(inbound="tproxy-in", domain="www.google.com"), "direct")
+            self.assertEqual(xray_first_match(inbound="tproxy-in", domain="www.google.com", local_ip="127.0.0.1",
+                                              attrs={":method": "HEAD", "user-agent": "status-tool/0.1.3"}), "proxy34")
+            probe = initial_conf["routing"]["rules"][3]
+            self.assertIn(dict(probe, outboundTag="proxy34"), live_rules)
             # Custom rules & WebRTC on tproxy-in remain preserved with their original outbounds!
             self.assertEqual(xray_first_match(inbound="tproxy-in", domain="claude.ai"), "proxy24")
             self.assertEqual(xray_first_match(inbound="tproxy-in", port="3478"), "proxy24")
@@ -1316,7 +1328,18 @@ xray() {{
             self.assertEqual(tags["fss_default"], "proxy34_d99")
             self.assertEqual(tags["fss_in_socks"], "proxy34")
             self.assertEqual(tags["fss_in_dns_udp"], "proxy34")
-            self.assertEqual(tags["fss_status_probe"], "proxy34")
+            self.assertEqual(tags["fss_in_status_probe"], "proxy34")
+
+            # An upgrade must rebuild the old domain-wide probe before switching.
+            reset()
+            legacy_config = json.loads(rt_conf.read_text())
+            legacy_config["routing"]["rules"][3] = {
+                "ruleTag": "fss_status_probe", "domain": ["www.google.com"], "outboundTag": "proxy24",
+            }
+            rt_conf.write_text(json.dumps(legacy_config))
+            live_conf.write_bytes(rt_conf.read_bytes())
+            self.assertNotEqual(switch().returncode, 0)
+            self.assertEqual(calls.read_text(), "")
 
             for fault, expected_calls in (("disk", []), ("list", []), ("rpc", ["proxy34", "proxy24"]),
                                           ("timeout", ["proxy34", "proxy24"]), ("ignored", ["proxy34", "proxy24"])):
