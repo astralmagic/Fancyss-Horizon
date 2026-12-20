@@ -1175,7 +1175,7 @@ add_wan_bypass_ips_to_ignlist
                 "fss_shunt_ipv6_rule_server_addrs",
                 "fss_white_domain_sig",
                 "fss_record_white_domain_baseline",
-                "reconcile_fail_closed_ipsets",
+                "fss_decode_static_ip_list", "fss_stage_static_set", "reconcile_fail_closed_ipsets",
             ]
         )
         fns += "\n" + extract_shell_function(ROOT / "fancyss/scripts/ss_base.sh", "__valid_ip_silent")

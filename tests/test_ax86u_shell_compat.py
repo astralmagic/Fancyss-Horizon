@@ -125,7 +125,7 @@ if fss_ids_have_xhttp_h3 selection; then exit 1; fi
                                  f"{int(crc):08x}")
 
     def test_blank_baseline_rebuilt_once_and_retained_on_failure(self):
-        code = functions(SSCONFIG_PATH, "fss_white_domain_sig", "reconcile_fail_closed_ipsets",
+        code = functions(SSCONFIG_PATH, "fss_white_domain_sig", "fss_decode_static_ip_list", "fss_stage_static_set", "reconcile_fail_closed_ipsets",
                          "fss_record_white_domain_baseline")
         self.run_script(code + """
 FSS_WHITE_DOMAIN_FILE=$PWD/domains

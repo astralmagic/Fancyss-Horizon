@@ -7556,6 +7556,100 @@ function refresh_options() {
 	}
 	E("ss_basic_row").value = db_ss["ss_basic_row"]||15;
 }
+function is_valid_static_ipv4_addr(addr) {
+	if (!addr) return false;
+	var parts = addr.split(".");
+	if (parts.length !== 4) return false;
+	for (var i = 0; i < 4; i++) {
+		var p = parts[i];
+		if (!/^\d{1,3}$/.test(p)) return false;
+		if (p.length > 1 && p.charAt(0) === "0") return false;
+		var v = parseInt(p, 10);
+		if (v < 0 || v > 255) return false;
+	}
+	return true;
+}
+
+function is_valid_static_ipv6_addr(addr) {
+	if (!addr || addr.indexOf(":") === -1) return false;
+	if (addr.indexOf("%") !== -1 || addr.indexOf(":::") !== -1) return false;
+	var dbl = addr.indexOf("::");
+	var hexRe = /^[0-9a-fA-F]{1,4}$/;
+	var i, groups, hasV4 = false;
+	if (dbl !== -1) {
+		var left = addr.slice(0, dbl);
+		var right = addr.slice(dbl + 2);
+		if (right.indexOf("::") !== -1) return false;
+		if (left && left.charAt(0) === ":") return false;
+		if (right && right.charAt(right.length - 1) === ":") return false;
+		var lp = left ? left.split(":") : [];
+		var rp = right ? right.split(":") : [];
+		for (i = 0; i < lp.length; i++) {
+			if (!hexRe.test(lp[i])) return false;
+		}
+		for (i = 0; i < rp.length; i++) {
+			if (i === rp.length - 1 && rp[i].indexOf(".") !== -1) {
+				if (!is_valid_static_ipv4_addr(rp[i])) return false;
+				hasV4 = true;
+			} else if (!hexRe.test(rp[i])) {
+				return false;
+			}
+		}
+		groups = lp.length + rp.length + (hasV4 ? 1 : 0);
+		return groups < 8;
+	}
+	if (addr.charAt(0) === ":" || addr.charAt(addr.length - 1) === ":") return false;
+	var parts = addr.split(":");
+	for (i = 0; i < parts.length; i++) {
+		if (i === parts.length - 1 && parts[i].indexOf(".") !== -1) {
+			if (!is_valid_static_ipv4_addr(parts[i])) return false;
+			hasV4 = true;
+		} else if (!hexRe.test(parts[i])) {
+			return false;
+		}
+	}
+	groups = parts.length + (hasV4 ? 1 : 0);
+	return groups === 8;
+}
+
+function is_valid_static_ip_cidr(token) {
+	if (!token || /\s/.test(token)) return false;
+	var slash = token.indexOf("/");
+	if (slash !== -1) {
+		var addr = token.slice(0, slash);
+		var mask = token.slice(slash + 1);
+		if (mask.indexOf("/") !== -1 || !/^\d{1,3}$/.test(mask)) return false;
+		if (mask.length > 1 && mask.charAt(0) === "0") return false;
+		var mv = parseInt(mask, 10);
+		if (addr.indexOf(":") !== -1) {
+			return is_valid_static_ipv6_addr(addr) && mv >= 1 && mv <= 128;
+		}
+		return is_valid_static_ipv4_addr(addr) && mv >= 1 && mv <= 32;
+	}
+	return token.indexOf(":") !== -1 ? is_valid_static_ipv6_addr(token) : is_valid_static_ipv4_addr(token);
+}
+
+function validate_static_ip_cidr_textarea(rawText, label) {
+	var text = String(rawText || "").replace(/\r\n?/g, "\n").replace(/[\u3000\u00a0]/g, " ");
+	var lines = text.split("\n");
+	for (var i = 0; i < lines.length; i++) {
+		var stripped = lines[i].replace(/#.*/, "").replace(/^[ \t]+|[ \t]+$/g, "");
+		if (!stripped) continue;
+		var tokens = stripped.split(/[ \t]+/);
+		for (var j = 0; j < tokens.length; j++) {
+			if (!is_valid_static_ip_cidr(tokens[j])) {
+				return {
+					ok: false,
+					line: i + 1,
+					token: tokens[j],
+					message: (label || "IP/CIDR名单") + " 第 " + (i + 1) + " 行包含非法条目「" + tokens[j] + "」，请输入合法的 IPv4/IPv6 或 CIDR（IPv4 掩码 1-32，IPv6 掩码 1-128），支持 # 注释。"
+				};
+			}
+		}
+	}
+	return { ok: true };
+}
+
 function save() {
 	var dbus = {};
 	var node_sel = resolve_node_id(E("ssconf_basic_node").value);
@@ -7777,6 +7871,22 @@ function save() {
 	}
 	if (!collect_smartdns_dns_groups_for_save(dbus)) {
 		return false;
+	}
+	if (typeof validate_static_ip_cidr_textarea == "function") {
+		if (E("ss_wan_white_ip")) {
+			var whiteIpChk = validate_static_ip_cidr_textarea(E("ss_wan_white_ip").value, "IP/CIDR白名单");
+			if (!whiteIpChk.ok) {
+				alert(whiteIpChk.message);
+				return false;
+			}
+		}
+		if (E("ss_wan_black_ip")) {
+			var blackIpChk = validate_static_ip_cidr_textarea(E("ss_wan_black_ip").value, "IP/CIDR黑名单");
+			if (!blackIpChk.ok) {
+				alert(blackIpChk.message);
+				return false;
+			}
+		}
 	}
 	// data need base64 encode, format b with plain text
 	for (var i = 0; i < params_base64.length; i++) {

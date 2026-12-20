@@ -58,6 +58,7 @@ jobs:
           python3 tests/test_review_regressions.py -v
           python3 tests/test_security_fixes.py -v
           python3 tests/test_anytls_integration.py -v
+          python3 tests/test_static_ip_cidr.py -v
 
       - name: Check lazy node environment derivation
         run: |
