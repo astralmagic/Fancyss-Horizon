@@ -516,7 +516,6 @@ wt_gen_ss_outbound() {
 	local OBFS_ARG=""
 	local _server_ip_tmp=""
 	local _server_port_tmp=""
-	local _uot=""
 	local _network="raw"
 	local _tcp_settings=""
 	local _tcp_settings_line=""
@@ -542,7 +541,6 @@ wt_gen_ss_outbound() {
 	if [ "${ss_obfs}" = "http" ]; then
 		_server_ip_tmp="${_server_ip}"
 		_server_port_tmp="${ss_port}"
-		_uot="true"
 		_network="tcp"
 		_tcp_settings="$(wt_get_xray_ss_http_obfs_tcp_settings "${ss_obfs_host}")"
 		_tcp_settings_line=',"tcpSettings": '"${_tcp_settings}"
@@ -596,11 +594,9 @@ wt_gen_ss_outbound() {
 			    kill -9 \${_pid}
 			fi
 		EOF
-		_uot="true"
 	else
 		_server_ip_tmp="${_server_ip}"
 		_server_port_tmp="${ss_port}"
-		_uot="false"
 	fi
 
 	cat >"${out_file}" <<-EOF
@@ -613,8 +609,7 @@ wt_gen_ss_outbound() {
 						"address": "${_server_ip_tmp}",
 						"port": ${_server_port_tmp},
 						"password": "$(wt_json_escape_str "${ss_pass}")",
-						"method": "${ss_meth}",
-						"uot": ${_uot}
+						"method": "${ss_meth}"
 					}
 				]
 			},
