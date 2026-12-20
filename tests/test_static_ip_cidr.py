@@ -78,6 +78,7 @@ const assert = require('assert');
 // Valid mixed IPv4/IPv6, compressed IPv6, CIDR boundaries, comments, duplicates
 const validText = [
   '# full-line comment',
+  '192.0.2.1\u30002001:db8::1\u00a0192.0.2.2',
   '  ',
   '1.1.1.1 # inline comment',
   '192.0.2.0/1 198.51.100.1/32',
@@ -93,6 +94,7 @@ assert.strictEqual(validate_static_ip_cidr_textarea(validText, 'IP/CIDR黑名单
 
 const invalidCases = [
   ['1.1.1.1\n256.1.1.1', 2, '256.1.1.1'],
+  ['1.1.1.1\u20032.2.2.2', 1, '1.1.1.1\u20032.2.2.2'],
   ['010.1.2.3', 1, '010.1.2.3'],
   ['1.2.3.4/0', 1, '1.2.3.4/0'],
   ['1.2.3.4/33', 1, '1.2.3.4/33'],
@@ -129,6 +131,7 @@ for (const [text, expectLine, expectTok] of invalidCases) {
                 "198.51.100.10 # inline",
                 "198.51.100.10",
                 "192.0.2.0/24",
+                "192.0.2.1\u30002001:db8::2\u00a0192.0.2.2",
                 "2001:DB8::1/64",
                 "2001:db8::1/64",
                 "::1/128",
@@ -183,15 +186,67 @@ fss_collect_current_static_ip_lists "{bv4}" "{bv6}" "{wv4}" "{wv6}"
             self.assertIn("198.51.100.10", b4_lines)
             self.assertIn("192.0.2.0/24", b4_lines)
             self.assertEqual(b4_lines.count("198.51.100.10"), 1)
-            self.assertEqual(b6_lines, ["2001:db8::1/64", "::1/128"])
+            self.assertTrue({"192.0.2.1", "192.0.2.2"} <= set(b4_lines))
+            self.assertEqual(b6_lines, ["2001:db8::1/64", "2001:db8::2", "::1/128"])
             self.assertEqual(w4_lines, ["203.0.113.5", "203.0.113.99", "223.5.5.5"])
             self.assertEqual(w6_lines, ["2001:db8::99", "2400:3200::1"])
+
+    def test_preparation_errors_do_not_reach_ipset_on_either_path(self):
+        code = "\n".join(extract_function(SSCONFIG, name) for name in (
+            "fss_decode_static_ip_list", "fss_collect_current_static_ip_lists",
+            "fss_stage_static_set", "fss_apply_static_ipsets_atomic", "reconcile_fail_closed_ipsets",
+        ))
+        script = code + r"""
+cd "$WORK" || exit 10
+FSS_WHITE_DOMAIN_FILE="$PWD/domains"
+FSS_WHITE_DOMAIN_SIG_FILE="$PWD/signature"
+echo prior > signature
+ss_basic_mode=2
+ss_wan_black_ip=encoded
+ss_wan_white_ip=encoded
+ISP_DNS1=223.5.5.5
+fss_mktemp_dir() { mktemp -d "$PWD/test.XXXXXX"; }
+fss_white_domain_sig() { echo next; }
+fss_static_ignlist_v4() { echo 127.0.0.0/8; }
+fss_static_ignlist_v6() { echo ::1; }
+fss_list_node_server_ips() { echo 192.0.2.1; }
+add_current_server_ip_to_ignlist() { :; }
+base64_decode() { cat >/dev/null; echo 198.51.100.10; [ "$FAIL" != decode ]; }
+awk() {
+    case "$FAIL:$*" in
+        validate:*黑名单*quiet=1*|ignore:*label=ignlist*) cat >/dev/null; return 2 ;;
+    esac
+    command awk "$@"
+}
+printf() {
+    if [ "$FAIL" = write ] && [ "$2" = 149.154.0.0/16 ] && [ "$1" = '%s\n' ]; then
+        return 1
+    fi
+    command printf "$@"
+}
+sort() { [ "$FAIL" != sort ] && command sort "$@"; }
+sed() {
+    case "$FAIL:$*" in render:*white_static6*) return 1 ;; esac
+    command sed "$@"
+}
+ipset() { echo "$*" >> ipset.calls; cat >/dev/null; }
+if "$ENTRY"; then exit 11; fi
+[ ! -e ipset.calls ] && [ "$(cat signature)" = prior ]
+"""
+        for entry in ("fss_apply_static_ipsets_atomic", "reconcile_fail_closed_ipsets"):
+            for fault in ("decode", "validate", "write", "sort", "render", "ignore"):
+                if fault == "ignore" and entry != "reconcile_fail_closed_ipsets":
+                    continue
+                with self.subTest(entry=entry, fault=fault), tempfile.TemporaryDirectory() as tmp:
+                    result = run_bash(script, {"WORK": tmp, "ENTRY": entry, "FAIL": fault})
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_atomic_static_swap_preserves_dynamic_black_list6_and_rolls_back_on_failure(self):
         fn_code = "\n".join(
             [
                 extract_function(SSCONFIG, "fss_decode_static_ip_list"),
                 extract_function(SSCONFIG, "fss_collect_current_static_ip_lists"),
+                extract_function(SSCONFIG, "fss_stage_static_set"),
                 extract_function(SSCONFIG, "fss_apply_static_ipsets_atomic"),
                 extract_function(NODE_COMMON, "fss_mktemp_dir"),
             ]
@@ -238,6 +293,8 @@ if args and args[0] == "-R":
     sys.exit(0)
 elif len(args) >= 3 and args[0] == "swap":
     a, b = args[1], args[2]
+    if a == os.environ.get("FAIL_ROLLBACK") and state.get(b) == ["10.0.0.1"]:
+        sys.exit(1)
     if fail_swap_target and a == fail_swap_target:
         sys.exit(1)
     state[a], state[b] = state.get(b, []), state.get(a, [])
@@ -315,6 +372,18 @@ fss_apply_static_ipsets_atomic
             self.assertNotEqual(res_s3.returncode, 0)
             self.assertEqual(st_s3, initial_state)
 
+            res_s4, st_s4 = run_case({"FAIL_SWAP_TARGET": "white_static6"})
+            self.assertNotEqual(res_s4.returncode, 0)
+            self.assertEqual(st_s4, initial_state)
+
+            failed, actual = run_case({"FAIL_SWAP_TARGET": "white_static", "FAIL_ROLLBACK": "black_static"})
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("black_static 回滚失败", failed.stderr)
+            self.assertEqual(actual["black_static_tmp"], initial_state["black_static"])
+            for key in initial_state.keys() - {"black_static"}:
+                self.assertEqual(actual[key], initial_state[key])
+            self.assertEqual(set(actual) - set(initial_state), {"black_static_tmp"})
+
     def test_reconcile_fail_closed_orders_creates_before_swaps_and_rejects_invalid_entries(self):
         fn_code = "\n".join(
             [
@@ -323,6 +392,7 @@ fss_apply_static_ipsets_atomic
                 extract_function(SSCONFIG, "fss_decode_static_ip_list"),
                 extract_function(SSCONFIG, "fss_collect_current_static_ip_lists"),
                 extract_function(SSCONFIG, "fss_white_domain_sig"),
+                extract_function(SSCONFIG, "fss_stage_static_set"),
                 extract_function(SSCONFIG, "reconcile_fail_closed_ipsets"),
                 extract_function(NODE_COMMON, "fss_mktemp_dir"),
                 extract_function(NODE_COMMON, "fss_content_signature"),

@@ -2350,13 +2350,11 @@ fss_decode_static_ip_list() {
 	local label="${2:-静态IP/CIDR名单}"
 	local quiet="${3:-0}"
 	[ -n "${raw}" ] || return 0
-	{
-		if [ "${mode}" = "plain" ]; then
-			printf '%s\n' "${raw}"
-		else
-			printf '%s' "${raw}" | base64_decode 2>/dev/null
-		fi
-	} | tr '\r' '\n' | awk -v label="${label}" -v quiet="${quiet}" '
+	if [ "${mode}" != "plain" ]; then
+		raw="$(printf '%s' "${raw}" | base64_decode 2>/dev/null)" || return 1
+	fi
+	raw="$(printf '%s' "${raw}" | tr '\r' '\n')" || return 1
+	awk -v label="${label}" -v quiet="${quiet}" '
 		function is_uint(s) {
 			return (s ~ /^[0-9]+$/)
 		}
@@ -2439,6 +2437,8 @@ fss_decode_static_ip_list() {
 		}
 		{
 			sub(/#.*/, "")
+			# Match the UI for ideographic spaces (U+3000) and NBSP (U+00A0).
+			gsub(/　| /, " ")
 			for (i = 1; i <= NF; i++) {
 				tok = $i
 				if (valid_ip_cidr(tok)) {
@@ -2451,7 +2451,9 @@ fss_decode_static_ip_list() {
 				}
 			}
 		}
-	'
+	' <<EOF
+${raw}
+EOF
 }
 
 fss_collect_current_static_ip_lists() {
@@ -2480,14 +2482,15 @@ ${ip}"
 		done
 	fi
 	if [ -n "${ss_wan_black_ip}" ]; then
-		black_ips="$(fss_decode_static_ip_list "${ss_wan_black_ip}" "IP/CIDR黑名单")"
+		black_ips="$(fss_decode_static_ip_list "${ss_wan_black_ip}" "IP/CIDR黑名单")" || return 1
 		raw_black="${raw_black}
 ${black_ips}"
 	fi
-	for ip in $(fss_decode_static_ip_list --plain "${raw_black}" "IP/CIDR黑名单" "1"); do
+	black_ips="$(fss_decode_static_ip_list --plain "${raw_black}" "IP/CIDR黑名单" "1")" || return 1
+	for ip in ${black_ips}; do
 		case "${ip}" in
-		*:*) printf '%s\n' "${ip}" >> "${out_black_v6}" ;;
-		*) [ -n "${ip}" ] && printf '%s\n' "${ip}" >> "${out_black_v4}" ;;
+		*:*) printf '%s\n' "${ip}" >> "${out_black_v6}" || return 1 ;;
+		*) printf '%s\n' "${ip}" >> "${out_black_v4}" || return 1 ;;
 		esac
 	done
 
@@ -2498,7 +2501,7 @@ ${black_ips}"
 ${ip}"
 	done
 	if [ -n "${ss_wan_white_ip}" ]; then
-		white_ips="$(fss_decode_static_ip_list "${ss_wan_white_ip}" "IP/CIDR白名单")"
+		white_ips="$(fss_decode_static_ip_list "${ss_wan_white_ip}" "IP/CIDR白名单")" || return 1
 		raw_white="${raw_white}
 ${white_ips}"
 	fi
@@ -2509,17 +2512,27 @@ ${white_ips}"
 	fi
 	raw_white="${raw_white}
 ${node_ips}"
-	for ip in $(fss_decode_static_ip_list --plain "${raw_white}" "IP/CIDR白名单" "1"); do
+	white_ips="$(fss_decode_static_ip_list --plain "${raw_white}" "IP/CIDR白名单" "1")" || return 1
+	for ip in ${white_ips}; do
 		case "${ip}" in
-		*:*) printf '%s\n' "${ip}" >> "${out_white_v6}" ;;
-		*) [ -n "${ip}" ] && printf '%s\n' "${ip}" >> "${out_white_v4}" ;;
+		*:*) printf '%s\n' "${ip}" >> "${out_white_v6}" || return 1 ;;
+		*) printf '%s\n' "${ip}" >> "${out_white_v4}" || return 1 ;;
 		esac
 	done
 
-	sort -u "${out_black_v4}" -o "${out_black_v4}" 2>/dev/null || true
-	sort -u "${out_black_v6}" -o "${out_black_v6}" 2>/dev/null || true
-	sort -u "${out_white_v4}" -o "${out_white_v4}" 2>/dev/null || true
-	sort -u "${out_white_v6}" -o "${out_white_v6}" 2>/dev/null || true
+	sort -u -o "${out_black_v4}" "${out_black_v4}" || return 1
+	sort -u -o "${out_black_v6}" "${out_black_v6}" || return 1
+	sort -u -o "${out_white_v4}" "${out_white_v4}" || return 1
+	sort -u -o "${out_white_v6}" "${out_white_v6}" || return 1
+}
+
+# Render the complete restore file first. A failed producer must never feed a partial batch to ipset.
+fss_stage_static_set() {
+	local live="$1" stage="$2" file="$3" family=""
+	case "${live}" in *6) family=" family inet6" ;; esac
+	printf 'create %s nethash%s -exist\ncreate %s nethash%s -exist\nflush %s\n' \
+		"${live}" "${family}" "${stage}" "${family}" "${stage}" || return 1
+	sed -e '/^$/d' -e "s/^/add ${stage} /" "${file}"
 }
 
 fss_apply_static_ipsets_atomic() {
@@ -2530,7 +2543,7 @@ fss_apply_static_ipsets_atomic() {
 	local has_provided_nodes="${2:-0}"
 	local tmp_dir=""
 	local cur_black_v4="" cur_black_v6="" cur_white_v4="" cur_white_v6=""
-	local ip="" s="" swapped="" rb_list=""
+	local s="" swapped="" rb_list="" keep=""
 
 	tmp_dir="$(fss_mktemp_dir fss_static_swap /tmp)" || return 1
 	cur_black_v4="${tmp_dir}/black.v4"
@@ -2544,29 +2557,17 @@ fss_apply_static_ipsets_atomic() {
 	fi
 
 	# 阶段 1：仅准备并填充临时集合（不触碰任何运行中集合）
-	if ! {
-		echo "create black_static nethash -exist"
-		echo "create black_static_tmp nethash -exist"
-		echo "flush black_static_tmp"
-		while IFS= read -r ip; do [ -n "${ip}" ] && echo "add black_static_tmp ${ip}"; done < "${cur_black_v4}"
-
-		echo "create black_static6 nethash family inet6 -exist"
-		echo "create black_static6_tmp nethash family inet6 -exist"
-		echo "flush black_static6_tmp"
-		while IFS= read -r ip; do [ -n "${ip}" ] && echo "add black_static6_tmp ${ip}"; done < "${cur_black_v6}"
-
-		echo "create white_static nethash -exist"
-		echo "create white_static_tmp nethash -exist"
-		echo "flush white_static_tmp"
-		while IFS= read -r ip; do [ -n "${ip}" ] && echo "add white_static_tmp ${ip}"; done < "${cur_white_v4}"
-
-		echo "create white_static6 nethash family inet6 -exist"
-		echo "create white_static6_tmp nethash family inet6 -exist"
-		echo "flush white_static6_tmp"
-		while IFS= read -r ip; do [ -n "${ip}" ] && echo "add white_static6_tmp ${ip}"; done < "${cur_white_v6}"
-
+	if ! (
+		fss_stage_static_set black_static black_static_tmp "${cur_black_v4}" || exit 1
+		fss_stage_static_set black_static6 black_static6_tmp "${cur_black_v6}" || exit 1
+		fss_stage_static_set white_static white_static_tmp "${cur_white_v4}" || exit 1
+		fss_stage_static_set white_static6 white_static6_tmp "${cur_white_v6}" || exit 1
 		echo "COMMIT"
-	} | ipset -R -! >/dev/null 2>&1; then
+	) > "${tmp_dir}/restore"; then
+		rm -rf "${tmp_dir}"
+		return 1
+	fi
+	if ! ipset -R -! < "${tmp_dir}/restore" >/dev/null 2>&1; then
 		for s in black_static_tmp black_static6_tmp white_static_tmp white_static6_tmp; do
 			ipset destroy "${s}" </dev/null >/dev/null 2>&1 || true
 		done
@@ -2580,9 +2581,13 @@ fss_apply_static_ipsets_atomic() {
 			swapped="${s} ${swapped}"
 		else
 			for rb_list in ${swapped}; do
-				ipset swap "${rb_list}" "${rb_list}_tmp" </dev/null >/dev/null 2>&1 || true
+				if ! ipset swap "${rb_list}" "${rb_list}_tmp" </dev/null >/dev/null 2>&1; then
+					keep="${keep} ${rb_list}_tmp"
+					printf '错误：%s 回滚失败，旧集合保留在 %s_tmp，需检查运行状态。\n' "${rb_list}" "${rb_list}" >&2
+				fi
 			done
 			for rb_list in black_static_tmp black_static6_tmp white_static_tmp white_static6_tmp; do
+				case " ${keep} " in *" ${rb_list} "*) continue ;; esac
 				ipset destroy "${rb_list}" </dev/null >/dev/null 2>&1 || true
 			done
 			rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
@@ -2631,7 +2636,7 @@ reconcile_fail_closed_ipsets() {
 	local ip=""
 	local rule_exit_addrs=""
 	if type fss_shunt_ipv6_rule_server_addrs >/dev/null 2>&1; then
-		rule_exit_addrs="$(fss_shunt_ipv6_rule_server_addrs)"
+		rule_exit_addrs="$(fss_shunt_ipv6_rule_server_addrs)" || return 1
 	fi
 	local white_domain_file="${FSS_WHITE_DOMAIN_FILE:-/tmp/white_list.txt}"
 	local white_sig_file="${FSS_WHITE_DOMAIN_SIG_FILE:-/tmp/fss_white_domain.sig}"
@@ -2665,90 +2670,58 @@ reconcile_fail_closed_ipsets() {
 		reset_dynamic_white="1"
 	fi
 
-	if ! {
-		# 先全部 create + flush + add 临时集合，确认准备阶段全部成功后再统一 swap，避免半套规则发布
-		echo "create ignlist nethash -exist"
-		echo "create ignlist_fc_tmp nethash -exist"
-		echo "flush ignlist_fc_tmp"
-		if type fss_decode_static_ip_list >/dev/null 2>&1; then
-			for ip in $(fss_decode_static_ip_list --plain "$(fss_static_ignlist_v4)
-$(printf '%s\n' "$rule_exit_addrs" | grep -v ':' || true)" "ignlist" "1"); do
-				echo "add ignlist_fc_tmp ${ip}"
-			done
-		else
-			for ip in $({ fss_static_ignlist_v4; printf '%s\n' "$rule_exit_addrs" | grep -v ':' || true; } | awk 'NF && !seen[$0]++'); do
-				echo "add ignlist_fc_tmp ${ip}"
-			done
-		fi
-
-		echo "create ignlist6 nethash family inet6 -exist"
-		echo "create ignlist6_fc_tmp nethash family inet6 -exist"
-		echo "flush ignlist6_fc_tmp"
-		if type fss_decode_static_ip_list >/dev/null 2>&1; then
-			for ip in $(fss_decode_static_ip_list --plain "$(fss_static_ignlist_v6)
-$(printf '%s\n' "$rule_exit_addrs" | grep ':' || true)" "ignlist6" "1"); do
-				echo "add ignlist6_fc_tmp ${ip}"
-			done
-		else
-			for ip in $({ fss_static_ignlist_v6; printf '%s\n' "$rule_exit_addrs" | grep ':' || true; } | awk 'NF && !seen[$0]++'); do
-				echo "add ignlist6_fc_tmp ${ip}"
-			done
-		fi
-
-		echo "create black_static nethash -exist"
-		echo "create black_static_fc_tmp nethash -exist"
-		echo "flush black_static_fc_tmp"
-		while IFS= read -r ip; do [ -n "${ip}" ] && echo "add black_static_fc_tmp ${ip}"; done < "${cur_black_v4}"
-
-		echo "create black_static6 nethash family inet6 -exist"
-		echo "create black_static6_fc_tmp nethash family inet6 -exist"
-		echo "flush black_static6_fc_tmp"
-		while IFS= read -r ip; do [ -n "${ip}" ] && echo "add black_static6_fc_tmp ${ip}"; done < "${cur_black_v6}"
-
-		echo "create white_static nethash -exist"
-		echo "create white_static_fc_tmp nethash -exist"
-		echo "flush white_static_fc_tmp"
-		while IFS= read -r ip; do [ -n "${ip}" ] && echo "add white_static_fc_tmp ${ip}"; done < "${cur_white_v4}"
-
-		echo "create white_static6 nethash family inet6 -exist"
-		echo "create white_static6_fc_tmp nethash family inet6 -exist"
-		echo "flush white_static6_fc_tmp"
-		while IFS= read -r ip; do [ -n "${ip}" ] && echo "add white_static6_fc_tmp ${ip}"; done < "${cur_white_v6}"
-
+	if ! (
+		ign4="$(fss_static_ignlist_v4)" || exit 1
+		ign6="$(fss_static_ignlist_v6)" || exit 1
+		fss_decode_static_ip_list --plain "${ign4}
+${ign6}
+${rule_exit_addrs}" "ignlist" "1" > "${tmp_dir}/ign" || exit 1
+		sed '/:/d' "${tmp_dir}/ign" > "${tmp_dir}/ign4" || exit 1
+		sed '/:/!d' "${tmp_dir}/ign" > "${tmp_dir}/ign6" || exit 1
+		fss_stage_static_set ignlist ignlist_fc_tmp "${tmp_dir}/ign4" || exit 1
+		fss_stage_static_set ignlist6 ignlist6_fc_tmp "${tmp_dir}/ign6" || exit 1
+		fss_stage_static_set black_static black_static_fc_tmp "${cur_black_v4}" || exit 1
+		fss_stage_static_set black_static6 black_static6_fc_tmp "${cur_black_v6}" || exit 1
+		fss_stage_static_set white_static white_static_fc_tmp "${cur_white_v4}" || exit 1
+		fss_stage_static_set white_static6 white_static6_fc_tmp "${cur_white_v6}" || exit 1
 		if [ "${reset_dynamic_white}" = "1" ]; then
-			echo "create white_list nethash -exist"
-			echo "create white_list_dyn_tmp nethash -exist"
-			echo "flush white_list_dyn_tmp"
+			echo "create white_list nethash -exist" || exit 1
+			echo "create white_list_dyn_tmp nethash -exist" || exit 1
+			echo "flush white_list_dyn_tmp" || exit 1
 
-			echo "create white_list6 nethash family inet6 -exist"
-			echo "create white_list6_dyn_tmp nethash family inet6 -exist"
-			echo "flush white_list6_dyn_tmp"
+			echo "create white_list6 nethash family inet6 -exist" || exit 1
+			echo "create white_list6_dyn_tmp nethash family inet6 -exist" || exit 1
+			echo "flush white_list6_dyn_tmp" || exit 1
 		fi
 
-		echo "swap ignlist ignlist_fc_tmp"
-		echo "swap ignlist6 ignlist6_fc_tmp"
-		echo "swap black_static black_static_fc_tmp"
-		echo "swap black_static6 black_static6_fc_tmp"
-		echo "swap white_static white_static_fc_tmp"
-		echo "swap white_static6 white_static6_fc_tmp"
+		echo "swap ignlist ignlist_fc_tmp" || exit 1
+		echo "swap ignlist6 ignlist6_fc_tmp" || exit 1
+		echo "swap black_static black_static_fc_tmp" || exit 1
+		echo "swap black_static6 black_static6_fc_tmp" || exit 1
+		echo "swap white_static white_static_fc_tmp" || exit 1
+		echo "swap white_static6 white_static6_fc_tmp" || exit 1
 		if [ "${reset_dynamic_white}" = "1" ]; then
-			echo "swap white_list white_list_dyn_tmp"
-			echo "swap white_list6 white_list6_dyn_tmp"
+			echo "swap white_list white_list_dyn_tmp" || exit 1
+			echo "swap white_list6 white_list6_dyn_tmp" || exit 1
 		fi
 
-		echo "destroy ignlist_fc_tmp"
-		echo "destroy ignlist6_fc_tmp"
-		echo "destroy black_static_fc_tmp"
-		echo "destroy black_static6_fc_tmp"
-		echo "destroy white_static_fc_tmp"
-		echo "destroy white_static6_fc_tmp"
+		echo "destroy ignlist_fc_tmp" || exit 1
+		echo "destroy ignlist6_fc_tmp" || exit 1
+		echo "destroy black_static_fc_tmp" || exit 1
+		echo "destroy black_static6_fc_tmp" || exit 1
+		echo "destroy white_static_fc_tmp" || exit 1
+		echo "destroy white_static6_fc_tmp" || exit 1
 		if [ "${reset_dynamic_white}" = "1" ]; then
-			echo "destroy white_list_dyn_tmp"
-			echo "destroy white_list6_dyn_tmp"
+			echo "destroy white_list_dyn_tmp" || exit 1
+			echo "destroy white_list6_dyn_tmp" || exit 1
 		fi
 
-		echo "COMMIT"
-	} | ipset -R -! >/dev/null 2>&1; then
+		echo "COMMIT" || exit 1
+	) > "${tmp_dir}/restore"; then
+		rm -rf "${tmp_dir}"
+		return 1
+	fi
+	if ! ipset -R -! < "${tmp_dir}/restore" >/dev/null 2>&1; then
 		for ip in ignlist_fc_tmp ignlist6_fc_tmp black_static_fc_tmp black_static6_fc_tmp white_static_fc_tmp white_static6_fc_tmp white_list_dyn_tmp white_list6_dyn_tmp; do
 			ipset destroy "${ip}" </dev/null >/dev/null 2>&1 || true
 		done
@@ -5547,7 +5520,7 @@ add_white_black() {
 	if [ "${FSS_FAIL_CLOSED_RESTART:-0}" != "1" ]; then
 		echo_date "应用IP/CIDR静态黑白名单（原子交换 *_static 集合）"
 		if ! fss_apply_static_ipsets_atomic "${node_ips}" "1"; then
-			echo_date "错误：静态 IP/CIDR 黑白名单原子交换失败，保留既有集合状态并中止。"
+			echo_date "错误：静态 IP/CIDR 黑白名单交换失败，中止启动，请检查回滚日志。"
 			return 1
 		fi
 	fi
