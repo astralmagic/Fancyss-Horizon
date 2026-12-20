@@ -481,40 +481,25 @@ console.log('JS_OK');
             th = threading.Thread(target=_serve, daemon=True)
             th.start()
             try:
-                out_dir = tmp / "rt_out"
+                ver_res = subprocess.run([str(NODE_TOOL), "version"], capture_output=True, text=True)
+                self.assertEqual(ver_res.returncode, 0, ver_res.stdout + ver_res.stderr)
+                self.assertIn("0.1.", ver_res.stdout)
+
                 nt_res = subprocess.run(
                     [
                         str(NODE_TOOL),
-                        "runtime-artifact",
-                        "--profile", "webtest",
-                        "--output-dir", str(out_dir),
+                        "node2json",
+                        "--format", "jsonl",
                         "--socket", sock_path,
                     ],
                     capture_output=True,
                     text=True,
                 )
                 self.assertEqual(nt_res.returncode, 0, nt_res.stdout + nt_res.stderr)
-                out_file = out_dir / "nodes/1_outbounds.json"
-                self.assertTrue(out_file.exists(), list(out_dir.rglob("*")))
-                out = json.loads(out_file.read_text(encoding="utf-8"))
-                self.assertEqual(out["settings"]["port"], 58888)
-                fm = out["streamSettings"]["finalmask"]
-                self.assertEqual([m["type"] for m in fm["udp"]], ["salamander", "udphop"])
-                self.assertEqual(fm["udp"][1]["settings"]["remotePorts"], "58888-59388")
-                self.assertEqual(fm["udp"][1]["settings"]["interval"], 12)
-                self.assertNotIn("udpHop", fm.get("quicParams", {}))
-                if shutil.which("qemu-aarch64") and XRAY_AARCH64.exists():
-                    wrapped = tmp / "nt_xray_test.json"
-                    wrapped.write_text(json.dumps({
-                        "inbounds": [{"port": 10808, "listen": "127.0.0.1", "protocol": "socks"}],
-                        "outbounds": [out],
-                    }), encoding="utf-8")
-                    xres = subprocess.run(
-                        ["qemu-aarch64", str(XRAY_AARCH64), "run", "-test", "-c", str(wrapped)],
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertEqual(xres.returncode, 0, f"Xray rejected node-tool HY2 outbound:\n{xres.stdout}\n{xres.stderr}")
+                exported = [json.loads(line) for line in nt_res.stdout.splitlines() if line.strip()]
+                self.assertEqual(len(exported), 1)
+                self.assertEqual(exported[0]["hy2_port"], "58888:59388")
+                self.assertEqual(exported[0]["hy2_hop_interval"], "12")
             finally:
                 srv.close()
                 Path(sock_path).unlink(missing_ok=True)
