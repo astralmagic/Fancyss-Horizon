@@ -290,20 +290,106 @@ start_anytls
             res_missing = subprocess.run(["bash", "-c", script_nonexec], capture_output=True, text=True)
             self.assertEqual(res_missing.stdout, "UDP=0:M=0", res_missing.stderr)
 
-            # WebUI acl_current_node_supports_udp must allow AnyTLS (type 9) while keeping Naive (type 6) disabled
+            # WebUI acl_current_node_supports_udp must track runtime ss_basic_anytls_udp for AnyTLS (type 9)
+            # and keep Naive (type 6) disabled (fail-closed for legacy Zig / anytls-go / unset).
             asp = (ROOT / "fancyss/webs/Module_shadowsocks.asp").read_text(encoding="utf-8")
             m_js = re.search(r"^function acl_current_node_supports_udp\(\) \{.*?^\}", asp, re.M | re.S)
             self.assertIsNotNone(m_js)
             js_check = (
-                "let cur = '9'; function get_acl_current_node_type() { return cur; }\n"
+                "let cur = '9'; let db_ss = {ss_basic_anytls_udp: '1'};\n"
+                "function get_acl_current_node_type() { return cur; }\n"
                 + m_js.group(0)
                 + "\nconst assert = require('assert');\n"
                 + "assert.strictEqual(acl_current_node_supports_udp(), true);\n"
-                + "cur = '6'; assert.strictEqual(acl_current_node_supports_udp(), false);\n"
+                + "db_ss.ss_basic_anytls_udp = '0'; assert.strictEqual(acl_current_node_supports_udp(), false);\n"
+                + "delete db_ss.ss_basic_anytls_udp; assert.strictEqual(acl_current_node_supports_udp(), false);\n"
+                + "cur = '6'; db_ss.ss_basic_anytls_udp = '1'; assert.strictEqual(acl_current_node_supports_udp(), false);\n"
                 + "cur = '4'; assert.strictEqual(acl_current_node_supports_udp(), true);\n"
             )
             res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True)
             self.assertEqual(res_js.returncode, 0, res_js.stderr)
+
+    def test_anytls_separates_udp_proxy_from_udp_dns_relay_and_lite_menu_strip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            fake_bin = root / "bin/anytls-zig"
+            fake_bin.write_text("#!/bin/sh\necho 0.1.12\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            fns = "\n".join(
+                [
+                    function("fancyss/scripts/ss_base.sh", "fss_anytls_supports_udp"),
+                    function("fancyss/ss/ssconfig.sh", "proxy_core_supports_udp"),
+                    function("fancyss/ss/ssconfig.sh", "proxy_core_supports_udp_dns_relay"),
+                    function("fancyss/ss/ssconfig.sh", "get_dns_selected_net"),
+                    function("fancyss/ss/ssconfig.sh", "get_dns_effective_net"),
+                    function("fancyss/ss/ssconfig.sh", "parse_dns_addr_port"),
+                    function("fancyss/ss/ssconfig.sh", "format_dns_endpoint"),
+                    function("fancyss/ss/ssconfig.sh", "get_dns_para"),
+                    function("fancyss/ss/ssconfig.sh", "iter_dns_udp_relay_targets"),
+                    function("fancyss/ss/ssconfig.sh", "chng_upstream"),
+                    function("fancyss/ss/ssconfig.sh", "smartdns_append_group_servers"),
+                ]
+            )
+            sd_out = root / "smartdns.conf"
+            script = f"""
+set -u
+KSROOT='{root}'
+run() {{ "$@"; }}
+echo_date() {{ printf 'LOG:%s\\n' "$*"; }}
+smartdns_server_flags() {{ echo "-group gfw"; }}
+smartdns_group_items_tsv() {{ printf '1\\037udp\\037cf\\037CF\\037custom\\0371\\0371.1.1.1\\03753\\037\\037\\037\\037udp\\n'; }}
+smartdns_append_server_line() {{
+    local out="$1" proto="$2" addr="$3" port="$4" flags="$7" proxy="$8"
+    printf '%s %s:%s proxy=%s %s\\n' "$proto" "$addr" "$port" "$proxy" "$flags" >> "$out"
+}}
+SMARTDNS_RELAY_PORT_BASE=1055
+ss_basic_type=9
+ss_basic_mode=2
+ss_basic_dns_plan=1
+ss_basic_chng_trust_dns_1_chk=1
+ss_basic_chng_trust_dns_1_net=udp
+ss_basic_chng_trust_udp_1_opt=1.1.1.1
+ss_basic_chng_trust_dns_2_chk=0
+ss_basic_chng_trust_dns_3_chk=0
+{fns}
+proxy_core_supports_udp && echo "UDP_PROXY=1" || echo "UDP_PROXY=0"
+proxy_core_supports_udp_dns_relay && echo "UDP_DNS_RELAY=1" || echo "UDP_DNS_RELAY=0"
+echo "CHNG_UPSTREAM=[$(chng_upstream trust 1)]"
+echo "RELAY_TARGETS=[$(iter_dns_udp_relay_targets)]"
+smartdns_append_group_servers "{sd_out}" 2 gfw main
+ss_basic_mode=7
+proxy_core_supports_udp_dns_relay && echo "SHUNT_UDP_DNS_RELAY=1" || echo "SHUNT_UDP_DNS_RELAY=0"
+"""
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("UDP_PROXY=1", res.stdout)
+            self.assertIn("UDP_DNS_RELAY=0", res.stdout)
+            self.assertIn("CHNG_UPSTREAM=[]", res.stdout)
+            self.assertIn("RELAY_TARGETS=[]", res.stdout)
+            self.assertIn("SHUNT_UDP_DNS_RELAY=1", res.stdout)
+            sd_text = sd_out.read_text(encoding="utf-8")
+            self.assertNotIn("127.0.0.1:1055", sd_text)
+            self.assertIn("tcp 8.8.8.8:53 proxy=1", sd_text)
+
+            # Verify build.sh lite sed rules completely strip AnyTLS/Naive DNS hints from ss-menu.js
+            menu_copy = root / "ss-menu.js"
+            menu_copy.write_text((ROOT / "fancyss/res/ss-menu.js").read_text(encoding="utf-8"), encoding="utf-8")
+            subprocess.run(
+                [
+                    "sed", "-i.bak",
+                    "-e", "/fancyss-full/d",
+                    "-e", "/naiveproxy/d",
+                    "-e", "s/，比如NaïveProxy\\/AnyTLS节点//g",
+                    "-e", "/NaïveProxy\\/AnyTLS由于自身特性/d",
+                    "-e", "/tuic/d",
+                    str(menu_copy),
+                ],
+                check=True,
+            )
+            stripped = menu_copy.read_text(encoding="utf-8")
+            self.assertNotIn("AnyTLS", stripped)
+            self.assertNotIn("NaïveProxy", stripped)
 
 
 if __name__ == "__main__":
