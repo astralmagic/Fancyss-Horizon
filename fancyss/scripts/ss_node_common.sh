@@ -612,6 +612,27 @@ fss_is_bool_field() {
 	printf '%s\n' ${FSS_NODE_BOOL_FIELDS} | grep -Fxq "$1"
 }
 
+fss_naive_build_proxy_uri() {
+	local prot="$1"
+	local user="$2"
+	local pass="$3"
+	local host="$4"
+	local port="$5"
+	local jq_bin=""
+
+	if type fss_pick_jq_bin >/dev/null 2>&1; then
+		jq_bin="$(fss_pick_jq_bin 2>/dev/null)"
+	fi
+	[ -n "${jq_bin}" ] || jq_bin="jq"
+	"${jq_bin}" -rn \
+		--arg prot "${prot}" \
+		--arg user "${user}" \
+		--arg pass "${pass}" \
+		--arg host "${host}" \
+		--arg port "${port}" \
+		'($host | if test(":") and (startswith("[") | not) then "[\(.)]" else . end) as $h | "\($prot)://\($user | @uri):\($pass | @uri)@\($h):\($port)"'
+}
+
 fss_xray_alpn_json() {
 	local h3="${1:-}"
 	local h2="${2:-}"

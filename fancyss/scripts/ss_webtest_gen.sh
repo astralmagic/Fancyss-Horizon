@@ -121,6 +121,10 @@ wt_get_xray_ss_http_obfs_tcp_settings() {
 	EOF
 }
 
+wt_json_escape_str() {
+	printf '%s' "$1" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
 wt_get_value_null() {
 	if [ -n "$1" ]; then
 		echo \"$1\"
@@ -577,7 +581,7 @@ wt_gen_ss_outbound() {
 					{
 						"address": "${_server_ip_tmp}",
 						"port": ${_server_port_tmp},
-						"password": "${ss_pass}",
+						"password": "$(wt_json_escape_str "${ss_pass}")",
 						"method": "${ss_meth}",
 						"uot": ${_uot}
 					}
@@ -1090,7 +1094,7 @@ wt_gen_trojan_outbound() {
 				"servers": [{
 					"address": "${_server_ip}",
 					"port": ${trojan_port},
-					"password": "${trojan_uuid}"
+					"password": "$(wt_json_escape_str "${trojan_uuid}")"
 				}
 				]
 			},
