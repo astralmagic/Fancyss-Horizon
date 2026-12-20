@@ -1563,6 +1563,30 @@ proxy_core_supports_udp() {
 	return 0
 }
 
+proxy_core_supports_udp_dns_relay() {
+	proxy_core_supports_udp || return 1
+	# AnyTLS (type 9) uses ipt2socks:3333 + anytls-zig:23456 and does not start
+	# a local 127.0.0.1:1055+ UDP DNS relay inbound (unlike Xray / shunt mode 7).
+	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_type}" = "9" ]; then
+		return 1
+	fi
+	return 0
+}
+
+sync_anytls_udp_capability_dbus() {
+	local want="0"
+	local cur=""
+	if type fss_anytls_supports_udp >/dev/null 2>&1; then
+		fss_anytls_supports_udp && want="1"
+	elif [ "${ss_basic_type}" = "9" ]; then
+		proxy_core_supports_udp && want="1"
+	fi
+	if type dbus >/dev/null 2>&1; then
+		cur="$(dbus get ss_basic_anytls_udp 2>/dev/null || true)"
+		[ "${cur}" = "${want}" ] || dbus set ss_basic_anytls_udp="${want}" >/dev/null 2>&1 || true
+	fi
+}
+
 proxy_core_udp_unsupported_name() {
 	case "${ss_basic_type}" in
 	6)
@@ -2806,9 +2830,13 @@ start_dns_x(){
 		fi
 	fi
 	[ -n "${special_dns_hint}" ] && echo_date "${special_dns_hint}"
-	if ! proxy_core_supports_udp;then
+	if ! { type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp_dns_relay || { ! type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp; }; };then
 		local trust_udp_fallback=""
+		local udp_dns_reason="不支持 UDP 代理"
 		local n=""
+		if proxy_core_supports_udp; then
+			udp_dns_reason="不支持本地 UDP DNS 中继"
+		fi
 		if [ "${dns_plan_runtime}" = "1" ];then
 			for n in 1 2 3
 			do
@@ -2817,11 +2845,11 @@ start_dns_x(){
 				fi
 			done
 			if [ -n "${trust_udp_fallback}" ];then
-				echo_date "⚠️检测到 $(proxy_core_udp_unsupported_name) 不支持 UDP 代理，chinadns-ng 的可信 UDP DNS 将不会写入运行配置。"
+				echo_date "⚠️检测到 $(proxy_core_udp_unsupported_name) ${udp_dns_reason}，chinadns-ng 的可信 UDP DNS 将不会写入运行配置。"
 			fi
 		elif [ "${dns_plan_runtime}" = "2" ];then
 			if [ -n "$(smartdns_iter_gfw_udp_relays 2>/dev/null | sed -n '1p')" ];then
-				echo_date "⚠️检测到 $(proxy_core_udp_unsupported_name) 不支持 UDP 代理，smartdns gfw 组中的 UDP DNS 将不会写入运行配置。"
+				echo_date "⚠️检测到 $(proxy_core_udp_unsupported_name) ${udp_dns_reason}，smartdns gfw 组中的 UDP DNS 将不会写入运行配置。"
 			fi
 		fi
 	fi
@@ -2992,9 +3020,13 @@ smartdns_append_group_servers() {
 	local use_proxy="0"
 	local sep="$(printf '\037')"
 	[ "${group}" = "gfw" ] && use_proxy="1"
+	local can_udp_dns_relay="0"
+	if { type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp_dns_relay || { ! type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp; }; };then
+		can_udp_dns_relay="1"
+	fi
 	while IFS="${sep}" read -r id proto provider description kind slot addr port host host_ip isp net
 	do
-		if [ "${group}" = "gfw" ] && ! proxy_core_supports_udp && [ "${proto}" = "udp" ];then
+		if [ "${group}" = "gfw" ] && [ "${can_udp_dns_relay}" != "1" ] && [ "${proto}" = "udp" ];then
 			skip_udp_count=$((skip_udp_count + 1))
 			continue
 		fi
@@ -3012,7 +3044,7 @@ smartdns_append_group_servers() {
 	done <<-EOF
 $(smartdns_group_items_tsv "${group}")
 EOF
-	if [ "${group}" = "gfw" ] && ! proxy_core_supports_udp;then
+	if [ "${group}" = "gfw" ] && [ "${can_udp_dns_relay}" != "1" ];then
 		if [ "${skip_udp_count}" -gt 0 ];then
 			echo_date "⚠️smartdns ${scope}：已跳过 ${skip_udp_count} 个 gfw 组 UDP DNS。"
 		fi
@@ -4123,10 +4155,10 @@ start_chinadns_ng(){
 		fi
 	fi
 
-	if ! proxy_core_supports_udp && [ "${FDNS_SKIPPED_UDP_COUNT}" -gt 0 ];then
+	if ! { type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp_dns_relay || { ! type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp; }; } && [ "${FDNS_SKIPPED_UDP_COUNT}" -gt 0 ];then
 		echo_date "⚠️chinadns-ng：已跳过 ${FDNS_SKIPPED_UDP_COUNT} 个可信 UDP DNS。"
 	fi
-	if ! proxy_core_supports_udp && [ -z "${FDNS_1}${FDNS_2}${FDNS_3}" ];then
+	if ! { type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp_dns_relay || { ! type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp; }; } && [ -z "${FDNS_1}${FDNS_2}${FDNS_3}" ];then
 		FDNS_1="tcp://8.8.8.8"
 		echo_date "⚠️chinadns-ng：可信组没有可用 TCP/DoT DNS，已使用 tcp://8.8.8.8 兜底。"
 	fi
@@ -4577,11 +4609,11 @@ iter_dns_udp_relay_targets(){
 		do
 			local chk="$(eval echo \$ss_basic_chng_trust_dns_${numb}_chk)"
 			local net="$(get_dns_selected_net trust "${numb}")"
-			if [ "${chk}" = "1" ] && [ "${net}" = "udp" ] && proxy_core_supports_udp;then
+			if [ "${chk}" = "1" ] && [ "${net}" = "udp" ] && { type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp_dns_relay || { ! type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp; }; };then
 				printf '%s\037%s\037%s\037%s\037%s\n' "$((SMARTDNS_RELAY_PORT_BASE + numb - 1))" "$(get_dns_para trust "${numb}" addr)" "$(get_dns_para trust "${numb}" port)" "chinadns-ng trust DNS ${numb}" ""
 			fi
 		done
-	elif [ "${ss_basic_dns_plan}" = "2" ] && proxy_core_supports_udp;then
+	elif [ "${ss_basic_dns_plan}" = "2" ] && { type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp_dns_relay || { ! type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp; }; };then
 		smartdns_iter_gfw_udp_relays
 	fi
 }
@@ -5113,7 +5145,7 @@ get_dns(){
 	local dns_opt=$(eval echo \$ss_basic_chng_${type}_${net}_${numb}_opt)
 	local dns_usr=$(eval echo \$ss_basic_chng_${type}_${net}_${numb}_usr)
 
-	if [ "${type}" = "trust" ] && ! proxy_core_supports_udp && [ "${net}" = "udp" ];then
+	if [ "${type}" = "trust" ] && ! { type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp_dns_relay || { ! type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp; }; } && [ "${net}" = "udp" ];then
 		return 0
 	fi
 
@@ -7339,6 +7371,7 @@ start_anytls(){
 			echo_date "请确保你下载了正确的二进制文件！"
 			close_in_five flag
 		fi
+		type sync_anytls_udp_capability_dbus >/dev/null 2>&1 && sync_anytls_udp_capability_dbus || true
 	else
 		local pkg_arch=$(cat /koolshare/webs/Module_shadowsocks.asp | tr -d '\r' | grep -Eo "PKG_ARCH=.+"|awk -F "=" '{print $2}'|sed 's/"//g')
 		echo_date ""
