@@ -254,6 +254,17 @@ def save():
         json.dump(state, f)
 
 args = sys.argv[1:]
+if args[:2] in (["list", "-name"], ["list", "-n"]):
+    if os.environ.get("FAIL_LIST"):
+        sys.exit(1)
+    print("\n".join(state))
+    sys.exit(0)
+if args[0] == "rename":
+    if os.environ.get("FAIL_RENAME") or args[1] not in state or args[2] in state:
+        sys.exit(1)
+    state[args[2]] = state.pop(args[1])
+    save()
+    sys.exit(0)
 if args and args[0] == "-R":
     if fail_restore:
         sys.exit(1)
@@ -307,10 +318,11 @@ sys.exit(0)
                 "white_list6": ["2400:da00::dyn"],
             }
 
-            def run_case(extra_env, entry="fss_apply_static_ipsets_atomic"):
-                (t / "signature").write_text("previous\n")
+            def run_case(extra_env, entry="fss_apply_static_ipsets_atomic", *, retry=False):
+                if not retry:
+                    (t / "signature").write_text("previous\n")
+                    state_file.write_text(json.dumps(initial_state))
                 (t / "domains").touch()
-                state_file.write_text(json.dumps(initial_state))
                 script = f"""
 set -u
 PATH="{t}:$PATH"
@@ -399,6 +411,37 @@ add_current_server_ip_to_ignlist() {{ :; }}
             self.assertEqual(actual["white_list6"], [])
             self.assertEqual((t / "signature").read_text(), "empty\n")
             self.assertFalse(any(k.endswith("_tmp") for k in actual))
+
+            # Reuse the same simulated kernel across invocations, including the
+            # previously retained rollback copy and an unrelated set.
+            initial_state["black_static_fc_tmp_bak_other"] = ["192.0.2.123"]
+            for entry, stage in (("reconcile_fail_closed_ipsets", "black_static_fc_tmp"),
+                                 ("fss_apply_static_ipsets_atomic", "black_static_tmp")):
+                with self.subTest(entry=entry):
+                    fault = dict(FAIL_SWAP_TARGET="white_static6", FAIL_ROLLBACK="black_static")
+                    failed, actual = run_case(fault, entry)
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertEqual(actual[stage], initial_state["black_static"])
+                    for error in (dict(FAIL_LIST="1"), dict(FAIL_RENAME="1")):
+                        failed, unchanged = run_case(error, entry, retry=True)
+                        self.assertNotEqual(failed.returncode, 0)
+                        self.assertEqual(unchanged, actual)
+                    for error in (dict(FAIL_RESTORE="1"), dict(FAIL_SWAP_TARGET="black_static6")):
+                        failed, actual = run_case(error, entry, retry=True)
+                        self.assertNotEqual(failed.returncode, 0)
+                        self.assertEqual(actual[stage + "_bak1"], initial_state["black_static"])
+                        self.assertIn("198.51.100.20", actual["black_static"])
+                        self.assertEqual((t / "signature").read_text(), "previous\n")
+                    actual[stage] = ["192.0.2.99"]
+                    state_file.write_text(json.dumps(actual))
+                    failed, actual = run_case(dict(FAIL_RESTORE="1"), entry, retry=True)
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertEqual(actual[stage + "_bak1"], initial_state["black_static"])
+                    self.assertEqual(actual[stage + "_bak2"], ["192.0.2.99"])
+                    ok, actual = run_case({}, entry, retry=True)
+                    self.assertEqual(ok.returncode, 0, ok.stderr)
+                    self.assertEqual(set(actual), set(initial_state))
+                    self.assertEqual(actual["black_static_fc_tmp_bak_other"], ["192.0.2.123"])
 
     def test_reconcile_fail_closed_orders_creates_before_swaps_and_rejects_invalid_entries(self):
         fn_code = "\n".join(

@@ -168,7 +168,7 @@ if reconcile_fail_closed_ipsets; then exit 1; fi
     def test_probe_and_shunt_can_distinguish_equal_length_changes(self):
         code = functions(STATUS, "failover_state_read", "failover_state_write",
                          "failover_record_probe_health")
-        code += "\n" + functions(HOT, "hot_reload_apply", "hot_proxy_domains_sig")
+        code += "\n" + functions(HOT, "hot_ipv6_recovery_pending", "hot_reload_apply", "hot_proxy_domains_sig")
         self.run_script(code + """
 FAILOVER_STATE_FILE=$PWD/state; LOGFILE_F=$PWD/log; FAILOVER_RECOVERY_RESET=10
 echo '50 2 0' > state
@@ -252,6 +252,27 @@ echo_date() { echo "$*"; }; check_internet4; check_internet6
         self.assertEqual(out.count("9.011 ms"), 2)
         for script in (ROOT / "fancyss").rglob("*.sh"):
             self.assertNotIn("command -v ", script.read_text(), str(script))
+
+    def test_state_preflight_and_retained_ipsets_on_firmware_shell(self):
+        self.run_script(functions(SSCONFIG_PATH, "preflight_ipv6_runtime_state", "fss_commit_staged_ipsets") + r"""
+FSS_IPV6_RUNTIME_STATE_FILE=$PWD/current
+echo live > current
+preflight_ipv6_runtime_state
+[ "$(cat current)" = live ]
+mkdir invalid
+FSS_IPV6_RUNTIME_STATE_FILE=$PWD/invalid
+if preflight_ipv6_runtime_state; then exit 1; fi
+ipset() {
+    case "$1" in
+        list) printf '%s\n' black_static_tmp black_static_tmp_bak1 black_static_tmp_bak_other ;;
+        -R) return 1 ;;
+        *) echo "$*" >> operations ;;
+    esac
+}
+: > restore
+if fss_commit_staged_ipsets restore black_static:black_static_tmp; then exit 1; fi
+printf '%s\n' 'rename black_static_tmp black_static_tmp_bak2' 'destroy black_static_tmp' | cmp - operations
+""")
 
     def test_bad_node_load_aborts_before_service_stop(self):
         self.run_script(functions(SSCONFIG_PATH, "apply_ss") + """

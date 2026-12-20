@@ -1230,7 +1230,7 @@ fss_chain_resolve_node_hops 1 | paste -sd, -
                  "3": {"type": "5", "name": "Relay"}, "4": {"type": "5", "name": "Front"}}
         config = {"outbounds": [{"tag": f"proxy{node_id}", "protocol": "trojan"} for node_id in nodes]}
         (self.work / "live.json").write_text(json.dumps(config))
-        functions = ["hot_switch_default_node", "hot_collect_missing_chain_nodes",
+        functions = ["hot_ipv6_recovery_pending", "hot_switch_default_node", "hot_collect_missing_chain_nodes",
                      "hot_ensure_single_target_loaded", "hot_ensure_targets_loaded", "hot_ensure_state_dir",
                      "hot_node_needs_helper", "hot_has_per_rule_ipv6"]
         self.run_shell(nodes, [(HOT_RELOAD_PATH, functions),

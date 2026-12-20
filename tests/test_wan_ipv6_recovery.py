@@ -727,7 +727,9 @@ fss_shunt_target_is_proxy_node() { :; }
 fss_shunt_get_effective_default_spec() { echo "$1"; }
 fss_shunt_store_default_node() { :; }
 fss_get_node_identity_by_id() { echo "id_$1"; }
-fss_find_node_id_by_identity() { echo "${1#id_}"; }
+fss_find_node_id_by_identity() {
+    case "$1" in id_89|id_90) echo "${1#id_}" ;; *) return 1 ;; esac
+}
 fss_base_load_current_node_env() { ssconf_basic_node="${FSS_FAILOVER_TARGET_NODE:-$(cat current)}"; }
 check_status() { :; }
 echo_date() { :; }
@@ -827,6 +829,86 @@ esac
         self.assertEqual((self.root / "current").read_text().strip(), "24")
         self.assertEqual((self.root / "ts").read_text().strip(), "100")
         self.step("recover", rc=2, MODE="7")
+
+    def test_late_publication_failure_preserves_only_the_same_live_waiter(self):
+        self.step("seed", WAN="0")
+        before = self.state.read_text()
+        script = self.code.split('case "$STEP" in')[0] + r"""
+fss_base_load_current_node_env
+read_ipv6_runtime_state || exit 10
+FSS_IPV6_RETRY_GENERATION=${GEN:-$FSS_IPV6_STATE_GENERATION}
+FSS_IPV6_RETRY_CONFIG_VER=${VER:-$FSS_IPV6_STATE_CONFIG_VER}
+check_ipv6_proxy_prerequisites || exit 11
+mv() { return 1; }
+publish_ipv6_runtime_state
+"""
+        for overrides in ({}, dict(WAN="1"), dict(GEN="old"), dict(VER="changed"),
+                          dict(FSS_IPV6_IN_RECOVER_WATCHER="0")):
+            with self.subTest(overrides=overrides):
+                self.state.write_text(before)
+                env = dict(MODE="2", WAN="0", OUTBOUND="follow", FSS_IPV6_IN_RECOVER_WATCHER="1")
+                env.update(overrides)
+                result = run_sh(script, cwd=self.root, env=env)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                if overrides:
+                    self.assertFalse(self.state.exists())
+                else:
+                    self.assertEqual(self.state.read_text(), before)
+                self.assertFalse((self.root / "events").exists())
+
+    def test_waiting_hot_restart_replaces_watcher_and_recovers_once(self):
+        self.step("seed", MODE="7")
+        self.step("apply_ss_by_nat", MODE="7")
+        old = (self.root / "generation").read_text()
+        (self.root / "ts").write_text("101\n")
+        hot = BASE_SH.with_name("ss_shunt_hot_reload.sh")
+        (self.root / "hot").write_text("\n".join(extract_shell_function(hot, name) for name in (
+            "hot_ipv6_recovery_pending", "hot_reload_apply", "hot_reload_revert", "hot_switch_default_node",
+        )) + r"""
+hot_log() { :; }
+hot_ensure_state_dir() { echo unsafe >> events; }
+hot_require_ready() { echo unsafe >> events; return 1; }
+hot_reload_revert && exit 77
+hot_switch_default_node 34 && exit 78
+hot_reload_apply
+""")
+        (self.root / "hot").chmod(0o755)
+        dispatch = extract_shell_function(BASE_SH.with_name("ss_config.sh"), "reload_fancyss_scopes")
+        dispatch = dispatch.replace("/koolshare/scripts/ss_shunt_hot_reload.sh", "./hot")
+        code = self.code.split('case "$STEP" in')[0] + "\n" + dispatch + r"""
+export FSS_IPV6_RUNTIME_STATE_FILE FIREWALL_PROFILE
+dbus() { case "$2" in ss_basic_shunt_hot_reload) echo 1 ;; fss_node_config_ts) echo 555 ;; esac; }
+start_fancyss() { fss_base_load_current_node_env && apply_ss; }
+reload_fancyss_scopes reload_shunt_hot
+"""
+        result = run_sh(code, cwd=self.root, env=dict(MODE="7", WAN="0", OUTBOUND="follow"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(old, (self.root / "generation").read_text())
+        self.assertIn("|101|555", (self.root / "version").read_text())
+        self.assertIn("WAIT_STATE=waiting", self.state.read_text())
+        self.step("recover", MODE="7")
+        self.step("recover", MODE="7")
+        self.assertIn("WAIT_STATE=ready", self.state.read_text())
+        self.assertEqual((self.root / "events").read_text().splitlines(),
+                         ["reject", "schedule", "apply:24", "schedule", "apply:24"])
+
+    def test_missing_identity_cannot_match_an_old_numeric_id(self):
+        for mode in ("2", "7"):
+            with self.subTest(mode=mode):
+                (self.root / "events").write_text("")
+                env = dict(MODE=mode, OUTBOUND="node", NODE="89", IDENTITY="id_89")
+                self.step("seed", WAN="0", **env)
+                before = self.state.read_text()
+                state = dict(line.split("=", 1) for line in before.splitlines())
+                (self.root / "generation").write_text(state["GENERATION"])
+                (self.root / "version").write_text(state["CONFIG_VER"])
+                missing = dict(env, IDENTITY="unresolvable")
+                self.step("restore", rc=1, **missing)
+                self.step("recover", rc=2, **missing)
+                self.assertEqual(self.state.read_text(), before)
+                self.assertEqual((self.root / "events").read_text(), "")
+                self.step("recover", **env)
+                self.assertIn("RUNTIME_MODE=tproxy_v6", self.state.read_text())
 
     def test_resolved_node_id_is_stable_across_restart_restore_and_retry(self):
         for mode in ("2", "7"):
