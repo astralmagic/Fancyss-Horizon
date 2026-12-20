@@ -618,7 +618,7 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
                         # loopback-only test lab, so explicitly allow only the
                         # local echo target.
                         "settings": {
-                            "firewall": [{
+                            "finalRules": [{
                                 "action": "allow",
                                 "network": "tcp,udp",
                                 "ip": ["127.0.0.1/32"],
