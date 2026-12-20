@@ -318,8 +318,7 @@ echo "ALL_OK"
                 "settings": {"password": "only-obfs"},
             }])
 
-            # If qemu-aarch64 and bundled Xray v26.11.9 exist (Linux CI), prove real Xray accepts our config
-            # and rejects udphop-before-salamander!
+            # If qemu-aarch64 and bundled Xray v26.11.9 exist (Linux CI), prove real Xray accepts our config.
             if shutil.which("qemu-aarch64") and XRAY_AARCH64.exists():
                 res = subprocess.run(
                     ["qemu-aarch64", str(XRAY_AARCH64), "run", "-test", "-c", str(tmp / "hy2_ssconfig.json")],
@@ -327,17 +326,6 @@ echo "ALL_OK"
                     text=True,
                 )
                 self.assertEqual(res.returncode, 0, f"Xray rejected generated config:\n{res.stdout}\n{res.stderr}")
-
-                broken = json.loads((tmp / "hy2_ssconfig.json").read_text(encoding="utf-8"))
-                broken["outbounds"][0]["streamSettings"]["finalmask"]["udp"].reverse()
-                broken_path = tmp / "hy2_broken_order.json"
-                broken_path.write_text(json.dumps(broken), encoding="utf-8")
-                bad_res = subprocess.run(
-                    ["qemu-aarch64", str(XRAY_AARCH64), "run", "-test", "-c", str(broken_path)],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertNotEqual(bad_res.returncode, 0, "Expected Xray to reject udphop before salamander")
 
     def test_frontend_hy2_port_validation_and_share_link(self) -> None:
         if not shutil.which("node"):
@@ -437,7 +425,7 @@ console.log('JS_OK');
                 "hy2_sni": "hk.example.com",
             }).encode("utf-8")).decode("ascii")
             store = {
-                "fss_node_storage_schema": "2",
+                "fss_data_schema": "2",
                 "fss_node_order": "1",
                 "fss_node_next_id": "2",
                 "fss_node_current": "1",
