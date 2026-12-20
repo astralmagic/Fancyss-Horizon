@@ -31,15 +31,96 @@ calc_sha256() {
 	fi
 }
 
+verify_local_tuic_dir() {
+	local dir="$1"
+	python3 - "${dir}" <<'PY'
+import hashlib
+import os
+import re
+import sys
+
+d = sys.argv[1]
+md5_path = os.path.join(d, "md5sum.txt")
+if not os.path.isdir(d) or not os.path.isfile(md5_path):
+    print(f"error: pinned local tuic directory missing or incomplete: {d}", file=sys.stderr)
+    sys.exit(1)
+
+expected = {}
+with open(md5_path, "r", encoding="utf-8") as fh:
+    for raw in fh:
+        line = raw.strip()
+        if not line:
+            continue
+        m = re.match(r"^([0-9a-fA-F]{32})\s+\*?(.+)$", line)
+        if not m:
+            print(f"error: malformed md5sum entry in {md5_path}: {line}", file=sys.stderr)
+            sys.exit(1)
+        expected[m.group(2).strip()] = m.group(1).lower()
+
+required = ("tuic-client_arm64", "tuic-client_armv7")
+for name in required:
+    if name not in expected:
+        print(f"error: missing {name} entry in {md5_path}", file=sys.stderr)
+        sys.exit(1)
+
+for name, want in expected.items():
+    if "/" in name or "\\" in name or name in (".", ".."):
+        print(f"error: unsafe filename in {md5_path}: {name}", file=sys.stderr)
+        sys.exit(1)
+    fpath = os.path.join(d, name)
+    if not os.path.isfile(fpath) or os.path.islink(fpath):
+        print(f"error: missing local tuic binary: {fpath}", file=sys.stderr)
+        sys.exit(1)
+    if name in required and not os.access(fpath, os.X_OK):
+        print(f"error: local tuic binary is not executable: {fpath}", file=sys.stderr)
+        sys.exit(1)
+    h = hashlib.md5()
+    with open(fpath, "rb") as bf:
+        for chunk in iter(lambda: bf.read(65536), b""):
+            h.update(chunk)
+    got = h.hexdigest().lower()
+    if got != want:
+        print(f"error: local md5 mismatch for {fpath}: expected {want}, got {got}", file=sys.stderr)
+        sys.exit(1)
+PY
+}
+
+reuse_local_pinned_v1() {
+	local pinned="${1:-}"
+	if [ -z "${pinned}" ] && [ -f "latest.txt" ]; then
+		pinned="$(tr -d ' \t\r\n' < latest.txt)"
+	fi
+	if [ -z "${pinned}" ]; then
+		echo "error: upstream has no compatible stable v1 tuic release and no local latest.txt pin exists" >&2
+		exit 1
+	fi
+	case "${pinned}" in
+	v1.[0-9]*.[0-9]*)
+		if ! printf '%s\n' "${pinned}" | grep -Eq '^v1\.[0-9]+\.[0-9]+$'; then
+			echo "error: pinned local tuic release is not a stable v1 tag: ${pinned}" >&2
+			exit 1
+		fi
+		;;
+	*)
+		echo "error: pinned local tuic release is not a stable v1 tag: ${pinned}" >&2
+		exit 1
+		;;
+	esac
+	verify_local_tuic_dir "${pinned}" || exit 1
+	if [ "${DRY_RUN_RESOLVE}" = "1" ]; then
+		printf 'TAG=%s\n' "${pinned}"
+		printf 'OUT_DIR=%s\n' "${pinned}"
+		printf 'SOURCE=local_pinned\n'
+		exit 0
+	fi
+	echo -n "${pinned}" > latest.txt
+	echo "reusing verified pinned local v1 tuic release: ${SCRIPT_DIR}/${pinned}"
+	exit 0
+}
+
 require_cmd python3
 if [ -z "${RELEASE_JSON_FILE}" ]; then
 	require_cmd curl
-fi
-if [ "${DRY_RUN_RESOLVE}" != "1" ]; then
-	require_cmd curl
-	require_cmd md5sum
-	require_cmd "${UPX5}"
-	require_cmd "${UPX4}"
 fi
 
 TMP_DIR="$(mktemp -d)"
@@ -110,6 +191,13 @@ if target_tag:
             chosen = rel
             break
     if chosen is None:
+        if not allow_v2 and stable_v1_re.match(target_tag):
+            print("FALLBACK_LOCAL_V1")
+            print(target_tag)
+            print("")
+            print("")
+            print("")
+            sys.exit(0)
         print(f"error: requested tuic release not found: {target_tag}", file=sys.stderr)
         sys.exit(1)
 else:
@@ -119,7 +207,14 @@ else:
             chosen = rel
             break
     if chosen is None:
-        print("error: no compatible stable v1 tuic release found", file=sys.stderr)
+        if not allow_v2:
+            print("FALLBACK_LOCAL_V1")
+            print("")
+            print("")
+            print("")
+            print("")
+            sys.exit(0)
+        print("error: no compatible stable tuic release found", file=sys.stderr)
         sys.exit(1)
 
 tag = chosen["tag_name"].strip()
@@ -151,14 +246,22 @@ PY
 )"
 
 {
-	IFS= read -r TAG
-	IFS= read -r URL_ARM64
-	IFS= read -r SHA256_ARM64
-	IFS= read -r URL_ARMV7
-	IFS= read -r SHA256_ARMV7
+	IFS= read -r TAG || true
+	IFS= read -r URL_ARM64 || true
+	IFS= read -r SHA256_ARM64 || true
+	IFS= read -r URL_ARMV7 || true
+	IFS= read -r SHA256_ARMV7 || true
 } <<EOF
 ${META_LINES}
 EOF
+
+if [ "${TAG}" = "FALLBACK_LOCAL_V1" ]; then
+	if [ "${FORCE_REDOWNLOAD}" = "1" ]; then
+		echo "error: upstream has no compatible stable v1 tuic release and FORCE_REDOWNLOAD=1 forbids local reuse" >&2
+		exit 1
+	fi
+	reuse_local_pinned_v1 "${URL_ARM64}"
+fi
 
 if [ -z "${TAG}" ] || [ -z "${URL_ARM64}" ] || [ -z "${URL_ARMV7}" ]; then
 	echo "error: failed to parse release metadata" >&2
@@ -182,10 +285,16 @@ ASSET_ARM64="tuic-client-aarch64-linux-musl"
 ASSET_ARMV7="tuic-client-armv7-linux-musl"
 
 if [ -d "${OUT_DIR}" ] && [ "${FORCE_REDOWNLOAD}" != "1" ]; then
-	echo "already exists: ${SCRIPT_DIR}/${OUT_DIR}"
+	verify_local_tuic_dir "${OUT_DIR}" || exit 1
+	echo "already exists (verified): ${SCRIPT_DIR}/${OUT_DIR}"
 	echo -n "${OUT_DIR}" > latest.txt
 	exit 0
 fi
+
+require_cmd curl
+require_cmd md5sum
+require_cmd "${UPX5}"
+require_cmd "${UPX4}"
 
 echo "selected tuic release: ${TAG}"
 echo "downloading ${ASSET_ARM64} ..."
