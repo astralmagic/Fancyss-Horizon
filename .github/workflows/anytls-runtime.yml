@@ -2,9 +2,9 @@ name: AnyTLS runtime regression
 
 on:
   push:
-    paths: ['tool/anytls-go/**', 'tests/**', 'build.sh', 'fancyss/install.sh', 'fancyss/uninstall.sh', 'fancyss/res/shunt_manifest.json.js', 'fancyss/res/ss-menu.js', 'fancyss/scripts/**', 'fancyss/ss/**', 'fancyss/webs/Module_shadowsocks.asp', 'binaries/Makefile', 'binaries/chinadns-ng/**', 'fancyss/bin-*/chinadns-ng', 'binaries/tuic-client/**', 'binaries/smartdns/**', 'doc/analysis/p2_hnd_v8_stability_triage.md', 'rules_ng/**', 'rules_ng2/**', 'scripts/**', '.github/workflows/anytls-runtime.yml']
+    paths: ['tool/anytls-go/**', 'binaries/anytls-zig/**', 'tests/**', 'build.sh', 'fancyss/install.sh', 'fancyss/uninstall.sh', 'fancyss/res/shunt_manifest.json.js', 'fancyss/res/ss-menu.js', 'fancyss/scripts/**', 'fancyss/ss/**', 'fancyss/webs/Module_shadowsocks.asp', 'binaries/Makefile', 'binaries/chinadns-ng/**', 'fancyss/bin-*/chinadns-ng', 'binaries/tuic-client/**', 'binaries/smartdns/**', 'doc/analysis/p2_hnd_v8_stability_triage.md', 'rules_ng/**', 'rules_ng2/**', 'scripts/**', '.github/workflows/anytls-runtime.yml']
   pull_request:
-    paths: ['tool/anytls-go/**', 'tests/**', 'build.sh', 'fancyss/install.sh', 'fancyss/uninstall.sh', 'fancyss/res/shunt_manifest.json.js', 'fancyss/res/ss-menu.js', 'fancyss/scripts/**', 'fancyss/ss/**', 'fancyss/webs/Module_shadowsocks.asp', 'binaries/Makefile', 'binaries/chinadns-ng/**', 'fancyss/bin-*/chinadns-ng', 'binaries/tuic-client/**', 'binaries/smartdns/**', 'doc/analysis/p2_hnd_v8_stability_triage.md', 'rules_ng/**', 'rules_ng2/**', 'scripts/**', '.github/workflows/anytls-runtime.yml']
+    paths: ['tool/anytls-go/**', 'binaries/anytls-zig/**', 'tests/**', 'build.sh', 'fancyss/install.sh', 'fancyss/uninstall.sh', 'fancyss/res/shunt_manifest.json.js', 'fancyss/res/ss-menu.js', 'fancyss/scripts/**', 'fancyss/ss/**', 'fancyss/webs/Module_shadowsocks.asp', 'binaries/Makefile', 'binaries/chinadns-ng/**', 'fancyss/bin-*/chinadns-ng', 'binaries/tuic-client/**', 'binaries/smartdns/**', 'doc/analysis/p2_hnd_v8_stability_triage.md', 'rules_ng/**', 'rules_ng2/**', 'scripts/**', '.github/workflows/anytls-runtime.yml']
   workflow_dispatch:
 
 permissions:
@@ -34,6 +34,7 @@ jobs:
             /fancyss/bin-*/chinadns-ng
             /binaries/sub-tool/sub-tool-v0.1.22-linux-x86_64
             /binaries/node-tool/node-tool-v0.1.17-linux-x86_64
+            /binaries/anytls-zig/anytls-zig-v0.1.12-linux-x86_64
             /binaries/tuic-client/get_latest.sh
             /binaries/tuic-client/latest.txt
             /binaries/smartdns/get_smartdns.sh
@@ -76,6 +77,11 @@ jobs:
             AnyTLSRuntimeTests.test_upstream_disconnect_allows_new_sessions \
             AnyTLSRuntimeTests.test_repeated_close_batches_allow_new_connections \
             AnyTLSRuntimeTests.test_short_concurrent_soak
+      - name: Zig v0.1.12 native CLI load, TLS verify, cap and resource cleanup
+        env:
+          ANYTLS_BIN: ${{ github.workspace }}/binaries/anytls-zig/anytls-zig-v0.1.12-linux-x86_64
+          ANYTLS_SOAK_SECONDS: '15'
+        run: python3 tests/test_anytls_runtime.py -v
       - name: Native CLI load, reconnect and resource cleanup
         env:
           ANYTLS_SOAK_SECONDS: '30'
