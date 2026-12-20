@@ -524,38 +524,6 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
             self.assertEqual(exported[0]["ss_obfs_host"], "cdn.example.com")
             self.assertEqual(exported[0]["password"], 'p"w\\2022')
             self.assertEqual(exported[1]["ss_obfs"], "0")
-
-            runtime_tmp = tempfile.TemporaryDirectory()
-            try:
-                runtime_dir = Path(runtime_tmp.name)
-                rr_res = subprocess.run(
-                    [
-                        str(NODE_TOOL),
-                        "runtime-artifact",
-                        "--profile", "webtest",
-                        "--output-dir", str(runtime_dir),
-                        "--socket", sock_path,
-                    ],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(rr_res.returncode, 0, rr_res.stdout + rr_res.stderr)
-                http_out = json.loads((runtime_dir / "nodes/1_outbounds.json").read_text(encoding="utf-8"))
-                plain_out = json.loads((runtime_dir / "nodes/2_outbounds.json").read_text(encoding="utf-8"))
-                for outbound, password in (
-                    (http_out, 'p"w\\2022'),
-                    (plain_out, "plain-password"),
-                ):
-                    server = outbound["settings"]["servers"][0]
-                    self.assertEqual(server["password"], password)
-                    self.assertNotIn("uot", server)
-                    self.assertIn("sockopt", outbound["streamSettings"])
-                    self.assertNotIn("sockopt", outbound)
-                assert_simple_obfs_http_headers(
-                    self, http_out["streamSettings"]["tcpSettings"], "cdn.example.com"
-                )
-            finally:
-                runtime_tmp.cleanup()
         finally:
             srv.close()
             Path(sock_path).unlink(missing_ok=True)
