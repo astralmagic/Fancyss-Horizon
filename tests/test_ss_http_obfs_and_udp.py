@@ -611,7 +611,20 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
                 server_cfg.write_text(json.dumps({
                     "log": {"loglevel": "warning"},
                     "inbounds": inbounds,
-                    "outbounds": [{"protocol": "freedom"}],
+                    "outbounds": [{
+                        "protocol": "freedom",
+                        # Xray 26 blocks private/reserved targets by default
+                        # for Shadowsocks-originated server traffic. This is a
+                        # loopback-only test lab, so explicitly allow only the
+                        # local echo target.
+                        "settings": {
+                            "firewall": [{
+                                "action": "allow",
+                                "network": "tcp,udp",
+                                "ip": ["127.0.0.1/32"],
+                            }],
+                        },
+                    }],
                 }), encoding="utf-8")
 
                 with _Process([qemu, str(XRAY_AARCH64), "run", "-c", str(server_cfg)], case / "server.log") as server_proc:
