@@ -1041,7 +1041,9 @@ fallback_ipv6_transient_wait() {
 }
 
 ipv6_runtime_config_version() {
-	local cfg_ipv6="${ss_basic_proxy_ipv6:-0}"
+	local cfg_ipv6="${ss_basic_proxy_ipv6:-0}" config_ts=""
+	# dbus export ss 不包含 Schema 2 的 fss_node_config_ts。所有入口使用同一读取方式。
+	config_ts="$(fss_get_node_config_ts)" || return 1
 	[ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ] && cfg_ipv6="1"
 	printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
 		"${ss_basic_enable:-0}" \
@@ -1052,7 +1054,7 @@ ipv6_runtime_config_version() {
 		"${ss_basic_proxy_ipv6_node:-}" \
 		"${ss_basic_proxy_ipv6_priority:-override}" \
 		"${ss_basic_shunt_rule_ts:-}" \
-		"${fss_node_config_ts:-}"
+		"${config_ts}"
 }
 
 write_ipv6_runtime_state() {
@@ -1066,16 +1068,21 @@ write_ipv6_runtime_state() {
 	wait_reason="${FSS_IPV6_WAIT_REASON:-}"
 	[ "${wait_state}" = "waiting" ] || wait_reason=""
 	want_mode="${FSS_IPV6_WANT_MODE:-${rt_mode}}"
-	cfg_ver="$(ipv6_runtime_config_version)"
+	cfg_ver="$(ipv6_runtime_config_version)" || return 1
 	now_ts="$(date +%s 2>/dev/null || echo 0)"
 	gen="${now_ts}.$$"
-	FSS_IPV6_RUNTIME_GENERATION="${gen}"
+	# A retry that lost connectivity again still belongs to the same bounded watcher.
+	if [ "${wait_state}" = "waiting" ] && [ -n "${FSS_IPV6_RETRY_GENERATION:-}" ] &&
+		[ "${cfg_ver}" = "${FSS_IPV6_RETRY_CONFIG_VER:-}" ]; then
+		gen="${FSS_IPV6_RETRY_GENERATION}"
+	fi
 	tmp_file="${state_file}.tmp.$$"
 	{
 		printf 'RUNTIME_MODE=%s\n' "${rt_mode}"
 		printf 'WAIT_STATE=%s\n' "${wait_state}"
 		printf 'WAIT_REASON=%s\n' "${wait_reason}"
 		printf 'WANT_MODE=%s\n' "${want_mode}"
+		printf 'SHUNT_INGRESS=%s\n' "${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-0}"
 		printf 'CONFIG_VER=%s\n' "${cfg_ver}"
 		printf 'GENERATION=%s\n' "${gen}"
 		printf 'UPDATED_AT=%s\n' "${now_ts}"
@@ -1083,6 +1090,8 @@ write_ipv6_runtime_state() {
 		rm -f "${tmp_file}" >/dev/null 2>&1 || true
 		return 1
 	}
+	FSS_IPV6_RUNTIME_GENERATION="${gen}"
+	FSS_IPV6_RUNTIME_CONFIG_VER="${cfg_ver}"
 }
 
 read_ipv6_runtime_state() {
@@ -1092,6 +1101,7 @@ read_ipv6_runtime_state() {
 	FSS_IPV6_STATE_WAIT_STATE=""
 	FSS_IPV6_STATE_WAIT_REASON=""
 	FSS_IPV6_STATE_WANT_MODE=""
+	FSS_IPV6_STATE_SHUNT_INGRESS=""
 	FSS_IPV6_STATE_CONFIG_VER=""
 	FSS_IPV6_STATE_GENERATION=""
 	FSS_IPV6_STATE_UPDATED_AT=""
@@ -1102,6 +1112,7 @@ read_ipv6_runtime_state() {
 		WAIT_STATE) FSS_IPV6_STATE_WAIT_STATE="${val}" ;;
 		WAIT_REASON) FSS_IPV6_STATE_WAIT_REASON="${val}" ;;
 		WANT_MODE) FSS_IPV6_STATE_WANT_MODE="${val}" ;;
+		SHUNT_INGRESS) FSS_IPV6_STATE_SHUNT_INGRESS="${val}" ;;
 		CONFIG_VER) FSS_IPV6_STATE_CONFIG_VER="${val}" ;;
 		GENERATION) FSS_IPV6_STATE_GENERATION="${val}" ;;
 		UPDATED_AT) FSS_IPV6_STATE_UPDATED_AT="${val}" ;;
@@ -1143,7 +1154,8 @@ schedule_ipv6_delayed_recovery() {
 	local delays="${FSS_IPV6_RECOVER_DELAYS:-5 10 15 30 30 60}"
 	local recover_cmd="${FSS_IPV6_RECOVER_CMD:-/koolshare/ss/ssconfig.sh}"
 	local expected_gen="${FSS_IPV6_RUNTIME_GENERATION:-}"
-	local expected_ver="$(ipv6_runtime_config_version)"
+	local expected_ver="${FSS_IPV6_RUNTIME_CONFIG_VER:-}"
+	[ -n "${expected_ver}" ] || expected_ver="$(ipv6_runtime_config_version)" || return 1
 	local bg_pid=""
 	pid_dir="$(dirname "${pid_file}")"
 	[ -d "${pid_dir}" ] || mkdir -p "${pid_dir}" >/dev/null 2>&1 || true
@@ -2469,6 +2481,18 @@ install_fail_closed_guard_family() {
 		return 1
 	fi
 
+	# Keep explicit IPv6 policies ahead of domestic and white-list returns during the switch.
+	if [ "${sfx}" = "6" ] && [ "${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-}" = "1" ]; then
+		local ingress_set=""
+		for ingress_set in fss_shunt_rule6 fss_shunt_dns_net6; do
+			if ! ${cmd} -t filter -A "${tmp_chain}" -m set --match-set "${ingress_set}" dst -j DROP >/dev/null 2>&1; then
+				${cmd} -t filter -F "${tmp_chain}" >/dev/null 2>&1 || true
+				${cmd} -t filter -X "${tmp_chain}" >/dev/null 2>&1 || true
+				return 1
+			fi
+		done
+	fi
+
 	# 全局或回国策略可接管大陆地址，保护链需覆盖所有启用的客户端策略。
 	if [ "${allow_china}" = "1" ]; then
 		if ! ${cmd} -t filter -A "${tmp_chain}" -m set --match-set "chnlist${sfx}" dst -j RETURN >/dev/null 2>&1 ||
@@ -2610,6 +2634,12 @@ verify_proxy_ingress_rules() {
 	if [ "${v6_reject}" = "1" ] || { [ "${v6_tproxy}" = "1" ] && [ "${ss_basic_mode}" = "7" ] && [ "${ss_basic_proxy_ipv6_outbound:-}" = "reject" ]; }; then
 		ip6tables -t filter -L SHADOWSOCKS6_BLOCK >/dev/null 2>&1 || return 1
 		ip6tables -t filter -C FORWARD -i br+ -j SHADOWSOCKS6_BLOCK >/dev/null 2>&1 || return 1
+		if [ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ] && [ "${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-}" = "1" ]; then
+			local ingress_set=""
+			for ingress_set in fss_shunt_rule6 fss_shunt_dns_net6; do
+				ip6tables -t filter -C SHADOWSOCKS6_BLOCK_SHU -m set --match-set "${ingress_set}" dst -j SHADOWSOCKS6_BLOCK_ACT >/dev/null 2>&1 || return 1
+			done
+		fi
 	fi
 	return 0
 }
@@ -3057,8 +3087,9 @@ dbus_eset(){
 
 prepare_shunt_ipv6_ingress() {
 	FSS_SHUNT_IPV6_INGRESS_ACTIVE=""
-	[ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${FSS_IPV6_RUNTIME_MODE:-}" != "reject_fw" ] &&
-		[ -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ] || return 0
+	[ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ] || return 0
+	# Waiting still needs the explicit CIDRs and cached AAAA addresses in the reject chain.
+	[ "${FSS_IPV6_RUNTIME_MODE:-}" != "reject_fw" ] || [ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ] || return 0
 	local stage="${FSS_SHUNT_RUNTIME_DIR}/ingress6.restore.$$"
 	(
 		printf '%s\n' 'create fss_shunt_rule6 hash:net family inet6' 'create fss_shunt_rule6_tmp hash:net family inet6' 'flush fss_shunt_rule6_tmp'
@@ -3089,7 +3120,8 @@ prepare_shunt_ipv6_dns_filter() {
 	[ "${ss_basic_mode:-}" = "7" ] && [ "${ss_basic_proxy_ipv6:-0}" = "1" ] || return 0
 	fss_require_shunt_lib >/dev/null 2>&1 || return 1
 	# Consume the policy generated with the installed Xray configuration.
-	[ "${FSS_IPV6_RUNTIME_MODE:-}" != "reject_fw" ] && [ -s "${FSS_SHUNT_DNS_IPV6_FILE}" ] || return 0
+	[ -s "${FSS_SHUNT_DNS_IPV6_FILE}" ] || return 0
+	[ "${FSS_IPV6_RUNTIME_MODE:-}" != "reject_fw" ] || [ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ] || return 0
 	if ! run fss-dns-filter -rules "${FSS_SHUNT_DNS_IPV6_FILE}" -check; then
 		echo_date "错误：无法加载分流 IPv6 DNS 过滤规则。"
 		return 1
@@ -9679,6 +9711,12 @@ _start_ipv6_reject_iptables() {
 
 	ensure_chain6 filter SHADOWSOCKS6_BLOCK_SHU || return 1
 	ip6tables -t filter -F SHADOWSOCKS6_BLOCK_SHU >/dev/null 2>&1 || return 1
+	if [ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ] && [ "${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-}" = "1" ]; then
+		local ingress_set=""
+		for ingress_set in fss_shunt_rule6 fss_shunt_dns_net6; do
+			append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set "${ingress_set}" dst -j SHADOWSOCKS6_BLOCK_ACT || return 1
+		done
+	fi
 	if [ "${ss_basic_shunt_ingress_mode:-2}" = "5" ]; then
 		append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set white_static6 dst -j RETURN || return 1
 		append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set white_list6 dst -j RETURN || return 1
@@ -10600,7 +10638,7 @@ restore_firewall_ipv6_mode() {
 		state_loaded="1"
 		local cur_ver=""
 		if type ipv6_runtime_config_version >/dev/null 2>&1; then
-			cur_ver="$(ipv6_runtime_config_version)"
+			cur_ver="$(ipv6_runtime_config_version)" || return 1
 			if [ -n "${FSS_IPV6_STATE_CONFIG_VER}" ] && [ "${cur_ver}" != "${FSS_IPV6_STATE_CONFIG_VER}" ]; then
 				return 1
 			fi
@@ -10613,6 +10651,17 @@ restore_firewall_ipv6_mode() {
 				FSS_IPV6_WAIT_REASON="${FSS_IPV6_STATE_WAIT_REASON}"
 				FSS_IPV6_WANT_MODE="${FSS_IPV6_STATE_WANT_MODE}"
 				FSS_IPV6_RUNTIME_GENERATION="${FSS_IPV6_STATE_GENERATION}"
+				FSS_IPV6_RUNTIME_CONFIG_VER="${FSS_IPV6_STATE_CONFIG_VER}"
+				FSS_SHUNT_IPV6_INGRESS_ACTIVE=""
+				if [ "${ss_basic_mode}" = "7" ]; then
+					if [ "${FSS_IPV6_STATE_SHUNT_INGRESS}" = "1" ]; then
+						ipset list fss_shunt_rule6 >/dev/null 2>&1 &&
+							ipset list fss_shunt_dns_net6 >/dev/null 2>&1 || return 1
+						FSS_SHUNT_IPV6_INGRESS_ACTIVE=1
+					elif ipv6_proxy_has_rule_policy; then
+						return 1
+					fi
+				fi
 				return 0
 				;;
 			*)
@@ -10654,6 +10703,7 @@ restore_firewall_ipv6_mode() {
 }
 
 recover_ipv6() {
+	local FSS_IPV6_RETRY_GENERATION="" FSS_IPV6_RETRY_CONFIG_VER=""
 	local expected_gen="${1:-}"
 	local expected_ver="${2:-}"
 	local cur_ver=""
@@ -10667,13 +10717,6 @@ recover_ipv6() {
 	ss_basic_proxy_ipv6_node="$(dbus get ss_basic_proxy_ipv6_node 2>/dev/null)"
 	ss_basic_proxy_ipv6_priority="$(dbus get ss_basic_proxy_ipv6_priority 2>/dev/null)"
 	ss_basic_shunt_rule_ts="$(dbus get ss_basic_shunt_rule_ts 2>/dev/null)"
-	fss_node_config_ts="$(dbus get fss_node_config_ts 2>/dev/null)"
-	if type fss_get_current_node_id >/dev/null 2>&1; then
-		ssconf_basic_node="$(fss_get_current_node_id 2>/dev/null)"
-	else
-		ssconf_basic_node="$(dbus get ssconf_basic_node 2>/dev/null)"
-	fi
-
 	if [ "${ss_basic_enable}" != "1" ] || [ "${ss_basic_status}" != "1" ]; then
 		echo_date "[ipv6-recover] 插件已停用或未运行，取消延迟恢复任务。"
 		clear_ipv6_runtime_state
@@ -10697,8 +10740,11 @@ recover_ipv6() {
 		return 2
 	fi
 
+	# Match apply_ss, including mode 7's resolved default node.
+	FSS_GLOBAL_BASIC_MODE="${ss_basic_mode}"
+	fss_base_load_current_node_env || return 1
 	FSS_IPV6_WAIT_STATE="waiting"
-	cur_ver="$(ipv6_runtime_config_version)"
+	cur_ver="$(ipv6_runtime_config_version)" || return 1
 	if [ -n "${expected_ver}" ] && [ "${cur_ver}" != "${expected_ver}" ]; then
 		echo_date "[ipv6-recover] 检测到节点或 IPv6 配置已变更，取消过时重试任务。"
 		return 2
@@ -10718,6 +10764,8 @@ recover_ipv6() {
 	fi
 
 	echo_date "[ipv6-recover] 检测到 WAN IPv6 已就绪，执行完整重建恢复 IPv6 透明代理..."
+	FSS_IPV6_RETRY_GENERATION="${FSS_IPV6_STATE_GENERATION}"
+	FSS_IPV6_RETRY_CONFIG_VER="${cur_ver}"
 	if ! apply_ss; then
 		echo_date "[ipv6-recover] 完整重建失败，保持现有防泄漏保护状态（未标记就绪）。"
 		return 1
@@ -10728,6 +10776,15 @@ recover_ipv6() {
 	fi
 	echo_date "[ipv6-recover] 重建后仍处于等待状态（原因：${FSS_IPV6_STATE_WAIT_REASON:-unknown}），继续保留保护。"
 	return 3
+}
+
+reload_waiting_ipv6_firewall() {
+	local FSS_FAIL_CLOSED_RESTART=1
+	install_fail_closed_guard || return 1
+	flush_iptables
+	load_iptables || return 1
+	verify_proxy_ingress_rules || return 1
+	remove_fail_closed_guard
 }
 
 apply_ss_by_nat() {
@@ -10749,16 +10806,20 @@ apply_ss_by_nat() {
 			echo_date "nat-start 检测到 WAN IPv6 仍未就绪，维持 IPv6 防泄漏保护（reject_fw）。"
 		fi
 	fi
-	restore_firewall_ipv6_mode || { apply_ss; return $?; }
 	fss_base_load_current_node_env || return 1
+	restore_firewall_ipv6_mode || { apply_ss; return $?; }
 	refresh_runtime_context
 	init_protocol_config_paths
 	add_wan_bypass_ips_to_ignlist
 	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_type}" = "0" ] && [ "${ss_basic_ss_obfs}" = "tls" ] && [ -z "$(pidof obfs-local)" ] && [ -x "/koolshare/ss/start-obfs.sh" ]; then
 		start_ss_obfs_helper
 	fi
-	flush_iptables
-	load_iptables || return 1
+	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
+		reload_waiting_ipv6_firewall || return 1
+	else
+		flush_iptables
+		load_iptables || return 1
+	fi
 	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ] && type schedule_ipv6_delayed_recovery >/dev/null 2>&1; then
 		local nat_pid_file="${FSS_IPV6_RECOVER_PID_FILE:-/var/run/fss_ipv6_recover.pid}"
 		local nat_pid=""
@@ -10794,7 +10855,6 @@ reload_iptables_only() {
 	local want_ssr_udp="0"
 
 	echo_date "[partial-reload] 正在校验防火墙局部重载前置条件..."
-	restore_firewall_ipv6_mode || return 1
 	if [ "${ss_basic_status}" != "1" ]; then
 		echo_date "[partial-reload] 服务未处于运行状态，回退完整重启。"
 		return 1
@@ -10830,6 +10890,7 @@ reload_iptables_only() {
 	fi
 
 	fss_base_load_current_node_env || return 1
+	restore_firewall_ipv6_mode || return 1
 	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_type}" = "1" ]; then
 		[ "${mangle}" = "1" ] && want_ssr_udp="1"
 		if ps w 2>/dev/null | grep -E 'rss-redir.*-u([[:space:]]|$)' | grep -v grep >/dev/null 2>&1; then
@@ -10844,6 +10905,10 @@ reload_iptables_only() {
 	echo_date "[partial-reload] 正在局部重载防火墙 / ACL 规则（不中断代理与 DNS）..."
 	refresh_runtime_context
 	add_wan_bypass_ips_to_ignlist
+	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
+		reload_waiting_ipv6_firewall
+		return $?
+	fi
 	flush_iptables
 	load_iptables || {
 		echo_date "[partial-reload] 防火墙规则加载失败，回退完整重启。"
