@@ -54,7 +54,8 @@ class IPv6OutboundPolicyTests(unittest.TestCase):
         )
         script = f"""
 {fns}
-dbus() {{ return 1; }}
+# Legacy numeric selection has a successfully read, empty identity.
+dbus() {{ [ "$1:$2" = get:ss_basic_proxy_ipv6_node_identity ]; }}
 fss_require_shunt_lib() {{ :; }}
 fss_shunt_target_is_proxy_node() {{ [ "$1" = "1" ] || [ "$1" = "9" ]; }}
 {extract_shell_function(SHUNT_SH, "fss_shunt_resolve_ipv6_node_id")}
@@ -223,7 +224,8 @@ fss_shunt_target_is_proxy_node() {{ [ "$1" = "1" ] || [ "$1" = "9" ]; }}
             addr_file = Path(tmp) / "addr.txt"
             script = f"""
 {fns}
-dbus() {{ return 1; }}
+# Legacy numeric selection has a successfully read, empty identity.
+dbus() {{ [ "$1:$2" = get:ss_basic_proxy_ipv6_node_identity ]; }}
 fss_require_shunt_lib() {{ :; }}
 fss_shunt_target_is_proxy_node() {{ [ "$1" = "9" ]; }}
 {extract_shell_function(SHUNT_SH, "fss_shunt_resolve_ipv6_node_id")}
@@ -325,7 +327,8 @@ FSS_SHUNT_RUNTIME_ACTIVE_FILE="{active_file}"
 FSS_SHUNT_RUNTIME_TARGET_FILE="{target_file}"
 FSS_SHUNT_RUNTIME_IPV6_FILE="{ipv6_file}"
 fss_shunt_rule_ipv6_requested() {{ [ -s "$FSS_SHUNT_RUNTIME_IPV6_FILE" ]; }}
-dbus() {{ return 1; }}
+# Legacy numeric selection has a successfully read, empty identity.
+dbus() {{ [ "$1:$2" = get:ss_basic_proxy_ipv6_node_identity ]; }}
 fss_shunt_mode_selected() {{ return 0; }}
 fss_shunt_validate_current_node() {{ return 0; }}
 fss_shunt_prepare_runtime() {{ return 0; }}
