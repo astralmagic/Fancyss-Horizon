@@ -51,7 +51,16 @@ def run_bash(script: str, env=None):
     merged_env = os.environ.copy()
     if env:
         merged_env.update(env)
-    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=merged_env)
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", encoding="utf-8", delete=False) as tf:
+        tf.write(script)
+        script_path = tf.name
+    try:
+        return subprocess.run(["bash", script_path], capture_output=True, text=True, env=merged_env)
+    finally:
+        try:
+            os.unlink(script_path)
+        except OSError:
+            pass
 
 
 class StaticIpCidrTests(unittest.TestCase):
