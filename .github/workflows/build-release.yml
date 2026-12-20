@@ -66,6 +66,7 @@ jobs:
           python3 tests/test_security_fixes.py -v
           python3 tests/test_anytls_integration.py -v
           python3 tests/test_uri_credentials_decode.py -v
+          python3 tests/test_hy2_port_hopping_obfs.py -v
           python3 tests/test_static_ip_cidr.py -v
 
       - name: Check lazy node environment derivation

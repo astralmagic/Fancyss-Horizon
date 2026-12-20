@@ -1556,6 +1556,7 @@ fss_prune_node_json() {
 			elif $type == "8" then
 				$k == "hy2_server"
 				or $k == "hy2_port"
+				or $k == "hy2_hop_interval"
 				or $k == "hy2_pass"
 				or $k == "hy2_up"
 				or $k == "hy2_dl"
@@ -2335,7 +2336,7 @@ fss_legacy_node_dump_to_v2_tsv() {
 			elif $type == "7" then
 				$k == "tuic_json"
 			elif $type == "8" then
-				$k == "hy2_server" or $k == "hy2_port" or $k == "hy2_pass" or $k == "hy2_up" or $k == "hy2_dl" or $k == "hy2_obfs" or $k == "hy2_obfs_pass" or $k == "hy2_sni" or $k == "hy2_pcs" or $k == "hy2_vcn" or $k == "hy2_ai" or $k == "hy2_tfo" or $k == "hy2_cg"
+				$k == "hy2_server" or $k == "hy2_port" or $k == "hy2_hop_interval" or $k == "hy2_pass" or $k == "hy2_up" or $k == "hy2_dl" or $k == "hy2_obfs" or $k == "hy2_obfs_pass" or $k == "hy2_sni" or $k == "hy2_pcs" or $k == "hy2_vcn" or $k == "hy2_ai" or $k == "hy2_tfo" or $k == "hy2_cg"
 			elif $type == "9" then
 				$k == "anytls_server" or $k == "anytls_port" or $k == "anytls_pass" or $k == "anytls_sni" or $k == "anytls_ai"
 			else
@@ -4851,7 +4852,7 @@ fss_restore_native_backup_v2() {
 				elif $type == "7" then
 					$k == "tuic_json"
 				elif $type == "8" then
-					$k == "hy2_server" or $k == "hy2_port" or $k == "hy2_pass" or $k == "hy2_up" or $k == "hy2_dl" or $k == "hy2_obfs" or $k == "hy2_obfs_pass" or $k == "hy2_sni" or $k == "hy2_pcs" or $k == "hy2_vcn" or $k == "hy2_ai" or $k == "hy2_tfo" or $k == "hy2_cg"
+					$k == "hy2_server" or $k == "hy2_port" or $k == "hy2_hop_interval" or $k == "hy2_pass" or $k == "hy2_up" or $k == "hy2_dl" or $k == "hy2_obfs" or $k == "hy2_obfs_pass" or $k == "hy2_sni" or $k == "hy2_pcs" or $k == "hy2_vcn" or $k == "hy2_ai" or $k == "hy2_tfo" or $k == "hy2_cg"
 				elif $type == "9" then
 					$k == "anytls_server" or $k == "anytls_port" or $k == "anytls_pass" or $k == "anytls_sni" or $k == "anytls_ai"
 				else
@@ -5610,4 +5611,64 @@ fss_sync_chain_dialer_identity_shadows() {
 ${node_ids}
 EOF
 	return 0
+}
+
+fss_hy2_normalize_port_spec() {
+	awk -v raw="$1" 'BEGIN {
+		gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", raw)
+		if (raw == "") exit 1
+		n = split(raw, items, /[,\/]/)
+		out = ""
+		for (i = 1; i <= n; i++) {
+			item = items[i]
+			gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", item)
+			if (item == "") exit 1
+			m = split(item, bounds, /[-:]/)
+			if (m < 1 || m > 2) exit 1
+			for (j = 1; j <= m; j++) {
+				b = bounds[j]
+				gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", b)
+				if (b !~ /^[0-9]+$/) exit 1
+				p = b + 0
+				if (p < 1 || p > 65535) exit 1
+				bounds[j] = p
+			}
+			if (m == 2 && bounds[2] < bounds[1]) exit 1
+			norm_item = (m == 2) ? (bounds[1] "-" bounds[2]) : (bounds[1] "")
+			out = (out == "") ? norm_item : (out "," norm_item)
+		}
+		printf "%s\n", out
+	}'
+}
+
+fss_hy2_first_port() {
+	local norm=""
+	norm="$(fss_hy2_normalize_port_spec "$1")" || return 1
+	printf '%s\n' "${norm%%[,-]*}"
+}
+
+fss_hy2_parse_hop_interval_opt() {
+	local raw="$1"
+	raw="$(printf '%s' "${raw}" | tr -d ' \t\r\n')"
+	[ -n "${raw}" ] || return 1
+	case "${raw}" in
+	*[sS]) raw="${raw%?}" ;;
+	esac
+	case "${raw}" in
+	""|*[!0-9]*) return 1 ;;
+	esac
+	if [ "${raw}" -lt 5 ] 2>/dev/null; then
+		return 1
+	fi
+	printf '%s\n' "${raw}"
+}
+
+fss_hy2_hop_seconds() {
+	local parsed=""
+	parsed="$(fss_hy2_parse_hop_interval_opt "$1" 2>/dev/null)" || parsed=""
+	if [ -n "${parsed}" ]; then
+		printf '%s\n' "${parsed}"
+	else
+		printf '30\n'
+	fi
 }
