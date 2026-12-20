@@ -85,14 +85,14 @@ cmp cold live
 
     def test_stale_or_unreadable_runtime_does_not_authorize_removal(self):
         fn = "\n".join(extract_shell_function(HOT_RELOAD_SH, name) for name in (
-            "hot_check_runtime_manifests", "hot_remove_runtime_rules_except",
+            "hot_remaining_rule_tags", "hot_remove_runtime_rules_except",
         ))
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(["sh", "-c", fn + r"""
 HOT_LAST_FILE=previous
 echo 'fss_default|1|||||append' > previous
 echo 'fss_default__2|2|||||append' > staged
-hot_remove_rules_from_file() { echo removed; }
+hot_remove_rules_from_file() { echo attempted; }
 hot_list_all_runtime_rule_tags() { cat live; }
 for tags in missing 'fss_default' 'fss_default__2' 'fss_default fss_default fss_default__2' \
     'fss_default__2 fss_default' 'fss_default__1 fss_default fss_default__2'; do
@@ -103,10 +103,16 @@ printf '%s\n' fss_webrtc fss_default fss_default__2 > live
 printf '%s\n' 'fss_webrtc|1|x||||prepend' 'fss_default|1|||||append' > previous
 if hot_remove_runtime_rules_except staged; then exit 1; fi
 echo 'fss_default|1|||||append' > previous
+# The API can return success without removing anything, or lose a route.
+if hot_remove_runtime_rules_except staged; then exit 1; fi
+hot_remove_rules_from_file() { echo fss_default__2 > live; }
+if hot_remove_runtime_rules_except staged; then exit 1; fi
+printf '%s\n' fss_webrtc fss_default fss_default__2 > live
+hot_remove_rules_from_file() { printf '%s\n' fss_webrtc fss_default__2 > live; }
 hot_remove_runtime_rules_except staged || exit 1
 """], cwd=tmp, capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, "removed\n")
+            self.assertEqual(result.stdout, "attempted\n")
 
     @unittest.skipUnless(os.getenv("FSS_XRAY_QEMU"), "requires unpacked HND Xray and QEMU")
     def test_xray_http_probe_and_client_routes(self):

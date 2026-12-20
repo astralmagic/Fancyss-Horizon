@@ -513,7 +513,9 @@ hot_list_all_runtime_rule_tags() {
 	return "${cat_rc}"
 }
 
-hot_check_runtime_manifests() {
+# Check the loaded manifests and print the precise rule order expected after
+# removing the first one, including independent rules and the untagged API.
+hot_remaining_rule_tags() {
 	local file="" live=""
 	for file in "$@"; do
 		[ -s "${file}" ] || return 1
@@ -530,8 +532,10 @@ hot_check_runtime_manifests() {
 				defaults++
 			} else if ($1 !~ /^fss_.+_(domain|ip)(__[0-9_]+)?$/ || $7 != "prepend") bad=1
 			expected[$1]=++total
+			if (FILENAME == ARGV[1]) remove[$1]=1
 			next
 		}
+		!($1 in remove) { print }
 		$1 in expected { if (expected[$1] != ++matched) bad=1; next }
 		/^fss_default(__[0-9_]+)?$/ || /^fss_status_probe(_s_[0-9_]+)?$/ { bad=1 }
 		END {
@@ -541,8 +545,12 @@ hot_check_runtime_manifests() {
 }
 
 hot_remove_runtime_rules_except() {
-	hot_check_runtime_manifests "${HOT_LAST_FILE}" "$1" || return 1
-	hot_remove_rules_from_file "${HOT_LAST_FILE}" 1
+	local expected="" actual=""
+	expected="$(hot_remaining_rule_tags "${HOT_LAST_FILE}" "$@")" || return 1
+	hot_remove_rules_from_file "${HOT_LAST_FILE}" 1 || return 1
+	# xapi-tool treats an empty gRPC response as success. Confirm the change.
+	actual="$(hot_list_all_runtime_rule_tags)" || return 1
+	[ "${actual}" = "${expected}" ]
 }
 
 hot_apply_rules_from_file() {
@@ -565,12 +573,9 @@ hot_apply_rules_from_file() {
 	return 0
 }
 
-hot_remove_all_managed_rules() {
-	hot_remove_rules_from_file "${HOT_LAST_FILE}"
-}
-
 hot_apply_all_rules() {
-	hot_apply_rules_from_file "${HOT_NEXT_FILE}"
+	hot_apply_rules_from_file "${HOT_NEXT_FILE}" || return 1
+	hot_remaining_rule_tags "${HOT_NEXT_FILE}" >/dev/null
 }
 
 hot_remove_staged_rules() {
@@ -604,7 +609,7 @@ hot_current_rule_ts() {
 hot_seed_exists() {
 	[ -s "${HOT_BASE_FILE}" ] && [ -s "${HOT_BASE_RULE_TS_FILE}" ] &&
 		[ -s "${HOT_APPLIED_RULE_TS_FILE}" ] && [ -f "${HOT_BASE_RULES_B64_FILE}" ] &&
-		[ -f "${HOT_BASE_DEFAULT_FILE}" ] && hot_check_runtime_manifests "${HOT_LAST_FILE}"
+		[ -f "${HOT_BASE_DEFAULT_FILE}" ] && hot_remaining_rule_tags "${HOT_LAST_FILE}" >/dev/null
 }
 
 hot_seed_matches_current() {
@@ -798,7 +803,7 @@ hot_reload_revert() {
 		hot_log "回滚时重建基线状态失败。"
 		return 1
 	}
-	hot_remove_all_managed_rules || {
+	hot_remove_runtime_rules_except || {
 		hot_log "回滚时删除旧规则失败。"
 		return 1
 	}
