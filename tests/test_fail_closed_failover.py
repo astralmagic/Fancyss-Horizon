@@ -167,6 +167,7 @@ class FailClosedRestartTests(unittest.TestCase):
                 SSCONFIG_PATH,
                 "apply_ss",
                 "preflight_ipv6_runtime_state",
+                "record_running_status",
                 "publish_ipv6_runtime_state",
                 "write_ipv6_runtime_state",
                 "read_ipv6_runtime_state",
@@ -244,7 +245,7 @@ write_numbers() {{ :; }}
 finish_start() {{ :; }}
 ss_post_start() {{ log_event post_start; }}
 check_status() {{ log_event monitor; }}
-dbus() {{ log_event "dbus:$*"; }}
+dbus() {{ log_event "dbus:$*"; if [ "$1:$2" = get:ss_basic_status ]; then echo 1; fi; }}
 
 {fn_code}
 
@@ -1500,10 +1501,12 @@ ss_basic_status=1
 ss_basic_mode=7
 scenario={scenario}
 echo_date() {{ :; }}
-fss_get_current_node_id() {{ echo 24; }}
+preflight_ipv6_runtime_state() {{ :; }}
+current=24
+fss_get_current_node_id() {{ echo "$current"; }}
 fss_get_failover_node_id() {{ echo 34; }}
 fss_next_ts_ms() {{ echo 1234567; }}
-fss_set_current_node_id() {{ echo current:$1; }}
+fss_set_current_node_id() {{ current=$1; echo current:$1; }}
 fss_set_failover_node_id() {{ echo backup:$1; [ "$scenario:$1" != dbus:24 ]; }}
 fss_shunt_store_default_node() {{ echo default:$1; }}
 fss_base_load_current_node_env() {{ [ "$FSS_FAILOVER_TARGET_NODE" = 34 ]; }}

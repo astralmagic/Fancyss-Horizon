@@ -2927,6 +2927,7 @@ fss_stage_static_set() {
 fss_commit_staged_ipsets() {
 	local restore="$1" pair="" swapped="" keep="" stage="" rc=0
 	local names="" name="" backups="" backup="" slot=0
+	local owners="${FSS_IPSET_BACKUP_DIR:-/var/run/fancyss_ipset_backups}"
 	shift
 	# A previous rollback may have left the only copy of the old contents
 	# in a stage. Move it out of reach of both restore's flush and cleanup.
@@ -2944,15 +2945,23 @@ fss_commit_staged_ipsets() {
 					slot=$((slot + 1))
 				done
 				backup="${stage}_bak${slot}"
+				(umask 077; mkdir -p "${owners}") || return 1
 				if ! ipset rename "${stage}" "${backup}" </dev/null >/dev/null 2>&1; then
 					printf '错误：无法保留旧集合 %s，中止交换。\n' "${stage}" >&2
 					return 1
 				fi
 				printf '上次回滚保留的 %s 已移至 %s。\n' "${stage}" "${backup}" >&2
+				# Record ownership only after a successful rename. If recording
+				# fails, leave the backup untouched for manual recovery.
+				if ! (umask 077; printf '%s\n' "${stage}" > "${owners}/${backup}"); then
+					printf '错误：无法记录备份 %s，保留集合并中止交换。\n' "${backup}" >&2
+					return 1
+				fi
 				backups="${backups} ${backup}"
 				;;
 			"${stage}_bak"*)
 				case "${name#"${stage}_bak"}" in ''|*[!0-9]*) continue ;; esac
+				[ -f "${owners}/${name}" ] && [ "$(cat "${owners}/${name}")" = "${stage}" ] || continue
 				backups="${backups} ${name}"
 				;;
 			esac
@@ -2986,8 +2995,12 @@ EOF
 	done
 	if [ "${rc}" = "0" ]; then
 		for backup in ${backups}; do
-			ipset destroy "${backup}" </dev/null >/dev/null 2>&1 ||
-				printf '警告：未能清理旧备份 %s。\n' "${backup}" >&2
+			# Revoke ownership before freeing the name for reuse.
+			if ! rm -f "${owners}/${backup}"; then
+				printf '警告：无法撤销备份记录，保留 %s。\n' "${backup}" >&2
+			elif ! ipset destroy "${backup}" </dev/null >/dev/null 2>&1; then
+				printf '警告：未能清理旧备份 %s，请手动检查。\n' "${backup}" >&2
+			fi
 		done
 	fi
 	return "${rc}"
@@ -10597,7 +10610,7 @@ check_status() {
 disable_ss() {
 	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
 	type clear_ipv6_runtime_state >/dev/null 2>&1 && clear_ipv6_runtime_state
-	rm -f "${FIREWALL_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}"
+	rm -f "${FIREWALL_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	echo_date ------------------------- 关闭【科学上网】 -----------------------------
@@ -10637,7 +10650,21 @@ disable_ss() {
 	echo_date ------------------------ 【科学上网】已关闭 ----------------------------
 }
 
+# Verify the write before callbacks or a delayed watcher can observe a cold service.
+record_running_status() {
+	local attempt="" actual=""
+	for attempt in 1 2; do
+		if dbus set ss_basic_status=1 && actual="$(dbus get ss_basic_status)" && [ "${actual}" = 1 ]; then
+			ss_basic_status=1
+			rm -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
+			return 0
+		fi
+	done
+	return 1
+}
+
 apply_ss() {
+	local rollback_node="${1:-}"
 	local shunt_hot_restart="0"
 	local shunt_prev_xray_json=""
 	local FSS_FAIL_CLOSED_RESTART="0"
@@ -10663,7 +10690,12 @@ apply_ss() {
 		echo_date "链式代理预检未通过，保留当前服务和防火墙状态，中止启动。"
 		return 1
 	fi
-	if ! preflight_ipv6_runtime_state; then
+	# Rollback is already under the switch lock and guard. A broken state
+	# directory cannot be allowed to strand an uncommitted candidate.
+	if [ -n "${rollback_node}" ]; then
+		[ "${ssconf_basic_node}" = "${rollback_node}" ] || return 1
+		ss_basic_status=1
+	elif [ -z "${FSS_FAILOVER_TARGET_NODE:-}" ] && ! preflight_ipv6_runtime_state; then
 		echo_date "错误：IPv6 状态目录不可写或无法替换文件，保留现有服务和防火墙。"
 		return 1
 	fi
@@ -10673,9 +10705,10 @@ apply_ss() {
 		return 1
 	fi
 	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
-	if [ "${ss_basic_status}" == "1" ];then
+	if [ "${ss_basic_status}" = 1 ] || [ -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ]; then
+		ss_basic_status=1
 		FSS_FAIL_CLOSED_RESTART="1"
-		if shunt_hot_restart_eligible; then
+		if [ -z "${rollback_node}" ] && shunt_hot_restart_eligible; then
 			shunt_prev_xray_json="/tmp/fss_shunt_prev_xray.json.$$"
 			cp -f /koolshare/ss/xray.json "${shunt_prev_xray_json}" >/dev/null 2>&1 || shunt_prev_xray_json=""
 			if [ -s "${shunt_prev_xray_json}" ]; then
@@ -10716,12 +10749,12 @@ apply_ss() {
 			close_in_five flag
 		fi
 	else
-		[ "${ss_basic_type}" == "0" ] && creat_xray_ss_json
-		[ "${ss_basic_type}" == "1" ] && creat_ssr_json
-		[ "${ss_basic_type}" == "3" ] && creat_vmess_json
-		[ "${ss_basic_type}" == "4" ] && creat_vless_json
-		[ "${ss_basic_type}" == "5" ] && creat_trojan_json
-		[ "${ss_basic_type}" == "8" ] && creat_hy2_json
+		[ "${ss_basic_type}" = "0" ] && creat_xray_ss_json
+		[ "${ss_basic_type}" = "1" ] && creat_ssr_json
+		[ "${ss_basic_type}" = "3" ] && creat_vmess_json
+		[ "${ss_basic_type}" = "4" ] && creat_vless_json
+		[ "${ss_basic_type}" = "5" ] && creat_trojan_json
+		[ "${ss_basic_type}" = "8" ] && creat_hy2_json
 	fi
 	if [ -n "${FSS_IPV6_EXIT_SERVER_ADDR:-}" ] || [ -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ]; then
 		add_wan_bypass_ips_to_ignlist
@@ -10754,15 +10787,15 @@ apply_ss() {
 			start_xray
 		fi
 	else
-		[ "${ss_basic_type}" == "0" ] && start_xray
-		[ "${ss_basic_type}" == "1" ] && start_ssr_redir
-		[ "${ss_basic_type}" == "3" ] && start_xray
-		[ "${ss_basic_type}" == "4" ] && start_xray
-		[ "${ss_basic_type}" == "5" ] && start_trojan
-		[ "${ss_basic_type}" == "6" ] && start_naive
-		[ "${ss_basic_type}" == "7" ] && start_tuic
-		[ "${ss_basic_type}" == "8" ] && start_hy2
-		[ "${ss_basic_type}" == "9" ] && start_anytls
+		[ "${ss_basic_type}" = "0" ] && start_xray
+		[ "${ss_basic_type}" = "1" ] && start_ssr_redir
+		[ "${ss_basic_type}" = "3" ] && start_xray
+		[ "${ss_basic_type}" = "4" ] && start_xray
+		[ "${ss_basic_type}" = "5" ] && start_trojan
+		[ "${ss_basic_type}" = "6" ] && start_naive
+		[ "${ss_basic_type}" = "7" ] && start_tuic
+		[ "${ss_basic_type}" = "8" ] && start_hy2
+		[ "${ss_basic_type}" = "9" ] && start_anytls
 	fi
 
 	if [ "${bootstrap_dns_first}" != "1" ]; then
@@ -10789,6 +10822,11 @@ apply_ss() {
 	fi
 	load_iptables || return 1
 	if [ "${FSS_FAIL_CLOSED_RESTART}" = "1" ]; then
+		if [ -n "${rollback_node}" ] && { [ "${ssconf_basic_node}" != "${rollback_node}" ] ||
+			[ -z "$(fss_socks5_open_bin 2>/dev/null)" ]; }; then
+			echo_date "[failover] 原节点或代理监听未恢复，保留保护链。"
+			return 1
+		fi
 		if ! verify_proxy_ingress_rules; then
 			echo_date "错误：未检测到透明代理 PREROUTING 入口跳转，保留 Fail-Closed 保护链不予卸载！"
 			close_in_five flag
@@ -10800,12 +10838,31 @@ apply_ss() {
 	fi
 	# The firewall and processes are live. Restore supervision and scheduled
 	# jobs even if publication fails, without announcing a successful start.
-	publish_ipv6_runtime_state || state_rc=1
-	if [ "${state_rc}" = 0 ] && [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-}" = "1" ]; then
-		if ! touch "${FSS_SHUNT_DNS_READY_FILE}"; then
-			echo_date "错误：无法启用分流 IPv6 DNS 引流。"
-			close_in_five flag
+	if ! record_running_status; then
+		echo_date "错误：无法确认服务运行状态，保留监控与防火墙。"
+		printf '%s\n' 1 > "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ||
+			echo_date "错误：无法记录待恢复状态。"
+		state_rc=1
+	fi
+	# Keep a waiting generation recoverable during DBus outages. Never
+	# publish a new ready state if the service status could not be committed.
+	if [ "${state_rc}" = 0 ] || [ "${FSS_IPV6_WAIT_STATE:-}" = waiting ]; then
+		publish_ipv6_runtime_state || state_rc=1
+	else
+		clear_ipv6_runtime_state
+	fi
+	if [ "${state_rc}" = 0 ] && [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-}" = 1 ] &&
+		! touch "${FSS_SHUNT_DNS_READY_FILE}"; then
+		echo_date "错误：无法启用分流 IPv6 DNS 引流，保留监控与防火墙。"
+		rm -f "${FSS_SHUNT_DNS_READY_FILE}"
+		# Keep an existing WAN waiter. Otherwise let the bounded recovery
+		# task retry the full DNS/firewall handoff, without reporting ready.
+		if [ "${FSS_IPV6_WAIT_STATE:-}" != waiting ]; then
+			FSS_IPV6_WAIT_STATE=waiting
+			FSS_IPV6_WAIT_REASON=dns_not_ready
+			publish_ipv6_runtime_state || clear_ipv6_runtime_state
 		fi
+		state_rc=1
 	fi
 	#restart_dnsmasq
 	auto_start
@@ -10822,13 +10879,15 @@ apply_ss() {
 			sh /koolshare/scripts/ss_shunt_hot_reload.sh seed >/dev/null 2>&1 || true
 		fi
 	fi
-	# The next attempt must use the guarded restart path even on a late failure.
-	dbus set ss_basic_status="1" || { echo_date "错误：无法记录服务运行状态。"; state_rc=1; }
 	if [ "${state_rc}" = 0 ]; then
 		echo_date ------------------------ 【科学上网】 启动完毕 ------------------------
 	fi
 	FSS_SKIP_XRAY_PORT_CLEANUP=""
 	rm -f "${shunt_prev_xray_json}" >/dev/null 2>&1
+	# Only a fully restored data path may report a metadata-only failure.
+	if [ -n "${rollback_node}" ] && [ "${state_rc}" != 0 ]; then
+		return 3
+	fi
 	return "${state_rc}"
 }
 
@@ -10946,20 +11005,23 @@ recover_ipv6() {
 	local cur_ver=""
 
 	# 在锁内重读持久化开关、活动节点与运行配置，避免使用入锁前的过时状态
-	ss_basic_enable="$(dbus get ss_basic_enable 2>/dev/null)"
-	ss_basic_status="$(dbus get ss_basic_status 2>/dev/null)"
-	ss_basic_mode="$(dbus get ss_basic_mode 2>/dev/null)"
-	ss_basic_proxy_ipv6="$(dbus get ss_basic_proxy_ipv6 2>/dev/null)"
-	ss_basic_proxy_ipv6_outbound="$(dbus get ss_basic_proxy_ipv6_outbound 2>/dev/null)"
-	ss_basic_proxy_ipv6_node="$(dbus get ss_basic_proxy_ipv6_node 2>/dev/null)"
-	ss_basic_proxy_ipv6_node_identity="$(dbus get ss_basic_proxy_ipv6_node_identity 2>/dev/null)"
-	ss_basic_proxy_ipv6_priority="$(dbus get ss_basic_proxy_ipv6_priority 2>/dev/null)"
-	ss_basic_shunt_rule_ts="$(dbus get ss_basic_shunt_rule_ts 2>/dev/null)"
-	if [ "${ss_basic_enable}" != "1" ] || [ "${ss_basic_status}" != "1" ]; then
+	ss_basic_enable="$(dbus get ss_basic_enable 2>/dev/null)" || return 1
+	ss_basic_status="$(dbus get ss_basic_status 2>/dev/null)" || return 1
+	if [ "${ss_basic_enable}" != 1 ] || { [ "${ss_basic_status}" != 1 ] &&
+		[ ! -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ]; }; then
 		echo_date "[ipv6-recover] 插件已停用或未运行，取消延迟恢复任务。"
 		clear_ipv6_runtime_state
 		return 2
 	fi
+	ss_basic_mode="$(dbus get ss_basic_mode 2>/dev/null)" || return 1
+	ss_basic_proxy_ipv6="$(dbus get ss_basic_proxy_ipv6 2>/dev/null)" || return 1
+	ss_basic_proxy_ipv6_outbound="$(dbus get ss_basic_proxy_ipv6_outbound 2>/dev/null)" || return 1
+	if [ "${ss_basic_proxy_ipv6_outbound}" = node ]; then
+		ss_basic_proxy_ipv6_node="$(dbus get ss_basic_proxy_ipv6_node 2>/dev/null)" || return 1
+		ss_basic_proxy_ipv6_node_identity="$(dbus get ss_basic_proxy_ipv6_node_identity 2>/dev/null)" || return 1
+	fi
+	ss_basic_proxy_ipv6_priority="$(dbus get ss_basic_proxy_ipv6_priority 2>/dev/null)" || return 1
+	ss_basic_shunt_rule_ts="$(dbus get ss_basic_shunt_rule_ts 2>/dev/null)" || return 1
 	if [ "${ss_basic_proxy_ipv6}" != "1" ]; then
 		echo_date "[ipv6-recover] IPv6 代理开关已关闭，取消延迟恢复任务。"
 		return 2
@@ -10992,6 +11054,10 @@ recover_ipv6() {
 		return 2
 	fi
 
+	if [ "${ss_basic_status}" != 1 ]; then
+		[ -n "$(fss_socks5_open_bin 2>/dev/null)" ] || return 1
+		record_running_status || return 1
+	fi
 	if ! check_wan_ipv6_ready; then
 		echo_date "[ipv6-recover] WAN IPv6 仍未就绪，保持防泄漏保护。"
 		return 3
@@ -11931,7 +11997,7 @@ reload_proxy_only() {
 # Run under koolss.lock. Configuration generation reads the candidate locally until recovery succeeds.
 failover_switch() {
 	local reason="$1" previous="$2" target="$3"
-	local next_rule_ts=""
+	local next_rule_ts="" actual_node=""
 	local FSS_FAILOVER_TARGET_NODE="" default_spec=""
 	local ss_basic_shunt_default_node="${ss_basic_shunt_default_node}"
 	local rollback_ok=1 old_default="" old_identity="" recovery="" hot="/koolshare/scripts/ss_shunt_hot_reload.sh"
@@ -11966,6 +12032,13 @@ failover_switch() {
 	FSS_FAILOVER_TARGET_NODE="${target}"
 	fss_base_load_current_node_env || return 1
 
+	# Check before any API write or proxy stop. A pre-existing outage must
+	# not trigger a destructive rollback of a service we have not touched.
+	preflight_ipv6_runtime_state || {
+		echo_date "[failover] 运行状态预检失败，保留原节点和防火墙。"
+		return 1
+	}
+
 	# close_in_five exits its shell. Only the outer dispatcher may release the transaction lock.
 	if firewall_profile_matches && { [ "${ss_basic_mode}" != "7" ] || [ ! -f "${dns_flag}" ]; }; then
 		if [ "${ss_basic_mode}" = "7" ] && [ -x "${hot}" ] &&
@@ -11991,6 +12064,7 @@ failover_switch() {
 
 	FSS_FAILOVER_TARGET_NODE=""
 	if fss_set_current_node_id "${target}" &&
+		actual_node="$(fss_get_current_node_id)" && [ "${actual_node}" = "${target}" ] &&
 		{ [ "${ss_basic_mode}" != "7" ] || fss_shunt_store_default_node "${target}"; } &&
 		{ [ "${reason}" != "switch_backup" ] || fss_set_failover_node_id "${previous}"; } &&
 		{ [ "${ss_basic_mode}" != "7" ] || dbus set ss_basic_shunt_rule_ts="${next_rule_ts}"; }; then
@@ -12014,9 +12088,8 @@ failover_switch() {
 		dbus set "${FSS_SHUNT_DEFAULT_NODE_IDENTITY_DBUS_KEY}=${old_identity}" || rollback_ok=0
 	fi
 	if [ "${rollback_ok}" != "1" ]; then
-		echo_date "[failover] DBus 回滚未完成，保留保护链并等待恢复。"
-		install_fail_closed_guard || echo_date "[failover] 无法安装保护链，请检查现有防火墙。"
-		return 1
+		echo_date "[failover] DBus 回滚未完成，无法安全重启原节点。"
+		return 3
 	fi
 	return 2
 }
@@ -12218,14 +12291,40 @@ reload_scopes)
 	exit ${reload_rc}
 	;;
 failover_switch)
+	# Open once, before changing the service. A missing log directory
+	# during rollback must never skip recovery or the fail-closed cleanup.
+	exec >> "${LOG_FILE}" 2>&1
 	set_lock
 	reload_rc=0
-	failover_switch "$2" "$3" "$4" >> "${LOG_FILE}" 2>&1 || reload_rc=$?
-	unset_lock
-	if [ "${reload_rc}" = "2" ]; then
-		# 配置仍指向原选择，重新读取 DBus，在保护链下恢复。
-		sh /koolshare/ss/ssconfig.sh restart >> "${LOG_FILE}" 2>&1
+	# Isolate the candidate environment. Never release the lock between
+	# failure and rollback, including when close_in_five exits a subshell.
+	( failover_switch "$2" "$3" "$4" ) || reload_rc=$?
+	if [ "${reload_rc}" = 2 ] || [ "${reload_rc}" = 3 ]; then
+		rollback_rc=1
+		if [ "${reload_rc}" = 2 ]; then
+			rollback_rc=0
+			(
+				unset_lock() { :; }
+				install_fail_closed_guard || exit 1
+				[ "$(dbus get ss_basic_enable)" = 1 ] && rollback_node="$(fss_get_current_node_id)" &&
+					[ "${rollback_node}" = "$3" ] || exit 1
+				apply_ss "$3"
+			) || rollback_rc=$?
+		fi
+		case "${rollback_rc}" in
+		0) echo_date "[failover] 已恢复原节点 $3。" ;;
+		3) echo_date "[failover] 已恢复原节点 $3，运行状态发布仍失败。" ;;
+		*)
+			echo_date "[failover] 恢复原节点失败，停止未提交的代理并保留保护链。"
+			install_fail_closed_guard || echo_date "[failover] 无法安装保护链，请检查现有防火墙。"
+			stop_ipv6_delayed_recovery
+			clear_ipv6_runtime_state
+			rm -f "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
+			kill_proxy_only
+			;;
+		esac
 	fi
+	unset_lock
 	exit ${reload_rc}
 	;;
 reload_proxy_only)
