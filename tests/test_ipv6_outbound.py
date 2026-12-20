@@ -275,7 +275,6 @@ printf '%s' "${{FSS_IPV6_EXIT_SERVER_ADDR}}" > "{addr_file}"
                 "fss_shunt_rule_ipv6_tag",
                 "fss_shunt_write_ipv6_dns_policy",
                 "fss_shunt_emit_status_probe_route_rule",
-                "fss_shunt_host_from_url",
                 "fss_shunt_json_array_from_file",
                 "fss_shunt_emit_extra_outbounds_file",
                 "fss_shunt_emit_outbounds_json",
@@ -367,6 +366,16 @@ fss_shunt_write_ipv6_dns_policy "{dns_file}"
                     config["dns_policy"] = dns_file.read_text(encoding="utf-8").splitlines()
                 return config
 
+        # IPv4-only probes use the existing SOCKS inbound. Changing either URL
+        # must not change transparent routing, including DIRECT and REJECT.
+        ipv4 = build_shunt_cfg({"ss_basic_proxy_ipv6": "0"})
+        self.assertEqual(ipv4["routing"], build_shunt_cfg({
+            "ss_basic_proxy_ipv6": "0", "ss_basic_furl": "http://openai.com/",
+            "ss_basic_curl": "http://baidu.com/",
+        })["routing"])
+        self.assertFalse(any("status_probe" in rule.get("ruleTag", "") for rule in ipv4["routing"]["rules"]))
+        self.assertEqual(ipv4["routing"]["rules"][0]["inboundTag"], ["socks-in"])
+
         # Case A: node + override
         cfg_ovr = build_shunt_cfg(
             {
@@ -387,10 +396,16 @@ fss_shunt_write_ipv6_dns_policy "{dns_file}"
         self.assertNotIn("inboundTag", rules_by_tag["fss_r_cn_domain"])
         self.assertNotIn("inboundTag", rules_by_tag["fss_r_ad_domain"])
         # Status probes split cleanly between IPv4 (proxy1) and IPv6 (proxy9)
-        self.assertEqual(rules_by_tag["fss_status_probe"]["inboundTag"], ["tproxy-in"])
-        self.assertEqual(rules_by_tag["fss_status_probe"]["outboundTag"], "proxy1")
+        self.assertEqual(rules_by_tag["fss_in_status_probe"]["inboundTag"], ["tproxy-in"])
+        self.assertEqual(rules_by_tag["fss_in_status_probe"]["outboundTag"], "proxy1")
         self.assertEqual(rules_by_tag["fss_in_status_probe_v6"]["inboundTag"], ["tproxy-in-v6"])
         self.assertEqual(rules_by_tag["fss_in_status_probe_v6"]["outboundTag"], "proxy9")
+        for tag in ("fss_in_status_probe", "fss_in_status_probe_v6"):
+            probe = rules_by_tag[tag]
+            self.assertNotIn("domain", probe)
+            self.assertEqual(probe["network"], "tcp")
+            self.assertEqual(set(probe["localIP"]), {"127.0.0.1", "::1"})
+            self.assertEqual(probe["attrs"], {":method": "^HEAD$", "user-agent": "^status-tool/"})
         # fss_in_ipv6_exit sits right before fss_default
         rule_tags_order = [r.get("ruleTag") for r in cfg_ovr["routing"]["rules"]]
         self.assertEqual(rule_tags_order[-2:], ["fss_in_ipv6_exit", "fss_default"])
@@ -1240,7 +1255,6 @@ reconcile_fail_closed_ipsets
                 "fss_shunt_emit_status_probe_route_rule",
                 "fss_shunt_get_webrtc_proxy_target",
                 "fss_shunt_emit_webrtc_route_rule",
-                "fss_shunt_host_from_url",
                 "fss_shunt_json_array_from_file",
                 "fss_shunt_make_rule_tag",
                 "fss_shunt_inherited_ipv6_tag",
