@@ -7630,12 +7630,12 @@ function is_valid_static_ip_cidr(token) {
 }
 
 function validate_static_ip_cidr_textarea(rawText, label) {
-	var text = String(rawText || "").replace(/\r/g, "");
+	var text = String(rawText || "").replace(/\r\n?/g, "\n").replace(/[\u3000\u00a0]/g, " ");
 	var lines = text.split("\n");
 	for (var i = 0; i < lines.length; i++) {
-		var stripped = lines[i].replace(/#.*/, "").replace(/^\s+|\s+$/g, "");
+		var stripped = lines[i].replace(/#.*/, "").replace(/^[ \t]+|[ \t]+$/g, "");
 		if (!stripped) continue;
-		var tokens = stripped.split(/\s+/);
+		var tokens = stripped.split(/[ \t]+/);
 		for (var j = 0; j < tokens.length; j++) {
 			if (!is_valid_static_ip_cidr(tokens[j])) {
 				return {
