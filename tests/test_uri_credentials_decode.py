@@ -19,7 +19,7 @@ SUB_SH = ROOT / "fancyss/scripts/ss_node_subscribe.sh"
 COMMON_SH = ROOT / "fancyss/scripts/ss_node_common.sh"
 WEBTEST_GEN_SH = ROOT / "fancyss/scripts/ss_webtest_gen.sh"
 ASP_PATH = ROOT / "fancyss/webs/Module_shadowsocks.asp"
-SUB_TOOL_DEFAULT = ROOT / "binaries/sub-tool/sub-tool-v0.1.24-linux-x86_64"
+SUB_TOOL_DEFAULT = ROOT / "binaries/sub-tool/sub-tool-v0.1.25-linux-x86_64"
 
 
 def extract_js_function(path: Path, name: str) -> str:
@@ -46,6 +46,35 @@ class TestUriCredentialsDecode(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertGreaterEqual(int(m.group(1)), 8)
 
+    def test_webtest_shell_json_helpers_escape_quotes_and_backslashes(self):
+        names = (
+            "wt_json_escape_str",
+            "wt_get_value_empty",
+            "wt_get_value_null",
+            "wt_get_value_speed",
+            "wt_get_host",
+            "wt_get_ws_header",
+        )
+        fns = "\n".join(extract_shell_function(WEBTEST_GEN_SH, name) for name in names)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = f"""
+{fns}
+wt_get_value_empty 'p"w\\2022'
+wt_get_value_null 's"n\\i'
+wt_get_value_speed 'u"p\\1'
+wt_get_host 'h"o\\st'
+wt_get_ws_header 'w"s\\host'
+"""
+            res = run_bash_file(script, root)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            values = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+            self.assertEqual(values[0], 'p"w\\2022')
+            self.assertEqual(values[1], 's"n\\i')
+            self.assertEqual(values[2], 'u"p\\1mbps')
+            self.assertEqual(values[3], ['h"o\\st'])
+            self.assertEqual(values[4], {"Host": 'w"s\\host'})
+
     def test_shell_fallback_ss_trojan_naive_single_pass_component_decode(self):
         fns = "\n".join(
             extract_shell_function(SUB_SH, name)
@@ -64,6 +93,8 @@ class TestUriCredentialsDecode(unittest.TestCase):
         b64_ss2022_pct = b64_ss2022.rstrip("=") + "%3D" * (len(b64_ss2022) - len(b64_ss2022.rstrip("=")))
         b64_lit = base64.b64encode(b"aes-256-gcm:raw+a%3Dpass%25").decode()
         b64_legacy = base64.b64encode(b"aes-256-gcm:leg+a%3D1@1.2.3.4:8388").decode()
+        b64_at_pass = base64.b64encode(b"aes-256-gcm:a@b").decode()
+        b64_hash_pass = base64.b64encode(b"aes-256-gcm:a#b").decode()
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -97,10 +128,15 @@ json_write_object() {{ jq -cn "${{_J_ARGS[@]}}" '$ARGS.named' >> "$1"; }}
 add_ss_node '2022-blake3-aes-128-gcm:a+b%2Bc%3Dd%3Ae%40f%25g%253Dh%20i%zz@1.2.3.4:443#SS2022-Plain' 2
 # 2. Plaintext SIP022 with %3A separator
 add_ss_node '2022-blake3-aes-256-gcm%3AkeyA%3D%3D%3AkeyB%3D%3D@1.2.3.4:443#SS2022-Colon' 2
+# 2b. Mixed separators: %3A method delimiter plus literal ':' in the password
+add_ss_node '2022-blake3-aes-256-gcm%3AkeyA%3D%3D:keyB%3D%3D@1.2.3.4:443#SS2022-MixedSep' 2
 # 3. Base64 userinfo with %3D padding
 add_ss_node '{b64_ss2022_pct}@1.2.3.4:443#SS2022-B64' 2
 # 4. Base64 userinfo containing literal %3D must NOT double-decode
 add_ss_node '{b64_lit}@1.2.3.4:443#SS-Lit' 2
+# 4b. Literal '@' / '#' inside a Base64-decoded password are not URI delimiters
+add_ss_node '{b64_at_pass}@1.2.3.4:443#SS-B64-At' 2
+add_ss_node '{b64_hash_pass}@1.2.3.4:443#SS-B64-Hash' 2
 # 5. Legacy full-base64 SS URI
 add_ss_node '{b64_legacy}#SS-Legacy' 2
 # 6. Trojan URI
@@ -118,8 +154,14 @@ add_naive_node 'naive+quic' '%20u%40%3A+%2541%20:%20p%3A%40%2B%253D%20%zz@[2001:
             self.assertEqual(by_name["SS2022-Plain"]["password"], "a+b+c=d:e@f%g%3Dh i%zz")
             self.assertEqual(by_name["SS2022-Colon"]["method"], "2022-blake3-aes-256-gcm")
             self.assertEqual(by_name["SS2022-Colon"]["password"], "keyA==:keyB==")
+            self.assertEqual(by_name["SS2022-MixedSep"]["method"], "2022-blake3-aes-256-gcm")
+            self.assertEqual(by_name["SS2022-MixedSep"]["password"], "keyA==:keyB==")
             self.assertEqual(by_name["SS2022-B64"]["password"], "foo+bar/baz==:qux==")
             self.assertEqual(by_name["SS-Lit"]["password"], "raw+a%3Dpass%25")
+            self.assertEqual(by_name["SS-B64-At"]["server"], "1.2.3.4")
+            self.assertEqual(by_name["SS-B64-At"]["password"], "a@b")
+            self.assertEqual(by_name["SS-B64-Hash"]["server"], "1.2.3.4")
+            self.assertEqual(by_name["SS-B64-Hash"]["password"], "a#b")
             self.assertEqual(by_name["SS-Legacy"]["password"], "leg+a%3D1")
             self.assertEqual(by_name["SS-Legacy"]["server"], "1.2.3.4")
             self.assertEqual(by_name["SS-Legacy"]["port"], "8388")
@@ -225,11 +267,16 @@ printf 'DIAL_URI=%s\\n' "$DIAL_URI"
         if not (platform.system() == "Linux" and platform.machine() == "x86_64" and sub_tool.is_file()):
             self.skipTest("Native Linux x86_64 sub-tool binary not present on this host")
         b64_lit = base64.b64encode(b"aes-256-gcm:raw+a%3Dpass%25").decode()
+        b64_at_pass = base64.b64encode(b"aes-256-gcm:a@b").decode()
+        b64_hash_pass = base64.b64encode(b"aes-256-gcm:a#b").decode()
         uri_payload = "\n".join(
             [
                 "ss://2022-blake3-aes-128-gcm:a+b%2Bc%3Dd%3Ae%40f%25g%253Dh%20i%zz@1.2.3.4:443#SS2022-Plain",
                 "ss://2022-blake3-aes-256-gcm%3AkeyA%3D%3D%3AkeyB%3D%3D@1.2.3.4:443#SS2022-Colon",
+                "ss://2022-blake3-aes-256-gcm%3AkeyA%3D%3D:keyB%3D%3D@1.2.3.4:443#SS2022-MixedSep",
                 f"ss://{b64_lit}@1.2.3.4:443#SS-Lit",
+                f"ss://{b64_at_pass}@1.2.3.4:443#SS-B64-At",
+                f"ss://{b64_hash_pass}@1.2.3.4:443#SS-B64-Hash",
                 "trojan://p+1%2B2%3D3%3A4%405%256%253D7%208%zz@t.example.com:443?sni=t.example.com#Trojan-Pct",
                 "naive+https://%20u%40%3A+%2541%20:%20p%3A%40%2B%253D%20%zz@[2001:db8::1]:8443/#Naive-Pct",
             ]
@@ -251,7 +298,13 @@ printf 'DIAL_URI=%s\\n' "$DIAL_URI"
             y_rows = {r["name"]: r for r in (json.loads(l) for l in y_out.read_text().splitlines() if l.strip())}
             self.assertEqual(base64.b64decode(u_rows["SS2022-Plain"]["password"]).decode(), "a+b+c=d:e@f%g%3Dh i%zz")
             self.assertEqual(base64.b64decode(u_rows["SS2022-Colon"]["password"]).decode(), "keyA==:keyB==")
+            self.assertEqual(u_rows["SS2022-MixedSep"]["method"], "2022-blake3-aes-256-gcm")
+            self.assertEqual(base64.b64decode(u_rows["SS2022-MixedSep"]["password"]).decode(), "keyA==:keyB==")
             self.assertEqual(base64.b64decode(u_rows["SS-Lit"]["password"]).decode(), "raw+a%3Dpass%25")
+            self.assertEqual(u_rows["SS-B64-At"]["server"], "1.2.3.4")
+            self.assertEqual(base64.b64decode(u_rows["SS-B64-At"]["password"]).decode(), "a@b")
+            self.assertEqual(u_rows["SS-B64-Hash"]["server"], "1.2.3.4")
+            self.assertEqual(base64.b64decode(u_rows["SS-B64-Hash"]["password"]).decode(), "a#b")
             self.assertEqual(u_rows["Trojan-Pct"]["trojan_uuid"], "p+1+2=3:4@5%6%3D7 8%zz")
             self.assertEqual(u_rows["Naive-Pct"]["naive_user"], " u@:+%41 ")
             self.assertEqual(base64.b64decode(u_rows["Naive-Pct"]["naive_pass"]).decode(), " p:@+%3D %zz")

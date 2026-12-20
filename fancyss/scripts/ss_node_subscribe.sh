@@ -6738,25 +6738,21 @@ add_ss_node(){
 	if [ "${ss_body##*@}" != "${ss_body}" ]; then
 		ss_raw_userinfo="${ss_body%@*}"
 		ss_hostport="${ss_body##*@}"
-		if [ "${ss_raw_userinfo#*:}" != "${ss_raw_userinfo}" ]; then
-			# Plaintext SIP022 URI: split at first raw ':' before single-pass component decode
-			encrypt_method=$(printf '%s' "${ss_raw_userinfo%%:*}" | sub_uri_percent_decode)
-			password=$(printf '%s' "${ss_raw_userinfo#*:}" | sub_uri_percent_decode)
+		# Decode the whole userinfo component once before choosing its form.
+		# The SIP022 method/password delimiter may be '%3A' while the
+		# multi-user key separator remains a literal ':' inside the password.
+		case "${ss_raw_userinfo}" in
+		*%*) ss_pct_userinfo=$(printf '%s' "${ss_raw_userinfo}" | sub_uri_percent_decode) ;;
+		*) ss_pct_userinfo="${ss_raw_userinfo}" ;;
+		esac
+		if [ "${ss_pct_userinfo#*:}" != "${ss_pct_userinfo}" ]; then
+			encrypt_method="${ss_pct_userinfo%%:*}"
+			password="${ss_pct_userinfo#*:}"
 		else
-			case "${ss_raw_userinfo}" in
-			*%*) ss_pct_userinfo=$(printf '%s' "${ss_raw_userinfo}" | sub_uri_percent_decode) ;;
-			*) ss_pct_userinfo="${ss_raw_userinfo}" ;;
-			esac
-			if [ "${ss_pct_userinfo#*:}" != "${ss_pct_userinfo}" ]; then
-				# Plaintext SIP022 where separator ':' was percent-encoded (%3A): already decoded once
-				encrypt_method="${ss_pct_userinfo%%:*}"
-				password="${ss_pct_userinfo#*:}"
-			else
-				decrypt_info=$(dec64 "${ss_pct_userinfo}" 2>/dev/null)
-				if [ -n "${decrypt_info}" ] && [ "${decrypt_info#*:}" != "${decrypt_info}" ]; then
-					encrypt_method="${decrypt_info%%:*}"
-					password="${decrypt_info#*:}"
-				fi
+			decrypt_info=$(dec64 "${ss_pct_userinfo}" 2>/dev/null)
+			if [ -n "${decrypt_info}" ] && [ "${decrypt_info#*:}" != "${decrypt_info}" ]; then
+				encrypt_method="${decrypt_info%%:*}"
+				password="${decrypt_info#*:}"
 			fi
 		fi
 		ss_hostinfo=$(sub_uri_split_host_port "${ss_hostport}")
