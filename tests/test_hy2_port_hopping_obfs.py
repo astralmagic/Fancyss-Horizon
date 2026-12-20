@@ -21,8 +21,8 @@ SSCONFIG_SH = ROOT / "fancyss/ss/ssconfig.sh"
 WEBTEST_GEN_SH = ROOT / "fancyss/scripts/ss_webtest_gen.sh"
 WEBTEST_SH = ROOT / "fancyss/scripts/ss_webtest.sh"
 ASP_FILE = ROOT / "fancyss/webs/Module_shadowsocks.asp"
-SUB_TOOL = Path(os.environ.get("FSS_TEST_SUB_TOOL", ROOT / "binaries/sub-tool/sub-tool-v0.1.24-linux-x86_64"))
-NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.18-linux-x86_64"))
+SUB_TOOL = Path(os.environ.get("FSS_TEST_SUB_TOOL", ROOT / "binaries/sub-tool/sub-tool-v0.1.25-linux-x86_64"))
+NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.19-linux-x86_64"))
 XRAY_AARCH64 = ROOT / "fancyss/bin-hnd_v8/xray"
 
 
@@ -379,7 +379,7 @@ console.log('JS_OK');
         if platform.system() != "Linux" or platform.machine() != "x86_64":
             self.skipTest("Native Linux x86_64 binaries only run on Linux x86_64")
         if not SUB_TOOL.exists() or not NODE_TOOL.exists():
-            self.skipTest("Native sub-tool v0.1.24 / node-tool v0.1.18 binaries not yet synced")
+            self.skipTest("Native sub-tool v0.1.25 / node-tool v0.1.19 binaries not yet synced")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
