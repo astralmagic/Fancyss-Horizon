@@ -1,4 +1,13 @@
-# Bounded AnyTLS Go Runtime Integration
+# Bounded AnyTLS Go Runtime Integration (Archived Experimental Fallback)
+
+> **Status (M2 / Issue #6 resolution)**: Superseded as the default production
+> runtime by `anytls-zig v0.1.12` (~170 KB vs Go's ~4.4 MiB), which adds 256
+> on-demand connection threads with fast-fail admission cap, idle session
+> reclamation, built-in DNS cache, SOCKS5 UDP ASSOCIATE / sing-box UoT v2,
+> Linux 4.1/2.6 compatibility, and our rebased TLS default-verification
+> hardening (`--verify` by default, fail-closed without verification host,
+> strict TLS truncation handling). `tool/anytls-go` is retained solely as an
+> archived opt-in fallback (`ANYTLS_BACKEND=go`, TCP-only).
 
 ## Contract And Scope
 

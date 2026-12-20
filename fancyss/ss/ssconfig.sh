@@ -1512,9 +1512,21 @@ get_tproxy_port6() {
 }
 
 proxy_core_supports_udp() {
+	local anytls_ver=""
 	case "${ss_basic_type}" in
-	6|9)
+	6)
 		return 1
+		;;
+	9)
+		if [ -x /koolshare/bin/anytls-zig ]; then
+			anytls_ver="$(run /koolshare/bin/anytls-zig --version 2>/dev/null || true)"
+			case "${anytls_ver}" in
+			anytls-go*|0.1.[0-9])
+				return 1
+				;;
+			esac
+		fi
+		return 0
 		;;
 	esac
 	return 0
