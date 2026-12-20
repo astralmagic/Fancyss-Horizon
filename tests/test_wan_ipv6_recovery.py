@@ -71,10 +71,11 @@ CORE_IPV6_FUNCS = extract_ssconfig(
     "fallback_ipv6_proxy_to_ipv4",
     "restore_firewall_ipv6_mode",
     "recover_ipv6",
+    "reload_waiting_ipv6_firewall",
     "apply_ss_by_nat",
     "firewall_profile",
     "firewall_profile_matches",
-)
+) + "\n" + extract_shell_function(BASE_SH.with_name("ss_node_common.sh"), "fss_get_node_config_ts")
 
 
 class TestIPv6FailureClassification(unittest.TestCase):
@@ -562,7 +563,225 @@ reload_dns_only
             self.assertEqual(dbus_log.read_text(encoding="utf-8").splitlines(), [])
 
 
+    def test_shunt_wait_protects_explicit_ipv6_before_bypasses_and_during_reload(self):
+        shunt = BASE_SH.with_name("ss_node_shunt.sh")
+        code = CORE_IPV6_FUNCS + "\n" + extract_ssconfig(
+            "prepare_shunt_ipv6_ingress", "commit_shunt_ipv6_ingress", "prepare_shunt_ipv6_dns_filter",
+            "install_fail_closed_guard_family", "get_action_chain6_block", "_start_ipv6_reject_iptables",
+            "verify_proxy_ingress_rules",
+        ) + "\n" + "\n".join(extract_shell_function(shunt, name) for name in (
+            "fss_shunt_emit_ipv6_ingress_cidrs", "fss_shunt_write_ipv6_dns_policy", "fss_shunt_rule_ipv6_tag",
+            "fss_shunt_inherited_ipv6_tag", "fss_shunt_target_is_special", "fss_shunt_target_is_direct",
+            "fss_shunt_target_is_reject", "fss_shunt_target_outbound_tag",
+        ))
+        script = code + r"""
+set -e
+ss_basic_enable=1 ss_basic_mode=7 ss_basic_proxy_ipv6=1 ssconf_basic_node=12
+FSS_SHUNT_DIRECT_TARGET=DIRECT FSS_SHUNT_REJECT_TARGET=REJECT
+FSS_SHUNT_RUNTIME_DIR=$PWD FSS_SHUNT_RUNTIME_OUTBOUND_DIR=$PWD
+FSS_SHUNT_RUNTIME_ACTIVE_FILE=$PWD/active FSS_SHUNT_RUNTIME_IPV6_FILE=$PWD/ipv6
+FSS_SHUNT_DNS_IPV6_FILE=$PWD/policy FSS_IPV6_RUNTIME_STATE_FILE=$PWD/state
+echo 'blocked|REJECT' > ipv6
+echo 'exit|9' >> ipv6
+echo '{}' > 9_outbounds.json
+for rule in blocked exit direct; do
+    echo "$rule|DIRECT|$PWD/$rule.domains" >> active
+    echo "domain:$rule.example" > "$rule.domains"
+done
+echo '2001:250:2000::/48' > blocked.ips
+echo '2001:250:2001::/48' > exit.ips
+echo '2001:250:2002::/48' > direct.ips
+dbus() { :; }
+echo_date() { :; }
+fss_require_shunt_lib() { :; }
+fss_shunt_ipv6_override_proxy_rules() { return 1; }
+ipv6_proxy_has_rule_policy() { return 0; }
+run() { [ "$1" = fss-dns-filter ]; }
+get_avail_ports() { echo 4567; }
+ipset() {
+    case "$*" in
+        'save fss_shunt_dns6') echo "add fss_shunt_dns6 2001:250:2000::9 timeout 45" ;;
+        '-R -!') cat > restore ;;
+        '-R') cat > commit ;;
+        'list fss_shunt_dns_net6') [ -z "$MISSING" ] ;;
+        *) : ;;
+    esac
+}
+ip6tables() {
+    echo "$*" >> guard
+    case "$*" in
+        *"-C SHADOWSOCKS6_BLOCK_SHU "*fss_shunt_dns_net6*) [ -z "$FAIL_CHECK" ] ;;
+        *"-L FSS_FC_"*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+iptables() { :; }
+install_fail_closed_guard_chain_hook() { :; }
+fail_closed_guard_has_mode() { return 1; }
+resolve_ipv6_default_acl() { IPV6_ACL_RULES=""; IPV6_ACL_DEFAULT_MODE=7; }
+get_mode_name() { :; }
+ensure_chain6() { :; }
+append_if_not_exists6() { echo "$*"; }
+fallback_ipv6_transient_wait probe_failed tproxy_v6
+prepare_shunt_ipv6_ingress
+[ "$FSS_SHUNT_IPV6_INGRESS_ACTIVE" = 1 ]
+commit_shunt_ipv6_ingress
+fss_shunt_write_ipv6_dns_policy "$FSS_SHUNT_DNS_IPV6_FILE"
+prepare_shunt_ipv6_dns_filter
+[ "$FSS_SHUNT_DNS_FILTER_ACTIVE" = 1 ]
+write_ipv6_runtime_state
+unset FSS_SHUNT_IPV6_INGRESS_ACTIVE FSS_IPV6_WAIT_STATE FSS_IPV6_RUNTIME_MODE
+restore_firewall_ipv6_mode
+[ "$FSS_SHUNT_IPV6_INGRESS_ACTIVE" = 1 ]
+install_fail_closed_guard_family ip6tables FSS_FC_GUARD6 6
+for ss_basic_shunt_ingress_mode in 2 5; do
+    _start_ipv6_reject_iptables > "rules.$ss_basic_shunt_ingress_mode"
+done
+verify_proxy_ingress_rules
+install_fail_closed_guard() { :; }
+flush_iptables() { :; }
+load_iptables() { :; }
+remove_fail_closed_guard() { touch released; }
+FAIL_CHECK=1
+if reload_waiting_ipv6_firewall; then exit 3; fi
+[ ! -f released ]
+MISSING=1
+if restore_firewall_ipv6_mode; then exit 4; fi
+FSS_IPV6_RUNTIME_MODE=tproxy_v6 FSS_IPV6_WAIT_STATE=ready
+fss_shunt_write_ipv6_dns_policy "$PWD/recovered"
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = run_sh(script, cwd=root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            restore = (root / "restore").read_text()
+            for subnet in ("2001:250:2000::/48", "2001:250:2001::/48"):
+                self.assertIn("add fss_shunt_rule6_tmp " + subnet, restore)
+            self.assertNotIn("2001:250:2002::/48", restore)
+            self.assertIn("add fss_shunt_dns_net6 2001:250:2000::9 timeout 45", restore)
+            self.assertIn("swap fss_shunt_rule6_tmp fss_shunt_rule6", (root / "commit").read_text())
+            self.assertEqual((root / "policy").read_text().splitlines(), [
+                "reject\tdomain:blocked.example", "reject\tdomain:exit.example", "pass\tdomain:direct.example"])
+            self.assertIn("force\tdomain:exit.example", (root / "recovered").read_text())
+            guard = (root / "guard").read_text()
+            for name in ("fss_shunt_rule6", "fss_shunt_dns_net6"):
+                self.assertLess(guard.index(f"{name} dst -j DROP"), guard.index("chnroute6 dst -j RETURN"))
+            for mode in (2, 5):
+                rules = [line for line in (root / f"rules.{mode}").read_text().splitlines()
+                         if "-A SHADOWSOCKS6_BLOCK_SHU " in line]
+                for idx, name in enumerate(("fss_shunt_rule6", "fss_shunt_dns_net6")):
+                    self.assertIn(f"{name} dst -j SHADOWSOCKS6_BLOCK_ACT", rules[idx])
+                self.assertTrue(any("white_static6 dst -j RETURN" in line for line in rules[2:]))
+
+
 class TestDelayedRecoveryWorkflow(unittest.TestCase):
+    def test_schema2_retries_keep_generation_across_processes_but_cancel_stale_work(self):
+        code = CORE_IPV6_FUNCS + "\n" + extract_shell_function(BASE_SH, "fss_base_load_current_node_env")
+        script = code + r"""
+FSS_IPV6_RUNTIME_STATE_FILE=$PWD/state
+ss_basic_enable=1 ss_basic_status=1 ss_basic_mode=7 FSS_GLOBAL_BASIC_MODE=7
+ss_basic_proxy_ipv6=1 ss_basic_proxy_ipv6_outbound=follow
+dbus() {
+    case "$2" in
+        fss_node_config_ts) echo "$VERSION" ;;
+        ss_basic_enable|ss_basic_status|ss_basic_proxy_ipv6) echo 1 ;;
+        ss_basic_mode) echo 7 ;;
+        ss_basic_proxy_ipv6_outbound) echo follow ;;
+    esac
+}
+fss_require_shunt_lib() { :; }
+fss_get_current_node_id() { echo 42; }
+fss_shunt_resolve_default_node_id() { FSS_SHUNT_DEFAULT_NODE_ID_PICK=12; }
+fss_export_current_node_env() { [ "$1" = 12 ]; }
+fss_base_apply_node_derived_env() { :; }
+fss_detect_storage_schema() { echo 2; }
+fss_get_failover_node_id() { :; }
+nvram() { echo dhcp6; }
+echo_date() { echo "$*"; }
+check_wan_ipv6_ready() { echo probe >> calls; return 0; }
+check_internet6() { return 0; }
+apply_ss() {
+    echo apply >> calls
+    if [ "$STEP" = flap ]; then
+        FSS_IPV6_WAIT_STATE=waiting FSS_IPV6_RUNTIME_MODE=reject_fw
+    else
+        FSS_IPV6_WAIT_STATE=ready FSS_IPV6_RUNTIME_MODE=tproxy_v6
+    fi
+    write_ipv6_runtime_state
+}
+if [ "$STEP" = seed ]; then
+    fss_base_load_current_node_env || exit 8
+    FSS_IPV6_WAIT_STATE=waiting FSS_IPV6_RUNTIME_MODE=reject_fw
+    write_ipv6_runtime_state
+else
+    recover_ipv6 "$GEN" "$VER"
+fi
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {"VERSION": "1733012334567"}
+
+            def step(name, expected, **args):
+                result = run_sh(script, cwd=root, env=dict(env, STEP=name, **args))
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                return dict(line.split("=", 1) for line in (root / "state").read_text().splitlines())
+
+            seed = step("seed", 0)
+            self.assertEqual(seed["CONFIG_VER"], "1|7|12|1|follow||override||1733012334567")
+            env.update(GEN=seed["GENERATION"], VER=seed["CONFIG_VER"])
+            step("changed", 2, VERSION="1733012334568")
+            step("stale", 2, GEN="old")
+            self.assertFalse((root / "calls").exists())
+            retry = step("flap", 3)
+            self.assertEqual(retry["GENERATION"], seed["GENERATION"])
+            self.assertEqual(retry["WAIT_STATE"], "waiting")
+            ready = step("stable", 0)
+            self.assertNotEqual(ready["GENERATION"], seed["GENERATION"])
+            self.assertEqual(ready["WAIT_STATE"], "ready")
+            step("duplicate", 0)
+            self.assertEqual((root / "calls").read_text().splitlines(), ["probe", "apply"] * 2)
+
+    def test_fresh_nat_and_acl_processes_load_node_before_comparing_version(self):
+        code = CORE_IPV6_FUNCS + "\n" + extract_ssconfig("reload_iptables_only")
+        script = code + r"""
+FSS_IPV6_RUNTIME_STATE_FILE=$PWD/state
+ss_basic_enable=1 ss_basic_status=1 ss_basic_mode=2 ss_basic_proxy_ipv6=1
+ss_basic_udpoff=1 ss_basic_type=4
+dbus() { [ "$2" != fss_node_config_ts ] || echo 17234; }
+echo_date() { :; }
+set_default() { :; }
+ipset() { return 0; }
+fss_socks5_open_bin() { echo xray; }
+fss_base_load_current_node_env() { ssconf_basic_node="$NODE"; echo NODE; }
+ipv6_rule_policy_requires_restart() { return 1; }
+refresh_runtime_context() { :; }
+init_protocol_config_paths() { :; }
+add_wan_bypass_ips_to_ignlist() { :; }
+flush_iptables() { echo FLUSH; }
+load_iptables() { echo "LOAD:$FSS_IPV6_RUNTIME_MODE"; }
+apply_ss() { echo FULL; }
+if [ "$ENTRY" = seed ]; then
+    ssconf_basic_node=12 FSS_IPV6_RUNTIME_MODE=tproxy FSS_IPV6_WAIT_STATE=ready
+    write_ipv6_runtime_state
+else
+    unset ssconf_basic_node
+    "$ENTRY"
+fi
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(run_sh(script, cwd=root, env={"ENTRY": "seed"}).returncode, 0)
+            for entry in ("apply_ss_by_nat", "reload_iptables_only"):
+                res = run_sh(script, cwd=root, env={"ENTRY": entry, "NODE": "12"})
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stdout.splitlines(), ["NODE", "FLUSH", "LOAD:tproxy"])
+                changed = run_sh(script, cwd=root, env={"ENTRY": entry, "NODE": "13"})
+                self.assertNotIn("FLUSH", changed.stdout)
+                if entry == "apply_ss_by_nat":
+                    self.assertIn("FULL", changed.stdout)
+                else:
+                    self.assertNotEqual(changed.returncode, 0)
+
     def test_wan1_usb_switch_recovers_once_and_deduplicates_repeat_notifications(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -616,6 +835,9 @@ fss_base_load_current_node_env() {{ return 0; }}
 refresh_runtime_context() {{ :; }}
 init_protocol_config_paths() {{ :; }}
 add_wan_bypass_ips_to_ignlist() {{ :; }}
+install_fail_closed_guard() {{ echo NAT_GUARD; }}
+verify_proxy_ingress_rules() {{ echo NAT_VERIFY; }}
+remove_fail_closed_guard() {{ echo NAT_RELEASE; }}
 flush_iptables() {{ echo "NAT_FLUSH"; }}
 load_iptables() {{ echo "NAT_LOAD:$FSS_IPV6_RUNTIME_MODE:$FSS_IPV6_WAIT_STATE"; return 0; }}
 apply_ss() {{
@@ -672,7 +894,7 @@ printf 'APPLY_COUNT=%s\\n' "$(cat "{apply_count}")"
             res = run_sh(script, cwd=root)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("RC_EARLY=3", res.stdout)
-            self.assertIn("NAT_LOAD:reject_fw:waiting", res.stdout)
+            self.assertIn("NAT_GUARD\nNAT_FLUSH\nNAT_LOAD:reject_fw:waiting\nNAT_VERIFY\nNAT_RELEASE", res.stdout)
             self.assertIn("RC_RECOVER=0", res.stdout)
             self.assertIn("RC_DUP=0", res.stdout)
             self.assertIn("NAT_LOAD:tproxy:ready", res.stdout)
@@ -695,6 +917,7 @@ ip() {{
     fi
 }}
 ping() {{ echo 'round-trip min/avg/max = 5.0/5.0/5.0 ms'; }}
+fss_base_load_current_node_env() {{ ssconf_basic_node="$(dbus get ssconf_basic_node)"; }}
 ss_basic_enable=1
 ss_basic_status=1
 ss_basic_mode=2

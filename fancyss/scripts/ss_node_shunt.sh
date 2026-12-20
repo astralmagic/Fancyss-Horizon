@@ -2252,7 +2252,8 @@ fss_shunt_write_ipv6_dns_policy() {
 
 	: > "${tmp}" || return 1
 	if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ] &&
-		[ -s "${FSS_SHUNT_RUNTIME_ACTIVE_FILE:-}" ] && [ "${FSS_IPV6_RUNTIME_MODE:-}" != "reject_fw" ]; then
+		[ -s "${FSS_SHUNT_RUNTIME_ACTIVE_FILE:-}" ] &&
+		{ [ "${FSS_IPV6_RUNTIME_MODE:-}" != "reject_fw" ] || [ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ]; }; then
 		if fss_shunt_ipv6_override_proxy_rules; then
 			global_override="$(fss_shunt_global_ipv6_outbound_tag)"
 		fi
@@ -2260,10 +2261,12 @@ fss_shunt_write_ipv6_dns_policy() {
 		do
 			[ -s "${domain_file}" ] || continue
 			if ipv6_tag="$(fss_shunt_rule_ipv6_tag "${rule_id}")"; then
-				case "${ipv6_tag}" in
-				reject) action="reject" ;;
-				*) action="force" ;;
-				esac
+				# Do not return fresh AAAA records for explicit proxy exits while they are unavailable.
+				if [ "${ipv6_tag}" = "reject" ] || [ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ]; then
+					action="reject"
+				else
+					action="force"
+				fi
 			else
 				fss_shunt_inherited_ipv6_tag "${target_id}" "${global_override}" >/dev/null || continue
 				action="pass"
