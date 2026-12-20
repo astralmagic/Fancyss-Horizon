@@ -6876,7 +6876,7 @@ creat_xray_ss_json() {
 							{
 								"address": "${_xray_ss_server}"
 								,"port": ${_xray_ss_port}
-								,"password": "${ss_basic_password}"
+								,"password": "$(json_escape_str "${ss_basic_password}")"
 								,"method": "${ss_basic_method}"
 								,"uot": ${_xray_ss_uot}
 							}
@@ -6907,7 +6907,7 @@ creat_xray_ss_json() {
 							{
 								"address": "${ss_basic_server}"
 								,"port": ${ss_basic_port}
-								,"password": "${ss_basic_password}"
+								,"password": "$(json_escape_str "${ss_basic_password}")"
 								,"method": "${ss_basic_method}"
 								,"uot": false
 							}
@@ -7551,7 +7551,7 @@ creat_trojan_json(){
 					"servers": [{
 					"address": "${ss_basic_server}",
 					"port": ${ss_basic_port},
-					"password": "${ss_basic_trojan_uuid}"
+					"password": "$(json_escape_str "${ss_basic_trojan_uuid}")"
 					}]
 				},
 				"streamSettings": {
@@ -7840,11 +7840,29 @@ start_naive(){
 		;;
 	esac
 	rm -f /tmp/naive.json >/dev/null 2>&1
+	local _naive_proxy_uri=""
+	if type fss_naive_build_proxy_uri >/dev/null 2>&1; then
+		_naive_proxy_uri="$(fss_naive_build_proxy_uri "${ss_basic_naive_prot}" "${ss_basic_naive_user}" "${ss_basic_password}" "${ss_basic_server}" "${ss_basic_naive_port}")" || {
+			echo_date "NaïveProxy 代理地址构造失败！"
+			close_in_five flag
+		}
+	else
+		_naive_proxy_uri="$(run jq -rn \
+			--arg prot "${ss_basic_naive_prot}" \
+			--arg user "${ss_basic_naive_user}" \
+			--arg pass "${ss_basic_password}" \
+			--arg host "${ss_basic_server}" \
+			--arg port "${ss_basic_naive_port}" \
+			'($host | if test(":") and (startswith("[") | not) then "[\(.)]" else . end) as $h | "\($prot)://\($user | @uri):\($pass | @uri)@\($h):\($port)"')" || {
+			echo_date "NaïveProxy 代理地址构造失败！"
+			close_in_five flag
+		}
+	fi
 	(
 		umask 077
 		run jq -n \
 			--arg listen "socks://127.0.0.1:23456" \
-			--arg proxy "${ss_basic_naive_prot}://${ss_basic_naive_user}:${ss_basic_password}@${ss_basic_server}:${ss_basic_naive_port}" \
+			--arg proxy "${_naive_proxy_uri}" \
 			'{listen: $listen, proxy: $proxy}' > /tmp/naive.json
 	)
 	run_bg naive /tmp/naive.json
