@@ -6166,7 +6166,7 @@ get_xray_ss_http_obfs_tcp_settings() {
 	local _host="$1"
 	local _host_json="[]"
 
-	[ -n "${_host}" ] && _host_json="[\"${_host}\"]"
+	[ -n "${_host}" ] && _host_json="[\"$(json_escape_str "${_host}")\"]"
 	cat <<-EOF
 		{
 			"header": {
@@ -6181,7 +6181,8 @@ get_xray_ss_http_obfs_tcp_settings() {
 							"Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/55.0.2883.75 Safari/537.36"
 						],
 						"Accept-Encoding": ["gzip, deflate"],
-						"Connection": ["keep-alive"],
+						"Connection": ["Upgrade"],
+						"Upgrade": ["websocket"],
 						"Pragma": ["no-cache"]
 					}
 				}
