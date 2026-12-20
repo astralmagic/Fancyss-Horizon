@@ -3,6 +3,7 @@
 # fancyss script for asuswrt/merlin based router with software center
 
 source /koolshare/scripts/base.sh
+. /koolshare/scripts/ss_run_logged.sh
 ss_basic_enable=$(dbus get ss_basic_enable)
 LOCK_FILE=/var/lock/fancyss.lock
 SCHEMA2_POSTSAVE_IDS_KEY="fss_node_postsave_ids"
@@ -191,23 +192,29 @@ reload_fancyss_scopes(){
 	fi
 }
 
+run_logged_start() {
+	local rc=0
+	fss_run_logged /tmp/upload/ss_log.txt "" "$@" || rc=$?
+	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
+	unset_lock
+	return "${rc}"
+}
+
 # call by ws
 case $1 in
 start)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	pre_start
-	start_fancyss 2>&1 | tee -a /tmp/upload/ss_log.txt
-	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	unset_lock
+	run_logged_start start_fancyss
+	exit $?
 	;;
 start_shunt_hot)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	pre_start
-	start_fancyss_shunt_hot 2>&1 | tee -a /tmp/upload/ss_log.txt
-	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	unset_lock
+	run_logged_start start_fancyss_shunt_hot
+	exit $?
 	;;
 save_only)
 	set_lock
@@ -221,17 +228,15 @@ reload_*)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	pre_start
-	reload_fancyss_scopes "$1" 2>&1 | tee -a /tmp/upload/ss_log.txt
-	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	unset_lock
+	run_logged_start reload_fancyss_scopes "$1"
+	exit $?
 	;;
 start_by_ws)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	pre_start
-	start_fancyss 2>&1 | tee -a /tmp/upload/ss_log.txt
-	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	unset_lock
+	run_logged_start start_fancyss
+	exit $?
 	;;
 stop)
 	# 为了避免ss_config.sh本身也卡住，所以stop过程不使用文件锁，强行关闭
@@ -253,18 +258,16 @@ start)
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
 	pre_start
-	start_fancyss | tee -a /tmp/upload/ss_log.txt 2>&1
-	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	unset_lock
+	run_logged_start start_fancyss
+	exit $?
 	;;
 start_shunt_hot)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
 	pre_start
-	start_fancyss_shunt_hot | tee -a /tmp/upload/ss_log.txt 2>&1
-	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	unset_lock
+	run_logged_start start_fancyss_shunt_hot
+	exit $?
 	;;
 save_only)
 	set_lock
@@ -280,17 +283,15 @@ reload_*)
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
 	pre_start
-	reload_fancyss_scopes "$2" | tee -a /tmp/upload/ss_log.txt 2>&1
-	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	unset_lock
+	run_logged_start reload_fancyss_scopes "$2"
+	exit $?
 	;;
 start_by_ws)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	pre_start
-	start_fancyss | tee -a /tmp/upload/ss_log.txt 2>&1
-	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	unset_lock
+	run_logged_start start_fancyss
+	exit $?
 	;;
 stop)
 	# 为了避免ss_config.sh本身也卡住，所以stop过程不使用文件锁，强行关闭

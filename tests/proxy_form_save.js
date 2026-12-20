@@ -40,7 +40,7 @@ function exercise(schema) {
     const store = {...globals, ss_basic_enable: '1', ss_basic_mode: '7', ssconf_basic_node: '1',
         ssconf_basic_name_1: 'first', ssconf_basic_name_2: 'second'};
     const nodes = {'1': {name: 'first', type: '0'}, '2': {name: 'second', type: '0', block_webrtc_action: 'reject'}};
-    let submitted;
+    let submitted, dispatched;
     const ctx = vm.createContext({
         alert: () => {}, E: id => fields[id], document: {createElement: () => ({})},
         $: {ajax: options => options.success({result: [{...store}]}), extend: Object.assign},
@@ -56,7 +56,7 @@ function exercise(schema) {
         encode_shunt_custom_presets_payload: () => '', base64_encode_utf8: s => s,
         Base64: {encode: s => s, decode: s => s}, pattern: /\s/g,
         do_js_beautify: s => s, decode_legacy_anytls_pass_if_needed: s => s,
-        resolve_config_submit_action: () => 'start', push_data: (script, action, data) => { submitted = data; },
+        resolve_config_submit_action: () => 'start', push_data: (script, action, data) => { dispatched = action; submitted = data; },
         get_node_persistent_mode: () => '2', build_schema2_upsert_fields: () => ({}),
     });
     // Other panels, service dispatch and node-profile serialization are outside this form test.
@@ -74,6 +74,7 @@ function exercise(schema) {
         is_node_type_chain_supported is_node_id_chain_supported apply_dialer_proxy_to_node_bag
         get_node_storage_schema is_node_runtime_field is_node_bool_field sync_ipv6_proxy_ui
         refresh_ipv6_node_options refresh_webrtc_node_options save compfilter get_compare_store
+        is_valid_static_ipv4_addr is_valid_static_ipv6_addr is_valid_static_ip_cidr validate_static_ip_cidr_textarea
         get_node_type should_save_main_panel_node sync_shunt_current_node_selection normalize_xray_alpn_selection save_xray_alpn_fields`.split(/\s+/);
     ctx.$.inArray = (item, array) => array.indexOf(item);
     for (const match of page.matchAll(/^var NODE_(?:BOOL_FIELDS|RUNTIME_FIELDS|FIELD_REWRITE_LIST) = .*;$/gm)) {
@@ -103,6 +104,27 @@ function exercise(schema) {
     ctx.get_dbus_data();
     assert.equal(fields.ss_basic_name.value, 'first');
     saveAndCheck({});
+
+    for (const key of ['ss_wan_white_ip', 'ss_wan_black_ip']) {
+        store[key] = '192.0.2.7/33';
+        ctx.get_dbus_data();
+        assert.equal(fields[key].value, store[key]);
+        submitted = undefined;
+        assert.equal(ctx.save(), false);
+        assert.equal(submitted, undefined);
+        fields.ss_basic_enable.checked = false;
+        fields[key].value = '2001:db8::1/129';
+        ctx.save();
+        assert.equal(dispatched, 'stop');
+        assert.equal(submitted.ss_basic_enable, '0');
+        assert.ok(!(key in submitted), 'never persist a malformed edit when stopping');
+        fields[key].value = '2001:db8::1/128';
+        ctx.save();
+        assert.equal(submitted[key], '2001:db8::1/128');
+        delete store[key];
+        fields[key].value = '';
+    }
+    ctx.get_dbus_data();
 
     fields.ssconf_basic_node.value = '2';
     ctx.ss_node_sel();

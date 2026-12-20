@@ -7872,25 +7872,20 @@ function save() {
 	if (!collect_smartdns_dns_groups_for_save(dbus)) {
 		return false;
 	}
-	if (typeof validate_static_ip_cidr_textarea == "function") {
-		if (E("ss_wan_white_ip")) {
-			var whiteIpChk = validate_static_ip_cidr_textarea(E("ss_wan_white_ip").value, "IP/CIDR白名单");
-			if (!whiteIpChk.ok) {
-				alert(whiteIpChk.message);
-				return false;
-			}
-		}
-		if (E("ss_wan_black_ip")) {
-			var blackIpChk = validate_static_ip_cidr_textarea(E("ss_wan_black_ip").value, "IP/CIDR黑名单");
-			if (!blackIpChk.ok) {
-				alert(blackIpChk.message);
-				return false;
-			}
-		}
-	}
-	// data need base64 encode, format b with plain text
+	// A legacy invalid list must not block stopping the service or overwrite stored settings.
+	var ipLabels = {ss_wan_white_ip: "IP/CIDR白名单", ss_wan_black_ip: "IP/CIDR黑名单"};
 	for (var i = 0; i < params_base64.length; i++) {
-		dbus[params_base64[i]] = Base64.encode(E(params_base64[i]).value);
+		var key = params_base64[i];
+		var value = E(key).value;
+		if (ipLabels[key] && typeof validate_static_ip_cidr_textarea == "function") {
+			var check = validate_static_ip_cidr_textarea(value, ipLabels[key]);
+			if (!check.ok) {
+				if (dbus["ss_basic_enable"] == "0") continue;
+				alert(check.message);
+				return false;
+			}
+		}
+		dbus[key] = Base64.encode(value);
 	}
 	if (!check_shunt_rule_limits(shuntRulesState)) {
 		return false;

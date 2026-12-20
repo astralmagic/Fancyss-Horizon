@@ -1175,7 +1175,7 @@ add_wan_bypass_ips_to_ignlist
                 "fss_shunt_ipv6_rule_server_addrs",
                 "fss_white_domain_sig",
                 "fss_record_white_domain_baseline",
-                "fss_decode_static_ip_list", "fss_stage_static_set", "reconcile_fail_closed_ipsets",
+                "fss_decode_static_ip_list", "fss_stage_static_set", "fss_commit_staged_ipsets", "reconcile_fail_closed_ipsets",
             ]
         )
         fns += "\n" + extract_shell_function(ROOT / "fancyss/scripts/ss_base.sh", "__valid_ip_silent")
@@ -1224,6 +1224,7 @@ fss_static_ignlist_v6() {{ printf '2001:db8::9\\nfe80::/10\\n'; }}
 add_wan_bypass_ips_to_ignlist() {{ return 0; }}
 add_current_server_ip_to_ignlist() {{ return 0; }}
 ipset() {{
+    [ "$1" = "-R" ] || return 0
     printf '%s\\n' "$*" > "{args_file}"
     cat > "{captured}"
     return 0

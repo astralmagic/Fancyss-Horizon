@@ -33,6 +33,8 @@ jobs:
           sh -n build.sh
           sh -n scripts/update_geodata_assets.sh
           sh -n fancyss/scripts/ss_base.sh
+          sh -n fancyss/scripts/ss_config.sh
+          sh -n fancyss/scripts/ss_run_logged.sh
           sh -n fancyss/scripts/ss_node_common.sh
           sh -n fancyss/scripts/ss_node_subscribe.sh
           sh -n fancyss/scripts/ss_webtest_gen.sh
@@ -52,6 +54,8 @@ jobs:
           FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_ipv4_startup_probe.py -v
           python3 tests/test_ipv6_outbound.py -v
           python3 tests/test_wan_ipv6_recovery.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_wan_ipv6_recovery.py -v TestLoggedStart TestIPv6RuntimeTransitions
+          python3 tests/test_fail_closed_failover.py -v
           python3 tests/test_webrtc_block.py -v
           python3 tests/test_game_partitions.py -v
           python3 tests/test_p1_regressions.py -v
