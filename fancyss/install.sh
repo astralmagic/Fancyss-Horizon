@@ -466,6 +466,39 @@ sync_pkg_meta_runtime() {
 	fi
 }
 
+sync_anytls_udp_capability_install() {
+	local bin="/koolshare/bin/anytls-zig"
+	local raw="" ver="" major="" minor="" patch="" cap="0"
+	if [ -x "${bin}" ]; then
+		if raw="$(env -i PATH="${PATH:-/usr/bin:/bin}" "${bin}" --version 2>/dev/null)"; then
+			raw="$(printf '%s\n' "${raw}" | head -n 1 | tr -d ' \t\r')"
+			case "${raw}" in
+			''|anytls-go*) ;;
+			*)
+				ver="${raw#v}"
+				case "${ver}" in
+				[0-9]*.[0-9]*.[0-9]*)
+					major="${ver%%.*}"
+					minor="${ver#*.}"
+					patch="${minor#*.}"
+					minor="${minor%%.*}"
+					case "${major}" in ''|*[!0-9]*) major="" ;; esac
+					case "${minor}" in ''|*[!0-9]*) minor="" ;; esac
+					case "${patch}" in ''|*[!0-9]*) patch="" ;; esac
+					if [ -n "${major}" ] && [ -n "${minor}" ] && [ -n "${patch}" ]; then
+						if [ "${major}" -gt 0 ] || [ "${minor}" -gt 1 ] || { [ "${minor}" -eq 1 ] && [ "${patch}" -ge 10 ]; }; then
+							cap="1"
+						fi
+					fi
+					;;
+				esac
+				;;
+			esac
+		fi
+	fi
+	dbus set ss_basic_anytls_udp="${cap}"
+}
+
 version_to_num() {
 	local version="$1"
 	echo "${version}" | awk -F'[^0-9]+' '{printf("%d%03d%03d\n", $1+0, $2+0, $3+0)}'
@@ -2216,6 +2249,7 @@ install_now(){
 	chmod 755 /koolshare/ss/* >/dev/null 2>&1
 	chmod 755 /koolshare/scripts/ss* >/dev/null 2>&1
 	chmod 755 /koolshare/bin/* >/dev/null 2>&1
+	sync_anytls_udp_capability_install
 	
 	# intall different UI
 	set_skin

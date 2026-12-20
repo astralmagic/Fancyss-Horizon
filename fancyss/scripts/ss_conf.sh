@@ -203,7 +203,7 @@ backup_tar(){
 }
 
 list_ss_clearable_keys(){
-	dbus list ss | cut -d "=" -f 1 | grep -v "version" | grep -v "ssserver_" | grep -v "ssid_" | grep -v "ss_basic_state_china" | grep -v "ss_basic_state_foreign"
+	dbus list ss | cut -d "=" -f 1 | grep -v "version" | grep -v "ssserver_" | grep -v "ssid_" | grep -v "ss_basic_state_china" | grep -v "ss_basic_state_foreign" | grep -v "^ss_basic_anytls_udp$"
 }
 
 clear_ss_config_storage(){
@@ -287,6 +287,7 @@ remove_now(){
 	else
 		dbus set ss_basic_tcore=0
 	fi
+	type fss_sync_anytls_udp_capability_dbus >/dev/null 2>&1 && fss_sync_anytls_udp_capability_dbus || true
 
 	echo_date "设置完毕"
 }
@@ -296,6 +297,7 @@ remove_silent(){
 	clear_ss_config_storage
 	echo_date "设置一些默认参数..."
 	dbus set ss_basic_version_local=$(cat /koolshare/ss/version) 
+	type fss_sync_anytls_udp_capability_dbus >/dev/null 2>&1 && fss_sync_anytls_udp_capability_dbus || true
 	echo_date "--------------------"
 }
 
@@ -311,6 +313,7 @@ restore_sh(){
 	fi
 	dbus set ss_basic_enable="0"
 	dbus set ss_basic_version_local=$(cat /koolshare/ss/version) 
+	type fss_sync_anytls_udp_capability_dbus >/dev/null 2>&1 && fss_sync_anytls_udp_capability_dbus || true
 	fss_refresh_node_direct_cache >/dev/null 2>&1
 	fss_schedule_webtest_cache_warm >/dev/null 2>&1
 	echo_date "配置恢复成功！"
@@ -323,6 +326,7 @@ restore_json(){
 	if fss_restore_native_backup_v2 /tmp/upload/ssconf_backup.json; then
 		dbus set ss_basic_enable="0"
 		dbus set ss_basic_version_local=$(cat /koolshare/ss/version)
+		type fss_sync_anytls_udp_capability_dbus >/dev/null 2>&1 && fss_sync_anytls_udp_capability_dbus || true
 		fss_refresh_node_direct_cache >/dev/null 2>&1
 		fss_schedule_webtest_cache_warm >/dev/null 2>&1
 		echo_date "JSON备份恢复成功！"
