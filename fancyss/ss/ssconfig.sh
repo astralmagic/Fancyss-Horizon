@@ -1512,21 +1512,52 @@ get_tproxy_port6() {
 }
 
 proxy_core_supports_udp() {
-	local anytls_ver=""
+	local bin="${KSROOT:-/koolshare}/bin/anytls-zig"
+	local raw="" ver="" major="" minor="" patch=""
 	case "${ss_basic_type}" in
 	6)
 		return 1
 		;;
 	9)
-		if [ -x /koolshare/bin/anytls-zig ]; then
-			anytls_ver="$(run /koolshare/bin/anytls-zig --version 2>/dev/null || true)"
-			case "${anytls_ver}" in
-			anytls-go*|0.1.[0-9])
-				return 1
-				;;
-			esac
+		if type fss_anytls_supports_udp >/dev/null 2>&1; then
+			fss_anytls_supports_udp
+			return $?
 		fi
-		return 0
+		[ -x "${bin}" ] || return 1
+		if type run >/dev/null 2>&1; then
+			raw="$(run "${bin}" --version 2>/dev/null)" || return 1
+		else
+			raw="$(env -i PATH="${PATH:-/usr/bin:/bin}" "${bin}" --version 2>/dev/null)" || return 1
+		fi
+		raw="$(printf '%s\n' "${raw}" | head -n 1 | tr -d ' \t\r')"
+		case "${raw}" in
+		''|anytls-go*)
+			return 1
+			;;
+		esac
+		ver="${raw#v}"
+		case "${ver}" in
+		[0-9]*.[0-9]*.[0-9]*)
+			major="${ver%%.*}"
+			minor="${ver#*.}"
+			patch="${minor#*.}"
+			minor="${minor%%.*}"
+			;;
+		*)
+			return 1
+			;;
+		esac
+		case "${major}" in ''|*[!0-9]*) return 1 ;; esac
+		case "${minor}" in ''|*[!0-9]*) return 1 ;; esac
+		case "${patch}" in ''|*[!0-9]*) return 1 ;; esac
+		if [ "${major}" -gt 0 ]; then
+			return 0
+		fi
+		if [ "${minor}" -gt 1 ]; then
+			return 0
+		fi
+		[ "${minor}" -eq 1 ] && [ "${patch}" -ge 10 ]
+		return $?
 		;;
 	esac
 	return 0

@@ -16387,7 +16387,7 @@ function get_acl_current_node_type() {
 
 function acl_current_node_supports_udp() {
 	var nodeType = get_acl_current_node_type();
-	return nodeType != "6" && nodeType != "9";
+	return nodeType != "6";
 }
 
 function get_acl_udp_unsupported_node_label() {

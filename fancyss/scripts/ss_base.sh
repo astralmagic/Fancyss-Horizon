@@ -131,10 +131,56 @@ fss_require_base_dns() {
 	FSS_BASE_DNS_LIB_LOADED=1
 }
 
-fss_base_apply_node_no_udp() {
-	if [ "${ss_basic_type}" == "6" ] || [ "${ss_basic_type}" == "9" ];then
-		mangle=0
+fss_anytls_supports_udp() {
+	local bin="${KSROOT:-/koolshare}/bin/anytls-zig"
+	local raw="" ver="" major="" minor="" patch=""
+	[ -x "${bin}" ] || return 1
+	if type run >/dev/null 2>&1; then
+		raw="$(run "${bin}" --version 2>/dev/null)" || return 1
+	else
+		raw="$(env -i PATH="${PATH:-/usr/bin:/bin}" "${bin}" --version 2>/dev/null)" || return 1
 	fi
+	raw="$(printf '%s\n' "${raw}" | head -n 1 | tr -d ' \t\r')"
+	case "${raw}" in
+	''|anytls-go*)
+		return 1
+		;;
+	esac
+	ver="${raw#v}"
+	case "${ver}" in
+	[0-9]*.[0-9]*.[0-9]*)
+		major="${ver%%.*}"
+		minor="${ver#*.}"
+		patch="${minor#*.}"
+		minor="${minor%%.*}"
+		;;
+	*)
+		return 1
+		;;
+	esac
+	case "${major}" in ''|*[!0-9]*) return 1 ;; esac
+	case "${minor}" in ''|*[!0-9]*) return 1 ;; esac
+	case "${patch}" in ''|*[!0-9]*) return 1 ;; esac
+	if [ "${major}" -gt 0 ]; then
+		return 0
+	fi
+	if [ "${minor}" -gt 1 ]; then
+		return 0
+	fi
+	[ "${minor}" -eq 1 ] && [ "${patch}" -ge 10 ]
+}
+
+fss_base_apply_node_no_udp() {
+	case "${ss_basic_type:-}" in
+	6)
+		mangle=0
+		;;
+	9)
+		if ! type fss_anytls_supports_udp >/dev/null 2>&1 || ! fss_anytls_supports_udp; then
+			mangle=0
+		fi
+		;;
+	esac
 }
 
 fss_base_apply_node_derived_env() {
