@@ -217,6 +217,25 @@ start_anytls
                 self.assertEqual((root / "args2").read_text().splitlines(), expected)
                 self.assertNotIn(secret, result.stdout + result.stderr + (root / "args2").read_text())
 
+    def test_anytls_udp_capability_tracks_binary_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            fake_bin = root / "bin/anytls-zig"
+            fake_bin.write_text("#!/bin/sh\necho \"$FAKE_ANYTLS_VER\"\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            fn = function("fancyss/ss/ssconfig.sh", "proxy_core_supports_udp").replace("/koolshare", str(root))
+            for ver, expect_rc in (("0.1.12", 0), ("0.1.10", 0), ("0.1.6", 1), ("0.1.9", 1), ("anytls-go 0.1.0", 1)):
+                with self.subTest(ver=ver):
+                    script = fn + "\nrun() { \"$@\"; }\nss_basic_type=9\nproxy_core_supports_udp\n"
+                    res = subprocess.run(
+                        ["bash", "-c", script],
+                        env=dict(os.environ, FAKE_ANYTLS_VER=ver),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(res.returncode, expect_rc, res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
