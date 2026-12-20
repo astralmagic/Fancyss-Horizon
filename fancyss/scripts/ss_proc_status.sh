@@ -410,6 +410,9 @@ GET_IPV6_PROXY_DESC(){
 		if [ "${_wait_state}" = "waiting" ]; then
 			wait_suffix="【等待WAN IPv6恢复：${_wait_reason:-wan_not_ready}，防泄漏保护中】"
 		fi
+	elif grep -q ':reject_fw$' "${FIREWALL_PROFILE:-/var/run/fancyss_firewall_profile}" 2>/dev/null; then
+		echo "IPv6 防火墙拦截中（运行状态文件不可用）"
+		return 0
 	fi
 	local outbound="${ss_basic_proxy_ipv6_outbound:-follow}"
 	local priority="${ss_basic_proxy_ipv6_priority:-override}"

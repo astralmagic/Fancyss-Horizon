@@ -73,6 +73,10 @@ status_proxy_ipv6_flag() {
 			;;
 		esac
 	fi
+	if grep -q ':reject_fw$' "${FIREWALL_PROFILE:-/var/run/fancyss_firewall_profile}" 2>/dev/null; then
+		echo "0"
+		return 0
+	fi
 	local enabled="$(dbus get ss_basic_proxy_ipv6 2>/dev/null)"
 	if [ "${enabled}" != "1" ]; then
 		echo "0"

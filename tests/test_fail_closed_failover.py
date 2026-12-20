@@ -166,6 +166,10 @@ class FailClosedRestartTests(unittest.TestCase):
             fn_code = functions(
                 SSCONFIG_PATH,
                 "apply_ss",
+                "publish_ipv6_runtime_state",
+                "write_ipv6_runtime_state",
+                "read_ipv6_runtime_state",
+                "clear_ipv6_runtime_state",
                 "add_current_server_ip_to_ignlist",
                 "clear_current_node_server_ip",
                 "record_current_node_server_ip",
@@ -178,6 +182,7 @@ ss_basic_type=4
 ss_basic_server_ip="stale.should.be.cleared"
 ss_basic_shunt_hot_reload=0
 FSS_SHUNT_DNS_READY_FILE='{tmp}/dns.ready'
+FSS_IPV6_RUNTIME_STATE_FILE='{tmp}/ipv6.state'
 touch "$FSS_SHUNT_DNS_READY_FILE"
 
 log_event() {{ echo "$1" >> '{event_log}'; }}
@@ -196,6 +201,10 @@ install_fail_closed_guard() {{ log_event install_fail_closed_guard; return 0; }}
 reconcile_fail_closed_ipsets() {{ log_event reconcile_fail_closed_ipsets; return 0; }}
 verify_proxy_ingress_rules() {{ log_event verify_proxy_ingress_rules; return 0; }}
 remove_fail_closed_guard() {{ log_event remove_fail_closed_guard; return 0; }}
+ipv6_proxy_runtime_mode() {{ echo "${{FSS_IPV6_RUNTIME_MODE:-tproxy}}"; }}
+ipv6_runtime_config_version() {{ echo version; }}
+stop_ipv6_delayed_recovery() {{ :; }}
+schedule_ipv6_delayed_recovery() {{ log_event SCHEDULE; }}
 flush_iptables() {{ log_event flush_iptables; }}
 flush_ipset() {{ log_event FLUSH_IPSET_FORBIDDEN; }}
 kill_cron_job() {{ :; }}
@@ -262,6 +271,20 @@ apply_ss
             self.assertEqual(idx_flush_ipt + 1, idx_load_ipt)
             self.assertEqual(idx_load_ipt + 1, idx_verify)
             self.assertEqual(idx_verify + 1, idx_guard_off)
+
+            # A failed atomic replace must not report success, start retries on an old
+            # generation, or publish DNS readiness over the previous ready marker.
+            state = Path(tmp) / "ipv6.state"
+            self.assertIn("WAIT_STATE=ready", state.read_text())
+            failed = run_bash(script.replace("set -e", """
+FSS_IPV6_RUNTIME_MODE=reject_fw
+FSS_IPV6_WAIT_STATE=waiting
+mv() { return 1; }
+"""))
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse(state.exists())
+            self.assertFalse((Path(tmp) / "dns.ready").exists())
+            self.assertNotIn("SCHEDULE", event_log.read_text())
 
     def test_client_acl_write_failure_stops_firewall_reload(self):
         code = functions(SSCONFIG_PATH, "load_iptables", "firewall_profile", "_start_iptables", "lan_access_control",
@@ -528,7 +551,7 @@ remove_fail_closed_guard
             "fss_decode_static_ip_list",
             "fss_collect_current_static_ip_lists",
             "fss_white_domain_sig",
-            "fss_stage_static_set", "reconcile_fail_closed_ipsets",
+            "fss_stage_static_set", "fss_commit_staged_ipsets", "reconcile_fail_closed_ipsets",
             "add_current_server_ip_to_ignlist",
         )
         fn_code += "\n" + functions(
@@ -586,7 +609,7 @@ ipset() {{
         cat > '{captured}'
         return 0
     fi
-    return 0
+    echo "$*" >> '{captured}'
 }}
 reconcile_fail_closed_ipsets
 """
@@ -637,7 +660,7 @@ ipset() {{
         cat > '{captured}'
         return 0
     fi
-    return 0
+    echo "$*" >> '{captured}'
 }}
 reconcile_fail_closed_ipsets
 """
@@ -1438,6 +1461,7 @@ scenario={scenario}
 echo_date() {{ :; }}
 fss_get_current_node_id() {{ echo 24; }}
 fss_get_failover_node_id() {{ echo 34; }}
+fss_next_ts_ms() {{ echo 1234567; }}
 fss_set_current_node_id() {{ echo current:$1; }}
 fss_set_failover_node_id() {{ echo backup:$1; [ "$scenario:$1" != dbus:24 ]; }}
 fss_shunt_store_default_node() {{ echo default:$1; }}

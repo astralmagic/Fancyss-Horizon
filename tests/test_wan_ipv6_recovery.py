@@ -62,6 +62,7 @@ CORE_IPV6_FUNCS = extract_ssconfig(
     "fallback_ipv6_transient_wait",
     "ipv6_runtime_config_version",
     "write_ipv6_runtime_state",
+    "publish_ipv6_runtime_state",
     "read_ipv6_runtime_state",
     "clear_ipv6_runtime_state",
     "stop_ipv6_delayed_recovery",
@@ -672,6 +673,231 @@ fss_shunt_write_ipv6_dns_policy "$PWD/recovered"
                 for idx, name in enumerate(("fss_shunt_rule6", "fss_shunt_dns_net6")):
                     self.assertIn(f"{name} dst -j SHADOWSOCKS6_BLOCK_ACT", rules[idx])
                 self.assertTrue(any("white_static6 dst -j RETURN" in line for line in rules[2:]))
+
+
+class TestIPv6RuntimeTransitions(unittest.TestCase):
+    """Exercise real entry points in separate processes against the same runtime state."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = self.root / "state"
+        (self.root / "current").write_text("24\n")
+        (self.root / "ts").write_text("100\n")
+        common = BASE_SH.with_name("ss_node_common.sh")
+        shunt = BASE_SH.with_name("ss_node_shunt.sh")
+        self.code = "\n".join([
+            CORE_IPV6_FUNCS, extract_ssconfig(
+                "load_iptables", "start_ipv6_proxy_rules", "reload_iptables_only",
+                "ipv6_proxy_resolve_node_id", "failover_switch",
+            ).replace("/tmp/fancyss_shunt_hot_reload/need_dns_reload", "./need_dns_reload"),
+            extract_shell_function(BASE_SH, "fss_status_proxy_ipv6_flag"),
+            extract_shell_function(STATUS_RESET_SH, "status_proxy_ipv6_flag"),
+            extract_shell_function(PROC_STATUS_SH, "GET_IPV6_PROXY_DESC"),
+            extract_shell_function(common, "fss_next_ts_ms"),
+            extract_shell_function(shunt, "fss_shunt_resolve_ipv6_node_id"),
+        ]) + r"""
+FSS_IPV6_RUNTIME_STATE_FILE=$PWD/state
+FSS_IPV6_RECOVER_PID_FILE=$PWD/recover.pid
+FIREWALL_PROFILE=$PWD/profile
+FSS_IP6T_REDIRECT_SO=$PWD/current
+ss_basic_enable=1 ss_basic_status=1 ss_basic_type=4 ss_basic_udpoff=1
+ss_basic_mode=$MODE ss_basic_proxy_ipv6=1 ss_basic_proxy_ipv6_outbound=$OUTBOUND
+ss_basic_proxy_ipv6_node=$NODE ss_basic_proxy_ipv6_node_identity=$IDENTITY
+ss_basic_shunt_rule_ts=$(cat ts)
+dbus() {
+    case "$1:$2" in
+        get:ss_basic_enable|get:ss_basic_status|get:ss_basic_proxy_ipv6) echo 1 ;;
+        get:ss_basic_mode) echo "$MODE" ;;
+        get:ss_basic_proxy_ipv6_outbound) echo "$OUTBOUND" ;;
+        get:ss_basic_proxy_ipv6_node) echo "$NODE" ;;
+        get:ss_basic_proxy_ipv6_node_identity) echo "$IDENTITY" ;;
+        get:fss_node_config_ts) echo 555 ;;
+        get:ss_basic_shunt_rule_ts) cat ts ;;
+        set:ss_basic_shunt_rule_ts=*) [ -z "$FAIL_TS" ] && echo "${2#*=}" > ts ;;
+    esac
+}
+fss_now_ts_ms() { echo 101; }
+fss_get_current_node_id() { cat current; }
+fss_set_current_node_id() { echo "$1" > current; }
+fss_node_id_exists() { :; }
+fss_require_shunt_lib() { :; }
+fss_shunt_target_is_proxy_node() { :; }
+fss_shunt_get_effective_default_spec() { echo "$1"; }
+fss_shunt_store_default_node() { :; }
+fss_get_node_identity_by_id() { echo "id_$1"; }
+fss_find_node_id_by_identity() { echo "${1#id_}"; }
+fss_base_load_current_node_env() { ssconf_basic_node="${FSS_FAILOVER_TARGET_NODE:-$(cat current)}"; }
+check_status() { :; }
+echo_date() { :; }
+set_default() { :; }
+ipset() { :; }
+iptables() { echo "nat rule"; }
+ip6tables() { :; }
+nvram() { echo dhcp6; }
+fss_socks5_open_bin() { echo xray; }
+refresh_runtime_context() { :; }
+init_protocol_config_paths() { :; }
+add_wan_bypass_ips_to_ignlist() { :; }
+ipv6_rule_policy_requires_restart() { return 1; }
+ipv6_proxy_has_rule_policy() { return 1; }
+flush_iptables() { :; }
+flush_ip6tables() { :; }
+_start_iptables() { start_ipv6_proxy_rules; }
+_start_ipv6_iptables() { return 1; }
+_start_ipv6_reject_iptables() { echo reject >> events; }
+stop_dns_process() { :; }
+start_dns_x() { :; }
+schedule_ipv6_delayed_recovery() {
+    echo "$FSS_IPV6_RUNTIME_GENERATION" > generation
+    echo "$FSS_IPV6_RUNTIME_CONFIG_VER" > version
+    echo schedule >> events
+}
+check_wan_ipv6_ready() { INTERNET6=$WAN; [ "$WAN" = 1 ]; }
+check_internet6() { INTERNET6=1; }
+apply_ss() {
+    echo "apply:$ssconf_basic_node" >> events
+    check_ipv6_proxy_prerequisites || return 1
+    publish_ipv6_runtime_state
+}
+case "$STEP" in
+    seed)
+        fss_base_load_current_node_env
+        check_ipv6_proxy_prerequisites || exit 10
+        write_ipv6_runtime_state ;;
+    failover) failover_switch switch_next 24 34 ;;
+    recover) recover_ipv6 "$(cat generation)" "$(cat version)" ;;
+    restore) fss_base_load_current_node_env && restore_firewall_ipv6_mode ;;
+    status) fss_status_proxy_ipv6_flag; status_proxy_ipv6_flag; GET_IPV6_PROXY_DESC ;;
+    *)
+        if [ "$FAIL_WRITE" = 1 ]; then mv() { return 1; }; fi
+        "$STEP" || exit 11
+        fss_status_proxy_ipv6_flag ;;
+esac
+"""
+
+    def step(self, name, rc=0, **overrides):
+        env = dict(STEP=name, MODE="2", OUTBOUND="follow", NODE="", IDENTITY="", WAN="1")
+        env.update(overrides)
+        result = run_sh(self.code, cwd=self.root, env=env)
+        self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+        return result.stdout.strip()
+
+    def test_ready_reload_fallback_publishes_and_schedules_once(self):
+        for entry in ("apply_ss_by_nat", "reload_iptables_only"):
+            with self.subTest(entry=entry):
+                (self.root / "events").write_text("")
+                self.step("seed")
+                self.assertEqual(self.step(entry), "0")
+                state = dict(line.split("=", 1) for line in self.state.read_text().splitlines())
+                self.assertEqual(state["WAIT_STATE"], "waiting")
+                self.assertEqual(state["RUNTIME_MODE"], "reject_fw")
+                self.assertEqual(state["WAIT_REASON"], "rule_install_failed")
+                self.assertEqual(state["GENERATION"], (self.root / "generation").read_text().strip())
+                self.step("recover")
+                self.step("recover")
+                self.assertIn("WAIT_STATE=ready", self.state.read_text())
+                self.assertEqual((self.root / "events").read_text().splitlines(),
+                                 ["reject", "schedule", "apply:24"])
+
+    def test_failed_state_replace_aborts_reload_without_scheduling(self):
+        for entry in ("apply_ss_by_nat", "reload_iptables_only"):
+            self.step("seed")
+            self.step(entry, rc=11, FAIL_WRITE="1")
+            self.assertFalse(self.state.exists())
+            self.assertFalse(list(self.root.glob("state.tmp.*")))
+            self.assertFalse((self.root / "generation").exists())
+            self.step("restore", rc=1)
+            self.assertIn("0\n0\nIPv6 防火墙拦截中", self.step("status"))
+
+    def test_shunt_failover_schedules_against_committed_timestamp(self):
+        self.step("seed", MODE="7", WAN="0")
+        self.step("failover", MODE="7", WAN="0")
+        self.assertEqual((self.root / "ts").read_text().strip(), "101")
+        self.assertIn("CONFIG_VER=1|7|34|1|follow||override|101|555", self.state.read_text())
+        self.step("recover", MODE="7")
+        self.assertIn("WAIT_STATE=ready", self.state.read_text())
+        self.assertEqual((self.root / "events").read_text().splitlines(),
+                         ["apply:34", "schedule", "apply:34"])
+
+    def test_failed_failover_timestamp_commit_rolls_back_and_cancels_candidate(self):
+        self.step("seed", MODE="7", WAN="0")
+        self.step("failover", rc=2, MODE="7", WAN="0", FAIL_TS="1")
+        self.assertEqual((self.root / "current").read_text().strip(), "24")
+        self.assertEqual((self.root / "ts").read_text().strip(), "100")
+        self.step("recover", rc=2, MODE="7")
+
+    def test_resolved_node_id_is_stable_across_restart_restore_and_retry(self):
+        for mode in ("2", "7"):
+            env = dict(MODE=mode, OUTBOUND="node", NODE="78", IDENTITY="id_89")
+            self.step("seed", WAN="0", **env)
+            self.assertIn("|node|89|", self.state.read_text())
+            self.step("restore", **env)
+            for field, value in (("generation", "GENERATION"), ("version", "CONFIG_VER")):
+                state = dict(line.split("=", 1) for line in self.state.read_text().splitlines())
+                (self.root / field).write_text(state[value])
+            self.step("recover", rc=2, **dict(env, IDENTITY="id_90"))
+            self.step("recover", rc=2, **dict(env, IDENTITY=""))
+            self.step("recover", **env)
+            self.assertIn("WAIT_STATE=ready", self.state.read_text())
+            self.assertIn("RUNTIME_MODE=tproxy_v6", self.state.read_text())
+
+
+class TestLoggedStart(unittest.TestCase):
+    def test_logged_action_does_not_hold_a_pipe_or_mask_an_early_exit(self):
+        script = BASE_SH.with_name("ss_run_logged.sh").read_text() + """
+background() { sleep 5 </dev/null >/dev/null 2>&1 & }
+abort_action() { exit 6; }
+fss_run_logged primary secondary background || exit 90
+rc=0
+fss_run_logged primary secondary abort_action || rc=$?
+[ "$rc" = 6 ] || exit 91
+echo done
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_sh(script, cwd=Path(tmp), timeout=3)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "done")
+
+    def test_wan_nat_and_web_propagate_failure_and_keep_the_log_marker(self):
+        helper = BASE_SH.with_name("ss_run_logged.sh").read_text()
+        config = BASE_SH.with_name("ss_config.sh").read_text()
+        web = config[config.index("run_logged_start()"):]
+        backend = SSCONFIG_PATH.read_text()
+        backend = backend[backend.index("case $ACTION in\nstart)"):]
+        common = helper + r"""
+LOG_FILE=$PWD/ss_log.txt
+ss_basic_enable=1
+set_lock() { :; }
+unset_lock() { echo unlocked; }
+pre_start() { :; }
+logger() { :; }
+http_response() { :; }
+start_ws() { :; }
+fss_socks5_open_bin() { echo xray; }
+apply_ss() { echo "action:$1"; echo diagnostic >&2; return "$RESULT"; }
+apply_ss_by_nat() { apply_ss nat; }
+start_fancyss() { apply_ss start; }
+reload_fancyss_scopes() { apply_ss "$1"; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for args, script, action in (
+                ("ACTION=start", backend, ""),
+                ("ACTION=start_nat", backend, "nat"),
+                ("set -- start", web, "start"),
+                ("set -- 1234 reload_iptables", web, "reload_iptables"),
+            ):
+                for rc in (0, 7):
+                    with self.subTest(args=args, rc=rc):
+                        (root / "ss_log.txt").write_text("")
+                        result = run_sh(common + args + "\n" + script.replace("/tmp/upload/", "./"),
+                                        cwd=root, env={"RESULT": str(rc)})
+                        self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+                        self.assertEqual(result.stdout.count("unlocked"), 1)
+                        log = (root / "ss_log.txt").read_text().splitlines()
+                        self.assertEqual(log, ["action:" + action, "diagnostic", "XU6J03M6"])
 
 
 class TestDelayedRecoveryWorkflow(unittest.TestCase):
