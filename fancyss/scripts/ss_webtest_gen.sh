@@ -97,7 +97,7 @@ wt_get_xray_ss_http_obfs_tcp_settings() {
 	local host="$1"
 	local host_json="[]"
 
-	[ -n "${host}" ] && host_json="[\"${host}\"]"
+	[ -n "${host}" ] && host_json="[\"$(wt_json_escape_str "${host}")\"]"
 	cat <<-EOF
 		{
 			"header": {
@@ -112,7 +112,8 @@ wt_get_xray_ss_http_obfs_tcp_settings() {
 							"Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/55.0.2883.75 Safari/537.36"
 						],
 						"Accept-Encoding": ["gzip, deflate"],
-						"Connection": ["keep-alive"],
+						"Connection": ["Upgrade"],
+						"Upgrade": ["websocket"],
 						"Pragma": ["no-cache"]
 					}
 				}
@@ -620,11 +621,11 @@ wt_gen_ss_outbound() {
 			"streamSettings": {
 				"network": "${_network}"
 				${_tcp_settings_line}
-			},
-			"sockopt": {
-				"tcpFastOpen": $(get_function_switch ${ss_basic_tfo}),
-				"tcpMptcp": false,
-				"tcpcongestion": "bbr"
+				,"sockopt": {
+					"tcpFastOpen": $(get_function_switch ${ss_basic_tfo}),
+					"tcpMptcp": false,
+					"tcpcongestion": "bbr"
+				}
 			}
 		}
 	EOF
