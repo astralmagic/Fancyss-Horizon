@@ -217,6 +217,304 @@ start_anytls
                 self.assertEqual((root / "args2").read_text().splitlines(), expected)
                 self.assertNotIn(secret, result.stdout + result.stderr + (root / "args2").read_text())
 
+    def test_anytls_udp_capability_tracks_binary_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            fake_bin = root / "bin/anytls-zig"
+            fake_bin.write_text("#!/bin/sh\necho \"$FAKE_ANYTLS_VER\"\nexit \"${FAKE_ANYTLS_RC:-0}\"\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            fn_proxy = function("fancyss/ss/ssconfig.sh", "proxy_core_supports_udp")
+            fn_helper = function("fancyss/scripts/ss_base.sh", "fss_anytls_supports_udp")
+            fn_no_udp = function("fancyss/scripts/ss_base.sh", "fss_base_apply_node_no_udp")
+
+            cases = (
+                ("0.1.12", "0", 0),
+                ("0.1.10", "0", 0),
+                ("v0.1.12", "0", 0),
+                ("0.2.0", "0", 0),
+                ("1.0.0", "0", 0),
+                ("0.1.6", "0", 1),
+                ("0.1.9", "0", 1),
+                ("v0.1.8", "0", 1),
+                ("0.0.9", "0", 1),
+                ("0.1.12-dirty", "0", 1),
+                ("0.1.12.1", "0", 1),
+                ("", "0", 1),
+                ("anytls-go 0.1.0", "0", 1),
+                ("anytls-go 0.1.12", "0", 1),
+                ("0.1.12", "1", 1),
+            )
+            for ver, rc, expect_rc in cases:
+                with self.subTest(ver=ver, rc=rc):
+                    # Standalone proxy_core_supports_udp (without ss_base helper)
+                    script_standalone = (
+                        f"KSROOT='{root}'\n"
+                        + fn_proxy
+                        + "\nrun() { \"$@\"; }\nss_basic_type=9\nproxy_core_supports_udp\n"
+                    )
+                    res = subprocess.run(
+                        ["bash", "-c", script_standalone],
+                        env=dict(os.environ, FAKE_ANYTLS_VER=ver, FAKE_ANYTLS_RC=rc),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(res.returncode, expect_rc, res.stderr)
+
+                    # Combined ss_base fss_anytls_supports_udp + fss_base_apply_node_no_udp (mangle preservation!)
+                    script_base = (
+                        f"set -eu\nKSROOT='{root}'\n"
+                        + fn_helper
+                        + "\n"
+                        + fn_no_udp
+                        + "\n"
+                        + fn_proxy
+                        + "\nrun() { \"$@\"; }\nss_basic_type=9\nmangle=1\nfss_base_apply_node_no_udp\nprintf '%s' \"$mangle\"\n"
+                    )
+                    res_base = subprocess.run(
+                        ["bash", "-c", script_base],
+                        env=dict(os.environ, FAKE_ANYTLS_VER=ver, FAKE_ANYTLS_RC=rc),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(res_base.returncode, 0, res_base.stderr)
+                    self.assertEqual(res_base.stdout, "1" if expect_rc == 0 else "0")
+
+            # Non-executable and missing binary MUST fail closed (return 1, mangle=0)
+            fake_bin.chmod(0o644)
+            script_nonexec = f"KSROOT='{root}'\n{fn_helper}\n{fn_no_udp}\n{fn_proxy}\nss_basic_type=9\nmangle=1\nfss_base_apply_node_no_udp\nproxy_core_supports_udp && printf 'UDP=1:' || printf 'UDP=0:'\nprintf 'M=%s' \"$mangle\"\n"
+            res_ne = subprocess.run(["bash", "-c", script_nonexec], capture_output=True, text=True)
+            self.assertEqual(res_ne.stdout, "UDP=0:M=0", res_ne.stderr)
+
+            fake_bin.unlink()
+            res_missing = subprocess.run(["bash", "-c", script_nonexec], capture_output=True, text=True)
+            self.assertEqual(res_missing.stdout, "UDP=0:M=0", res_missing.stderr)
+
+            # WebUI acl_current_node_supports_udp must track runtime ss_basic_anytls_udp for AnyTLS (type 9)
+            # and keep Naive (type 6) disabled (fail-closed for legacy Zig / anytls-go / unset).
+            asp = (ROOT / "fancyss/webs/Module_shadowsocks.asp").read_text(encoding="utf-8")
+            m_js = re.search(r"^function acl_current_node_supports_udp\(\) \{.*?^\}", asp, re.M | re.S)
+            self.assertIsNotNone(m_js)
+            js_check = (
+                "let cur = '9'; let db_ss = {ss_basic_anytls_udp: '1'};\n"
+                "function get_acl_current_node_type() { return cur; }\n"
+                + m_js.group(0)
+                + "\nconst assert = require('assert');\n"
+                + "assert.strictEqual(acl_current_node_supports_udp(), true);\n"
+                + "db_ss.ss_basic_anytls_udp = '0'; assert.strictEqual(acl_current_node_supports_udp(), false);\n"
+                + "delete db_ss.ss_basic_anytls_udp; assert.strictEqual(acl_current_node_supports_udp(), false);\n"
+                + "cur = '6'; db_ss.ss_basic_anytls_udp = '1'; assert.strictEqual(acl_current_node_supports_udp(), false);\n"
+                + "cur = '4'; assert.strictEqual(acl_current_node_supports_udp(), true);\n"
+            )
+            res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True)
+            self.assertEqual(res_js.returncode, 0, res_js.stderr)
+
+    def test_anytls_separates_udp_proxy_from_udp_dns_relay_and_lite_menu_strip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            fake_bin = root / "bin/anytls-zig"
+            fake_bin.write_text("#!/bin/sh\necho 0.1.12\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            fns = "\n".join(
+                [
+                    function("fancyss/scripts/ss_base.sh", "fss_anytls_supports_udp"),
+                    function("fancyss/ss/ssconfig.sh", "proxy_core_supports_udp"),
+                    function("fancyss/ss/ssconfig.sh", "proxy_core_supports_udp_dns_relay"),
+                    function("fancyss/ss/ssconfig.sh", "get_dns_selected_net"),
+                    function("fancyss/ss/ssconfig.sh", "get_dns_effective_net"),
+                    function("fancyss/ss/ssconfig.sh", "parse_dns_addr_port"),
+                    function("fancyss/ss/ssconfig.sh", "format_dns_endpoint"),
+                    function("fancyss/ss/ssconfig.sh", "get_dns_para"),
+                    function("fancyss/ss/ssconfig.sh", "get_dns"),
+                    function("fancyss/ss/ssconfig.sh", "iter_dns_udp_relay_targets"),
+                    function("fancyss/ss/ssconfig.sh", "chng_upstream"),
+                    function("fancyss/ss/ssconfig.sh", "smartdns_append_group_servers"),
+                ]
+            )
+            sd_single = root / "smartdns_single.conf"
+            sd_shunt = root / "smartdns_shunt.conf"
+            script = f"""
+set -u
+KSROOT='{root}'
+run() {{ "$@"; }}
+echo_date() {{ printf 'LOG:%s\\n' "$*"; }}
+smartdns_server_flags() {{ echo "-group gfw"; }}
+smartdns_group_items_tsv() {{ printf '1\\037udp\\037cf\\037CF\\037custom\\0371\\0371.1.1.1\\03753\\037\\037\\037\\037udp\\n'; }}
+smartdns_append_server_line() {{
+    local out="$1" proto="$2" addr="$3" port="$4" flags="$7" proxy="$8"
+    printf '%s %s:%s proxy=%s %s\\n' "$proto" "$addr" "$port" "$proxy" "$flags" >> "$out"
+}}
+SMARTDNS_RELAY_PORT_BASE=1055
+ss_basic_type=9
+ss_basic_mode=2
+ss_basic_dns_plan=1
+ss_basic_chng_trust_dns_1_chk=1
+ss_basic_chng_trust_net_1_typ=udp
+ss_basic_chng_trust_udp_1_opt=1.1.1.1
+ss_basic_chng_trust_udp_1_usr=""
+ss_basic_chng_trust_dns_2_chk=0
+ss_basic_chng_trust_net_2_typ=tcp
+ss_basic_chng_trust_dns_3_chk=0
+ss_basic_chng_trust_net_3_typ=tcp
+{fns}
+proxy_core_supports_udp && echo "UDP_PROXY=1" || echo "UDP_PROXY=0"
+proxy_core_supports_udp_dns_relay && echo "UDP_DNS_RELAY=1" || echo "UDP_DNS_RELAY=0"
+echo "SINGLE_CHNG=[$(chng_upstream trust 1)]"
+echo "SINGLE_RELAYS=[$(iter_dns_udp_relay_targets)]"
+smartdns_append_group_servers "{sd_single}" 2 gfw main
+
+ss_basic_mode=7
+proxy_core_supports_udp_dns_relay && echo "SHUNT_UDP_DNS_RELAY=1" || echo "SHUNT_UDP_DNS_RELAY=0"
+echo "SHUNT_CHNG=[$(chng_upstream trust 1)]"
+echo "SHUNT_RELAYS=[$(iter_dns_udp_relay_targets | tr '\\037' '|')]"
+smartdns_append_group_servers "{sd_shunt}" 7 gfw main
+"""
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stderr, "", f"unexpected stderr in DNS relay test: {res.stderr}")
+            self.assertIn("UDP_PROXY=1", res.stdout)
+            self.assertIn("UDP_DNS_RELAY=0", res.stdout)
+            self.assertIn("SINGLE_CHNG=[]", res.stdout)
+            self.assertIn("SINGLE_RELAYS=[]", res.stdout)
+            sd_single_text = sd_single.read_text(encoding="utf-8")
+            self.assertNotIn("127.0.0.1:1055", sd_single_text)
+            self.assertIn("tcp 8.8.8.8:53 proxy=1", sd_single_text)
+
+            # Positive assertions for shunt mode (Xray provides local 1055 UDP DNS relay)
+            self.assertIn("SHUNT_UDP_DNS_RELAY=1", res.stdout)
+            self.assertIn("SHUNT_CHNG=[udp://127.0.0.1#1055?count=0?life=0]", res.stdout)
+            self.assertIn("SHUNT_RELAYS=[1055|1.1.1.1|53|chinadns-ng trust DNS 1|]", res.stdout)
+            sd_shunt_text = sd_shunt.read_text(encoding="utf-8")
+            self.assertIn("udp 127.0.0.1:1055 proxy=0", sd_shunt_text)
+
+            # Verify build.sh lite sed rules completely strip AnyTLS/Naive DNS hints from ss-menu.js
+            build_text = (ROOT / "build.sh").read_text(encoding="utf-8")
+            sed_cmds = re.findall(r"sed -i '([^']+)' \./shadowsocks/res/ss-menu\.js", build_text)
+            self.assertTrue(sed_cmds, "expected ss-menu.js lite sed rules in build.sh")
+            menu_copy = root / "ss-menu.js"
+            menu_copy.write_text((ROOT / "fancyss/res/ss-menu.js").read_text(encoding="utf-8"), encoding="utf-8")
+            cmd = ["sed", "-i.bak"]
+            for expr in sed_cmds:
+                cmd.extend(["-e", expr])
+            cmd.append(str(menu_copy))
+            subprocess.run(cmd, check=True)
+            stripped = menu_copy.read_text(encoding="utf-8")
+            self.assertNotIn("AnyTLS", stripped)
+            self.assertNotIn("NaïveProxy", stripped)
+
+    def test_anytls_udp_capability_excluded_from_backup_and_recomputed_on_clear_or_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            (root / "ss").mkdir()
+            (root / "ss/version").write_text("3.6.0-lts\n", encoding="utf-8")
+            fake_bin = root / "bin/anytls-zig"
+            fake_bin.write_text("#!/bin/sh\necho '0.1.12'\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            db_file = root / "dbus.kv"
+
+            fns = "\n".join(
+                [
+                    function("fancyss/scripts/ss_base.sh", "fss_anytls_supports_udp"),
+                    function("fancyss/scripts/ss_base.sh", "fss_sync_anytls_udp_capability_dbus"),
+                    function("fancyss/scripts/ss_node_common.sh", "fss_emit_kv_lines"),
+                    function("fancyss/scripts/ss_node_common.sh", "fss_kv_lines_to_json"),
+                    function("fancyss/scripts/ss_node_common.sh", "fss_export_global_json"),
+                    function("fancyss/scripts/ss_node_common.sh", "fss_clear_global_config_storage"),
+                    function("fancyss/scripts/ss_conf.sh", "list_ss_clearable_keys"),
+                    function("fancyss/scripts/ss_conf.sh", "clear_ss_config_storage"),
+                    function("fancyss/scripts/ss_conf.sh", "remove_silent"),
+                    function("fancyss/scripts/ss_conf.sh", "restore_sh"),
+                    function("fancyss/scripts/ss_conf.sh", "restore_json"),
+                ]
+            ).replace("/koolshare", str(root))
+
+            dbus_mock = f"""
+DB_FILE="{db_file}"
+dbus() {{
+    local cmd="$1"; shift
+    case "$cmd" in
+    get)
+        awk -F= -v k="$1" '$1==k {{sub(/^[^=]*=/,""); print; exit}}' "$DB_FILE" 2>/dev/null
+        ;;
+    set)
+        local kv="$1"
+        local k="${{kv%%=*}}"
+        local v="${{kv#*=}}"
+        awk -F= -v k="$k" '$1!=k' "$DB_FILE" 2>/dev/null > "${{DB_FILE}}.tmp" || true
+        printf '%s=%s\\n' "$k" "$v" >> "${{DB_FILE}}.tmp"
+        mv -f "${{DB_FILE}}.tmp" "$DB_FILE"
+        ;;
+    remove)
+        awk -F= -v k="$1" '$1!=k' "$DB_FILE" 2>/dev/null > "${{DB_FILE}}.tmp" || true
+        mv -f "${{DB_FILE}}.tmp" "$DB_FILE"
+        ;;
+    list)
+        local p="$1"
+        grep "^${{p}}" "$DB_FILE" 2>/dev/null || true
+        ;;
+    esac
+}}
+"""
+            # 1) Backup export MUST exclude ss_basic_anytls_udp; clear MUST preserve/recompute it.
+            db_file.write_text("ss_basic_mode=2\nss_basic_anytls_udp=1\n", encoding="utf-8")
+            script_export = f"""
+set -u
+KSROOT='{root}'
+echo_date() {{ :; }}
+fss_clear_v2_nodes() {{ :; }}
+fss_v2_count_nodes() {{ echo 0; }}
+{dbus_mock}
+{fns}
+echo "EXPORT=$(fss_export_global_json)"
+remove_silent
+echo "AFTER_CLEAR=$(dbus get ss_basic_anytls_udp)"
+"""
+            res_exp = subprocess.run(
+                ["bash", "-c", script_export],
+                env=dict(os.environ, FAKE_ANYTLS_VER="0.1.12"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_exp.returncode, 0, res_exp.stderr)
+            self.assertNotIn("ss_basic_anytls_udp", [line for line in res_exp.stdout.splitlines() if line.startswith("EXPORT=")][0])
+            self.assertIn("AFTER_CLEAR=1", res_exp.stdout)
+
+            # 2) Restore matrix: old backup (missing key), stale 0 on Zig 0.1.12, stale 1 on Go 0.1.0
+            for label, ver, restored_val, expect in (
+                ("zig_missing_key", "0.1.12", None, "1"),
+                ("zig_stale_0", "0.1.12", "0", "1"),
+                ("go_stale_1", "anytls-go 0.1.0", "1", "0"),
+            ):
+                fake_bin.write_text(f"#!/bin/sh\necho '{ver}'\n", encoding="utf-8")
+                fake_bin.chmod(0o755)
+                for restore_fn in ("restore_sh", "restore_json"):
+                    with self.subTest(case=label, fn=restore_fn):
+                        db_file.write_text("ss_basic_mode=2\n", encoding="utf-8")
+                        set_stmt = f'dbus set ss_basic_anytls_udp="{restored_val}"' if restored_val is not None else ":"
+                        script_restore = f"""
+set -u
+KSROOT='{root}'
+echo_date() {{ :; }}
+fss_refresh_node_direct_cache() {{ :; }}
+fss_schedule_webtest_cache_warm() {{ :; }}
+fss_restore_legacy_backup_sh_fast() {{ {set_stmt}; return 0; }}
+fss_restore_native_backup_v2() {{ {set_stmt}; return 0; }}
+{dbus_mock}
+{fns}
+{restore_fn}
+printf 'CAP=%s\\n' "$(dbus get ss_basic_anytls_udp)"
+"""
+                        res_r = subprocess.run(
+                            ["bash", "-c", script_restore],
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertEqual(res_r.returncode, 0, res_r.stderr)
+                        self.assertEqual(res_r.stderr, "", res_r.stderr)
+                        self.assertIn(f"CAP={expect}", res_r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16387,7 +16387,13 @@ function get_acl_current_node_type() {
 
 function acl_current_node_supports_udp() {
 	var nodeType = get_acl_current_node_type();
-	return nodeType != "6" && nodeType != "9";
+	if (nodeType == "6") {
+		return false;
+	}
+	if (nodeType == "9") {
+		return db_ss["ss_basic_anytls_udp"] == "1";
+	}
+	return true;
 }
 
 function get_acl_udp_unsupported_node_label() {

@@ -7,7 +7,10 @@ on:
     paths:
       - 'tool/sub-tool'
       - 'tool/sub-tool/**'
+      - 'tool/node-tool'
       - 'tool/node-tool/**'
+      - 'tool/anytls-zig'
+      - 'tool/anytls-zig/**'
       - 'binaries/zig-linux-compat.sh'
       - 'binaries/Makefile'
       - '.github/workflows/build-zig-tools.yml'
@@ -17,16 +20,19 @@ on:
     paths:
       - 'tool/sub-tool'
       - 'tool/sub-tool/**'
+      - 'tool/node-tool'
       - 'tool/node-tool/**'
+      - 'tool/anytls-zig'
+      - 'tool/anytls-zig/**'
       - 'binaries/zig-linux-compat.sh'
       - 'binaries/Makefile'
       - '.github/workflows/build-zig-tools.yml'
   workflow_dispatch:
     inputs:
       tools:
-        description: 'Makefile targets to build (default: update_sub_tool update_node_tool)'
+        description: 'Makefile targets to build (default: update_sub_tool update_node_tool update_anytls_zig)'
         required: false
-        default: 'update_sub_tool update_node_tool'
+        default: 'update_sub_tool update_node_tool update_anytls_zig'
 
 permissions:
   contents: read
@@ -83,7 +89,7 @@ jobs:
           TOOLS_INPUT: ${{ inputs.tools }}
         run: |
           set -euo pipefail
-          raw_targets="${TOOLS_INPUT:-update_sub_tool update_node_tool}"
+          raw_targets="${TOOLS_INPUT:-update_sub_tool update_node_tool update_anytls_zig}"
           validated=()
           for tok in ${raw_targets}; do
             case "${tok}" in
@@ -113,16 +119,28 @@ jobs:
             *" update_node_tool "*) (cd tool/node-tool && /opt/zig-0.15.2/zig build test) ;;
           esac
           case " ${targets} " in
-            *" update_geotool "*) grep -q '"test"' tool/geotool/build.zig && (cd tool/geotool && /opt/zig-0.15.2/zig build test) || true ;;
+            *" update_geotool "*)
+              if grep -q '"test"' tool/geotool/build.zig; then
+                (cd tool/geotool && /opt/zig-0.15.2/zig build test)
+              fi
+              ;;
           esac
           case " ${targets} " in
-            *" update_anytls_zig "*) grep -q '"test"' tool/anytls-zig/build.zig && (cd tool/anytls-zig && /opt/zig-0.15.2/zig build test) || true ;;
+            *" update_anytls_zig "*) (cd tool/anytls-zig && /opt/zig-0.15.2/zig build test) ;;
           esac
           case " ${targets} " in
-            *" update_status_tool "*) grep -q '"test"' tool/status-tool/build.zig && (cd tool/status-tool && /opt/zig-0.15.2/zig build test) || true ;;
+            *" update_status_tool "*)
+              if grep -q '"test"' tool/status-tool/build.zig; then
+                (cd tool/status-tool && /opt/zig-0.15.2/zig build test)
+              fi
+              ;;
           esac
           case " ${targets} " in
-            *" update_webtest_tool "*) grep -q '"test"' tool/webtest-tool/build.zig && (cd tool/webtest-tool && /opt/zig-0.15.2/zig build test) || true ;;
+            *" update_webtest_tool "*)
+              if grep -q '"test"' tool/webtest-tool/build.zig; then
+                (cd tool/webtest-tool && /opt/zig-0.15.2/zig build test)
+              fi
+              ;;
           esac
 
       - name: Self-test zig-linux-compat wrapper

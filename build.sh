@@ -604,8 +604,8 @@ gen_folder(){
 		sed -i '/fancyss-dns/d' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i '/naiveproxy/d' ./shadowsocks/res/ss-menu.js
 		sed -i '/naiveproxy/d' ./shadowsocks/webs/Module_shadowsocks.asp
-		sed -i 's/，比如NaïveProxy\/AnyTLS节点//g' ./shadowsocks/res/ss-menu.js
-		sed -i '/NaïveProxy\/AnyTLS由于自身特性/d' ./shadowsocks/res/ss-menu.js
+		sed -i 's/\/本地UDP DNS中继，比如NaïveProxy（不支持UDP代理）或单节点AnyTLS（新版支持普通UDP代理，但缺少本地UDP DNS中继）节点//g' ./shadowsocks/res/ss-menu.js
+		sed -i '/NaïveProxy不支持udp代理/d' ./shadowsocks/res/ss-menu.js
 		sed -i '/tuic/d' ./shadowsocks/res/ss-menu.js
 		# remove lines bewteen matchs
 		sed -i '/fancyss_full_1/,/fancyss_full_2/d' ./shadowsocks/webs/Module_shadowsocks.asp
