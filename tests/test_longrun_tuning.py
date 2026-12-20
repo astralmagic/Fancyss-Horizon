@@ -32,6 +32,8 @@ class TestLongRunTuning(unittest.TestCase):
             "outbounds": [
                 {"tag": "proxy-vless", "protocol": "vless", "streamSettings": {"network": "ws", "sockopt": {"tcpFastOpen": True}}},
                 {"tag": "proxy-custom", "protocol": "trojan", "streamSettings": {"network": "tcp", "sockopt": {"tcpKeepAliveIdle": 90}}},
+                {"tag": "proxy-idle-disabled", "protocol": "trojan", "streamSettings": {"network": "tcp", "sockopt": {"tcpKeepAliveIdle": -1, "tcpFastOpen": True}}},
+                {"tag": "proxy-interval-disabled", "protocol": "vless", "streamSettings": {"network": "tcp", "sockopt": {"tcpKeepAliveInterval": -1}}},
                 {"tag": "proxy-hy2", "protocol": "hysteria", "streamSettings": {"network": "hysteria"}},
                 {"tag": "direct", "protocol": "freedom"},
                 {"tag": "block", "protocol": "blackhole"},
@@ -58,6 +60,16 @@ class TestLongRunTuning(unittest.TestCase):
             self.assertEqual(
                 by_tag["proxy-custom"]["streamSettings"]["sockopt"],
                 {"tcpKeepAliveIdle": 90, "tcpKeepAliveInterval": 15},
+            )
+            # A negative value disables KeepAlive in Xray. Adding a positive
+            # companion default would make the pair mixed-sign and fail dialing.
+            self.assertEqual(
+                by_tag["proxy-idle-disabled"]["streamSettings"]["sockopt"],
+                {"tcpKeepAliveIdle": -1, "tcpFastOpen": True},
+            )
+            self.assertEqual(
+                by_tag["proxy-interval-disabled"]["streamSettings"]["sockopt"],
+                {"tcpKeepAliveInterval": -1},
             )
             # UDP/QUIC hysteria, freedom, and blackhole are untouched
             self.assertNotIn("sockopt", by_tag["proxy-hy2"]["streamSettings"])
@@ -154,6 +166,164 @@ creat_ipset
             self.assertIn("create chnlist nethash -exist", r_fc.stdout)
             self.assertNotIn("flush chnlist", r_fc.stdout)
 
+    def test_router_static_dns_entries_use_permanent_timeout_and_legacy_fallback(self):
+        fn = extract_shell_function(SSCONFIG_PATH, "fss_add_router_static_dns_ips")
+        expected_ips = [
+            "8.8.8.8", "8.8.4.4", "1.1.1.1", "9.9.9.9", "9.9.9.10", "9.9.9.11",
+            "149.112.112.112", "149.112.112.11", "149.112.112.10",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for header, expect_timeout in (
+                ("Header: family inet hashsize 1024 maxelem 65536 timeout 86400", True),
+                ("Header: family inet hashsize 1024 maxelem 65536", False),
+            ):
+                with self.subTest(header=header):
+                    calls = root / ("calls-timeout.log" if expect_timeout else "calls-legacy.log")
+                    script = f"""
+ipset() {{
+    if [ "$1" = "list" ]; then
+        printf 'Name: router\\nType: hash:net\\n%s\\n' {header!r}
+        return 0
+    fi
+    printf '%s\\n' "$*" >> "{calls}"
+}}
+{fn}
+fss_add_router_static_dns_ips
+"""
+                    res = run_sh_file(script, root)
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    actual = calls.read_text(encoding="utf-8").splitlines()
+                    self.assertEqual(len(actual), len(expected_ips))
+                    for ip, call in zip(expected_ips, actual):
+                        suffix = " timeout 0" if expect_timeout else ""
+                        self.assertEqual(call, f"-! add router {ip}{suffix}")
+
+    def test_wan_change_forces_xray_process_restart_even_when_config_matches(self):
+        fns = "\n".join(
+            extract_shell_function(SSCONFIG_PATH, name)
+            for name in ("shunt_configs_equivalent", "shunt_hot_restart_allows_process_reuse")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_cfg, new_cfg = root / "old.json", root / "new.json"
+            old_cfg.write_text('{"outbounds":[{"tag":"proxy"}]}\n', encoding="utf-8")
+            new_cfg.write_text('{"outbounds":[{"tag":"proxy"}]}\n', encoding="utf-8")
+            script = f"""
+{fns}
+reuse() {{
+    if shunt_hot_restart_allows_process_reuse "$1" "$2" "{old_cfg}" "{new_cfg}"; then
+        echo REUSE
+    else
+        echo RESTART
+    fi
+}}
+reuse 1 0
+reuse 1 1
+reuse 0 0
+"""
+            res = run_sh_file(script, root)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertEqual(res.stdout.splitlines(), ["REUSE", "RESTART", "RESTART"])
+
+    def test_apply_ss_wan_change_flag_forces_restart_with_equal_config(self):
+        apply_ss = extract_shell_function(SSCONFIG_PATH, "apply_ss")
+        logic_fns = "\n".join(
+            extract_shell_function(SSCONFIG_PATH, name)
+            for name in ("shunt_configs_equivalent", "shunt_hot_restart_allows_process_reuse")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "xray.json"
+            cfg.write_text('{"outbounds":[{"tag":"proxy","protocol":"shadowsocks"}]}\n', encoding="utf-8")
+            apply_ss = apply_ss.replace("/koolshare/ss/xray.json", str(cfg))
+            template = """
+set -eu
+__LOGIC__
+__APPLY_SS__
+CONFIG_PATH="__CFG__"
+LOG_FILE="__LOG__"
+ss_basic_status=1
+ss_basic_mode=7
+ss_basic_type=4
+ss_basic_shunt_hot_reload=1
+ss_basic_proxy_ipv6=0
+ss_basic_server_ip=203.0.113.10
+WAN_IPADDR=203.0.113.25
+FSS_SHUNT_DNS_READY_FILE="__ROOT__/dns.ready"
+FSS_IPV6_RUNTIME_STATE_FILE="__ROOT__/ipv6.state"
+FSS_LAST_WAN_IP_FILE="__ROOT__/last_wan_ip"
+echo_date() { printf 'MSG:%s\\n' "$*" >> "$LOG_FILE"; }
+log_event() { printf '%s\\n' "$*" >> "$LOG_FILE"; }
+close_in_five() { log_event CLOSE_IN_FIVE; exit 99; }
+fss_base_load_current_node_env() { return 0; }
+refresh_runtime_context() { return 0; }
+preflight_ipv6_runtime_state() { return 0; }
+shunt_hot_restart_eligible() { return 0; }
+ss_pre_stop() { log_event ss_pre_stop; }
+stop_status() { log_event stop_status; }
+kill_process() { log_event kill_process; }
+remove_ss_trigger_job() { :; }
+remove_ss_reboot_job() { :; }
+kill_cron_job() { :; }
+prepare_system() { return 0; }
+resolv_server_ip() { return 0; }
+add_current_server_ip_to_ignlist() { return 0; }
+load_module() { :; }
+creat_ipset() { :; }
+create_dnsmasq_conf() { :; }
+add_white_black() { return 0; }
+creat_shunt_json() { :; }
+prepare_shunt_ipv6_ingress() { return 0; }
+add_wan_bypass_ips_to_ignlist() { :; }
+should_bootstrap_dns_before_proxy() { return 1; }
+restart_dnsmasq() { :; }
+start_dns_x() { return 0; }
+start_xray() { log_event start_xray; }
+get_proxy_server_ip() { :; }
+install_fail_closed_guard() { log_event install_guard; return 0; }
+reconcile_fail_closed_ipsets() { log_event reconcile_ipsets; return 0; }
+flush_iptables() { log_event flush_iptables; }
+load_iptables() { log_event load_iptables; return 0; }
+verify_proxy_ingress_rules() { log_event verify_ingress; return 0; }
+remove_fail_closed_guard() { log_event remove_guard; return 0; }
+record_running_status() { return 0; }
+publish_ipv6_runtime_state() { return 0; }
+clear_ipv6_runtime_state() { :; }
+auto_start() { :; }
+write_cron_job() { :; }
+set_ss_reboot_job() { :; }
+write_numbers() { :; }
+finish_start() { :; }
+ss_post_start() { :; }
+check_status() { :; }
+__CALL__
+"""
+            for call, expected_reuse in (("apply_ss", True), ('apply_ss "" 1', False)):
+                with self.subTest(call=call):
+                    log = root / ("reuse.log" if expected_reuse else "forced.log")
+                    log.unlink(missing_ok=True)
+                    script = (
+                        template.replace("__LOGIC__", logic_fns)
+                        .replace("__APPLY_SS__", apply_ss)
+                        .replace("__CFG__", str(cfg))
+                        .replace("__LOG__", str(log))
+                        .replace("__ROOT__", str(root))
+                        .replace("__CALL__", call)
+                    )
+                    res = run_sh_file(script, root)
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    events = log.read_text(encoding="utf-8")
+                    if expected_reuse:
+                        self.assertIn("检测到 xray 配置未变化", events)
+                        self.assertNotIn("kill_process", events)
+                        self.assertNotIn("start_xray", events)
+                    else:
+                        self.assertNotIn("检测到 xray 配置未变化", events)
+                        self.assertIn("kill_process", events)
+                        self.assertIn("start_xray", events)
+                        self.assertLess(events.index("kill_process"), events.index("start_xray"))
+
     def test_apply_ss_by_nat_restarts_only_when_wan_ip_changes(self):
         fn = extract_shell_function(SSCONFIG_PATH, "apply_ss_by_nat")
         with tempfile.TemporaryDirectory() as tmp:
@@ -168,7 +338,7 @@ init_protocol_config_paths() {{ :; }}
 add_wan_bypass_ips_to_ignlist() {{ :; }}
 flush_iptables() {{ echo "FAST_FLUSH"; }}
 load_iptables() {{ echo "FAST_LOAD"; return 0; }}
-apply_ss() {{ echo "FULL_APPLY_CALLED"; return 0; }}
+apply_ss() {{ printf 'FULL_APPLY_CALLED:args=%s\\n' "$*"; return 0; }}
 ss_basic_mode=2; ss_basic_type=4; ss_basic_ss_obfs=0
 FSS_LAST_WAN_IP_FILE="{wan_file}"
 {fn}
@@ -182,7 +352,9 @@ FSS_LAST_WAN_IP_FILE="{wan_file}"
             # Changed WAN IP (PPPoE redial) -> triggers Fail-Closed apply_ss rebuild
             r_chg = run_sh_file(base + 'refresh_runtime_context() { WAN_IPADDR="203.0.113.25"; }\napply_ss_by_nat\n', root)
             self.assertEqual(r_chg.returncode, 0, r_chg.stdout + r_chg.stderr)
-            self.assertIn("FULL_APPLY_CALLED", r_chg.stdout)
+            # The second argument is the explicit process-restart flag consumed
+            # by the real apply_ss hot-reload decision.
+            self.assertIn("FULL_APPLY_CALLED:args= 1", r_chg.stdout)
             self.assertNotIn("FAST_LOAD", r_chg.stdout)
 
 
