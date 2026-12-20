@@ -18,6 +18,10 @@ CONFIG_FILE=/koolshare/ss/ssr.json
 LOCK_FILE=/var/lock/koolss.lock
 FIREWALL_PROFILE=/var/run/fancyss_firewall_profile
 FSS_SHUNT_DNS_READY_FILE=/var/run/fss_shunt_dns_filter.ready
+FSS_IPV6_RUNTIME_STATE_FILE="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
+FSS_IPV6_RECOVER_PID_FILE="${FSS_IPV6_RECOVER_PID_FILE:-/var/run/fss_ipv6_recover.pid}"
+FSS_IPV6_RECOVER_DELAYS="${FSS_IPV6_RECOVER_DELAYS:-5 10 15 30 30 60}"
+FSS_IPV6_RECOVER_CMD="${FSS_IPV6_RECOVER_CMD:-/koolshare/ss/ssconfig.sh}"
 WS_PIDFILE=/var/run/fancyss-websocketd.pid
 DNSC_PORT=53
 ISP_DNS1=""
@@ -622,40 +626,161 @@ check_internet4(){
 	close_in_five flag
 }
 
+ipv6_probe_wan_iface() {
+	local v6_svc=""
+	v6_svc="$(nvram get ipv6_service 2>/dev/null)"
+	ip -6 route show default 2>/dev/null | awk -v v6_svc="${v6_svc}" '
+		{
+			dev = ""
+			for (i = 1; i <= NF; i++) {
+				if ($i == "dev" && i + 1 <= NF) {
+					dev = $(i + 1)
+					break
+				}
+			}
+			if (dev == "") next
+			if (dev ~ /^(lo|br[0-9]*|dummy|ifb|imq|tun|wg|tap|tailscale)/) next
+			if (dev ~ /^(gre|sit|ip6)/ && v6_svc != "6in4" && v6_svc != "6to4" && v6_svc != "6rd") next
+			print dev
+			exit
+		}
+	'
+}
+
+check_wan_ipv6_ready() {
+	local v6_svc="" wan6_iface="" ipv6_addr="" unit=""
+	v6_svc="$(nvram get ipv6_service 2>/dev/null)"
+	if [ "${v6_svc}" = "disabled" ]; then
+		INTERNET6=0
+		return 1
+	fi
+	wan6_iface="$(ipv6_probe_wan_iface)"
+	if [ -z "${wan6_iface}" ]; then
+		INTERNET6=0
+		return 1
+	fi
+	ipv6_addr="$({
+		printf '%s\n' "${wan6_iface}"
+		for unit in 0 1; do
+			nvram get "wan${unit}_gw_ifname" 2>/dev/null
+			nvram get "wan${unit}_pppoe_ifname" 2>/dev/null
+			nvram get "wan${unit}_ifname" 2>/dev/null
+		done
+		nvram get usb_modem_act_dev 2>/dev/null
+		if type fss_wan_default_ipv4_ifaces >/dev/null 2>&1; then
+			fss_wan_default_ipv4_ifaces 2>/dev/null
+		fi
+		printf 'eth0\nppp0\nbr0\n'
+		printf '__FSS_IP_ADDR__\n'
+		ip addr 2>/dev/null
+	} | awk -v v6_svc="${v6_svc}" '
+		!in_addr {
+			if ($0 == "__FSS_IP_ADDR__") { in_addr = 1; next }
+			if (NF == 1 && $1 != "" && $1 !~ /^(lo|dummy|ifb|imq|tun|wg|tap|tailscale)/) {
+				if ($1 ~ /^(gre|sit|ip6)/ && v6_svc != "6in4" && v6_svc != "6to4" && v6_svc != "6rd") next
+				cand[$1] = 1
+			}
+			next
+		}
+		/^[0-9]+:[[:space:]]+/ {
+			iface = $2
+			sub(/@.*$/, "", iface)
+			sub(/:$/, "", iface)
+			cur = iface
+			next
+		}
+		/^[A-Za-z0-9_.-]+:/ {
+			iface = $1
+			sub(/@.*$/, "", iface)
+			sub(/:$/, "", iface)
+			cur = iface
+			next
+		}
+		cur != "" && (cur in cand) && $1 == "inet6" && $0 ~ /scope global/ {
+			addr = $2
+			sub(/\/.*$/, "", addr)
+			if (addr != "" && addr !~ /^[fF][cCdD]/) {
+				print addr
+				exit
+			}
+		}
+	')"
+	if [ -z "${ipv6_addr}" ]; then
+		INTERNET6=0
+		return 1
+	fi
+	INTERNET6=1
+	return 0
+}
+
 check_internet6(){
-	# 开启插件之前必须检查网络，如果网络不通，则插件不予开启
+	# 开启插件之前检查IPv6连通性；ICMPv6 被运营商或防火墙屏蔽时回退至 IPv6 HTTP/HTTPS 探测
 	# 考虑到本插件可能的国外环境用户，最后添加2001:de4::101和2001:4860:4860::8888的检测
 	echo_date "➡️ ipv6网络连通性检测..."
-	if [ -z "${PING6_RET}" ];then
-		local PING6_SRC="2400:3200::1"
-		local PING6_RET=$(ping -c 1 -w 1 ${PING6_SRC} 2>/dev/null|tail -n1|awk -F '/' '{print $4}')
+	local PING6_SRC=""
+	local PING6_RET=""
+	for PING6_SRC in "2400:3200::1" "2402:4e00::" "2400:7fc0:849e:200::8" "2001:de4::101" "2001:4860:4860::8888"; do
+		PING6_RET=$(ping -c 1 -w 1 "${PING6_SRC}" 2>/dev/null|tail -n1|awk -F '/' '{print $4}')
+		if [ -n "${PING6_RET}" ]; then
+			echo_date "✅️ 检测到路由器可以正常访问ipv6公网，检测源：${PING6_SRC}，延迟：${PING6_RET} ms，继续！"
+			INTERNET6=1
+			return 0
+		fi
+	done
+
+	echo_date "IPv6 ping 检测均未收到回应，尝试 IPv6 HTTP/HTTPS 连通性检测..."
+	local wan6_iface="" url="" status="" rc=0
+	if type ipv6_probe_wan_iface >/dev/null 2>&1; then
+		wan6_iface="$(ipv6_probe_wan_iface)"
 	fi
-	if [ -z "${PING6_RET}" ];then
-		local PING6_SRC="2402:4e00:: 2"
-		local PING6_RET=$(ping -c 1 -w 1 ${PING6_SRC} 2>/dev/null|tail -n1|awk -F '/' '{print $4}')
-	fi
-	if [ -z "${PING6_RET}" ];then
-		local PING6_SRC="2400:7fc0:849e:200::8"
-		local PING6_RET=$(ping -c 1 -w 1 ${PING6_SRC} 2>/dev/null|tail -n1|awk -F '/' '{print $4}')
-	fi
-	if [ -z "${PING6_RET}" ];then
-		local PING6_SRC="2001:de4::101"
-		local PING6_RET=$(ping -c 1 -w 1 ${PING6_SRC} 2>/dev/null|tail -n1|awk -F '/' '{print $4}')
-	fi
-	if [ -z "${PING6_RET}" ];then
-		local PING6_SRC="2001:4860:4860::8888"
-		local PING6_RET=$(ping -c 1 -w 1 ${PING6_SRC} 2>/dev/null|tail -n1|awk -F '/' '{print $4}')
-	fi
-	if [ -n "${PING6_RET}" ];then
-		echo_date "✅️ 检测到路由器可以正常访问ipv6公网，检测源：${PING6_SRC}，延迟：${PING6_RET} ms，继续！"
-		INTERNET6=1
-	else
-		#echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-		#echo_date "+               检测到路由器无法正常访问ipv6公网！                     +"
-		#echo_date "+                 请配置好你的路由器网络后重试！                     +"
-		#echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-		INTERNET6=0
-	fi
+	for url in http://connectivitycheck.platform.hicloud.com/generate_204 http://connect.rom.miui.com/generate_204; do
+		rc=0
+		if [ -n "${wan6_iface}" ]; then
+			if type run >/dev/null 2>&1; then
+				status=$(run curl-fancyss -q -6 -s --noproxy '*' --interface "if!${wan6_iface}" --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "${url}") || rc=$?
+			else
+				status=$(curl-fancyss -q -6 -s --noproxy '*' --interface "if!${wan6_iface}" --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "${url}") || rc=$?
+			fi
+		else
+			if type run >/dev/null 2>&1; then
+				status=$(run curl-fancyss -q -6 -s --noproxy '*' --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "${url}") || rc=$?
+			else
+				status=$(curl-fancyss -q -6 -s --noproxy '*' --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "${url}") || rc=$?
+			fi
+		fi
+		if [ "${rc}" = "0" ] && [ "${status}" = "204" ]; then
+			echo_date "✅️ IPv6 HTTP 检测通过（${wan6_iface:-default}，${url}，HTTP 204），继续！"
+			INTERNET6=1
+			return 0
+		fi
+	done
+
+	for url in "https://[2400:3200::1]/" "https://[2606:4700:4700::1111]/" "https://[2001:4860:4860::8888]/"; do
+		rc=0
+		if [ -n "${wan6_iface}" ]; then
+			if type run >/dev/null 2>&1; then
+				status=$(run curl-fancyss -q -6 -s --noproxy '*' --interface "if!${wan6_iface}" --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "${url}") || rc=$?
+			else
+				status=$(curl-fancyss -q -6 -s --noproxy '*' --interface "if!${wan6_iface}" --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "${url}") || rc=$?
+			fi
+		else
+			if type run >/dev/null 2>&1; then
+				status=$(run curl-fancyss -q -6 -s --noproxy '*' --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "${url}") || rc=$?
+			else
+				status=$(curl-fancyss -q -6 -s --noproxy '*' --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "${url}") || rc=$?
+			fi
+		fi
+		case "${rc}:${status}" in
+		0:[1-5][0-9][0-9])
+			echo_date "✅️ IPv6 HTTPS 直连检测通过（${wan6_iface:-default}，${url}，HTTP ${status}），继续！"
+			INTERNET6=1
+			return 0
+			;;
+		esac
+	done
+
+	INTERNET6=0
+	return 1
 }
 check_internet6_pre(){
 	# ipv6预检查
@@ -791,6 +916,10 @@ ipv6_rule_policy_requires_restart() {
 }
 
 ipv6_proxy_runtime_mode() {
+	if [ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ] && [ -n "${FSS_IPV6_RUNTIME_MODE:-}" ]; then
+		echo "${FSS_IPV6_RUNTIME_MODE}"
+		return 0
+	fi
 	if ! ipv6_proxy_enabled; then
 		echo "off"
 		return 0
@@ -878,9 +1007,13 @@ ipv6_proxy_supported() {
 }
 
 fallback_ipv6_precheck() {
+	FSS_IPV6_WAIT_STATE="ready"
+	FSS_IPV6_WAIT_REASON=""
 	if [ "$(get_ipv6_proxy_outbound_mode)" = "follow" ] &&
 		! { type ipv6_proxy_has_rule_policy >/dev/null 2>&1 && ipv6_proxy_has_rule_policy; }; then
 		disable_ipv6_proxy_runtime
+		FSS_IPV6_RUNTIME_MODE="off"
+		FSS_IPV6_WANT_MODE="off"
 		return
 	fi
 	if ! ip6tables -t filter -L FORWARD >/dev/null 2>&1; then
@@ -888,13 +1021,179 @@ fallback_ipv6_precheck() {
 		return 1
 	fi
 	FSS_IPV6_RUNTIME_MODE="reject_fw"
+	FSS_IPV6_WANT_MODE="reject_fw"
 	echo_date "本次使用 IPv6 防火墙拦截，下次启动重新检查出口。"
+}
+
+fallback_ipv6_transient_wait() {
+	local reason="${1:-wan_not_ready}"
+	local want_mode="${2:-}"
+	if ! ip6tables -t filter -L FORWARD >/dev/null 2>&1; then
+		echo_date "错误：IPv6 防泄漏拦截不可用（缺少 ip6tables filter 表），中止启动并保留现有配置。"
+		return 1
+	fi
+	FSS_IPV6_RUNTIME_MODE="reject_fw"
+	FSS_IPV6_WAIT_STATE="waiting"
+	FSS_IPV6_WAIT_REASON="${reason}"
+	FSS_IPV6_WANT_MODE="${want_mode}"
+	echo_date "⏳ WAN IPv6 暂未就绪（原因：${reason}），保留【IPv6透明代理】持久开关，本次临时启用 IPv6 防泄漏保护并等待恢复。"
+	return 0
+}
+
+ipv6_runtime_config_version() {
+	local cfg_ipv6="${ss_basic_proxy_ipv6:-0}"
+	[ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ] && cfg_ipv6="1"
+	printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+		"${ss_basic_enable:-0}" \
+		"${ss_basic_mode:-}" \
+		"${ssconf_basic_node:-}" \
+		"${cfg_ipv6}" \
+		"${ss_basic_proxy_ipv6_outbound:-follow}" \
+		"${ss_basic_proxy_ipv6_node:-}" \
+		"${ss_basic_proxy_ipv6_priority:-override}" \
+		"${ss_basic_shunt_rule_ts:-}" \
+		"${fss_node_config_ts:-}"
+}
+
+write_ipv6_runtime_state() {
+	local state_file="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
+	local state_dir="" tmp_file="" rt_mode="" wait_state="" wait_reason="" want_mode="" cfg_ver="" now_ts="" gen=""
+	state_dir="$(dirname "${state_file}")"
+	[ -d "${state_dir}" ] || mkdir -p "${state_dir}" >/dev/null 2>&1 || return 1
+	rt_mode="$(ipv6_proxy_runtime_mode)"
+	wait_state="${FSS_IPV6_WAIT_STATE:-ready}"
+	[ "${wait_state}" = "waiting" ] || wait_state="ready"
+	wait_reason="${FSS_IPV6_WAIT_REASON:-}"
+	[ "${wait_state}" = "waiting" ] || wait_reason=""
+	want_mode="${FSS_IPV6_WANT_MODE:-${rt_mode}}"
+	cfg_ver="$(ipv6_runtime_config_version)"
+	now_ts="$(date +%s 2>/dev/null || echo 0)"
+	gen="${now_ts}.$$"
+	FSS_IPV6_RUNTIME_GENERATION="${gen}"
+	tmp_file="${state_file}.tmp.$$"
+	{
+		printf 'RUNTIME_MODE=%s\n' "${rt_mode}"
+		printf 'WAIT_STATE=%s\n' "${wait_state}"
+		printf 'WAIT_REASON=%s\n' "${wait_reason}"
+		printf 'WANT_MODE=%s\n' "${want_mode}"
+		printf 'CONFIG_VER=%s\n' "${cfg_ver}"
+		printf 'GENERATION=%s\n' "${gen}"
+		printf 'UPDATED_AT=%s\n' "${now_ts}"
+	} > "${tmp_file}" 2>/dev/null && mv -f "${tmp_file}" "${state_file}" 2>/dev/null || {
+		rm -f "${tmp_file}" >/dev/null 2>&1 || true
+		return 1
+	}
+}
+
+read_ipv6_runtime_state() {
+	local state_file="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
+	local key="" val=""
+	FSS_IPV6_STATE_RUNTIME_MODE=""
+	FSS_IPV6_STATE_WAIT_STATE=""
+	FSS_IPV6_STATE_WAIT_REASON=""
+	FSS_IPV6_STATE_WANT_MODE=""
+	FSS_IPV6_STATE_CONFIG_VER=""
+	FSS_IPV6_STATE_GENERATION=""
+	FSS_IPV6_STATE_UPDATED_AT=""
+	[ -r "${state_file}" ] || return 1
+	while IFS='=' read -r key val; do
+		case "${key}" in
+		RUNTIME_MODE) FSS_IPV6_STATE_RUNTIME_MODE="${val}" ;;
+		WAIT_STATE) FSS_IPV6_STATE_WAIT_STATE="${val}" ;;
+		WAIT_REASON) FSS_IPV6_STATE_WAIT_REASON="${val}" ;;
+		WANT_MODE) FSS_IPV6_STATE_WANT_MODE="${val}" ;;
+		CONFIG_VER) FSS_IPV6_STATE_CONFIG_VER="${val}" ;;
+		GENERATION) FSS_IPV6_STATE_GENERATION="${val}" ;;
+		UPDATED_AT) FSS_IPV6_STATE_UPDATED_AT="${val}" ;;
+		esac
+	done < "${state_file}"
+	case "${FSS_IPV6_STATE_RUNTIME_MODE}" in
+	off|tproxy|tproxy_v6|reject_fw|direct_bypass) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+clear_ipv6_runtime_state() {
+	local state_file="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
+	rm -f "${state_file}" "${state_file}".tmp.* >/dev/null 2>&1 || true
+}
+
+stop_ipv6_delayed_recovery() {
+	local pid_file="${FSS_IPV6_RECOVER_PID_FILE:-/var/run/fss_ipv6_recover.pid}"
+	local pid=""
+	if [ -r "${pid_file}" ]; then
+		read -r pid < "${pid_file}" 2>/dev/null || pid=""
+		case "${pid}" in
+		''|*[!0-9]*) pid="" ;;
+		esac
+		if [ -n "${pid}" ] && [ "${pid}" != "$$" ] && [ "${pid}" != "${FSS_IPV6_RECOVER_WATCHER_PID:-}" ] && kill -0 "${pid}" >/dev/null 2>&1; then
+			kill "${pid}" >/dev/null 2>&1 || true
+		fi
+	fi
+	if [ -z "${FSS_IPV6_RECOVER_WATCHER_PID:-}" ] || [ "${pid}" != "${FSS_IPV6_RECOVER_WATCHER_PID:-}" ]; then
+		rm -f "${pid_file}" >/dev/null 2>&1 || true
+	fi
+}
+
+schedule_ipv6_delayed_recovery() {
+	[ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ] || return 0
+	[ "${FSS_IPV6_IN_RECOVER_WATCHER:-0}" = "1" ] && return 0
+	local pid_file="${FSS_IPV6_RECOVER_PID_FILE:-/var/run/fss_ipv6_recover.pid}"
+	local pid_dir=""
+	local delays="${FSS_IPV6_RECOVER_DELAYS:-5 10 15 30 30 60}"
+	local recover_cmd="${FSS_IPV6_RECOVER_CMD:-/koolshare/ss/ssconfig.sh}"
+	local expected_gen="${FSS_IPV6_RUNTIME_GENERATION:-}"
+	local expected_ver="$(ipv6_runtime_config_version)"
+	local bg_pid=""
+	pid_dir="$(dirname "${pid_file}")"
+	[ -d "${pid_dir}" ] || mkdir -p "${pid_dir}" >/dev/null 2>&1 || true
+	stop_ipv6_delayed_recovery
+	sh -c '
+		pid_file="$1"
+		delays="$2"
+		recover_cmd="$3"
+		expected_gen="$4"
+		expected_ver="$5"
+		sleep_pid=""
+		trap '\''[ -n "${sleep_pid:-}" ] && kill "${sleep_pid}" >/dev/null 2>&1; exit 0'\'' TERM INT
+		for delay in ${delays}; do
+			sleep "${delay}" &
+			sleep_pid=$!
+			wait "${sleep_pid}" || exit 0
+			sleep_pid=""
+			rc=0
+			FSS_IPV6_IN_RECOVER_WATCHER=1 FSS_IPV6_RECOVER_WATCHER_PID="$$" \
+				sh "${recover_cmd}" recover_ipv6 "${expected_gen}" "${expected_ver}" >/dev/null 2>&1 || rc=$?
+			if [ "${rc}" = "0" ] || [ "${rc}" = "2" ]; then
+				break
+			fi
+		done
+		cur_pid=""
+		[ -r "${pid_file}" ] && read -r cur_pid < "${pid_file}" 2>/dev/null || cur_pid=""
+		if [ "${cur_pid}" = "$$" ]; then
+			rm -f "${pid_file}" >/dev/null 2>&1 || true
+		fi
+	' _ "${pid_file}" "${delays}" "${recover_cmd}" "${expected_gen}" "${expected_ver}" </dev/null >/dev/null 2>&1 1000>&- &
+	bg_pid=$!
+	printf '%s\n' "${bg_pid}" > "${pid_file}" 2>/dev/null || true
+	if ! kill -0 "${bg_pid}" >/dev/null 2>&1; then
+		local _chk_pid=""
+		[ -r "${pid_file}" ] && read -r _chk_pid < "${pid_file}" 2>/dev/null || _chk_pid=""
+		[ "${_chk_pid}" = "${bg_pid}" ] && rm -f "${pid_file}" >/dev/null 2>&1 || true
+	fi
 }
 
 check_ipv6_proxy_prerequisites() {
 	FSS_IPV6_RUNTIME_MODE=""
+	FSS_IPV6_WAIT_STATE="ready"
+	FSS_IPV6_WAIT_REASON=""
+	FSS_IPV6_WANT_MODE=""
 	FSS_IPV6_EXIT_SERVER_ADDR=""
-	ipv6_proxy_enabled || return 0
+	ipv6_proxy_enabled || {
+		FSS_IPV6_RUNTIME_MODE="off"
+		FSS_IPV6_WANT_MODE="off"
+		return 0
+	}
 	echo_date "➡️ IPv6透明代理预检查..."
 	local outbound="$(get_ipv6_proxy_outbound_mode)"
 	local priority="$(get_ipv6_proxy_priority_mode)"
@@ -932,8 +1231,10 @@ check_ipv6_proxy_prerequisites() {
 	fi
 
 	local rt_mode="$(ipv6_proxy_runtime_mode)"
+	FSS_IPV6_WANT_MODE="${rt_mode}"
 
 	if [ "${rt_mode}" = "direct_bypass" ]; then
+		FSS_IPV6_RUNTIME_MODE="direct_bypass"
 		echo_date "✅️ IPv6出口策略为【直连（direct）】，不劫持IPv6流量并保留AAAA解析。"
 		return 0
 	fi
@@ -943,6 +1244,7 @@ check_ipv6_proxy_prerequisites() {
 			echo_date "错误：当前系统不支持ip6tables filter表，无法启用IPv6防泄漏拦截！"
 			return 1
 		fi
+		FSS_IPV6_RUNTIME_MODE="reject_fw"
 		echo_date "✅️ IPv6防泄漏拦截模式（reject）预检查通过，将拦截命中代理链的IPv6流量以快速回退IPv4！"
 		return 0
 	fi
@@ -956,28 +1258,10 @@ check_ipv6_proxy_prerequisites() {
 		return
 	fi
 
-	if [ ! -f "/usr/lib/xtables/libip6t_REDIRECT.so" ];then
+	if [ ! -f "${FSS_IP6T_REDIRECT_SO:-/usr/lib/xtables/libip6t_REDIRECT.so}" ];then
 		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
 		echo_date "+ 当前固件iptables缺少libip6t_REDIRECT扩展，无法启用ipv6代理！ +"
 		echo_date "+           请尝试将固件升级到最新版本后再启用此功能！         +"
-		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-		fallback_ipv6_precheck
-		return
-	fi
-
-	check_internet6_pre
-	if [ "${INTERNET6}" != "1" ];then
-		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-		echo_date "+ 检测到路由器当前没有可用的IPv6全局地址，无法开启IPv6透明代理！ +"
-		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-		fallback_ipv6_precheck
-		return
-	fi
-
-	check_internet6
-	if [ "${INTERNET6}" != "1" ];then
-		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
-		echo_date "+ 检测到路由器当前无法正常访问IPv6公网，无法开启IPv6透明代理！ +"
 		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
 		fallback_ipv6_precheck
 		return
@@ -999,6 +1283,28 @@ check_ipv6_proxy_prerequisites() {
 		return
 	fi
 
+	if type check_wan_ipv6_ready >/dev/null 2>&1; then
+		check_wan_ipv6_ready
+	else
+		check_internet6_pre
+	fi
+	if [ "${INTERNET6}" != "1" ];then
+		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
+		echo_date "+ 检测到路由器 WAN 尚未获取可用 IPv6 地址或默认路由，进入临时保护等待！ +"
+		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
+		fallback_ipv6_transient_wait "wan_not_ready" "${rt_mode}"
+		return
+	fi
+
+	check_internet6
+	if [ "${INTERNET6}" != "1" ];then
+		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
+		echo_date "+ 检测到路由器当前暂时无法访问 IPv6 公网，进入临时保护等待恢复！ +"
+		echo_date "+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
+		fallback_ipv6_transient_wait "probe_failed" "${rt_mode}"
+		return
+	fi
+
 	if [ "${rt_mode}" = "tproxy_v6" ]; then
 		echo_date "✅️ IPv6透明代理预检查通过（独立出口模式：${outbound}，优先级：${priority}，端口：3334），继续！"
 	else
@@ -1014,6 +1320,11 @@ sync_dns_ipv6_policy() {
 			return 0
 		fi
 		if [ "${ss_basic_chng_ipv6_drop_proxy}" != "1" ];then
+			if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
+				echo_date "ℹ️WAN IPv6 延迟等待中（原因：${FSS_IPV6_WAIT_REASON:-wan_not_ready}），本次运行临时启用 chinadns-ng【过滤代理】AAAA（不改写持久化配置）。"
+				ss_basic_chng_ipv6_drop_proxy="1"
+				return 0
+			fi
 			if ipv6_proxy_uses_reject_fw; then
 				echo_date "ℹ️检测到当前IPv6出口策略为【拦截并回退IPv4（reject）】，自动启用chinadns-ng【过滤代理】AAAA。"
 			else
@@ -1029,6 +1340,8 @@ sync_dns_ipv6_policy() {
 	if [ "${ss_basic_dns_plan}" == "2" ];then
 		if ipv6_proxy_allows_proxy_aaaa; then
 			echo_date "ℹ️检测到当前使用smartdns且已开启IPv6代理，SmartDNS将保留代理域名的AAAA解析。"
+		elif [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
+			echo_date "ℹ️WAN IPv6 延迟等待中（原因：${FSS_IPV6_WAIT_REASON:-wan_not_ready}），SmartDNS 将临时抑制代理域名 AAAA 解析，就绪后自动恢复。"
 		elif ipv6_proxy_uses_reject_fw; then
 			echo_date "ℹ️检测到当前使用smartdns且IPv6出口策略为【拦截并回退IPv4（reject）】，SmartDNS将同步抑制代理域名的AAAA解析。"
 		else
@@ -8649,13 +8962,31 @@ disable_ipv6_proxy_runtime() {
 }
 
 fallback_ipv6_proxy_to_ipv4() {
-	echo_date "⚠️检测到IPv6透明代理规则写入失败，开始回退到IPv4代理模式..."
+	echo_date "⚠️检测到IPv6透明代理规则写入失败，临时回退为IPv6防泄漏保护模式（保留持久开关）..."
 	flush_ip6tables
-	disable_ipv6_proxy_runtime
-	echo_date "↪ 已同步关闭前端的IPv6代理开关，并强制开启代理域名IPv6过滤。"
+	if type _start_ipv6_reject_iptables >/dev/null 2>&1; then
+		if ! _start_ipv6_reject_iptables; then
+			echo_date "错误：IPv6 防泄漏拦截规则安装失败，中止启动以防止 IPv6 泄漏。"
+			return 1
+		fi
+	fi
+	if [ -z "${FSS_IPV6_WANT_MODE:-}" ]; then
+		if type ipv6_proxy_runtime_mode >/dev/null 2>&1; then
+			FSS_IPV6_WANT_MODE="$(ipv6_proxy_runtime_mode 2>/dev/null)"
+		else
+			FSS_IPV6_WANT_MODE="tproxy"
+		fi
+	fi
+	FSS_IPV6_RUNTIME_MODE="reject_fw"
+	FSS_IPV6_WAIT_STATE="waiting"
+	FSS_IPV6_WAIT_REASON="rule_install_failed"
+	# 仅在当前进程内存生效，严禁改写持久化 dbus ss_basic_proxy_ipv6 / ss_basic_chng_ipv6_drop_proxy
+	ss_basic_proxy_ipv6="0"
+	ss_basic_chng_ipv6_drop_proxy="1"
+	echo_date "↪ 已保留前端【IPv6代理】持久开关，本次运行临时开启代理域名IPv6过滤与防泄漏拦截。"
 	stop_dns_process
 	start_dns_x || close_in_five flag
-	echo_date "✅ 已回退为IPv4代理模式，IPv4透明代理规则继续生效。"
+	echo_date "✅ 已临时回退至IPv4代理+IPv6防泄漏模式，IPv4透明代理规则继续生效。"
 }
 
 load_iptables() {
@@ -9999,6 +10330,8 @@ check_status() {
 }
 
 disable_ss() {
+	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
+	type clear_ipv6_runtime_state >/dev/null 2>&1 && clear_ipv6_runtime_state
 	rm -f "${FIREWALL_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}"
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
@@ -10069,6 +10402,7 @@ apply_ss() {
 		echo_date "错误：无法重置分流 IPv6 DNS 引流状态。"
 		return 1
 	fi
+	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
 	if [ "${ss_basic_status}" == "1" ];then
 		FSS_FAIL_CLOSED_RESTART="1"
 		if shunt_hot_restart_eligible; then
@@ -10194,6 +10528,14 @@ apply_ss() {
 			close_in_five flag
 		fi
 	fi
+	if type write_ipv6_runtime_state >/dev/null 2>&1; then
+		write_ipv6_runtime_state || echo_date "警告：写入 IPv6 运行状态文件失败。"
+	fi
+	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
+		type schedule_ipv6_delayed_recovery >/dev/null 2>&1 && schedule_ipv6_delayed_recovery
+	else
+		type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
+	fi
 	if [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-}" = "1" ]; then
 		if ! touch "${FSS_SHUNT_DNS_READY_FILE}"; then
 			echo_date "错误：无法启用分流 IPv6 DNS 引流。"
@@ -10253,7 +10595,53 @@ get_status() {
 }
 
 restore_firewall_ipv6_mode() {
+	local state_loaded="0"
+	if type read_ipv6_runtime_state >/dev/null 2>&1 && read_ipv6_runtime_state; then
+		state_loaded="1"
+		local cur_ver=""
+		if type ipv6_runtime_config_version >/dev/null 2>&1; then
+			cur_ver="$(ipv6_runtime_config_version)"
+			if [ -n "${FSS_IPV6_STATE_CONFIG_VER}" ] && [ "${cur_ver}" != "${FSS_IPV6_STATE_CONFIG_VER}" ]; then
+				return 1
+			fi
+		fi
+		if [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
+			case "${FSS_IPV6_STATE_RUNTIME_MODE}" in
+			reject_fw)
+				FSS_IPV6_RUNTIME_MODE="reject_fw"
+				FSS_IPV6_WAIT_STATE="waiting"
+				FSS_IPV6_WAIT_REASON="${FSS_IPV6_STATE_WAIT_REASON}"
+				FSS_IPV6_WANT_MODE="${FSS_IPV6_STATE_WANT_MODE}"
+				FSS_IPV6_RUNTIME_GENERATION="${FSS_IPV6_STATE_GENERATION}"
+				return 0
+				;;
+			*)
+				return 1
+				;;
+			esac
+		fi
+	fi
 	ipv6_rule_policy_requires_restart && return 1
+	if [ "${state_loaded}" = "1" ]; then
+		if [ "${ss_basic_proxy_ipv6:-0}" != "1" ]; then
+			FSS_IPV6_RUNTIME_MODE="off"
+			FSS_IPV6_WAIT_STATE="ready"
+			FSS_IPV6_WAIT_REASON=""
+			return 0
+		fi
+		case "${FSS_IPV6_STATE_RUNTIME_MODE}" in
+		tproxy|tproxy_v6|reject_fw|direct_bypass)
+			FSS_IPV6_RUNTIME_MODE="${FSS_IPV6_STATE_RUNTIME_MODE}"
+			FSS_IPV6_WAIT_STATE="ready"
+			FSS_IPV6_WAIT_REASON=""
+			FSS_IPV6_WANT_MODE="${FSS_IPV6_STATE_WANT_MODE:-${FSS_IPV6_STATE_RUNTIME_MODE}}"
+			return 0
+			;;
+		*)
+			return 1
+			;;
+		esac
+	fi
 	[ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-follow}" != "follow" ] || return 0
 	local profile=""
 	read -r profile < "${FIREWALL_PROFILE}" || return 1
@@ -10265,12 +10653,102 @@ restore_firewall_ipv6_mode() {
 	esac
 }
 
+recover_ipv6() {
+	local expected_gen="${1:-}"
+	local expected_ver="${2:-}"
+	local cur_ver=""
+
+	# 在锁内重读持久化开关、活动节点与运行配置，避免使用入锁前的过时状态
+	ss_basic_enable="$(dbus get ss_basic_enable 2>/dev/null)"
+	ss_basic_status="$(dbus get ss_basic_status 2>/dev/null)"
+	ss_basic_mode="$(dbus get ss_basic_mode 2>/dev/null)"
+	ss_basic_proxy_ipv6="$(dbus get ss_basic_proxy_ipv6 2>/dev/null)"
+	ss_basic_proxy_ipv6_outbound="$(dbus get ss_basic_proxy_ipv6_outbound 2>/dev/null)"
+	ss_basic_proxy_ipv6_node="$(dbus get ss_basic_proxy_ipv6_node 2>/dev/null)"
+	ss_basic_proxy_ipv6_priority="$(dbus get ss_basic_proxy_ipv6_priority 2>/dev/null)"
+	ss_basic_shunt_rule_ts="$(dbus get ss_basic_shunt_rule_ts 2>/dev/null)"
+	fss_node_config_ts="$(dbus get fss_node_config_ts 2>/dev/null)"
+	if type fss_get_current_node_id >/dev/null 2>&1; then
+		ssconf_basic_node="$(fss_get_current_node_id 2>/dev/null)"
+	else
+		ssconf_basic_node="$(dbus get ssconf_basic_node 2>/dev/null)"
+	fi
+
+	if [ "${ss_basic_enable}" != "1" ] || [ "${ss_basic_status}" != "1" ]; then
+		echo_date "[ipv6-recover] 插件已停用或未运行，取消延迟恢复任务。"
+		clear_ipv6_runtime_state
+		return 2
+	fi
+	if [ "${ss_basic_proxy_ipv6}" != "1" ]; then
+		echo_date "[ipv6-recover] IPv6 代理开关已关闭，取消延迟恢复任务。"
+		return 2
+	fi
+	if [ "$(nvram get ipv6_service 2>/dev/null)" = "disabled" ]; then
+		echo_date "[ipv6-recover] 路由器系统 IPv6 已关闭，取消延迟恢复任务。"
+		return 2
+	fi
+
+	if ! read_ipv6_runtime_state || [ "${FSS_IPV6_STATE_WAIT_STATE}" != "waiting" ]; then
+		echo_date "[ipv6-recover] 当前未处于等待恢复状态（可能已完成恢复），跳过重复重建。"
+		return 0
+	fi
+	if [ -n "${expected_gen}" ] && [ -n "${FSS_IPV6_STATE_GENERATION}" ] && [ "${FSS_IPV6_STATE_GENERATION}" != "${expected_gen}" ]; then
+		echo_date "[ipv6-recover] 检测到更新的运行世代，取消过时重试任务。"
+		return 2
+	fi
+
+	FSS_IPV6_WAIT_STATE="waiting"
+	cur_ver="$(ipv6_runtime_config_version)"
+	if [ -n "${expected_ver}" ] && [ "${cur_ver}" != "${expected_ver}" ]; then
+		echo_date "[ipv6-recover] 检测到节点或 IPv6 配置已变更，取消过时重试任务。"
+		return 2
+	fi
+	if [ -n "${FSS_IPV6_STATE_CONFIG_VER}" ] && [ "${cur_ver}" != "${FSS_IPV6_STATE_CONFIG_VER}" ]; then
+		echo_date "[ipv6-recover] 运行态配置版本已变化，取消过时重试任务。"
+		return 2
+	fi
+
+	if ! check_wan_ipv6_ready; then
+		echo_date "[ipv6-recover] WAN IPv6 仍未就绪，保持防泄漏保护。"
+		return 3
+	fi
+	if ! check_internet6; then
+		echo_date "[ipv6-recover] IPv6 公网连通性探测暂未通过，保持防泄漏保护。"
+		return 3
+	fi
+
+	echo_date "[ipv6-recover] 检测到 WAN IPv6 已就绪，执行完整重建恢复 IPv6 透明代理..."
+	if ! apply_ss; then
+		echo_date "[ipv6-recover] 完整重建失败，保持现有防泄漏保护状态（未标记就绪）。"
+		return 1
+	fi
+	if read_ipv6_runtime_state && [ "${FSS_IPV6_STATE_WAIT_STATE}" = "ready" ]; then
+		echo_date "[ipv6-recover] IPv6 透明代理恢复完成（生效模式：${FSS_IPV6_STATE_RUNTIME_MODE}）。"
+		return 0
+	fi
+	echo_date "[ipv6-recover] 重建后仍处于等待状态（原因：${FSS_IPV6_STATE_WAIT_REASON:-unknown}），继续保留保护。"
+	return 3
+}
+
 apply_ss_by_nat() {
 	# 1. 开机的时候会触发，此时其它组件都没有准备，需要开启
 	# 2. 防火墙重启，重新拨号等会触发，此时其它组件都是ok的，只需要重启iptables
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	echo_date "restart by nat!"
+	if type read_ipv6_runtime_state >/dev/null 2>&1 && read_ipv6_runtime_state && [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
+		local nat_v6_enable=""
+		nat_v6_enable="$(dbus get ss_basic_proxy_ipv6 2>/dev/null)"
+		[ -n "${nat_v6_enable}" ] && ss_basic_proxy_ipv6="${nat_v6_enable}"
+		if [ "${ss_basic_proxy_ipv6:-0}" = "1" ]; then
+			if type check_wan_ipv6_ready >/dev/null 2>&1 && check_wan_ipv6_ready && check_internet6; then
+				echo_date "检测到 nat-start 期间 WAN IPv6 已就绪，触发完整重建恢复 IPv6 代理..."
+				apply_ss
+				return $?
+			fi
+			echo_date "nat-start 检测到 WAN IPv6 仍未就绪，维持 IPv6 防泄漏保护（reject_fw）。"
+		fi
+	fi
 	restore_firewall_ipv6_mode || { apply_ss; return $?; }
 	fss_base_load_current_node_env || return 1
 	refresh_runtime_context
@@ -10281,6 +10759,14 @@ apply_ss_by_nat() {
 	fi
 	flush_iptables
 	load_iptables || return 1
+	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ] && type schedule_ipv6_delayed_recovery >/dev/null 2>&1; then
+		local nat_pid_file="${FSS_IPV6_RECOVER_PID_FILE:-/var/run/fss_ipv6_recover.pid}"
+		local nat_pid=""
+		[ -r "${nat_pid_file}" ] && read -r nat_pid < "${nat_pid_file}" 2>/dev/null || nat_pid=""
+		if [ -z "${nat_pid}" ] || ! kill -0 "${nat_pid}" >/dev/null 2>&1; then
+			schedule_ipv6_delayed_recovery
+		fi
+	fi
 	echo_date
 	echo_date ------------------------ 【科学上网】 启动完毕 ------------------------
 }
@@ -10808,6 +11294,28 @@ reload_dns_only() {
 	init_protocol_config_paths
 	fss_require_base_dns >/dev/null 2>&1 || true
 	init_current_node_server_state
+	if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && type read_ipv6_runtime_state >/dev/null 2>&1 && read_ipv6_runtime_state; then
+		local dns_cfg_ok="1"
+		if type ipv6_runtime_config_version >/dev/null 2>&1 && [ -n "${FSS_IPV6_STATE_CONFIG_VER}" ]; then
+			local _dns_prev_wait="${FSS_IPV6_WAIT_STATE:-}"
+			[ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ] && FSS_IPV6_WAIT_STATE="waiting"
+			if [ "$(ipv6_runtime_config_version)" != "${FSS_IPV6_STATE_CONFIG_VER}" ]; then
+				dns_cfg_ok="0"
+			fi
+			FSS_IPV6_WAIT_STATE="${_dns_prev_wait}"
+		fi
+		if [ "${dns_cfg_ok}" = "1" ]; then
+			if [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
+				FSS_IPV6_RUNTIME_MODE="${FSS_IPV6_STATE_RUNTIME_MODE}"
+				FSS_IPV6_WAIT_STATE="waiting"
+				FSS_IPV6_WAIT_REASON="${FSS_IPV6_STATE_WAIT_REASON}"
+				FSS_IPV6_WANT_MODE="${FSS_IPV6_STATE_WANT_MODE}"
+			else
+				FSS_IPV6_RUNTIME_MODE="${FSS_IPV6_STATE_RUNTIME_MODE}"
+				FSS_IPV6_WAIT_STATE="ready"
+			fi
+		fi
+	fi
 	check_internet6_pre || true
 	sync_dns_ipv6_policy
 
@@ -10861,6 +11369,28 @@ reload_dns_process() {
 	init_protocol_config_paths
 	fss_require_base_dns >/dev/null 2>&1 || true
 	init_current_node_server_state
+	if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && type read_ipv6_runtime_state >/dev/null 2>&1 && read_ipv6_runtime_state; then
+		local dns_cfg_ok="1"
+		if type ipv6_runtime_config_version >/dev/null 2>&1 && [ -n "${FSS_IPV6_STATE_CONFIG_VER}" ]; then
+			local _dns_prev_wait="${FSS_IPV6_WAIT_STATE:-}"
+			[ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ] && FSS_IPV6_WAIT_STATE="waiting"
+			if [ "$(ipv6_runtime_config_version)" != "${FSS_IPV6_STATE_CONFIG_VER}" ]; then
+				dns_cfg_ok="0"
+			fi
+			FSS_IPV6_WAIT_STATE="${_dns_prev_wait}"
+		fi
+		if [ "${dns_cfg_ok}" = "1" ]; then
+			if [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
+				FSS_IPV6_RUNTIME_MODE="${FSS_IPV6_STATE_RUNTIME_MODE}"
+				FSS_IPV6_WAIT_STATE="waiting"
+				FSS_IPV6_WAIT_REASON="${FSS_IPV6_STATE_WAIT_REASON}"
+				FSS_IPV6_WANT_MODE="${FSS_IPV6_STATE_WANT_MODE}"
+			else
+				FSS_IPV6_RUNTIME_MODE="${FSS_IPV6_STATE_RUNTIME_MODE}"
+				FSS_IPV6_WAIT_STATE="ready"
+			fi
+		fi
+	fi
 	check_internet6_pre || true
 	sync_dns_ipv6_policy
 	if type fss_dns_reload_snapshot >/dev/null 2>&1; then
@@ -10968,7 +11498,9 @@ firewall_profile() {
 	local core="${ss_basic_type}"
 	[ "${ss_basic_mode}" != "7" ] || core=xray
 	local ipv6=""
-	if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && { [ "${ss_basic_proxy_ipv6_outbound:-follow}" != "follow" ] || ipv6_proxy_has_rule_policy; }; then
+	if [ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ]; then
+		ipv6=":$(ipv6_proxy_runtime_mode)"
+	elif [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && { [ "${ss_basic_proxy_ipv6_outbound:-follow}" != "follow" ] || ipv6_proxy_has_rule_policy; }; then
 		ipv6=":$(ipv6_proxy_runtime_mode)"
 	fi
 	printf '%s:%s:%s%s\n' "${ss_basic_mode}" "${core}" "${mangle}" "${ipv6}"
@@ -10976,6 +11508,9 @@ firewall_profile() {
 
 firewall_profile_matches() {
 	local active=""
+	if type read_ipv6_runtime_state >/dev/null 2>&1 && read_ipv6_runtime_state && [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
+		return 1
+	fi
 	ipv6_rule_policy_requires_restart && return 1
 	# Preparing a node exit can change the listening port or fall back to firewall rejection.
 	if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-}" = "node" ]; then
@@ -11370,6 +11905,13 @@ reload_proxy_only)
 	set_lock
 	reload_rc=0
 	reload_proxy_only || reload_rc=$?
+	unset_lock
+	exit ${reload_rc}
+	;;
+recover_ipv6)
+	set_lock
+	reload_rc=0
+	recover_ipv6 "$2" "$3" >> "${LOG_FILE}" 2>&1 || reload_rc=$?
 	unset_lock
 	exit ${reload_rc}
 	;;
