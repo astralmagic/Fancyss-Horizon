@@ -337,7 +337,87 @@ if out:
             self.assertIn("reusing verified pinned local v1 tuic release", res_reuse.stdout)
             self.assertEqual((work / "latest.txt").read_text(), "v1.8.11")
 
-            # Case 2: Corrupted local binary -> MUST abort non-zero!
+            # Case 2: API error object or empty release list -> MUST abort non-zero (never mask API errors as v2-only fallback)
+            err_json = t / "api_error.json"
+            err_json.write_text(json.dumps({"message": "API rate limit exceeded"}))
+            res_api_err = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, RELEASE_JSON_FILE=str(err_json), DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_api_err.returncode, 0)
+            self.assertIn("invalid upstream tuic release payload", res_api_err.stderr)
+
+            empty_json = t / "empty.json"
+            empty_json.write_text("[]")
+            res_empty = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, RELEASE_JSON_FILE=str(empty_json), DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_empty.returncode, 0)
+            self.assertIn("invalid or empty upstream tuic releases payload", res_empty.stderr)
+
+            # Case 3: FORCE_REDOWNLOAD=1 with v2-only upstream -> MUST abort non-zero
+            res_force = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, FORCE_REDOWNLOAD="1", DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_force.returncode, 0)
+            self.assertIn("FORCE_REDOWNLOAD=1", res_force.stderr)
+
+            # Case 4: Duplicate md5sum entry -> MUST abort non-zero
+            orig_md5 = (v1_dir / "md5sum.txt").read_text()
+            (v1_dir / "md5sum.txt").write_text(
+                orig_md5 + f"{hashlib.md5(arm64.read_bytes()).hexdigest()}  tuic-client_arm64\n"
+            )
+            res_dup = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_dup.returncode, 0)
+            self.assertIn("duplicate md5sum entry", res_dup.stderr)
+            (v1_dir / "md5sum.txt").write_text(orig_md5)
+
+            # Case 5: Symlinked md5sum.txt -> MUST abort non-zero
+            real_md5 = t / "real_md5.txt"
+            real_md5.write_text(orig_md5)
+            (v1_dir / "md5sum.txt").unlink()
+            (v1_dir / "md5sum.txt").symlink_to(real_md5)
+            res_sym = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_sym.returncode, 0)
+            (v1_dir / "md5sum.txt").unlink()
+            (v1_dir / "md5sum.txt").write_text(orig_md5)
+
+            # Case 6: 0-byte local binary with matching md5 -> MUST abort non-zero
+            arm64.write_bytes(b"")
+            (v1_dir / "md5sum.txt").write_text(
+                f"{hashlib.md5(b'').hexdigest()}  tuic-client_arm64\n"
+                f"{hashlib.md5(armv7.read_bytes()).hexdigest()}  tuic-client_armv7\n"
+            )
+            res_zero = subprocess.run(
+                ["bash", str(script_copy)],
+                env=dict(base_env, DRY_RUN_RESOLVE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_zero.returncode, 0)
+            self.assertIn("is empty", res_zero.stderr)
+            arm64.write_bytes(b"pinned-arm64-v1811")
+            (v1_dir / "md5sum.txt").write_text(orig_md5)
+
+            # Case 7: Corrupted local binary -> MUST abort non-zero!
             arm64.write_bytes(b"tampered-arm64")
             res_bad_md5 = subprocess.run(
                 ["bash", str(script_copy)],
@@ -348,7 +428,7 @@ if out:
             self.assertNotEqual(res_bad_md5.returncode, 0)
             self.assertIn("md5 mismatch", res_bad_md5.stderr)
 
-            # Case 3: Missing latest.txt / missing local v1 pin -> MUST abort non-zero!
+            # Case 8: Missing latest.txt / missing local v1 pin -> MUST abort non-zero!
             (work / "latest.txt").unlink()
             res_missing = subprocess.run(
                 ["bash", str(script_copy)],

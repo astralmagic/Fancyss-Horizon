@@ -41,7 +41,7 @@ import sys
 
 d = sys.argv[1]
 md5_path = os.path.join(d, "md5sum.txt")
-if not os.path.isdir(d) or not os.path.isfile(md5_path):
+if os.path.islink(d) or not os.path.isdir(d) or os.path.islink(md5_path) or not os.path.isfile(md5_path):
     print(f"error: pinned local tuic directory missing or incomplete: {d}", file=sys.stderr)
     sys.exit(1)
 
@@ -55,7 +55,11 @@ with open(md5_path, "r", encoding="utf-8") as fh:
         if not m:
             print(f"error: malformed md5sum entry in {md5_path}: {line}", file=sys.stderr)
             sys.exit(1)
-        expected[m.group(2).strip()] = m.group(1).lower()
+        fname = m.group(2).strip()
+        if fname in expected:
+            print(f"error: duplicate md5sum entry in {md5_path}: {fname}", file=sys.stderr)
+            sys.exit(1)
+        expected[fname] = m.group(1).lower()
 
 required = ("tuic-client_arm64", "tuic-client_armv7")
 for name in required:
@@ -71,9 +75,13 @@ for name, want in expected.items():
     if not os.path.isfile(fpath) or os.path.islink(fpath):
         print(f"error: missing local tuic binary: {fpath}", file=sys.stderr)
         sys.exit(1)
-    if name in required and not os.access(fpath, os.X_OK):
-        print(f"error: local tuic binary is not executable: {fpath}", file=sys.stderr)
-        sys.exit(1)
+    if name in required:
+        if not os.access(fpath, os.X_OK):
+            print(f"error: local tuic binary is not executable: {fpath}", file=sys.stderr)
+            sys.exit(1)
+        if os.path.getsize(fpath) <= 0:
+            print(f"error: local tuic binary is empty: {fpath}", file=sys.stderr)
+            sys.exit(1)
     h = hashlib.md5()
     with open(fpath, "rb") as bf:
         for chunk in iter(lambda: bf.read(65536), b""):
@@ -152,7 +160,23 @@ import sys
 
 with open(os.environ["JSON_FILE"], "r", encoding="utf-8") as fh:
     raw = json.load(fh)
-releases = raw if isinstance(raw, list) else [raw]
+if isinstance(raw, dict):
+    if not (raw.get("tag_name") or "").strip():
+        msg = raw.get("message") or "missing tag_name"
+        print(f"error: invalid upstream tuic release payload: {msg}", file=sys.stderr)
+        sys.exit(1)
+    releases = [raw]
+elif isinstance(raw, list):
+    if not raw or not all(isinstance(r, dict) for r in raw):
+        print("error: invalid or empty upstream tuic releases payload", file=sys.stderr)
+        sys.exit(1)
+    if not any((r.get("tag_name") or "").strip() for r in raw):
+        print("error: upstream tuic releases payload contains no tagged releases", file=sys.stderr)
+        sys.exit(1)
+    releases = raw
+else:
+    print("error: unexpected upstream tuic releases JSON type", file=sys.stderr)
+    sys.exit(1)
 target_tag = os.environ.get("TARGET_TAG", "").strip()
 allow_unstable = os.environ.get("ALLOW_UNSTABLE_TUIC", "0") == "1"
 allow_v2 = os.environ.get("ALLOW_TUIC_V2", "0") == "1"
