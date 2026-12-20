@@ -2988,6 +2988,15 @@ fss_shunt_build_xray_config() {
 	  },
 	  "stats": {},
 	  "policy": {
+	    "levels": {
+	      "0": {
+	        "handshake": 4,
+	        "connIdle": 120,
+	        "uplinkOnly": 2,
+	        "downlinkOnly": 5,
+	        "bufferSize": 128
+	      }
+	    },
 	    "system": {
 	      "statsOutboundUplink": true,
 	      "statsOutboundDownlink": true
