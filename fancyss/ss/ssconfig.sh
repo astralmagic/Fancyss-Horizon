@@ -3205,6 +3205,17 @@ shunt_configs_equivalent() {
 	fi
 	cmp -s "${old_file}" "${new_file}"
 }
+
+shunt_hot_restart_allows_process_reuse() {
+	local hot_restart="${1:-0}"
+	local force_process_restart="${2:-0}"
+	local old_file="$3"
+	local new_file="$4"
+
+	[ "${hot_restart}" = "1" ] || return 1
+	[ "${force_process_restart}" != "1" ] || return 1
+	shunt_configs_equivalent "${old_file}" "${new_file}"
+}
 # ================================= ss start ==============================
 
 init_current_node_server_state() {
@@ -5712,11 +5723,20 @@ fss_xray_apply_longrun_tuning() {
 			.outbounds |= map(
 				if (.protocol // "") as $p | ($p == "vmess" or $p == "vless" or $p == "trojan" or $p == "shadowsocks" or $p == "socks" or $p == "http") then
 					.streamSettings = (.streamSettings // {}) |
+					(.streamSettings.sockopt // {}) as $sockopt |
 					.streamSettings.sockopt = (
-						{
-							"tcpKeepAliveIdle": 60,
-							"tcpKeepAliveInterval": 15
-						} + (.streamSettings.sockopt // {})
+						if ((($sockopt.tcpKeepAliveIdle? // 0) | type == "number" and . < 0) or
+						    (($sockopt.tcpKeepAliveInterval? // 0) | type == "number" and . < 0)) then
+							# Xray rejects mixed negative/positive KeepAlive values. A negative
+							# value is the explicit disable knob, so do not fill the missing
+							# companion with a positive default.
+							$sockopt
+						else
+							{
+								"tcpKeepAliveIdle": 60,
+								"tcpKeepAliveInterval": 15
+							} + $sockopt
+						end
 					)
 				else
 					.
@@ -5869,6 +5889,29 @@ get_dns(){
 	fi
 }
 
+fss_add_router_static_dns_ips() {
+	local _router_hdr=""
+	local _timeout_args=""
+	local _ip=""
+
+	# router is also a 24h dynamic DNS set. Fixed upstream DNS addresses must
+	# explicitly use timeout 0 or they expire after 24h with the set default.
+	# Pre-timeout legacy sets reject the timeout option, so keep plain add as
+	# the compatibility path.
+	_router_hdr="$(ipset list -t router </dev/null 2>/dev/null | sed -n '/^Header:/p')"
+	case "${_router_hdr}" in
+	*timeout*) _timeout_args="timeout 0" ;;
+	esac
+
+	for _ip in 8.8.8.8 8.8.4.4 1.1.1.1 9.9.9.9 9.9.9.10 9.9.9.11 149.112.112.112 149.112.112.11 149.112.112.10; do
+		if [ -n "${_timeout_args}" ]; then
+			ipset -! add router "${_ip}" timeout 0 >/dev/null 2>&1 || true
+		else
+			ipset -! add router "${_ip}" >/dev/null 2>&1 || true
+		fi
+	done
+}
+
 add_white_black() {
 	# 白名单： 
 	# 1. ignlist	 (ipv4 + ipv6保留地址, host地址如: router.asuscomm.com)
@@ -5987,15 +6030,7 @@ add_white_black() {
 	#cp -rf /koolshare/ss/rules/gfwlist.txt /tmp/gfwlist.txt
 	
 	# {router} foreign dns ip go proxy inside router
-	ipset -! add router 8.8.8.8 >/dev/null 2>&1
-	ipset -! add router 8.8.4.4 >/dev/null 2>&1
-	ipset -! add router 1.1.1.1 >/dev/null 2>&1
-	ipset -! add router 9.9.9.9 >/dev/null 2>&1
-	ipset -! add router 9.9.9.10 >/dev/null 2>&1
-	ipset -! add router 9.9.9.11 >/dev/null 2>&1
-	ipset -! add router 149.112.112.112 >/dev/null 2>&1
-	ipset -! add router 149.112.112.11 >/dev/null 2>&1
-	ipset -! add router 149.112.112.10 >/dev/null 2>&1
+	fss_add_router_static_dns_ips
 
 	# {ignlist},ip: reserve ip (单一静态数据源 fss_static_ignlist_v4 / v6)
 	echo_date "应用ignlist"
@@ -10884,7 +10919,8 @@ apply_ss() {
 
 	# 开启代理主程序
 	if [ "${ss_basic_mode}" = "7" ]; then
-		if [ "${shunt_hot_restart}" = "1" ] && shunt_configs_equivalent "${shunt_prev_xray_json}" "/koolshare/ss/xray.json"; then
+		local force_xray_process_restart="${2:-0}"
+		if shunt_hot_restart_allows_process_reuse "${shunt_hot_restart}" "${force_xray_process_restart}" "${shunt_prev_xray_json}" "/koolshare/ss/xray.json"; then
 			echo_date "[hot-reload] 检测到 xray 配置未变化，保留当前 xray 进程并复用已有运行时统计。"
 		else
 			if [ "${shunt_hot_restart}" = "1" ]; then
@@ -11227,7 +11263,10 @@ apply_ss_by_nat() {
 	[ -r "${_nat_last_wan_file}" ] && read -r _nat_prev_wan_ip < "${_nat_last_wan_file}" 2>/dev/null || _nat_prev_wan_ip=""
 	if [ -n "${_nat_prev_wan_ip}" ] && [ -n "${WAN_IPADDR:-}" ] && [ "${_nat_prev_wan_ip}" != "${WAN_IPADDR}" ]; then
 		echo_date "检测到 WAN IPv4 地址变更（${_nat_prev_wan_ip} -> ${WAN_IPADDR}），触发 Fail-Closed 完整重启以清理旧长连接与过期 DNS 缓存..."
-		apply_ss
+		# The generated Xray JSON can be byte-for-byte equivalent while the old
+		# sockets still use the previous WAN address. Do not let the hot-reload
+		# comparison retain those sockets after a WAN change.
+		apply_ss "" 1
 		return $?
 	fi
 	[ -n "${WAN_IPADDR:-}" ] && printf '%s\n' "${WAN_IPADDR}" > "${_nat_last_wan_file}" 2>/dev/null || true
