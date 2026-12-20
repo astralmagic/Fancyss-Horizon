@@ -170,6 +170,15 @@ fss_anytls_supports_udp() {
 	[ "${minor}" -eq 1 ] && [ "${patch}" -ge 10 ]
 }
 
+fss_sync_anytls_udp_capability_dbus() {
+	local want="0" cur=""
+	fss_anytls_supports_udp && want="1"
+	if type dbus >/dev/null 2>&1; then
+		cur="$(dbus get ss_basic_anytls_udp 2>/dev/null || true)"
+		[ "${cur}" = "${want}" ] || dbus set ss_basic_anytls_udp="${want}" >/dev/null 2>&1 || true
+	fi
+}
+
 fss_base_apply_node_no_udp() {
 	case "${ss_basic_type:-}" in
 	6)
