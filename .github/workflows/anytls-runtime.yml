@@ -77,10 +77,11 @@ jobs:
             AnyTLSRuntimeTests.test_upstream_disconnect_allows_new_sessions \
             AnyTLSRuntimeTests.test_repeated_close_batches_allow_new_connections \
             AnyTLSRuntimeTests.test_short_concurrent_soak
-      - name: Zig v0.1.12 native CLI load, TLS verify, cap and resource cleanup
+      - name: Zig v0.1.12 native CLI load, TLS verify, UDP/UoT v2, cap and resource cleanup
         env:
           ANYTLS_BIN: ${{ github.workspace }}/binaries/anytls-zig/anytls-zig-v0.1.12-linux-x86_64
           ANYTLS_SOAK_SECONDS: '15'
+          ANYTLS_EXPECT_UDP: '1'
         run: python3 tests/test_anytls_runtime.py -v
       - name: Native CLI load, reconnect and resource cleanup
         env:

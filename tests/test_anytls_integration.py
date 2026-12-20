@@ -222,19 +222,88 @@ start_anytls
             root = Path(tmp)
             (root / "bin").mkdir()
             fake_bin = root / "bin/anytls-zig"
-            fake_bin.write_text("#!/bin/sh\necho \"$FAKE_ANYTLS_VER\"\n", encoding="utf-8")
+            fake_bin.write_text("#!/bin/sh\necho \"$FAKE_ANYTLS_VER\"\nexit \"${FAKE_ANYTLS_RC:-0}\"\n", encoding="utf-8")
             fake_bin.chmod(0o755)
-            fn = function("fancyss/ss/ssconfig.sh", "proxy_core_supports_udp").replace("/koolshare", str(root))
-            for ver, expect_rc in (("0.1.12", 0), ("0.1.10", 0), ("0.1.6", 1), ("0.1.9", 1), ("anytls-go 0.1.0", 1)):
-                with self.subTest(ver=ver):
-                    script = fn + "\nrun() { \"$@\"; }\nss_basic_type=9\nproxy_core_supports_udp\n"
+            fn_proxy = function("fancyss/ss/ssconfig.sh", "proxy_core_supports_udp")
+            fn_helper = function("fancyss/scripts/ss_base.sh", "fss_anytls_supports_udp")
+            fn_no_udp = function("fancyss/scripts/ss_base.sh", "fss_base_apply_node_no_udp")
+
+            cases = (
+                ("0.1.12", "0", 0),
+                ("0.1.10", "0", 0),
+                ("v0.1.12", "0", 0),
+                ("0.2.0", "0", 0),
+                ("1.0.0", "0", 0),
+                ("0.1.6", "0", 1),
+                ("0.1.9", "0", 1),
+                ("v0.1.8", "0", 1),
+                ("0.0.9", "0", 1),
+                ("0.1.12-dirty", "0", 1),
+                ("0.1.12.1", "0", 1),
+                ("", "0", 1),
+                ("anytls-go 0.1.0", "0", 1),
+                ("anytls-go 0.1.12", "0", 1),
+                ("0.1.12", "1", 1),
+            )
+            for ver, rc, expect_rc in cases:
+                with self.subTest(ver=ver, rc=rc):
+                    # Standalone proxy_core_supports_udp (without ss_base helper)
+                    script_standalone = (
+                        f"KSROOT='{root}'\n"
+                        + fn_proxy
+                        + "\nrun() { \"$@\"; }\nss_basic_type=9\nproxy_core_supports_udp\n"
+                    )
                     res = subprocess.run(
-                        ["bash", "-c", script],
-                        env=dict(os.environ, FAKE_ANYTLS_VER=ver),
+                        ["bash", "-c", script_standalone],
+                        env=dict(os.environ, FAKE_ANYTLS_VER=ver, FAKE_ANYTLS_RC=rc),
                         capture_output=True,
                         text=True,
                     )
                     self.assertEqual(res.returncode, expect_rc, res.stderr)
+
+                    # Combined ss_base fss_anytls_supports_udp + fss_base_apply_node_no_udp (mangle preservation!)
+                    script_base = (
+                        f"set -eu\nKSROOT='{root}'\n"
+                        + fn_helper
+                        + "\n"
+                        + fn_no_udp
+                        + "\n"
+                        + fn_proxy
+                        + "\nrun() { \"$@\"; }\nss_basic_type=9\nmangle=1\nfss_base_apply_node_no_udp\nprintf '%s' \"$mangle\"\n"
+                    )
+                    res_base = subprocess.run(
+                        ["bash", "-c", script_base],
+                        env=dict(os.environ, FAKE_ANYTLS_VER=ver, FAKE_ANYTLS_RC=rc),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(res_base.returncode, 0, res_base.stderr)
+                    self.assertEqual(res_base.stdout, "1" if expect_rc == 0 else "0")
+
+            # Non-executable and missing binary MUST fail closed (return 1, mangle=0)
+            fake_bin.chmod(0o644)
+            script_nonexec = f"KSROOT='{root}'\n{fn_helper}\n{fn_no_udp}\n{fn_proxy}\nss_basic_type=9\nmangle=1\nfss_base_apply_node_no_udp\nproxy_core_supports_udp && printf 'UDP=1:' || printf 'UDP=0:'\nprintf 'M=%s' \"$mangle\"\n"
+            res_ne = subprocess.run(["bash", "-c", script_nonexec], capture_output=True, text=True)
+            self.assertEqual(res_ne.stdout, "UDP=0:M=0", res_ne.stderr)
+
+            fake_bin.unlink()
+            res_missing = subprocess.run(["bash", "-c", script_nonexec], capture_output=True, text=True)
+            self.assertEqual(res_missing.stdout, "UDP=0:M=0", res_missing.stderr)
+
+            # WebUI acl_current_node_supports_udp must allow AnyTLS (type 9) while keeping Naive (type 6) disabled
+            asp = (ROOT / "fancyss/webs/Module_shadowsocks.asp").read_text(encoding="utf-8")
+            m_js = re.search(r"^function acl_current_node_supports_udp\(\) \{.*?^\}", asp, re.M | re.S)
+            self.assertIsNotNone(m_js)
+            js_check = (
+                "let cur = '9'; function get_acl_current_node_type() { return cur; }\n"
+                + m_js.group(0)
+                + "\nconst assert = require('assert');\n"
+                + "assert.strictEqual(acl_current_node_supports_udp(), true);\n"
+                + "cur = '6'; assert.strictEqual(acl_current_node_supports_udp(), false);\n"
+                + "cur = '4'; assert.strictEqual(acl_current_node_supports_udp(), true);\n"
+            )
+            res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True)
+            self.assertEqual(res_js.returncode, 0, res_js.stderr)
 
 
 if __name__ == "__main__":

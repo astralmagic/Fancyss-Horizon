@@ -30,6 +30,9 @@ BINARY = Path(os.environ.get(
 IO_TIMEOUT = 2.0
 HEADER = struct.Struct("!BIH")
 TARGET = b"\x01\x7f\x00\x00\x01\x01\xbb"
+UOT_V2_DOMAIN = b"sp.v2.udp-over-tcp.arpa"
+UOT_V2_TARGET = b"\x03" + bytes([len(UOT_V2_DOMAIN)]) + UOT_V2_DOMAIN + b"\x00\x00"
+UOT_V2_REQ_HEADER = b"\x00\x01\x00\x00\x00\x00\x00\x00"
 CMD_WASTE, CMD_SYN, CMD_PSH, CMD_FIN, CMD_SETTINGS = range(5)
 CMD_SYNACK, CMD_HEART_REQUEST, CMD_HEART_RESPONSE, CMD_SERVER_SETTINGS = range(7, 11)
 
@@ -135,6 +138,7 @@ class EchoPeer:
             receive(conn, int.from_bytes(auth[32:], "big"))
             conn.settimeout(None)  # Held sessions end only on CLI close or teardown.
             streams = {}
+            uot_streams = {}
             while not self.stop.is_set():
                 command, sid, length = HEADER.unpack(receive(conn, HEADER.size))
                 data = receive(conn, length)
@@ -167,16 +171,51 @@ class EchoPeer:
                             raise ValueError("invalid target address type")
                         if len(target) < target_size:
                             continue
-                        if bytes(target[:target_size]) != TARGET:
+                        raw_target = bytes(target[:target_size])
+                        if raw_target == UOT_V2_TARGET:
+                            uot_streams[sid] = {"header_done": False, "buf": bytearray()}
+                        elif raw_target != TARGET:
                             raise ValueError("unexpected local target")
                         data = bytes(target[target_size:])
                         streams[sid] = None
                         self.frame(conn, CMD_SYNACK, sid)
-                    if data:
+                    if sid in uot_streams:
+                        uot = uot_streams[sid]
+                        uot["buf"].extend(data)
+                        if not uot["header_done"]:
+                            if len(uot["buf"]) < len(UOT_V2_REQ_HEADER):
+                                continue
+                            if bytes(uot["buf"][:len(UOT_V2_REQ_HEADER)]) != UOT_V2_REQ_HEADER:
+                                raise ValueError("unexpected UoT v2 request header")
+                            del uot["buf"][:len(UOT_V2_REQ_HEADER)]
+                            uot["header_done"] = True
+                        while uot["buf"]:
+                            uot_atyp = uot["buf"][0]
+                            if uot_atyp == 0:
+                                addr_len = 4
+                            elif uot_atyp == 1:
+                                addr_len = 16
+                            elif uot_atyp == 2:
+                                if len(uot["buf"]) < 2:
+                                    break
+                                addr_len = 1 + uot["buf"][1]
+                            else:
+                                raise ValueError(f"invalid UoT v2 atyp: {uot_atyp}")
+                            hdr_len = 1 + addr_len + 2 + 2
+                            if len(uot["buf"]) < hdr_len:
+                                break
+                            plen = int.from_bytes(uot["buf"][hdr_len - 2:hdr_len], "big")
+                            if len(uot["buf"]) < hdr_len + plen:
+                                break
+                            pkt = bytes(uot["buf"][:hdr_len + plen])
+                            del uot["buf"][:hdr_len + plen]
+                            self.frame(conn, CMD_PSH, sid, pkt)
+                    elif data:
                         self.frame(conn, CMD_PSH, sid, data)
                 elif command == CMD_FIN:
                     # FIN ends only this stream; a pooled TLS session stays alive.
                     streams.pop(sid, None)
+                    uot_streams.pop(sid, None)
                 elif command == CMD_HEART_REQUEST:
                     self.frame(conn, CMD_HEART_RESPONSE, sid, data)
                 else:
@@ -458,6 +497,41 @@ class AnyTLSRuntimeTests(unittest.TestCase):
                 len(reply) >= 2 and reply[:2] == b"\x05\x00",
                 f"untrusted self-signed cert was unexpectedly accepted: {reply!r}",
             )
+
+    @unittest.skipUnless(
+        os.environ.get("ANYTLS_EXPECT_UDP") == "1",
+        "SOCKS5 UDP ASSOCIATE / UoT v2 test runs against anytls-zig >= 0.1.10",
+    )
+    def test_socks5_udp_associate_uot_v2_roundtrip(self):
+        with runtime(insecure=True) as port, contextlib.ExitStack() as stack:
+            ctrl = socket.create_connection(("127.0.0.1", port), timeout=IO_TIMEOUT)
+            stack.callback(close_socket, ctrl)
+            ctrl.sendall(b"\x05\x01\x00")
+            self.assertEqual(read_reply(ctrl, 2, "UDP ASSOCIATE greeting"), b"\x05\x00")
+            ctrl.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
+            rep = read_reply(ctrl, 10, "UDP ASSOCIATE reply")
+            self.assertEqual(rep[:4], b"\x05\x00\x00\x01")
+            udp_host = socket.inet_ntoa(rep[4:8])
+            udp_port = int.from_bytes(rep[8:10], "big")
+            self.assertGreater(udp_port, 0)
+
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            stack.callback(udp.close)
+            udp.settimeout(IO_TIMEOUT)
+
+            pkt_v4 = b"\x00\x00\x00\x01\x01\x01\x01\x01\x00\x35udp-v4-ping"
+            udp.sendto(pkt_v4, (udp_host, udp_port))
+            got_v4, _ = udp.recvfrom(4096)
+            self.assertEqual(got_v4, pkt_v4)
+
+            pkt_v6 = (
+                b"\x00\x00\x00\x04"
+                + socket.inet_pton(socket.AF_INET6, "2606:4700:4700::1111")
+                + b"\x00\x35udp-v6-ping"
+            )
+            udp.sendto(pkt_v6, (udp_host, udp_port))
+            got_v6, _ = udp.recvfrom(4096)
+            self.assertEqual(got_v6, pkt_v6)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,9 @@ on:
     paths:
       - 'tool/sub-tool'
       - 'tool/sub-tool/**'
+      - 'tool/node-tool'
       - 'tool/node-tool/**'
+      - 'tool/anytls-zig'
       - 'tool/anytls-zig/**'
       - 'binaries/zig-linux-compat.sh'
       - 'binaries/Makefile'
@@ -18,7 +20,9 @@ on:
     paths:
       - 'tool/sub-tool'
       - 'tool/sub-tool/**'
+      - 'tool/node-tool'
       - 'tool/node-tool/**'
+      - 'tool/anytls-zig'
       - 'tool/anytls-zig/**'
       - 'binaries/zig-linux-compat.sh'
       - 'binaries/Makefile'
