@@ -1000,8 +1000,8 @@ ipv6_proxy_supported() {
 		;;
 	esac
 
-	[ "${ss_basic_v2ray_use_json}" == "1" ] && return 0
-	[ "${ss_basic_xray_use_json}" == "1" ] && return 0
+	[ "${ss_basic_v2ray_use_json}" = "1" ] && return 0
+	[ "${ss_basic_xray_use_json}" = "1" ] && return 0
 
 	return 1
 }
@@ -1315,7 +1315,7 @@ check_ipv6_proxy_prerequisites() {
 sync_dns_ipv6_policy() {
 	set_default "ss_basic_dns_plan" "1"
 	set_default "ss_basic_chng_ipv6_drop_proxy" "1"
-	if [ "${ss_basic_dns_plan}" == "1" ];then
+	if [ "${ss_basic_dns_plan}" = "1" ];then
 		if ipv6_proxy_allows_proxy_aaaa; then
 			return 0
 		fi
@@ -1337,7 +1337,7 @@ sync_dns_ipv6_policy() {
 		return 0
 	fi
 
-	if [ "${ss_basic_dns_plan}" == "2" ];then
+	if [ "${ss_basic_dns_plan}" = "2" ];then
 		if ipv6_proxy_allows_proxy_aaaa; then
 			echo_date "ℹ️检测到当前使用smartdns且已开启IPv6代理，SmartDNS将保留代理域名的AAAA解析。"
 		elif [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
