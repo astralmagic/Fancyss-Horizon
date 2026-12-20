@@ -1047,9 +1047,13 @@ ipv6_runtime_config_version() {
 	# dbus export ss 不包含 Schema 2 的 fss_node_config_ts。所有入口使用同一读取方式。
 	config_ts="$(fss_get_node_config_ts)" || return 1
 	# Resolve the identity on both sides of the comparison, including fresh NAT/ACL processes.
-	if [ "${ss_basic_proxy_ipv6_outbound:-follow}" = "node" ] &&
-		resolved="$(ipv6_proxy_resolve_node_id 2>/dev/null)" && [ -n "${resolved}" ]; then
-		node_ref="${resolved}"
+	if [ "${ss_basic_proxy_ipv6_outbound:-follow}" = "node" ]; then
+		if resolved="$(ipv6_proxy_resolve_node_id 2>/dev/null)" && [ -n "${resolved}" ]; then
+			node_ref="${resolved}"
+		else
+			# An unavailable identity is never equivalent to a previously resolved ID.
+			node_ref="unresolved:${node_ref}"
+		fi
 	fi
 	[ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ] && cfg_ipv6="1"
 	printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
@@ -1062,6 +1066,21 @@ ipv6_runtime_config_version() {
 		"${ss_basic_proxy_ipv6_priority:-override}" \
 		"${ss_basic_shunt_rule_ts:-}" \
 		"${config_ts}"
+}
+
+preflight_ipv6_runtime_state() {
+	# Exercise the same directory and rename operation without replacing live state.
+	local file="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
+	local probe="${file}.probe.$$" dir=""
+	[ ! -e "${file}" ] || [ -f "${file}" ] || return 1
+	dir="$(dirname "${file}")" || return 1
+	[ -d "${dir}" ] || mkdir -p "${dir}" || return 1
+	if ! (umask 077; set -C; printf '%s\n' "$$" > "${probe}") ||
+		! mv -f "${probe}" "${probe}.new"; then
+		rm -f "${probe}" "${probe}.new" >/dev/null 2>&1
+		return 1
+	fi
+	rm -f "${probe}.new"
 }
 
 write_ipv6_runtime_state() {
@@ -1100,11 +1119,16 @@ write_ipv6_runtime_state() {
 
 publish_ipv6_runtime_state() {
 	if ! write_ipv6_runtime_state; then
-		# A previous waiting generation can still retry. Never leave a stale ready marker.
-		if ! read_ipv6_runtime_state || [ "${FSS_IPV6_STATE_WAIT_STATE}" != "waiting" ]; then
+		# Only an active retry that still enforces the same rejection can reuse its state.
+		if [ "${FSS_IPV6_WAIT_STATE:-ready}" != waiting ] ||
+			[ "${FSS_IPV6_IN_RECOVER_WATCHER:-0}" != 1 ] ||
+			[ -z "${FSS_IPV6_RETRY_GENERATION:-}" ] || ! read_ipv6_runtime_state ||
+			[ "${FSS_IPV6_STATE_WAIT_STATE}" != waiting ] ||
+			[ "${FSS_IPV6_STATE_GENERATION}" != "${FSS_IPV6_RETRY_GENERATION}" ] ||
+			[ "${FSS_IPV6_STATE_CONFIG_VER}" != "${FSS_IPV6_RETRY_CONFIG_VER:-}" ]; then
 			clear_ipv6_runtime_state
 		fi
-		echo_date "错误：无法保存 IPv6 运行状态，已中止启动或重载。"
+		echo_date "错误：无法保存 IPv6 运行状态，保留已安装的防火墙规则。"
 		return 1
 	fi
 	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
@@ -2902,7 +2926,40 @@ fss_stage_static_set() {
 # Arguments after the restore file are live:stage pairs in commit order.
 fss_commit_staged_ipsets() {
 	local restore="$1" pair="" swapped="" keep="" stage="" rc=0
+	local names="" name="" backups="" backup="" slot=0
 	shift
+	# A previous rollback may have left the only copy of the old contents
+	# in a stage. Move it out of reach of both restore's flush and cleanup.
+	names="$(ipset list -name 2>/dev/null)" || {
+		printf '错误：无法列出 ipset，保留旧集合并中止交换。\n' >&2
+		return 1
+	}
+	for pair in "$@"; do
+		stage="${pair#*:}"
+		while IFS= read -r name; do
+			case "${name}" in
+			"${stage}")
+				slot=1
+				while printf '%s\n' "${names}" | grep -Fxq "${stage}_bak${slot}"; do
+					slot=$((slot + 1))
+				done
+				backup="${stage}_bak${slot}"
+				if ! ipset rename "${stage}" "${backup}" </dev/null >/dev/null 2>&1; then
+					printf '错误：无法保留旧集合 %s，中止交换。\n' "${stage}" >&2
+					return 1
+				fi
+				printf '上次回滚保留的 %s 已移至 %s。\n' "${stage}" "${backup}" >&2
+				backups="${backups} ${backup}"
+				;;
+			"${stage}_bak"*)
+				case "${name#"${stage}_bak"}" in ''|*[!0-9]*) continue ;; esac
+				backups="${backups} ${name}"
+				;;
+			esac
+		done <<EOF
+${names}
+EOF
+	done
 	ipset -R -! < "${restore}" >/dev/null 2>&1 || rc=1
 	if [ "${rc}" = "0" ]; then
 		for pair in "$@"; do
@@ -2927,6 +2984,12 @@ fss_commit_staged_ipsets() {
 		case " ${keep} " in *" ${stage} "*) continue ;; esac
 		ipset destroy "${stage}" </dev/null >/dev/null 2>&1 || true
 	done
+	if [ "${rc}" = "0" ]; then
+		for backup in ${backups}; do
+			ipset destroy "${backup}" </dev/null >/dev/null 2>&1 ||
+				printf '警告：未能清理旧备份 %s。\n' "${backup}" >&2
+		done
+	fi
 	return "${rc}"
 }
 
@@ -10578,6 +10641,7 @@ apply_ss() {
 	local shunt_hot_restart="0"
 	local shunt_prev_xray_json=""
 	local FSS_FAIL_CLOSED_RESTART="0"
+	local state_rc=0
 
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
@@ -10597,6 +10661,10 @@ apply_ss() {
 	fi
 	if type validate_chain_proxy_preflight >/dev/null 2>&1 && ! validate_chain_proxy_preflight; then
 		echo_date "链式代理预检未通过，保留当前服务和防火墙状态，中止启动。"
+		return 1
+	fi
+	if ! preflight_ipv6_runtime_state; then
+		echo_date "错误：IPv6 状态目录不可写或无法替换文件，保留现有服务和防火墙。"
 		return 1
 	fi
 	# DNS-only refreshes keep the installed firewall and its readiness marker.
@@ -10730,8 +10798,10 @@ apply_ss() {
 			close_in_five flag
 		fi
 	fi
-	publish_ipv6_runtime_state || return 1
-	if [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-}" = "1" ]; then
+	# The firewall and processes are live. Restore supervision and scheduled
+	# jobs even if publication fails, without announcing a successful start.
+	publish_ipv6_runtime_state || state_rc=1
+	if [ "${state_rc}" = 0 ] && [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-}" = "1" ]; then
 		if ! touch "${FSS_SHUNT_DNS_READY_FILE}"; then
 			echo_date "错误：无法启用分流 IPv6 DNS 引流。"
 			close_in_five flag
@@ -10742,19 +10812,24 @@ apply_ss() {
 	write_cron_job
 	set_ss_reboot_job
 	write_numbers
-	finish_start
-	ss_post_start
+	if [ "${state_rc}" = 0 ]; then
+		finish_start
+		ss_post_start
+	fi
 	if [ -z "${FSS_FAILOVER_TARGET_NODE:-}" ]; then
 		check_status
-		if [ "${ss_basic_mode}" = "7" ] && [ "${ss_basic_shunt_hot_reload}" = "1" ] && [ -x "/koolshare/scripts/ss_shunt_hot_reload.sh" ]; then
+		if [ "${state_rc}" = 0 ] && [ "${ss_basic_mode}" = "7" ] && [ "${ss_basic_shunt_hot_reload}" = "1" ] && [ -x "/koolshare/scripts/ss_shunt_hot_reload.sh" ]; then
 			sh /koolshare/scripts/ss_shunt_hot_reload.sh seed >/dev/null 2>&1 || true
 		fi
 	fi
-	# store current status
-	dbus set ss_basic_status="1"
-	echo_date ------------------------ 【科学上网】 启动完毕 ------------------------
+	# The next attempt must use the guarded restart path even on a late failure.
+	dbus set ss_basic_status="1" || { echo_date "错误：无法记录服务运行状态。"; state_rc=1; }
+	if [ "${state_rc}" = 0 ]; then
+		echo_date ------------------------ 【科学上网】 启动完毕 ------------------------
+	fi
 	FSS_SKIP_XRAY_PORT_CLEANUP=""
 	rm -f "${shunt_prev_xray_json}" >/dev/null 2>&1
+	return "${state_rc}"
 }
 
 # for debug

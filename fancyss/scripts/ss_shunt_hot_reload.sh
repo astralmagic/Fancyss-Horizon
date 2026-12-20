@@ -675,6 +675,16 @@ hot_stage_generation() {
 	printf '%s\n' "${generation}"
 }
 
+hot_ipv6_recovery_pending() {
+	local state="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
+	# A hot timestamp change invalidates the watcher even when DNS stays unchanged.
+	if [ -f "${state}" ] && grep -qx 'WAIT_STATE=ready' "${state}" 2>/dev/null; then
+		return 1
+	fi
+	{ [ -f "${state}" ] && grep -qx 'WAIT_STATE=waiting' "${state}" 2>/dev/null; } ||
+		grep -q ':reject_fw$' "${FIREWALL_PROFILE:-/var/run/fancyss_firewall_profile}" 2>/dev/null
+}
+
 hot_has_per_rule_ipv6() {
 	if type fss_shunt_rule_ipv6_requested >/dev/null 2>&1 && fss_shunt_rule_ipv6_requested; then
 		return 0
@@ -696,6 +706,10 @@ hot_reload_apply() {
 	local prev_proxy_sig=""
 	local next_proxy_sig=""
 
+	if hot_ipv6_recovery_pending; then
+		hot_log "正在等待 IPv6 恢复，跳过热更新，完整重启以同步规则和恢复任务。"
+		return 10
+	fi
 	rm -f "${HOT_NEED_DNS_RELOAD_FILE}" >/dev/null 2>&1 || true
 	hot_require_ready || return 1
 	# Older configurations have unscoped domain probes. Rebuild them instead of
@@ -765,6 +779,10 @@ hot_reload_seed() {
 }
 
 hot_reload_revert() {
+	if hot_ipv6_recovery_pending; then
+		hot_log "正在等待 IPv6 恢复，无法通过 Xray API 回滚。"
+		return 1
+	fi
 	hot_require_ready || return 1
 	hot_seed_exists || {
 		hot_log "热重载基线缺失或与运行中规则不符，无法回滚。"
@@ -926,6 +944,10 @@ hot_switch_default_node() {
 	local target_node_id="$1" default_spec="" default_tag=""
 	local switch_targets="${HOT_STATE_DIR}/switch_targets.$$"
 	case "${target_node_id}" in ''|*[!0-9]*) return 1 ;; esac
+	if hot_ipv6_recovery_pending; then
+		hot_log "正在等待 IPv6 恢复，节点切换需完整重启。"
+		return 1
+	fi
 	hot_ensure_state_dir || return 1
 	rm -f "${HOT_NEED_DNS_RELOAD_FILE}" || return 1
 	hot_require_ready || return 1
