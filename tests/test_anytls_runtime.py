@@ -76,9 +76,10 @@ def close_socket(conn):
 class EchoPeer:
     """Concurrent TLS sessions, with independent target state for each stream."""
 
-    def __init__(self, context, password):
+    def __init__(self, context, password, expect_tls_reject=False):
         self.context = context
         self.digest = hashlib.sha256(password).digest()
+        self.expect_tls_reject = expect_tls_reject
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.connections = set()
@@ -182,6 +183,11 @@ class EchoPeer:
                     raise ValueError("unexpected AnyTLS command")
         except (EOFError, ConnectionError, ssl.SSLEOFError):
             pass  # CLI may close an idle or completed TLS session at any time.
+        except ssl.SSLError as error:
+            if not self.expect_tls_reject and not self.stop.is_set():
+                with self.lock:
+                    if len(self.failures) < 5:
+                        self.failures.append(type(error).__name__ + ": " + str(error))
         except Exception as error:
             if not self.stop.is_set():
                 with self.lock:
@@ -227,7 +233,7 @@ def stop_process(process, log):
 
 
 @contextlib.contextmanager
-def runtime(state=None):
+def runtime(state=None, insecure=True):
     with tempfile.TemporaryDirectory(prefix="anytls-runtime-") as directory:
         directory = Path(directory)
         cert, key = directory / "cert.pem", directory / "key.pem"
@@ -247,7 +253,7 @@ def runtime(state=None):
         password_file.touch(mode=0o600)
         password_file.write_bytes(password)
         with contextlib.ExitStack() as stack:
-            peer = EchoPeer(context, password)
+            peer = EchoPeer(context, password, expect_tls_reject=not insecure)
             peer.start()
             stack.callback(peer.close)
             # The CLI has no inherited-listener option, so reserve an ephemeral
@@ -256,10 +262,15 @@ def runtime(state=None):
                 reservation.bind(("127.0.0.1", 0))
                 port = reservation.getsockname()[1]
             log = stack.enter_context(open(directory / "client.log", "w+b"))
+            cmd = [
+                str(BINARY), "-server", f"127.0.0.1:{peer.port}",
+                "--password-file", str(password_file), "-sni", "localhost",
+                "-l", f"127.0.0.1:{port}",
+            ]
+            if insecure:
+                cmd.append("--insecure")
             process = subprocess.Popen(
-                [str(BINARY), "-server", f"127.0.0.1:{peer.port}",
-                 "--password-file", str(password_file), "-sni", "localhost",
-                 "-l", f"127.0.0.1:{port}", "--insecure"],
+                cmd,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=log,
             )
@@ -428,6 +439,25 @@ class AnyTLSRuntimeTests(unittest.TestCase):
             else:
                 self.fail("closed streams retained their idle-session descriptors")
             print(f"resources: fd {baseline}->{peak}->{final}, peak-sample RSS {rss_kib} KiB", flush=True)
+
+    def test_default_tls_verification_rejects_untrusted_certificate(self):
+        # Without --insecure, the CLI MUST verify TLS by default and refuse the self-signed peer.
+        with runtime(insecure=False) as port, contextlib.ExitStack() as stack:
+            conn = socket.create_connection(("127.0.0.1", port), timeout=IO_TIMEOUT)
+            stack.callback(close_socket, conn)
+            conn.sendall(b"\x05\x01\x00")
+            self.assertEqual(read_reply(conn, 2, "TLS verify: SOCKS greeting"), b"\x05\x00")
+            conn.sendall(b"\x05\x01\x00" + TARGET)
+            conn.settimeout(IO_TIMEOUT)
+            try:
+                reply = conn.recv(4)
+            except ConnectionResetError:
+                reply = b""
+            # Must either return non-zero SOCKS error code (rep != 0x00) or close connection
+            self.assertFalse(
+                len(reply) >= 2 and reply[:2] == b"\x05\x00",
+                f"untrusted self-signed cert was unexpectedly accepted: {reply!r}",
+            )
 
 
 if __name__ == "__main__":
