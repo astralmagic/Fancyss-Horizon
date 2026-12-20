@@ -112,13 +112,20 @@ PY
 
 write_latest_pin() {
 	local val="$1"
-	local tmp_pin=""
+	local cur="" tmp_pin=""
 	if [ -L "latest.txt" ] || { [ -e "latest.txt" ] && [ ! -f "latest.txt" ]; }; then
 		echo "error: refusing to overwrite non-regular latest.txt" >&2
 		exit 1
 	fi
+	if [ -f "latest.txt" ]; then
+		cur="$(cat latest.txt)"
+		if [ "${cur}" = "${val}" ]; then
+			return 0
+		fi
+	fi
 	tmp_pin="$(mktemp "${SCRIPT_DIR}/.latest.txt.XXXXXX")"
 	printf '%s' "${val}" > "${tmp_pin}"
+	chmod 0644 "${tmp_pin}"
 	mv -f "${tmp_pin}" "${SCRIPT_DIR}/latest.txt"
 }
 

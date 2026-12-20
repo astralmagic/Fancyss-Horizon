@@ -327,6 +327,8 @@ if out:
             self.assertIn("TAG=v1.8.11", res_dry.stdout)
             self.assertIn("SOURCE=local_pinned", res_dry.stdout)
 
+            (work / "latest.txt").chmod(0o644)
+            orig_ino = (work / "latest.txt").stat().st_ino
             res_reuse = subprocess.run(
                 ["bash", str(script_copy)],
                 env=dict(base_env, DRY_RUN_RESOLVE="0"),
@@ -336,6 +338,8 @@ if out:
             self.assertEqual(res_reuse.returncode, 0, res_reuse.stderr)
             self.assertIn("reusing verified pinned local v1 tuic release", res_reuse.stdout)
             self.assertEqual((work / "latest.txt").read_text(), "v1.8.11")
+            self.assertEqual((work / "latest.txt").stat().st_ino, orig_ino)
+            self.assertEqual((work / "latest.txt").stat().st_mode & 0o777, 0o644)
 
             # Case 2: API error object or empty release list -> MUST abort non-zero (never mask API errors as v2-only fallback)
             err_json = t / "api_error.json"
