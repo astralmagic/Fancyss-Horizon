@@ -2674,7 +2674,7 @@ fss_node_v2_to_legacy_script_lines() {
 }
 
 fss_export_global_json() {
-	dbus list ss | grep -v '^ssconf_basic_' | grep -v '^ss_acl_' | grep -v '^ssid_' | grep -v '^ss_failover_s4_3=' | fss_emit_kv_lines | fss_kv_lines_to_json
+	dbus list ss | grep -v '^ssconf_basic_' | grep -v '^ss_acl_' | grep -v '^ssid_' | grep -v '^ss_failover_s4_3=' | grep -v '^ss_basic_anytls_udp=' | fss_emit_kv_lines | fss_kv_lines_to_json
 }
 
 fss_export_acl_json() {
@@ -2687,7 +2687,7 @@ fss_export_acl_json() {
 }
 
 fss_clear_global_config_storage() {
-	dbus list ss 2>/dev/null | cut -d "=" -f 1 | grep -v '^ssconf_basic_' | grep -v '^ss_acl_' | grep -v '^ssid_' | grep -v '^ss_failover_s4_3$' | while IFS= read -r key
+	dbus list ss 2>/dev/null | cut -d "=" -f 1 | grep -v '^ssconf_basic_' | grep -v '^ss_acl_' | grep -v '^ssid_' | grep -v '^ss_failover_s4_3$' | grep -v '^ss_basic_anytls_udp$' | while IFS= read -r key
 	do
 		[ -n "${key}" ] || continue
 		dbus remove "${key}"
@@ -4420,7 +4420,7 @@ EOF
 		if [ -n "${progress_cb}" ] && type "${progress_cb}" >/dev/null 2>&1; then
 			"${progress_cb}" "阶段2/4：导出全局配置..."
 		fi
-		dbus list ss | grep -v '^ssconf_basic_' | grep -v '^ss_acl_' | grep -v '^ss_basic_enable=' | grep -v '^ssid_' | grep -v '^ss_failover_s4_3=' | while IFS= read -r line
+		dbus list ss | grep -v '^ssconf_basic_' | grep -v '^ss_acl_' | grep -v '^ss_basic_enable=' | grep -v '^ssid_' | grep -v '^ss_failover_s4_3=' | grep -v '^ss_basic_anytls_udp=' | while IFS= read -r line
 		do
 			[ -z "${line}" ] && continue
 			key=${line%%=*}
@@ -4470,7 +4470,7 @@ EOF
 		[ -n "${current_pos}" ] && printf 'dbus set ssconf_basic_node=%s\n' "$(fss_shell_quote "${current_pos}")"
 		[ -n "${failover_pos}" ] && printf 'dbus set ss_failover_s4_3=%s\n' "$(fss_shell_quote "${failover_pos}")"
 	else
-		dbus list ss | grep -v '^ss_basic_enable=' | grep -v '^ssid_' | while IFS= read -r line
+		dbus list ss | grep -v '^ss_basic_enable=' | grep -v '^ssid_' | grep -v '^ss_basic_anytls_udp=' | while IFS= read -r line
 		do
 			[ -z "${line}" ] && continue
 			key=${line%%=*}
@@ -4650,9 +4650,11 @@ fss_restore_legacy_backup_sh_fast() {
 	do
 		[ -n "${line}" ] || continue
 		key=${line%%=*}
+		[ "${key}" = "ss_basic_anytls_udp" ] && continue
 		value=${line#*=}
 		dbus set "${key}=${value}"
 	done < "${global_file}"
+	type fss_sync_anytls_udp_capability_dbus >/dev/null 2>&1 && fss_sync_anytls_udp_capability_dbus || true
 	fss_cleanup_acl_default_port_keys >/dev/null 2>&1
 	echo_date "普通配置和ACL配置恢复完成！"
 
@@ -4783,9 +4785,11 @@ fss_restore_native_backup_v2() {
 	while IFS='	' read -r key value_b64
 	do
 		[ -n "${key}" ] || continue
+		[ "${key}" = "ss_basic_anytls_udp" ] && continue
 		value=$(fss_b64_decode "${value_b64}")
 		dbus set "${key}=${value}"
 	done < "${global_tsv}"
+	type fss_sync_anytls_udp_capability_dbus >/dev/null 2>&1 && fss_sync_anytls_udp_capability_dbus || true
 
 	while IFS='	' read -r key value_b64
 	do
