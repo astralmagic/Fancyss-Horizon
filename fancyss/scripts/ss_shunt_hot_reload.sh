@@ -513,22 +513,35 @@ hot_list_all_runtime_rule_tags() {
 	return "${cat_rc}"
 }
 
-hot_remove_runtime_rules_except() {
-	local staged="$1" live=""
-	# Only the two manifests describe rules owned by this transaction.
-	# Prefix matching also catches independent rules such as fss_webrtc.
-	[ -s "${HOT_LAST_FILE}" ] && [ -s "${staged}" ] || return 1
+hot_check_runtime_manifests() {
+	local file="" live=""
+	for file in "$@"; do
+		[ -s "${file}" ] || return 1
+	done
 	live="$(hot_list_all_runtime_rule_tags)" || return 1
-	# Refuse stale baselines, duplicate tags and missing staged rules before
-	# deleting anything. The caller falls back to a full rebuild on failure.
-	printf '%s\n' "${live}" | awk -F '|' '
-		FILENAME != "-" { if (!$1 || ++expected[$1] != 1) bad=1; next }
-		$1 in expected { seen[$1]++ }
-		END {
-			for (tag in expected) if (seen[tag] != 1) bad=1
-			exit bad ? 1 : 0
+	# Each manifest ends with its own catch-all. A truncated copy could leave
+	# the old catch-all ahead of every newly appended rule. Never authorize
+	# deletion of internal routes, even if their tags appear in a damaged file.
+	printf '%s\n' "${live}" | awk -F '|' -v files="$#" '
+		FILENAME != "-" {
+			if (NF != 7 || $2 == "" || finished[FILENAME] || $1 in expected) bad=1
+			if ($1 ~ /^fss_default(__[0-9_]+)?$/ && $7 == "append") {
+				finished[FILENAME]=1
+				defaults++
+			} else if ($1 !~ /^fss_.+_(domain|ip)(__[0-9_]+)?$/ || $7 != "prepend") bad=1
+			expected[$1]=++total
+			next
 		}
-	' "${HOT_LAST_FILE}" "${staged}" - || return 1
+		$1 in expected { if (expected[$1] != ++matched) bad=1; next }
+		/^fss_default(__[0-9_]+)?$/ || /^fss_status_probe(_s_[0-9_]+)?$/ { bad=1 }
+		END {
+			exit (bad || defaults != files || matched != total) ? 1 : 0
+		}
+	' "$@" -
+}
+
+hot_remove_runtime_rules_except() {
+	hot_check_runtime_manifests "${HOT_LAST_FILE}" "$1" || return 1
 	hot_remove_rules_from_file "${HOT_LAST_FILE}" 1
 }
 
@@ -571,8 +584,8 @@ hot_apply_staged_rules() {
 hot_seed_state() {
 	local sig=""
 	sig="$(hot_proxy_domains_sig)" || return 1
-	cp -f "${HOT_NEXT_FILE}" "${HOT_BASE_FILE}" >/dev/null 2>&1
-	cp -f "${HOT_NEXT_FILE}" "${HOT_LAST_FILE}" >/dev/null 2>&1
+	cp -f "${HOT_NEXT_FILE}" "${HOT_BASE_FILE}" >/dev/null 2>&1 || return 1
+	cp -f "${HOT_NEXT_FILE}" "${HOT_LAST_FILE}" >/dev/null 2>&1 || return 1
 	printf '%s\n' "$(hot_current_rule_ts)" > "${HOT_BASE_RULE_TS_FILE}"
 	printf '%s\n' "$(hot_current_rule_ts)" > "${HOT_APPLIED_RULE_TS_FILE}"
 	dbus get ss_basic_shunt_rules > "${HOT_BASE_RULES_B64_FILE}"
@@ -589,7 +602,9 @@ hot_current_rule_ts() {
 }
 
 hot_seed_exists() {
-	[ -s "${HOT_BASE_FILE}" ] && [ -s "${HOT_BASE_RULE_TS_FILE}" ] && [ -s "${HOT_LAST_FILE}" ] && [ -s "${HOT_APPLIED_RULE_TS_FILE}" ] && [ -f "${HOT_BASE_RULES_B64_FILE}" ] && [ -f "${HOT_BASE_DEFAULT_FILE}" ]
+	[ -s "${HOT_BASE_FILE}" ] && [ -s "${HOT_BASE_RULE_TS_FILE}" ] &&
+		[ -s "${HOT_APPLIED_RULE_TS_FILE}" ] && [ -f "${HOT_BASE_RULES_B64_FILE}" ] &&
+		[ -f "${HOT_BASE_DEFAULT_FILE}" ] && hot_check_runtime_manifests "${HOT_LAST_FILE}"
 }
 
 hot_seed_matches_current() {
@@ -607,8 +622,8 @@ hot_clear_state() {
 
 hot_mark_applied_state() {
 	local src_file="$1" sig="$2"
-	cp -f "${src_file}" "${HOT_LAST_FILE}" >/dev/null 2>&1
-	printf '%s\n' "$(hot_current_rule_ts)" > "${HOT_APPLIED_RULE_TS_FILE}"
+	cp -f "${src_file}" "${HOT_LAST_FILE}" >/dev/null 2>&1 || return 1
+	printf '%s\n' "$(hot_current_rule_ts)" > "${HOT_APPLIED_RULE_TS_FILE}" || return 1
 	printf '%s\n' "${sig}" > "${HOT_APPLIED_PROXY_DOMAINS_SIG_FILE}"
 }
 
@@ -696,7 +711,7 @@ hot_reload_apply() {
 	}
 
 	if ! hot_seed_exists; then
-		hot_log "缺少热重载基线，无法直接应用热更新。"
+		hot_log "热重载基线缺失或与运行中规则不符，无法直接应用热更新。"
 		return 1
 	fi
 	prev_proxy_sig="$(sed -n '1p' "${HOT_APPLIED_PROXY_DOMAINS_SIG_FILE}" 2>/dev/null)"
@@ -746,8 +761,8 @@ hot_reload_seed() {
 
 hot_reload_revert() {
 	hot_require_ready || return 1
-	[ -s "${HOT_BASE_FILE}" ] || {
-		hot_log "缺少热重载基线，无法回滚。"
+	hot_seed_exists || {
+		hot_log "热重载基线缺失或与运行中规则不符，无法回滚。"
 		return 1
 	}
 	if hot_has_dedicated_ipv6 || (
