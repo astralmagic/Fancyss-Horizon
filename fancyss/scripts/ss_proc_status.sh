@@ -397,6 +397,20 @@ GET_IPV6_PROXY_DESC(){
 		echo "关闭"
 		return 0
 	fi
+	local state_file="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
+	local wait_suffix=""
+	if [ -r "${state_file}" ]; then
+		local _k="" _v="" _wait_state="" _wait_reason=""
+		while IFS='=' read -r _k _v; do
+			case "${_k}" in
+			WAIT_STATE) _wait_state="${_v}" ;;
+			WAIT_REASON) _wait_reason="${_v}" ;;
+			esac
+		done < "${state_file}"
+		if [ "${_wait_state}" = "waiting" ]; then
+			wait_suffix="【等待WAN IPv6恢复：${_wait_reason:-wan_not_ready}，防泄漏保护中】"
+		fi
+	fi
 	local outbound="${ss_basic_proxy_ipv6_outbound:-follow}"
 	local priority="${ss_basic_proxy_ipv6_priority:-override}"
 	local prio_desc="统一出口"
@@ -405,30 +419,30 @@ GET_IPV6_PROXY_DESC(){
 	node)
 		if [ -n "${ss_basic_proxy_ipv6_node}" ]; then
 			if [ "${ss_basic_mode}" = "7" ]; then
-				echo "开启（指定节点 #${ss_basic_proxy_ipv6_node} / ${prio_desc}）"
+				echo "开启（指定节点 #${ss_basic_proxy_ipv6_node} / ${prio_desc}）${wait_suffix}"
 			else
-				echo "开启（指定节点 #${ss_basic_proxy_ipv6_node}）"
+				echo "开启（指定节点 #${ss_basic_proxy_ipv6_node}）${wait_suffix}"
 			fi
 		else
-			echo "开启（指定节点未配置，回退拦截IPv4）"
+			echo "开启（指定节点未配置，回退拦截IPv4）${wait_suffix}"
 		fi
 		;;
 	reject)
 		if [ "${ss_basic_mode}" = "7" ] && [ "${priority}" = "fallback" ]; then
-			echo "开启（分流兜底拦截 reject）"
+			echo "开启（分流兜底拦截 reject）${wait_suffix}"
 		else
-			echo "开启（拦截并回退IPv4 / 防泄漏）"
+			echo "开启（拦截并回退IPv4 / 防泄漏）${wait_suffix}"
 		fi
 		;;
 	direct)
 		if [ "${ss_basic_mode}" = "7" ] && [ "${priority}" = "fallback" ]; then
-			echo "开启（分流兜底直连 direct）"
+			echo "开启（分流兜底直连 direct）${wait_suffix}"
 		else
-			echo "开启（直连 direct）"
+			echo "开启（直连 direct）${wait_suffix}"
 		fi
 		;;
 	*)
-		echo "开启（跟随当前主节点 / 分流规则）"
+		echo "开启（跟随当前主节点 / 分流规则）${wait_suffix}"
 		;;
 	esac
 }

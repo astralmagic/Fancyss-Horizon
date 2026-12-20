@@ -608,6 +608,30 @@ fi
 
 #----------------------------
 fss_status_proxy_ipv6_flag() {
+	local state_file="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
+	if [ -r "${state_file}" ]; then
+		local _k="" _v="" _rt_mode="" _wait_state=""
+		while IFS='=' read -r _k _v; do
+			case "${_k}" in
+			RUNTIME_MODE) _rt_mode="${_v}" ;;
+			WAIT_STATE) _wait_state="${_v}" ;;
+			esac
+		done < "${state_file}"
+		if [ "${_wait_state}" = "waiting" ]; then
+			echo "0"
+			return 0
+		fi
+		case "${_rt_mode}" in
+		off|reject_fw)
+			echo "0"
+			return 0
+			;;
+		tproxy|tproxy_v6|direct_bypass)
+			echo "1"
+			return 0
+			;;
+		esac
+	fi
 	local enabled="$(dbus get ss_basic_proxy_ipv6 2>/dev/null)"
 	if [ "${enabled}" != "1" ]; then
 		echo "0"
