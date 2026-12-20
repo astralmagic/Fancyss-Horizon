@@ -144,7 +144,8 @@ fss_shunt_emit_status_probe_route_rule 1
                     client.sendall(request.encode())
                     with sinks[expected].accept()[0] as peer:
                         peer.settimeout(3)
-                        self.assertIn(b"/search", peer.recv(1024))
+                        with peer.makefile("rb") as stream:
+                            self.assertEqual(stream.read(len(request)), request.encode())
 
             for address in ("127.0.0.1", "127.0.0.2"):
                 inbounds[0]["listen"] = address
@@ -155,9 +156,10 @@ fss_shunt_emit_status_probe_route_rule 1
                         if proc.poll() is not None:
                             self.fail(f"Xray exited with {proc.returncode}")
                         try:
-                            socket.create_connection((address, inbounds[0]["port"]), timeout=1).close()
+                            # A bare TCP readiness check would itself reach the fallback.
+                            check(address, "unrelated.invalid", "fallback")
                             break
-                        except OSError:
+                        except ConnectionRefusedError:
                             time.sleep(0.1)
                     else:
                         self.fail("Xray did not start")
@@ -180,7 +182,6 @@ fss_shunt_emit_status_probe_route_rule 1
                           "HEAD", "status-tool/0.1.3")
                     check("::1", "www.google.com", "user")
                     check("::1", "www.google.com", "proxy9", "HEAD", "status-tool/0.1.3")
-                    check(address, "unrelated.invalid", "fallback")
                 finally:
                     proc.terminate()
                     proc.wait(timeout=10)
