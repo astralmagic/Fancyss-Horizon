@@ -46,6 +46,35 @@ class TestUriCredentialsDecode(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertGreaterEqual(int(m.group(1)), 8)
 
+    def test_webtest_shell_json_helpers_escape_quotes_and_backslashes(self):
+        names = (
+            "wt_json_escape_str",
+            "wt_get_value_empty",
+            "wt_get_value_null",
+            "wt_get_value_speed",
+            "wt_get_host",
+            "wt_get_ws_header",
+        )
+        fns = "\n".join(extract_shell_function(WEBTEST_GEN_SH, name) for name in names)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = f"""
+{fns}
+wt_get_value_empty 'p"w\\2022'
+wt_get_value_null 's"n\\i'
+wt_get_value_speed 'u"p\\1'
+wt_get_host 'h"o\\st'
+wt_get_ws_header 'w"s\\host'
+"""
+            res = run_bash_file(script, root)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            values = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+            self.assertEqual(values[0], 'p"w\\2022')
+            self.assertEqual(values[1], 's"n\\i')
+            self.assertEqual(values[2], 'u"p\\1mbps')
+            self.assertEqual(values[3], ['h"o\\st'])
+            self.assertEqual(values[4], {"Host": 'w"s\\host'})
+
     def test_shell_fallback_ss_trojan_naive_single_pass_component_decode(self):
         fns = "\n".join(
             extract_shell_function(SUB_SH, name)

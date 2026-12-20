@@ -61,7 +61,7 @@ wt_get_grpc_multimode() {
 
 wt_get_ws_header() {
 	if [ -n "$1" ]; then
-		echo {\"Host\": \"$1\"}
+		printf '{"Host": "%s"}\n' "$(wt_json_escape_str "$1")"
 	else
 		echo null
 	fi
@@ -87,7 +87,7 @@ wt_get_xray_ws_settings() {
 
 wt_get_host() {
 	if [ -n "$1" ]; then
-		echo [\"$1\"]
+		printf '["%s"]\n' "$(wt_json_escape_str "$1")"
 	else
 		echo null
 	fi
@@ -127,7 +127,7 @@ wt_json_escape_str() {
 
 wt_get_value_null() {
 	if [ -n "$1" ]; then
-		echo \"$1\"
+		printf '"%s"\n' "$(wt_json_escape_str "$1")"
 	else
 		echo null
 	fi
@@ -135,7 +135,7 @@ wt_get_value_null() {
 
 wt_get_value_speed() {
 	if [ -n "$1" ]; then
-		echo \"${1}mbps\"
+		printf '"%smbps"\n' "$(wt_json_escape_str "$1")"
 	else
 		echo null
 	fi
@@ -143,9 +143,9 @@ wt_get_value_speed() {
 
 wt_get_value_empty() {
 	if [ -n "$1" ]; then
-		echo \"$1\"
+		printf '"%s"\n' "$(wt_json_escape_str "$1")"
 	else
-		echo \"\"
+		echo '""'
 	fi
 }
 
