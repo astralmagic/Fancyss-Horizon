@@ -2568,7 +2568,7 @@ fss_apply_static_ipsets_atomic() {
 		echo "COMMIT"
 	} | ipset -R -! >/dev/null 2>&1; then
 		for s in black_static_tmp black_static6_tmp white_static_tmp white_static6_tmp; do
-			ipset destroy "${s}" >/dev/null 2>&1 || true
+			ipset destroy "${s}" </dev/null >/dev/null 2>&1 || true
 		done
 		rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
 		return 1
@@ -2576,14 +2576,14 @@ fss_apply_static_ipsets_atomic() {
 
 	# 阶段 2：逐个原子交换；若第 2/3/4 个交换失败，将前面已交换的集合换回原内容
 	for s in black_static black_static6 white_static white_static6; do
-		if ipset swap "${s}" "${s}_tmp" >/dev/null 2>&1; then
+		if ipset swap "${s}" "${s}_tmp" </dev/null >/dev/null 2>&1; then
 			swapped="${s} ${swapped}"
 		else
 			for rb_list in ${swapped}; do
-				ipset swap "${rb_list}" "${rb_list}_tmp" >/dev/null 2>&1 || true
+				ipset swap "${rb_list}" "${rb_list}_tmp" </dev/null >/dev/null 2>&1 || true
 			done
 			for rb_list in black_static_tmp black_static6_tmp white_static_tmp white_static6_tmp; do
-				ipset destroy "${rb_list}" >/dev/null 2>&1 || true
+				ipset destroy "${rb_list}" </dev/null >/dev/null 2>&1 || true
 			done
 			rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
 			return 1
@@ -2592,7 +2592,7 @@ fss_apply_static_ipsets_atomic() {
 
 	# 阶段 3：全部交换成功后清理临时集合
 	for s in black_static_tmp black_static6_tmp white_static_tmp white_static6_tmp; do
-		ipset destroy "${s}" >/dev/null 2>&1 || true
+		ipset destroy "${s}" </dev/null >/dev/null 2>&1 || true
 	done
 	rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
 	return 0
@@ -2750,7 +2750,7 @@ $(printf '%s\n' "$rule_exit_addrs" | grep ':' || true)" "ignlist6" "1"); do
 		echo "COMMIT"
 	} | ipset -R -! >/dev/null 2>&1; then
 		for ip in ignlist_fc_tmp ignlist6_fc_tmp black_static_fc_tmp black_static6_fc_tmp white_static_fc_tmp white_static6_fc_tmp white_list_dyn_tmp white_list6_dyn_tmp; do
-			ipset destroy "${ip}" >/dev/null 2>&1 || true
+			ipset destroy "${ip}" </dev/null >/dev/null 2>&1 || true
 		done
 		rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
 		return 1
