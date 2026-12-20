@@ -16,9 +16,7 @@ permissions:
 
 jobs:
   build:
-    # Ubuntu 24.04 provides the simple-obfs package used by the real
-    # protocol interoperability test; ubuntu-latest no longer ships it.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -27,7 +25,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y busybox curl file jq nodejs dnsdist dnsutils qemu-user simple-obfs
+          sudo apt-get install -y busybox curl file jq nodejs dnsdist dnsutils qemu-user
 
       - name: Check shell entry points
         run: |
@@ -347,9 +345,26 @@ jobs:
             packages/version.json.js
           retention-days: 7
 
+  ss-obfs-protocol:
+    # Ubuntu 24.04's archive still provides the real simple-obfs package.
+    # Keep this focused transport test separate from the broad regression job.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+
+      - name: Install simple-obfs protocol test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq qemu-user simple-obfs
+
+      - name: Run real simple-obfs and Shadowsocks UDP transport tests
+        run: python3 tests/test_ss_http_obfs_and_udp.py -v
+
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [build, ss-obfs-protocol]
     runs-on: ubuntu-latest
     permissions:
       contents: write
