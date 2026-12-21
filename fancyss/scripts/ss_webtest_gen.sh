@@ -123,7 +123,27 @@ wt_get_xray_ss_http_obfs_tcp_settings() {
 }
 
 wt_json_escape_str() {
-	printf '%s' "$1" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g'
+	if type jq >/dev/null 2>&1; then
+		jq -nr --arg v "$1" '$v | tojson | .[1:-1]'
+		return $?
+	fi
+	_JSON_ESC_IN="$1" awk 'BEGIN {
+		s = ENVIRON["_JSON_ESC_IN"]
+		out = ""
+		n = length(s)
+		for (i = 1; i <= n; i++) {
+			c = substr(s, i, 1)
+			if (c == "\\") out = out "\\\\"
+			else if (c == "\"") out = out "\\\""
+			else if (c == "\b") out = out "\\b"
+			else if (c == "\f") out = out "\\f"
+			else if (c == "\n") out = out "\\n"
+			else if (c == "\r") out = out "\\r"
+			else if (c == "\t") out = out "\\t"
+			else out = out c
+		}
+		printf "%s", out
+	}'
 }
 
 wt_get_value_null() {

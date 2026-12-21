@@ -107,7 +107,12 @@ test "$(fss_hy2_normalize_port_spec ' 557 , 560-569 ')" = "557,560-569"
 test "$(fss_hy2_first_port '58888:59388')" = "58888"
 test "$(fss_hy2_first_port '443/58888:59388')" = "443"
 test "$(fss_hy2_hop_seconds '7s')" = "7"
-test "$(fss_hy2_hop_seconds '15')" = "15"
+test "$(fss_hy2_hop_seconds '08s')" = "8"
+test "$(fss_hy2_hop_seconds '0015')" = "15"
+test "$(fss_hy2_hop_seconds '2147483647')" = "2147483647"
+test "$(fss_hy2_hop_seconds '2147483648')" = "30"
+test "$(fss_hy2_hop_seconds '99999999999')" = "30"
+test "$(fss_hy2_hop_seconds '000')" = "30"
 test "$(fss_hy2_hop_seconds '4')" = "30"
 test "$(fss_hy2_hop_seconds '')" = "30"
 test "$(fss_hy2_hop_seconds 'abc')" = "30"
@@ -160,7 +165,7 @@ run_case() {{
     fi
 }}
 
-run_case 'auth%3Apw@hk.example.com:58888:59388/?obfs=salamander&obfs-password=obfs%20pw&hopInterval=12s#n1'
+run_case 'auth%3Apw@hk.example.com:58888:59388/?obfs=salamander&obfs-password=obfs%20pw&hopInterval=08s#n1'
 run_case 'auth@hk.example.com:443/?mport=443/58888:59388&hop-interval=15#n2'
 run_case 'auth@[2001:db8::1]:58888:59388/#v6'
 run_case 'auth@hk.example.com:59388:58888/#bad-rev'
@@ -171,7 +176,7 @@ run_case 'auth@hk.example.com:443/?mport=443-70000#bad-oor'
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         lines = proc.stdout.strip().splitlines()
         self.assertEqual(lines, [
-            "OK|hk.example.com|58888-59388|12|1|obfs pw",
+            "OK|hk.example.com|58888-59388|8|1|obfs pw",
             "OK|hk.example.com|443,58888-59388|15|0|",
             "OK|2001:db8::1|58888-59388||0|",
             "ERR",
@@ -234,11 +239,11 @@ ss_basic_mcore="0"
 ss_basic_server="hy2.example.com"
 ss_basic_hy2_server="hy2.example.com"
 ss_basic_hy2_port="58888:59388"
-ss_basic_hy2_hop_interval="12"
-ss_basic_hy2_pass="auth-secret"
+ss_basic_hy2_hop_interval="08s"
+ss_basic_hy2_pass="$(printf 'auth\tsecret')"
 ss_basic_hy2_sni="hy2.example.com"
 ss_basic_hy2_obfs="1"
-ss_basic_hy2_obfs_pass='p"w\\1'
+ss_basic_hy2_obfs_pass="$(printf 'p"w\\\\1\\t2')"
 ss_basic_hy2_up=""
 ss_basic_hy2_dl=""
 ss_basic_hy2_cg=""
@@ -255,7 +260,7 @@ wt_node_get_plain() {{
         hy2_server) printf '%s' "hy2.example.com" ;;
         hy2_port) printf '%s' "${{WT_PORT}}" ;;
         hy2_hop_interval) printf '%s' "${{WT_HOP}}" ;;
-        hy2_pass) printf '%s' "auth-secret" ;;
+        hy2_pass) printf 'auth\tsecret' ;;
         hy2_obfs) printf '%s' "${{WT_OBFS}}" ;;
         hy2_obfs_pass) printf '%s' "${{WT_OBFS_PASS}}" ;;
         hy2_sni) printf '%s' "hy2.example.com" ;;
@@ -263,7 +268,7 @@ wt_node_get_plain() {{
     esac
 }}
 
-WT_PORT="58888:59388" WT_HOP="12" WT_OBFS="1" WT_OBFS_PASS='p"w\\1' WT_GEN_OUT_FILE="{tmp}/wt_case_a.json" wt_gen_hy2_outbound 1 m
+WT_PORT="58888:59388" WT_HOP="08s" WT_OBFS="1" WT_OBFS_PASS="$(printf 'p"w\\\\1\\t2')" WT_GEN_OUT_FILE="{tmp}/wt_case_a.json" wt_gen_hy2_outbound 1 m
 WT_PORT="58888/59388" WT_HOP="" WT_OBFS="0" WT_OBFS_PASS="" WT_GEN_OUT_FILE="{tmp}/wt_case_b.json" wt_gen_hy2_outbound 2 m
 WT_PORT="443" WT_HOP="" WT_OBFS="1" WT_OBFS_PASS="only-obfs" WT_GEN_OUT_FILE="{tmp}/wt_case_c.json" wt_gen_hy2_outbound 3 m
 
@@ -291,12 +296,13 @@ echo "ALL_OK"
             for out in (ss_out, wt_a):
                 self.assertEqual(out["settings"]["port"], 58888)
                 fm = out["streamSettings"]["finalmask"]
+                self.assertEqual(out["streamSettings"]["hysteriaSettings"]["auth"], "auth\tsecret")
                 self.assertEqual([m["type"] for m in fm["udp"]], ["salamander", "udphop"])
-                self.assertEqual(fm["udp"][0]["settings"]["password"], 'p"w\\1')
+                self.assertEqual(fm["udp"][0]["settings"]["password"], 'p"w\\1\t2')
                 self.assertEqual(fm["udp"][1]["settings"], {
                     "mode": "intervalLocal,intervalRemote",
                     "remotePorts": "58888-59388",
-                    "interval": 12,
+                    "interval": 8,
                 })
                 self.assertNotIn("udpHop", fm.get("quicParams", {}))
 
