@@ -3699,7 +3699,9 @@ fss_fp_xray_runtime_ok() {
 	fi
 	if type detect_running_status3 >/dev/null 2>&1; then
 		detect_running_status3 xray 23456 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
-		detect_running_status3 xray 3333 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
+		if [ "${ss_basic_mode:-2}" != "6" ]; then
+			detect_running_status3 xray 3333 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
+		fi
 		if type ipv6_proxy_uses_dedicated_port >/dev/null 2>&1 && ipv6_proxy_uses_dedicated_port; then
 			detect_running_status3 xray 3334 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
 		fi
@@ -3735,7 +3737,7 @@ fss_fp_airport_dns_sig() {
 $(fss_airport_special_iter_active_tsv 2>/dev/null)
 		EOF
 	fi
-	local s_nd="" s_noip="" s_hosts="" s_hdns="" s_chn="" s_gfw="" s_wl="" s_bl="" s_fpol=""
+	local s_nd="" s_noip="" s_hosts="" s_hdns="" s_chn="" s_gfw="" s_wl="" s_bl="" s_fpol="" s_rot="" s_shunt_p=""
 	s_nd="$(fss_fp_file_sig "${FSS_NODE_DOMAINS_FILE:-/tmp/ss_node_domains.txt}")" || return 1
 	s_noip="$(fss_fp_file_sig "${FSS_SMARTDNS_NOIPSET_FILE:-/tmp/smartdns_chnlist_noipset.txt}")" || return 1
 	s_hosts="$(fss_fp_file_sig "${FSS_ETC_HOSTS:-/etc/hosts}")" || return 1
@@ -3745,6 +3747,8 @@ $(fss_airport_special_iter_active_tsv 2>/dev/null)
 	s_wl="$(fss_fp_file_sig "${FSS_TMP_WHITELIST_FILE:-/tmp/white_list.txt}")" || return 1
 	s_bl="$(fss_fp_file_sig "${FSS_TMP_BLACKLIST_FILE:-/tmp/black_list.txt}")" || return 1
 	s_fpol="$(fss_fp_file_sig "${FSS_SHUNT_DNS_IPV6_FILE:-/tmp/fss_shunt_dns_ipv6.rules}")" || return 1
+	s_rot="$(fss_fp_file_sig "${FSS_DNS_RULES_DIR:-/koolshare/ss/rules}/rotlist.txt")" || return 1
+	s_shunt_p="$(fss_fp_file_sig "${FSS_SHUNT_RUNTIME_PROXY_DOMAINS_FILE:-/tmp/fss_shunt_proxy_domains.txt}")" || return 1
 	local rt_mode="${ss_basic_mode:-2}"
 	type get_runtime_proxy_mode >/dev/null 2>&1 && rt_mode="$(get_runtime_proxy_mode 2>/dev/null || echo "${ss_basic_mode:-2}")"
 	{
@@ -3760,7 +3764,7 @@ $(fss_airport_special_iter_active_tsv 2>/dev/null)
 		printf 'ap_cur=%s:%s:%s\n' "${AIRPORT_DNS_CURRENT_MATCHED:-0}" "${AIRPORT_DNS_AIRPORT_IDENTITY:-}" "${AIRPORT_DNS_PREFERRED_PLAN:-}"
 		printf 'ap_sigs=%s\n' "${ap_sigs}"
 		printf 'nd=%s\nnoip=%s\nhosts=%s\nhdns=%s\n' "${s_nd}" "${s_noip}" "${s_hosts}" "${s_hdns}"
-		printf 'lists=%s:%s:%s:%s\n' "${s_chn}" "${s_gfw}" "${s_wl}" "${s_bl}"
+		printf 'lists=%s:%s:%s:%s:%s:%s\n' "${s_chn}" "${s_gfw}" "${s_wl}" "${s_bl}" "${s_rot}" "${s_shunt_p}"
 		set | grep -E '^(ss_basic_(chng|smrt|dns|airport_dns|shunt_dns|proxy_ipv6)|ss_wan_(black|white)_domain)' | LC_ALL=C sort
 	} | fss_fp_hash_stdin
 }
@@ -12598,7 +12602,7 @@ disable_ss() {
 	remove_ss_trigger_job
 	remove_ss_reboot_job
 	restore_conf
-	restart_dnsmasq
+	ss_basic_fp_reuse_dnsmasq="0" restart_dnsmasq
 	local guard_try=0
 	local guard_removed=0
 	while [ "${guard_try}" -lt 3 ]; do
