@@ -20,7 +20,7 @@ SUBSCRIBE = ROOT / "fancyss/scripts/ss_node_subscribe.sh"
 WEBTEST = ROOT / "fancyss/scripts/ss_webtest.sh"
 SHUNT = ROOT / "fancyss/scripts/ss_node_shunt.sh"
 COMMON = ROOT / "fancyss/scripts/ss_node_common.sh"
-NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.20-linux-x86_64"))
+NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.21-linux-x86_64"))
 SUB_TOOL = Path(os.environ.get("FSS_TEST_SUB_TOOL", ROOT / "binaries/sub-tool/sub-tool-v0.1.27-linux-x86_64"))
 MAGIC = b"magicv1 "
 
