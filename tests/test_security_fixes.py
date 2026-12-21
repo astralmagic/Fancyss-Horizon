@@ -194,10 +194,37 @@ exit 0
 
     def test_zig_submodule_security_fixes_present(self):
         checks = {
-            "tool/node-tool/src/main.zig": ("isValidShellIdentifier", 'writeAll("WT_NODE_ENV_FIELDS=\'")'),
-            "tool/ws-tool/src/main.zig": ("isAllowedOrigin", 'eqlIgnoreCase(name, "Proxy")'),
+            "tool/node-tool/src/main.zig": (
+                "isValidShellIdentifier",
+                'writeAll("WT_NODE_ENV_FIELDS=\'")',
+                "isSafePruneExportPath",
+                "isSafeNodeId",
+                "parseValidPort",
+                "writeSecretFileAtomic",
+                "0o600",
+            ),
+            "tool/ws-tool/src/main.zig": (
+                "isAllowedOrigin",
+                'eqlIgnoreCase(name, "Proxy")',
+                "max_concurrent_connections",
+                "tryAcquireConnectionSlot",
+                "setStreamTimeouts",
+            ),
             "tool/sub-tool/src/main.zig": ("const sni_owned = try rawUriQueryValueAlloc",),
-            "tool/webtest-tool/src/main.zig": ("isSafeRuntimePath", "isPeerAuthorized", "0o600"),
+            "tool/webtest-tool/src/main.zig": (
+                "isSafeRuntimePath",
+                "isPeerAuthorized",
+                "0o600",
+                "jsonToU32",
+                "jsonToU16",
+                "jsonToU8",
+            ),
+            "tool/status-tool/src/main.zig": ("v <= std.math.maxInt(u32)", "parsed.host.len > 255"),
+            "tool/xapi-tool/src/grpc.zig": ("len > data.len - 5",),
+            "tool/xapi-tool/src/http2.zig": ("parseFrameHeader", "continuation = 0x9,\n    _,"),
+            "tool/xapi-tool/src/main.zig": ("fn writeJsonString",),
+            "tool/geotool/src/geoip.zig": ("InvalidCIDRPrefix", "if (prefix > max_prefix)"),
+            "tool/geotool/src/geosite.zig": ("InvalidDomainValue", "validateNoControlChars"),
             "tool/anytls-zig/src/main.zig": ("insecure: bool = false,", "MissingTlsVerificationHost"),
         }
         for rel, needles in checks.items():
@@ -318,6 +345,24 @@ exit 0
         self.assertIn("set -euo pipefail", text[:200])
         self.assertIn("verify_chinadns_ng_binaries", text)
         res = subprocess.run(["bash", "-n", str(ROOT / "build.sh")], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_ss_webtest_rss_uses_loopback_and_safe_json(self):
+        text = (ROOT / "fancyss/scripts/ss_webtest.sh").read_text(encoding="utf-8")
+        self.assertNotIn('"local_address":"0.0.0.0"', text)
+        self.assertIn('--arg local_address "127.0.0.1"', text)
+        self.assertIn('chmod 600 "${json_file}"', text)
+        res = subprocess.run(["sh", "-n", str(ROOT / "fancyss/scripts/ss_webtest.sh")], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_install_sh_uses_mktemp_for_async_helpers(self):
+        text = (ROOT / "fancyss/install.sh").read_text(encoding="utf-8")
+        self.assertIn("install_mktemp_file()", text)
+        self.assertNotIn('helper="/tmp/fancyss_restart_websocketd.sh"', text)
+        self.assertNotIn('helper="/tmp/fancyss_self_update_websocketd_restart.sh"', text)
+        self.assertNotIn('helper="/tmp/fancyss_restart_status_runtime.sh"', text)
+        self.assertNotIn('tmp_kv="/tmp/fancyss_kv.txt"', text)
+        res = subprocess.run(["sh", "-n", str(ROOT / "fancyss/install.sh")], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
 
