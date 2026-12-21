@@ -6759,20 +6759,73 @@ add_ss_node(){
 		server=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $1}')
 		server_port=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $2}')
 	else
-		# Legacy full-Base64 ss://base64(method:password@host:port)
+		# Legacy full-Base64 ss://base64(method:password@host:port[#remark])
 		case "${ss_body}" in
 		*%*) ss_pct_userinfo=$(printf '%s' "${ss_body}" | sub_uri_percent_decode) ;;
 		*) ss_pct_userinfo="${ss_body}" ;;
 		esac
 		decrypt_info=$(dec64 "${ss_pct_userinfo}" 2>/dev/null)
 		if [ -n "${decrypt_info}" ] && [ "${decrypt_info##*@}" != "${decrypt_info}" ]; then
-			ss_raw_userinfo="${decrypt_info%@*}"
-			ss_hostport="${decrypt_info##*@}"
-			encrypt_method="${ss_raw_userinfo%%:*}"
-			password="${ss_raw_userinfo#*:}"
-			ss_hostinfo=$(sub_uri_split_host_port "${ss_hostport}")
-			server=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $1}')
-			server_port=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $2}')
+			local _ss_split_idx="" _ss_after="" _ss_inner_remark=""
+			_ss_split_idx=$(SS_DEC_TMP="${decrypt_info}" awk '
+				function valid_hp(hp,    end, host, port, c) {
+					sub(/\/+$/, "", hp)
+					if (hp == "") return 0
+					if (substr(hp, 1, 1) == "[") {
+						end = index(hp, "]")
+						if (end <= 2 || substr(hp, end + 1, 1) != ":") return 0
+						host = substr(hp, 2, end - 2)
+						port = substr(hp, end + 2)
+					} else {
+						c = index(hp, ":")
+						if (c <= 1) return 0
+						host = substr(hp, 1, c - 1)
+						port = substr(hp, c + 1)
+						if (index(port, ":") > 0) return 0
+					}
+					if (host == "" || host ~ /[ \t\r\n@#\/]/) return 0
+					if (port !~ /^[0-9]+$/) return 0
+					if ((port + 0) < 1 || (port + 0) > 65535) return 0
+					return 1
+				}
+				BEGIN {
+					s = ENVIRON["SS_DEC_TMP"]
+					n = length(s)
+					fb = 0
+					for (i = n; i >= 1; i--) {
+						if (substr(s, i, 1) == "@") {
+							ui = substr(s, 1, i - 1)
+							if (index(ui, ":") > 1) {
+								if (fb == 0) fb = i
+								after = substr(s, i + 1)
+								h = index(after, "#")
+								hp = (h > 0) ? substr(after, 1, h - 1) : after
+								if (valid_hp(hp)) { print i; exit 0 }
+							}
+						}
+					}
+					if (fb > 0) print fb
+				}
+			')
+			if [ -n "${_ss_split_idx}" ]; then
+				ss_raw_userinfo=$(SS_DEC_TMP="${decrypt_info}" awk -v i="${_ss_split_idx}" 'BEGIN { printf "%s", substr(ENVIRON["SS_DEC_TMP"], 1, i - 1) }')
+				_ss_after=$(SS_DEC_TMP="${decrypt_info}" awk -v i="${_ss_split_idx}" 'BEGIN { printf "%s", substr(ENVIRON["SS_DEC_TMP"], i + 1) }')
+				if [ "${_ss_after#*#}" != "${_ss_after}" ]; then
+					ss_hostport="${_ss_after%%#*}"
+					_ss_inner_remark="${_ss_after#*#}"
+					if [ -z "${remarks}" ] && [ -n "${_ss_inner_remark}" ]; then
+						remarks=$(printf '%s' "${_ss_inner_remark}" | sub_uri_percent_decode | sed 's/^[[:space:]]//g')
+					fi
+				else
+					ss_hostport="${_ss_after}"
+				fi
+				ss_hostport="${ss_hostport%/}"
+				encrypt_method="${ss_raw_userinfo%%:*}"
+				password="${ss_raw_userinfo#*:}"
+				ss_hostinfo=$(sub_uri_split_host_port "${ss_hostport}")
+				server=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $1}')
+				server_port=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $2}')
+			fi
 		fi
 	fi
 
