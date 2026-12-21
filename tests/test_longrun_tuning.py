@@ -201,12 +201,17 @@ fss_add_router_static_dns_ips
 
     def test_apply_ss_decides_process_reuse_before_dns_bootstrap(self):
         apply_ss = extract_shell_function(SSCONFIG_PATH, "apply_ss")
-        logic_fns = extract_shell_function(SSCONFIG_PATH, "shunt_configs_equivalent")
+        logic_fns = "\n".join(extract_shell_function(SSCONFIG_PATH, name) for name in (
+            "shunt_configs_equivalent", "shunt_hot_restart_eligible",
+            "write_ipv6_runtime_state", "read_ipv6_runtime_state",
+        ))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg = root / "xray.json"
             cfg.write_text('{"outbounds":[{"tag":"proxy","protocol":"shadowsocks"}]}\n', encoding="utf-8")
             apply_ss = apply_ss.replace("/koolshare/ss/xray.json", str(cfg))
+            logic_fns = logic_fns.replace("/koolshare/ss/xray.json", str(cfg))
+            logic_fns = logic_fns.replace("/koolshare/scripts/ss_shunt_hot_reload.sh", "/bin/sh")
             template = """
 set -eu
 __LOGIC__
@@ -229,7 +234,10 @@ close_in_five() { log_event CLOSE_IN_FIVE; exit 99; }
 fss_base_load_current_node_env() { return 0; }
 refresh_runtime_context() { return 0; }
 preflight_ipv6_runtime_state() { return 0; }
-shunt_hot_restart_eligible() { return 0; }
+pidof() { [ "$1" = xray ]; }
+ipv6_rule_policy_requires_restart() { return 1; }
+ipv6_proxy_runtime_mode() { echo off; }
+ipv6_runtime_config_version() { echo unchanged; }
 ss_pre_stop() { log_event ss_pre_stop; }
 stop_status() { log_event stop_status; }
 kill_process() { log_event kill_process; }
@@ -268,16 +276,21 @@ write_numbers() { :; }
 finish_start() { :; }
 ss_post_start() { :; }
 check_status() { :; }
+ss_basic_node_ipv4_only=__PREVIOUS__
+write_ipv6_runtime_state
+ss_basic_node_ipv4_only=__CURRENT__
 __CALL__
 """
-            for call, bootstrap, changed, expected_reuse in (
-                ("apply_ss", 0, 0, True),
-                ("apply_ss", 1, 0, True),
-                ('apply_ss "" 1', 0, 0, False),
-                ('apply_ss "" 1', 1, 0, False),
-                ("apply_ss", 1, 1, False),
+            for call, bootstrap, changed, previous, current, expected_reuse in (
+                ("apply_ss", 0, 0, 0, 0, True),
+                ("apply_ss", 1, 0, 1, 1, True),
+                ("apply_ss", 1, 0, 0, 1, False),
+                ("apply_ss", 0, 0, 1, 0, False),
+                ('apply_ss "" 1', 0, 0, 0, 0, False),
+                ('apply_ss "" 1', 1, 0, 0, 0, False),
+                ("apply_ss", 1, 1, 0, 0, False),
             ):
-                with self.subTest(call=call, bootstrap=bootstrap, changed=changed):
+                with self.subTest(call=call, bootstrap=bootstrap, changed=changed, ipv4_only=(previous, current)):
                     log = root / ("reuse.log" if expected_reuse else "forced.log")
                     log.unlink(missing_ok=True)
                     script = (
@@ -286,6 +299,8 @@ __CALL__
                         .replace("__CFG__", str(cfg))
                         .replace("__LOG__", str(log))
                         .replace("__ROOT__", str(root))
+                        .replace("__PREVIOUS__", str(previous))
+                        .replace("__CURRENT__", str(current))
                         .replace("__CALL__", f"BOOTSTRAP={bootstrap} CHANGED={changed} {call}")
                     )
                     res = run_sh_file(script, root)
