@@ -144,7 +144,10 @@ chng_drop_direc="{drop_d}"
 chng_drop_proxy="{drop_p}"
 ss_basic_node_ipv4_only="{flag}"
 node_domain_ipv4_only_enabled() {{ [ "${{ss_basic_node_ipv4_only:-0}}" = "1" ]; }}
+_run_chng_no_ipv6() {{
 {block_patched}
+}}
+_run_chng_no_ipv6
 """
                 res = run_sh_script(script)
                 self.assertEqual(res.returncode, 0, res.stderr)
