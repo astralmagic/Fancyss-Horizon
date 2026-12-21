@@ -1915,6 +1915,14 @@ kill_used_port(){
 					echo_date "[hot-reload] 冲突端口 ${used_port} 当前由 xray 占用，保留现有进程。"
 					continue
 				fi
+				if [ "${FSS_SKIP_DNS_PORT_CLEANUP:-0}" = "1" ]; then
+					case "${_conflic_prg}" in
+					smartdns|chinadns-ng|fss-dns-filter)
+						echo_date "[fp-reuse] 冲突端口 ${used_port} 当前由 ${_conflic_prg} 占用，保留现有解析进程待复用核验。"
+						continue
+						;;
+					esac
+				fi
 				echo_date "关闭冲突端口 ${used_port} 占用程序：${_conflic_prg}，pid：${_conflic_pid}"
 				kill -9 "${_conflic_pid}" >/dev/null 2>&1
 			done
