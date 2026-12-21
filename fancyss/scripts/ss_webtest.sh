@@ -27,7 +27,7 @@ WT_BATCH_ACTIVE=0
 WT_BATCH_FINALIZED=0
 WT_BATCH_ABORT_REASON=""
 WT_WEBTEST_CACHE_REV="1"
-WT_WEBTEST_CACHE_GEN_REV="20261221_ss_controls"
+WT_WEBTEST_CACHE_GEN_REV="20261221_hy2_ss_controls"
 WT_WEBTEST_CACHE_LOCK="/tmp/fss_webtest_cache.lock"
 WT_WEBTEST_CACHE_STATE_DIR="/tmp/fancyss_cache_state"
 WT_WEBTEST_CACHE_STATE_FILE="${WT_WEBTEST_CACHE_STATE_DIR}/webtest.state"
@@ -3923,8 +3923,11 @@ creat_hy2_yaml(){
 		#continue
 	fi
 
+	local _hy2_port_norm="$(fss_hy2_normalize_port_spec "$(wt_node_get_plain hy2_port ${nu})" 2>/dev/null || wt_node_get hy2_port ${nu})"
+	local _hy2_hop_sec="$(fss_hy2_hop_seconds "$(wt_node_get_plain hy2_hop_interval ${nu})")"
+
 	cat >> ${TMP2}/conf_${mark}/${nu}.yaml <<-EOF
-		server: ${_server_ip}:$(wt_node_get hy2_port ${nu})
+		server: ${_server_ip}:${_hy2_port_norm}
 		
 		auth: $(wt_node_get hy2_pass ${nu})
 
@@ -3960,7 +3963,7 @@ creat_hy2_yaml(){
 	cat >> ${TMP2}/conf_${mark}/${nu}.yaml <<-EOF
 		transport:
 		  udp:
-		    hopInterval: 30s
+		    hopInterval: ${_hy2_hop_sec}s
 		
 		socks5:
 		  listen: 127.0.0.1:${socks5_port}

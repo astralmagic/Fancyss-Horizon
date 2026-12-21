@@ -6403,38 +6403,29 @@ get_value_congestion(){
 }
 
 get_hy2_port(){
-	local _match1=$(echo $1 | grep -Eo ",")
-	local _match2=$(echo $1 | grep -Eo "-")
-	if [ -z "${_match1}" -a -z "${_match2}" ]; then
-		# single port
-		echo "$1"
-	else
-		# multi port or port range
-		echo null
-	fi
+	fss_hy2_first_port "$1"
 }
 
 get_hy2_udphop_port(){
-	local _match1=$(echo $1 | grep -Eo ",")
-	local _match2=$(echo $1 | grep -Eo "-")
-	if [ -z "${_match1}" -a -z "${_match2}" ]; then
-		# single port
-		echo \"\"
-	else
-		# multi port or port range
-		echo \"$1\"
-	fi
+	local _norm=""
+	_norm="$(fss_hy2_normalize_port_spec "$1")" || return 1
+	case "${_norm}" in
+	*,*|*-*)
+		printf '"%s"\n' "${_norm}"
+		;;
+	*)
+		printf '""\n'
+		;;
+	esac
 }
 
 get_hy2_quic_params(){
-	local _port="$1"
-	local _congestion="$(get_value_congestion ${ss_basic_hy2_cg})"
-	local _brutal_up="$(get_value_speed ${ss_basic_hy2_up})"
-	local _brutal_down="$(get_value_speed ${ss_basic_hy2_dl})"
-	local _hop_ports="$(get_hy2_udphop_port "${_port}")"
+	local _congestion="$(get_value_congestion "${ss_basic_hy2_cg}")"
+	local _brutal_up="$(get_value_speed "${ss_basic_hy2_up}")"
+	local _brutal_down="$(get_value_speed "${ss_basic_hy2_dl}")"
 	local _need_comma=""
 
-	if [ "${_congestion}" = "null" -a "${_brutal_up}" = "null" -a "${_brutal_down}" = "null" -a "${_hop_ports}" = "\"\"" ]; then
+	if [ "${_congestion}" = "null" -a "${_brutal_up}" = "null" -a "${_brutal_down}" = "null" ]; then
 		echo "null"
 		return 0
 	fi
@@ -6450,47 +6441,81 @@ get_hy2_quic_params(){
 	fi
 	if [ "${_brutal_down}" != "null" ]; then
 		echo "						${_need_comma}\"brutalDown\": ${_brutal_down}"
-		_need_comma=","
-	fi
-	if [ "${_hop_ports}" != "\"\"" ]; then
-		echo "						${_need_comma}\"udpHop\": {"
-		echo "							\"ports\": ${_hop_ports},"
-		echo "							\"interval\": 30"
-		echo "						}"
 	fi
 	echo "					}"
 }
 
 append_hy2_finalmask(){
 	local _target_file="$1"
-	local _quic_params="$(get_hy2_quic_params "${ss_basic_hy2_port}")"
+	local _quic_params="$(get_hy2_quic_params)"
+	local _hop_ports="$(get_hy2_udphop_port "${ss_basic_hy2_port}" 2>/dev/null || echo '""')"
+	local _has_obfs="0"
+	local _has_hop="0"
+	local _wrote_field="0"
+	local _wrote_udp="0"
+	local _hop_interval=""
 
-	if [ "${_quic_params}" = "null" -a ! \( "${ss_basic_hy2_obfs}" = "1" -a -n "${ss_basic_hy2_obfs_pass}" \) ]; then
+	if [ "${ss_basic_hy2_obfs}" = "1" -a -n "${ss_basic_hy2_obfs_pass}" ]; then
+		_has_obfs="1"
+	fi
+	if [ "${_hop_ports}" != "\"\"" ]; then
+		_has_hop="1"
+		_hop_interval="$(fss_hy2_hop_seconds "${ss_basic_hy2_hop_interval}")"
+	fi
+
+	if [ "${_quic_params}" = "null" -a "${_has_obfs}" = "0" -a "${_has_hop}" = "0" ]; then
 		return 0
 	fi
 
 	cat >>"${_target_file}" <<-EOF
 					,"finalmask": {
 	EOF
-	if [ "${_quic_params}" != "null" ]; then
-		cat >>"${_target_file}" <<-EOF
-						"quicParams": ${_quic_params}
-		EOF
-	fi
-	if [ "${ss_basic_hy2_obfs}" = "1" -a -n "${ss_basic_hy2_obfs_pass}" ]; then
-		if [ "${_quic_params}" != "null" ]; then
-			cat >>"${_target_file}" <<-EOF
-						,
-			EOF
-		fi
+	# Xray v26.11.9 requires udphop LAST in finalmask.udp (after salamander) to avoid "incorrect index: 1 *udphop.Config".
+	if [ "${_has_obfs}" = "1" -o "${_has_hop}" = "1" ]; then
 		cat >>"${_target_file}" <<-EOF
 						"udp": [
+		EOF
+		if [ "${_has_obfs}" = "1" ]; then
+			cat >>"${_target_file}" <<-EOF
 						{
 							"type": "salamander",
 							"settings": {
 								"password": "$(json_escape_str "${ss_basic_hy2_obfs_pass}")"
 							}
-						}]
+						}
+			EOF
+			_wrote_udp="1"
+		fi
+		if [ "${_has_hop}" = "1" ]; then
+			if [ "${_wrote_udp}" = "1" ]; then
+				cat >>"${_target_file}" <<-EOF
+						,
+				EOF
+			fi
+			cat >>"${_target_file}" <<-EOF
+						{
+							"type": "udphop",
+							"settings": {
+								"mode": "intervalLocal,intervalRemote",
+								"remotePorts": ${_hop_ports},
+								"interval": ${_hop_interval}
+							}
+						}
+			EOF
+		fi
+		cat >>"${_target_file}" <<-EOF
+						]
+		EOF
+		_wrote_field="1"
+	fi
+	if [ "${_quic_params}" != "null" ]; then
+		if [ "${_wrote_field}" = "1" ]; then
+			cat >>"${_target_file}" <<-EOF
+						,
+			EOF
+		fi
+		cat >>"${_target_file}" <<-EOF
+						"quicParams": ${_quic_params}
 		EOF
 	fi
 	cat >>"${_target_file}" <<-EOF
@@ -7805,6 +7830,12 @@ creat_hy2_json(){
 	fi
 
 	validate_hy2_speed_settings
+	local _hy2_norm_port=""
+	_hy2_norm_port="$(fss_hy2_normalize_port_spec "${ss_basic_hy2_port}" 2>/dev/null)" || {
+		echo_date "错误！当前hysteria2节点端口/端口跳跃配置无效：${ss_basic_hy2_port}"
+		close_in_five flag
+	}
+	ss_basic_hy2_port="${_hy2_norm_port}"
 	
 	# outbounds area
 	cat >>"${HY2_CONFIG_TEMP}" <<-EOF
@@ -7814,13 +7845,13 @@ creat_hy2_json(){
 				"settings": {
 					"version": 2,
 					"address": "$(json_escape_str "${ss_basic_server}")",
-					"port": $(get_hy2_port ${ss_basic_hy2_port})
+					"port": $(get_hy2_port "${ss_basic_hy2_port}")
 				},
 				"streamSettings": {
 					"network": "hysteria",
 					"hysteriaSettings": {
 						"version": 2
-						,"auth": $(get_value_empty ${ss_basic_hy2_pass})
+						,"auth": $(get_value_empty "${ss_basic_hy2_pass}")
 					}
 					,"security": "tls"
 					,"tlsSettings": {
@@ -7828,8 +7859,8 @@ creat_hy2_json(){
 	EOF
 
 	cat >>"${HY2_CONFIG_TEMP}" <<-EOF
-						,"pinnedPeerCertSha256": $(get_value_empty ${ss_basic_hy2_pcs})
-						,"verifyPeerCertByName": $(get_value_empty ${ss_basic_hy2_vcn})
+						,"pinnedPeerCertSha256": $(get_value_empty "${ss_basic_hy2_pcs}")
+						,"verifyPeerCertByName": $(get_value_empty "${ss_basic_hy2_vcn}")
 	EOF
 	
 	cat >>"${HY2_CONFIG_TEMP}" <<-EOF
