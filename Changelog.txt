@@ -1,5 +1,17 @@
 fancyss Changelog
 
+3.6.10（20261222）
+   - add	ACL 访问控制支持「仅 MAC / 仅 IP(CIDR) / IP + MAC」三种匹配模式，并修复无 IP 仅 MAC 规则的误清理与 `SHADOWSOCKS_EXT` 匹配边界（#68、#118）。
+   - add	新增「节点域名仅解析 IPv4」开关（默认关闭），覆盖 SmartDNS / ChinaDNS-NG 节点直连组、机场专属组、前置旁路与分流热切，避免双栈节点误走 IPv6 或纯 AAAA 静默直连（#68、#120）。
+   - add	新增受保护的按表批量 `iptables-restore -n` 提交路径与 `dnsmasq` / `chnroute` / `Xray` / 机场运行态 DNS 按组件指纹复用机制，补齐 NAT/ACL/完整重启全入口 `FSS_FC_GUARD` 防泄漏保护；新优化开关均默认关闭，待真机实测后再独立评估开启（#67、#121、#122、#123）。
+   - update	升级 `anytls-zig` 至 `v0.1.12`（保留默认 TLS 证书校验加固，支持 256 按需并发线程、空闲回收与普通 UDP 代理）；升级 `chinadns-ng` 至 `2026.12.18`；更新 `node-tool` 至 `v0.1.21`、`sub-tool` 至 `v0.1.27` 并集中加固 `xapi-tool v0.2.2`、`webtest-tool v0.1.2`、`status-tool v0.1.4`、`geotool v1.4`、`websocketd v0.1.3` 全架构静态二进制（#6、#24、#40、#66、#70、#75、#77、#113、#115、#117）。
+   - fix	修复 DNS 双协议（TCP + UDP）同时监听、本地 hosts 汇总与 `asuscomm.com` 排除、DNS 重载失败快照回滚、Google Play 8 个重定向/校验域名规则与 SmartDNS 防继承例外、以及游戏模式双栈 QUIC 拦截与 DNS 劫持先于 TPROXY 的顺序问题（#65、#71、#72、#73）。
+   - fix	安装前空间预检前置至停服和删旧文件之前，与 Xray 升级暂存/复用回滚共享 `/jffs` 与 `/data` 空间核算；修复 `uninstall.sh` 误删系统 `/usr/bin/jq` 及脚本/自定义配置行安全过滤；修复 `tuic-client` 更新脚本离线校验复用本地 `v1.8.11`（#12、#24、#64、#65、#70、#74、#76）。
+   - fix	订阅刷新实现原生 `node-tool` 与 Shell 回退双路径增量写入与跨来源 ID 隔离，大幅降低 `ksdb/log` 写入；修复开机 WAN IPv6 延迟就绪保护（不篡改持久开关）、静态 IP/CIDR 校验与 `*_static` 原子交换、SS 2022/Trojan/Naïve 特殊凭据解码、Hysteria2 跳端口范围与混淆共存、SS HTTP 混淆（`simple-obfs`）及 UDP 行为对齐（#66、#69、#75、#94、#95、#110、#111、#112、#113、#115、#116）。
+   - fix	长时运行调优：为 Xray 补齐 `sockopt` 正确层级、`policy`、TCP KeepAlive、按内存分档 `GOMEMLIMIT` 与 WAN 重拨强制重建，收紧动态 `chnlist`/`gfwlist` ipset 过期与 `ulimit -n` 限制，隔离分流健康探测避免干扰主链（#40、#70、#78、#79、#114）。
+   - note	完成 `timeout-zig` 与 `dnsclient-zig` 评估（暂维持当前稳定二进制，见分析文档，#68、#119）。
+   - thanks	借鉴上游 fancyss 的改进：感谢 hq450 维护原仓库（https://github.com/hq450/fancyss）。本版本参考并适配了原仓库 3.6.0–3.6.10 的多项修复与思路，包括：DNS 劫持与 UDP 冲突、安装前空间预检与增量核算、游戏模式 QUIC 拦截、SmartDNS 转发防回环与子域防继承、替换 dnsmasq 汇总 hosts 与 Google Play 规则排除、ChinaDNS-NG/SmartDNS 双协议监听（#65）；订阅增量写入降 ksdb/log、WAN IPv6 延迟就绪保护、静态 IP/CIDR 校验、SS2022/Trojan/Naïve 凭据解码、HY2 跳端口与混淆共存、SS HTTP 混淆（#66）；ACL 三模式匹配与节点域名仅解析 IPv4（#68）；以及 `iptables-restore -n` 批量提交与多级指纹复用架构思路（#67，结合本仓 Fail-Closed、WebRTC 与 IPv6 策略模型独立适配）。
+
 3.6.9（20261218）
    - fix	更新 sub-tool 至 0.1.22，支持从 Clash YAML 导入 VLESS XHTTP + TLS 节点，保留传输模式、路径、Host 和 H3 设置。更新订阅时重新解析旧缓存（#63）。
    - fix	节点编辑提交后回读配置，确认修改已保存再关闭窗口。保存失败或回读结果不一致时保留输入并提示，提交期间防止重复点击（#63）。
