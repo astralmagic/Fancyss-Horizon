@@ -3206,16 +3206,6 @@ shunt_configs_equivalent() {
 	cmp -s "${old_file}" "${new_file}"
 }
 
-shunt_hot_restart_allows_process_reuse() {
-	local hot_restart="${1:-0}"
-	local force_process_restart="${2:-0}"
-	local old_file="$3"
-	local new_file="$4"
-
-	[ "${hot_restart}" = "1" ] || return 1
-	[ "${force_process_restart}" != "1" ] || return 1
-	shunt_configs_equivalent "${old_file}" "${new_file}"
-}
 # ================================= ss start ==============================
 
 init_current_node_server_state() {
@@ -10808,6 +10798,7 @@ record_running_status() {
 
 apply_ss() {
 	local rollback_node="${1:-}"
+	local force_xray_process_restart="${2:-0}"
 	local shunt_hot_restart="0"
 	local shunt_prev_xray_json=""
 	local FSS_FAIL_CLOSED_RESTART="0"
@@ -10851,7 +10842,7 @@ apply_ss() {
 	if [ "${ss_basic_status}" = 1 ] || [ -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ]; then
 		ss_basic_status=1
 		FSS_FAIL_CLOSED_RESTART="1"
-		if [ -z "${rollback_node}" ] && shunt_hot_restart_eligible; then
+		if [ -z "${rollback_node}" ] && [ "${force_xray_process_restart}" != "1" ] && shunt_hot_restart_eligible; then
 			shunt_prev_xray_json="/tmp/fss_shunt_prev_xray.json.$$"
 			cp -f /koolshare/ss/xray.json "${shunt_prev_xray_json}" >/dev/null 2>&1 || shunt_prev_xray_json=""
 			if [ -s "${shunt_prev_xray_json}" ]; then
@@ -10905,6 +10896,19 @@ apply_ss() {
 		add_wan_bypass_ips_to_ignlist
 	fi
 
+	# kill_process also stops DNS. Decide whether to keep Xray before
+	# bootstrapping the resolver for a domain-based node.
+	if [ "${shunt_hot_restart}" = "1" ]; then
+		if shunt_configs_equivalent "${shunt_prev_xray_json}" "/koolshare/ss/xray.json"; then
+			echo_date "[hot-reload] 检测到 xray 配置未变化，保留当前 xray 进程并复用已有运行时统计。"
+		else
+			echo_date "[hot-reload] 检测到 xray 配置已变化，回退为重启 xray 主进程。"
+			shunt_hot_restart="0"
+			FSS_SKIP_XRAY_PORT_CLEANUP=""
+			kill_process
+		fi
+	fi
+
 	local bootstrap_dns_first="0"
 	if should_bootstrap_dns_before_proxy; then
 		bootstrap_dns_first="1"
@@ -10919,15 +10923,7 @@ apply_ss() {
 
 	# 开启代理主程序
 	if [ "${ss_basic_mode}" = "7" ]; then
-		local force_xray_process_restart="${2:-0}"
-		if shunt_hot_restart_allows_process_reuse "${shunt_hot_restart}" "${force_xray_process_restart}" "${shunt_prev_xray_json}" "/koolshare/ss/xray.json"; then
-			echo_date "[hot-reload] 检测到 xray 配置未变化，保留当前 xray 进程并复用已有运行时统计。"
-		else
-			if [ "${shunt_hot_restart}" = "1" ]; then
-				echo_date "[hot-reload] 检测到 xray 配置已变化，回退为重启 xray 主进程。"
-				FSS_SKIP_XRAY_PORT_CLEANUP=""
-				kill_process
-			fi
+		if [ "${shunt_hot_restart}" != "1" ]; then
 			start_xray
 		fi
 	else
@@ -11242,6 +11238,20 @@ apply_ss_by_nat() {
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	echo_date "restart by nat!"
+	# Both IPv6 recovery and state restoration can return through apply_ss.
+	# A changed WAN must force a cold process restart on those paths too.
+	refresh_runtime_context
+	local _nat_last_wan_file="${FSS_LAST_WAN_IP_FILE:-/var/run/fss_last_wan_ip}"
+	local _nat_prev_wan_ip=""
+	[ -r "${_nat_last_wan_file}" ] && read -r _nat_prev_wan_ip < "${_nat_last_wan_file}" 2>/dev/null || _nat_prev_wan_ip=""
+	if [ -n "${_nat_prev_wan_ip}" ] && [ -n "${WAN_IPADDR:-}" ] && [ "${_nat_prev_wan_ip}" != "${WAN_IPADDR}" ]; then
+		echo_date "检测到 WAN IPv4 地址变更（${_nat_prev_wan_ip} -> ${WAN_IPADDR}），触发 Fail-Closed 完整重启以清理旧长连接与过期 DNS 缓存..."
+		# The generated Xray JSON can be byte-for-byte equivalent while the old
+		# sockets still use the previous WAN address. Do not let the hot-reload
+		# comparison retain those sockets after a WAN change.
+		apply_ss "" 1
+		return $?
+	fi
 	if type read_ipv6_runtime_state >/dev/null 2>&1 && read_ipv6_runtime_state && [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
 		local nat_v6_enable=""
 		nat_v6_enable="$(dbus get ss_basic_proxy_ipv6 2>/dev/null)"
@@ -11257,18 +11267,6 @@ apply_ss_by_nat() {
 	fi
 	fss_base_load_current_node_env || return 1
 	restore_firewall_ipv6_mode || { apply_ss; return $?; }
-	refresh_runtime_context
-	local _nat_last_wan_file="${FSS_LAST_WAN_IP_FILE:-/var/run/fss_last_wan_ip}"
-	local _nat_prev_wan_ip=""
-	[ -r "${_nat_last_wan_file}" ] && read -r _nat_prev_wan_ip < "${_nat_last_wan_file}" 2>/dev/null || _nat_prev_wan_ip=""
-	if [ -n "${_nat_prev_wan_ip}" ] && [ -n "${WAN_IPADDR:-}" ] && [ "${_nat_prev_wan_ip}" != "${WAN_IPADDR}" ]; then
-		echo_date "检测到 WAN IPv4 地址变更（${_nat_prev_wan_ip} -> ${WAN_IPADDR}），触发 Fail-Closed 完整重启以清理旧长连接与过期 DNS 缓存..."
-		# The generated Xray JSON can be byte-for-byte equivalent while the old
-		# sockets still use the previous WAN address. Do not let the hot-reload
-		# comparison retain those sockets after a WAN change.
-		apply_ss "" 1
-		return $?
-	fi
 	[ -n "${WAN_IPADDR:-}" ] && printf '%s\n' "${WAN_IPADDR}" > "${_nat_last_wan_file}" 2>/dev/null || true
 	init_protocol_config_paths
 	add_wan_bypass_ips_to_ignlist
