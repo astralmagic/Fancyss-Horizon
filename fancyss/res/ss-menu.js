@@ -1104,6 +1104,15 @@ function openssHint(itemNum, flag) {
 		statusmenu += "4. <b>自动（兼容旧配置）</b>：未显式指定匹配方式的历史规则保持原语义（CIDR 按 IPv4，单机优先按 MAC）。";
 		statusmenu += "</div>";
 		_caption = "说明：";
+	} else if (itemNum == 160) {
+		width = "720px";
+		statusmenu = "<div style='padding-left:16px;padding-right:16px;line-height:1.6'>";
+		statusmenu += "<b>节点域名仅解析 IPv4（默认关闭）：</b><br /><br />";
+		statusmenu += "1. <b>适用场景</b>：部分双栈网络或机场中转节点在 IPv6 链路存在抖动、限速或不可达，开启后仅对<b>代理节点服务器域名</b>（含机场专属解析组）抑制 AAAA 解析，强制优先通过 IPv4 建立节点连接，同时保留原始域名与 TLS SNI。<br /><br />";
+		statusmenu += "2. <b>作用范围与不影响项</b>：仅作用于节点服务器域名，不影响 DNS 上游服务器域名、局域网普通双栈域名访问，也不影响全局/逐规则 IPv6 出口策略。<br /><br />";
+		statusmenu += "3. <b>边界说明</b>：若节点仅存在 AAAA 记录而无 A 记录，连接将明确失败而不会静默回退 IPv6 或直连；IPv6 字面地址节点、自定义外部解析器以及远端代理解析的地址不受本开关改写。开关切换后会完整刷新 DNS 缓存与代理连接。";
+		statusmenu += "</div>";
+		_caption = "说明：";
 	}
 	return overlib(statusmenu, OFFSETX, 30, OFFSETY, 10, RIGHT, STICKY, WIDTH, 'width', CAPTION, _caption, CLOSETITLE, '');
 
