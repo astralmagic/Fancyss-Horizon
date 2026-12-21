@@ -1312,6 +1312,8 @@ ss_basic_fp_reuse_dnsmasq=1
 ss_basic_dns_serverx=0
 DM_PORT53=1
 FAIL_SVC=0
+FSS_DNSMASQ_WAIT_TRIES=3
+usleep() {{ :; }}
 echo_date() {{ :; }}
 nvram() {{ echo 1; }}
 pidof() {{ [ "$1" = "dnsmasq" ] && echo 1234; }}
@@ -1339,6 +1341,27 @@ grep -Fq 'b.test' "${{FSS_DNSMASQ_CUSTOM_CONF}}.live" || exit 26
 DM_PORT53=0
 restart_dnsmasq && exit 27
 [ -z "$(fss_fp_read dnsmasq_main 2>/dev/null)" ] || exit 28
+# Phase E: Async rc restart race (first 2 checks empty pidof, 3rd check ready + updated conf) -> MUST succeed & hash post-ready conf!
+DM_PORT53=1
+DM_TICKS_FILE="{tmp}/dm_race_ticks"
+printf '0\\n' > "${{DM_TICKS_FILE}}"
+export FSS_DNSMASQ_MAIN_CONF="{tmp}/dnsmasq.conf"
+printf 'old-conf\\n' > "${{FSS_DNSMASQ_MAIN_CONF}}"
+pidof() {{
+    [ "$1" = "dnsmasq" ] || return 1
+    local _t="$(cat "${{DM_TICKS_FILE}}" 2>/dev/null || echo 0)"
+    _t=$((_t + 1))
+    printf '%s\\n' "${{_t}}" > "${{DM_TICKS_FILE}}"
+    if [ "${{_t}}" -le 2 ]; then
+        return 1
+    fi
+    printf 'new-conf-after-rc\\n' > "${{FSS_DNSMASQ_MAIN_CONF}}"
+    echo 1235
+}}
+FSS_DNSMASQ_WAIT_TRIES=5
+restart_dnsmasq || exit 29
+[ "$(fss_fp_read dnsmasq_main)" = "$(fss_fp_dnsmasq_main_sig)" ] || exit 30
+grep -Fq 'new-conf-after-rc' "${{FSS_DNSMASQ_MAIN_CONF}}" || exit 31
 """
             r2 = subprocess.run(["bash", "-c", dm_script], capture_output=True, text=True, timeout=20)
             self.assertEqual(r2.returncode, 0, f"dnsmasq fail test failed rc={r2.returncode} stderr={r2.stderr}")
@@ -1455,6 +1478,19 @@ s2="$(fss_fp_airport_dns_sig 1)" || exit 41
 """
             r4 = subprocess.run(["bash", "-c", blk_script], capture_output=True, text=True, timeout=15)
             self.assertEqual(r4.returncode, 0, f"block_list sig test failed rc={r4.returncode} stderr={r4.stderr}")
+
+            # 5) P2-1 (final audit): Mode 6 (回国模式) MUST still verify Xray port 3333 listener
+            m6_script = f"""
+ss_basic_mode=6
+ss_basic_type=4
+pidof() {{ [ "$1" = "xray" ] && echo 9999; }}
+detect_running_status3() {{ [ "$2" != "3333" ]; }}
+{fn_code}
+fss_fp_xray_ports_ok && exit 50
+exit 0
+"""
+            r5 = subprocess.run(["bash", "-c", m6_script], capture_output=True, text=True, timeout=15)
+            self.assertEqual(r5.returncode, 0, f"mode 6 port 3333 check failed rc={r5.returncode} stderr={r5.stderr}")
 
 
 if __name__ == "__main__":

@@ -3587,19 +3587,33 @@ fss_fp_dnsmasq_hosts_sig() {
 }
 
 fss_fp_dnsmasq_runtime_ok() {
+	local max_tries="${1:-1}"
 	local postconf_link="${FSS_DNSMASQ_POSTCONF_LINK:-/jffs/scripts/dnsmasq.postconf}"
 	local resolv_conf="${FSS_ETC_RESOLV_CONF:-/etc/resolv.conf}"
-	[ -n "$(pidof dnsmasq 2>/dev/null)" ] || return 1
-	[ -e "${postconf_link}" ] || return 1
-	grep -Fq "127.0.0.1" "${resolv_conf}" 2>/dev/null || return 1
-	if [ "${ss_basic_dns_serverx:-0}" = "0" ]; then
-		if type detect_running_status3 >/dev/null 2>&1; then
-			detect_running_status3 dnsmasq 53 0 1 udp "" "return" >/dev/null 2>&1 || return 1
-		elif type netstat >/dev/null 2>&1; then
-			netstat -nlp 2>/dev/null | grep -E '^udp[6]?[[:space:]].*:53[[:space:]]' | grep -Fq "dnsmasq" || return 1
-		fi
+	case "${max_tries}" in
+	''|*[!0-9]*|0) max_tries=1 ;;
+	esac
+	if [ "${max_tries}" -gt 5 ] && ! type usleep >/dev/null 2>&1; then
+		max_tries=5
 	fi
-	return 0
+	local _try=0 _ok=0
+	while [ "${_try}" -lt "${max_tries}" ]; do
+		_ok=1
+		[ -n "$(pidof dnsmasq 2>/dev/null)" ] || _ok=0
+		[ "${_ok}" = "1" ] && { [ -e "${postconf_link}" ] || _ok=0; }
+		[ "${_ok}" = "1" ] && { grep -Fq "127.0.0.1" "${resolv_conf}" 2>/dev/null || _ok=0; }
+		if [ "${_ok}" = "1" ] && [ "${ss_basic_dns_serverx:-0}" = "0" ]; then
+			if type detect_running_status3 >/dev/null 2>&1; then
+				detect_running_status3 dnsmasq 53 0 1 udp "" "return" >/dev/null 2>&1 || _ok=0
+			elif type netstat >/dev/null 2>&1; then
+				netstat -nlp 2>/dev/null | grep -E '^udp[6]?[[:space:]].*:53[[:space:]]' | grep -Fq "dnsmasq" || _ok=0
+			fi
+		fi
+		[ "${_ok}" = "1" ] && return 0
+		_try=$((_try + 1))
+		[ "${_try}" -lt "${max_tries}" ] && { usleep 250000 2>/dev/null || sleep 1; }
+	done
+	return 1
 }
 
 fss_fp_chnroute_sig() {
@@ -3734,9 +3748,7 @@ fss_fp_xray_ports_ok() {
 	fi
 	if type detect_running_status3 >/dev/null 2>&1; then
 		detect_running_status3 xray 23456 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
-		if [ "${ss_basic_mode:-2}" != "6" ]; then
-			detect_running_status3 xray 3333 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
-		fi
+		detect_running_status3 xray 3333 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
 		if type ipv6_proxy_uses_dedicated_port >/dev/null 2>&1 && ipv6_proxy_uses_dedicated_port; then
 			detect_running_status3 xray 3334 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
 		fi
@@ -3807,6 +3819,11 @@ $(fss_airport_special_iter_active_tsv 2>/dev/null)
 	s_wl_ip="$(fss_fp_file_sig "${FSS_TMP_WHITELIST_IP_FILE:-/tmp/whitelist_ip.txt}")" || return 1
 	local rt_mode="${ss_basic_mode:-2}"
 	type get_runtime_proxy_mode >/dev/null 2>&1 && rt_mode="$(get_runtime_proxy_mode 2>/dev/null || echo "${ss_basic_mode:-2}")"
+	local s_chn_r4="skip" s_chn_r6="skip"
+	if [ "${dns_plan_runtime}" = "2" ] && [ "${rt_mode}" = "3" ]; then
+		s_chn_r4="$(fss_fp_file_sig "${FSS_CHNROUTE4_FILE:-/koolshare/ss/rules/chnroute.txt}")" || return 1
+		s_chn_r6="$(fss_fp_file_sig "${FSS_CHNROUTE6_FILE:-/koolshare/ss/rules/chnroute6.txt}")" || return 1
+	fi
 	local v6_allow_aaaa="0" v6_reject_fw="0"
 	type ipv6_proxy_allows_proxy_aaaa >/dev/null 2>&1 && ipv6_proxy_allows_proxy_aaaa && v6_allow_aaaa="1"
 	type ipv6_proxy_uses_reject_fw >/dev/null 2>&1 && ipv6_proxy_uses_reject_fw && v6_reject_fw="1"
@@ -3824,7 +3841,7 @@ $(fss_airport_special_iter_active_tsv 2>/dev/null)
 		printf 'ap_cur=%s:%s:%s\n' "${AIRPORT_DNS_CURRENT_MATCHED:-0}" "${AIRPORT_DNS_AIRPORT_IDENTITY:-}" "${AIRPORT_DNS_PREFERRED_PLAN:-}"
 		printf 'ap_sigs=%s\n' "${ap_sigs}"
 		printf 'nd=%s\nnoip=%s\nhosts=%s\nhdns=%s\n' "${s_nd}" "${s_noip}" "${s_hosts}" "${s_hdns}"
-		printf 'lists=%s:%s:%s:%s:%s:%s:%s:%s:%s\n' "${s_chn}" "${s_gfw}" "${s_wl}" "${s_bl}" "${s_rot}" "${s_shunt_p}" "${s_blk_tmp}" "${s_blk_rule}" "${s_wl_ip}"
+		printf 'lists=%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n' "${s_chn}" "${s_gfw}" "${s_wl}" "${s_bl}" "${s_rot}" "${s_shunt_p}" "${s_blk_tmp}" "${s_blk_rule}" "${s_wl_ip}" "${s_chn_r4}" "${s_chn_r6}"
 		set | grep -E '^(ss_basic_(chng|smrt|dns|airport_dns|shunt_dns|proxy_ipv6)|ss_wan_(black|white)_(domain|ip))' | LC_ALL=C sort
 	} | fss_fp_hash_stdin
 }
@@ -9128,7 +9145,7 @@ creat_ipset() {
 			rm -rf "${_stage_dir}" >/dev/null 2>&1 || true
 			return 1
 		fi
-		if type fss_fp_hash_stdin >/dev/null 2>&1; then
+		if [ "${ss_basic_fp_reuse_chnroute:-0}" = "1" ] && type fss_fp_hash_stdin >/dev/null 2>&1; then
 			_c4_exp_msig="$(fss_fp_hash_stdin < "${_stage_dir}/c4.members" 2>/dev/null || true)"
 		fi
 	fi
@@ -9152,7 +9169,7 @@ creat_ipset() {
 			rm -rf "${_stage_dir}" >/dev/null 2>&1 || true
 			return 1
 		fi
-		if type fss_fp_hash_stdin >/dev/null 2>&1; then
+		if [ "${ss_basic_fp_reuse_chnroute:-0}" = "1" ] && type fss_fp_hash_stdin >/dev/null 2>&1; then
 			_c6_exp_msig="$(fss_fp_hash_stdin < "${_stage_dir}/c6.members" 2>/dev/null || true)"
 		fi
 	fi
@@ -12386,10 +12403,10 @@ restart_dnsmasq() {
 		return "${_dm_rc}"
 	fi
 	if [ "${ss_basic_fp_reuse_dnsmasq:-0}" = "1" ] && type fss_fp_dnsmasq_main_sig >/dev/null 2>&1; then
-		local _dm_pub_m="" _dm_pub_h=""
-		_dm_pub_m="$(fss_fp_dnsmasq_main_sig 2>/dev/null || true)"
-		_dm_pub_h="$(fss_fp_dnsmasq_hosts_sig 2>/dev/null || true)"
-		if fss_fp_dnsmasq_runtime_ok; then
+		if fss_fp_dnsmasq_runtime_ok "${FSS_DNSMASQ_WAIT_TRIES:-20}"; then
+			local _dm_pub_m="" _dm_pub_h=""
+			_dm_pub_m="$(fss_fp_dnsmasq_main_sig 2>/dev/null || true)"
+			_dm_pub_h="$(fss_fp_dnsmasq_hosts_sig 2>/dev/null || true)"
 			[ -n "${_dm_pub_m}" ] && fss_fp_publish dnsmasq_main "${_dm_pub_m}" >/dev/null 2>&1 || true
 			[ -n "${_dm_pub_h}" ] && fss_fp_publish dnsmasq_hosts "${_dm_pub_h}" >/dev/null 2>&1 || true
 		else
