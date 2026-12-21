@@ -145,11 +145,16 @@ hot_bypass_new_outbound_server() {
 		ipset -! add ignlist6 "${addr}" >/dev/null 2>&1 || return 1
 		ipset -! add white_static6 "${addr}" >/dev/null 2>&1 || return 1
 	else
+		local need_dns_reload="0"
 		if [ ! -f "${node_domains_file}" ] || ! grep -Fxq "${addr}" "${node_domains_file}" 2>/dev/null; then
 			printf '%s\n' "${addr}" >> "${node_domains_file}" 2>/dev/null || true
+			need_dns_reload="1"
 		fi
 		if [ ! -f "${white_list_file}" ] || ! grep -Fxq "${addr}" "${white_list_file}" 2>/dev/null; then
 			printf '%s\n' "${addr}" >> "${white_list_file}" 2>/dev/null || true
+			need_dns_reload="1"
+		fi
+		if [ "${need_dns_reload}" = "1" ]; then
 			hot_log "新节点域名 ${addr} 已加入节点直连与白名单，热更新后联动刷新 DNS。"
 			hot_mark_need_dns_reload "new_outbound_domain:${addr}"
 		fi
@@ -164,7 +169,7 @@ hot_bypass_new_outbound_server() {
 				resolved_any="1"
 			done
 		fi
-		if [ "${resolved_any}" != "1" ] && type nslookup >/dev/null 2>&1; then
+		if type nslookup >/dev/null 2>&1; then
 			for resolved_ip in $(nslookup "${addr}" 2>/dev/null | awk '/^Address [0-9]+: /{print $3}' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | grep -v '^127\.'); do
 				ipset -! add ignlist "${resolved_ip}" >/dev/null 2>&1 || true
 				resolved_any="1"
