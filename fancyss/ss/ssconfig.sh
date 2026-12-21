@@ -3760,7 +3760,8 @@ $(fss_airport_special_iter_active_tsv 2>/dev/null)
 		printf 'udp_relay=%s\n' "${udp_relay_ok}"
 		printf 'node_ipv4_only=%s\n' "${ss_basic_node_ipv4_only:-0}"
 		printf 'ipv6_rt=%s\n' "${FSS_IPV6_RUNTIME_MODE:-disabled}"
-		printf 'filter=%s:%s:%s\n' "${FSS_SHUNT_DNS_FILTER_ACTIVE:-0}" "${FSS_SHUNT_DNS_UPSTREAM_PORT:-}" "${s_fpol}"
+		printf 'block_resov=%s\n' "${ss_basic_block_resov:-0}"
+		printf 'filter=%s:%s\n' "${FSS_SHUNT_DNS_FILTER_ACTIVE:-0}" "${s_fpol}"
 		printf 'ap_cur=%s:%s:%s\n' "${AIRPORT_DNS_CURRENT_MATCHED:-0}" "${AIRPORT_DNS_AIRPORT_IDENTITY:-}" "${AIRPORT_DNS_PREFERRED_PLAN:-}"
 		printf 'ap_sigs=%s\n' "${ap_sigs}"
 		printf 'nd=%s\nnoip=%s\nhosts=%s\nhdns=%s\n' "${s_nd}" "${s_noip}" "${s_hosts}" "${s_hdns}"
@@ -3774,16 +3775,22 @@ fss_fp_airport_dns_runtime_ok() {
 	local proc="chinadns-ng"
 	local conf_file="${FSS_CHNG_CONF_FILE:-/tmp/chinadns_ng.conf}"
 	local listen_port="7913"
+	local front_port="7913"
 	local bind_addr="::"
 	if [ "${dns_plan_runtime}" = "2" ]; then
 		proc="smartdns"
 		conf_file="${FSS_SMARTDNS_CONF_FILE:-/tmp/smartdns_fancyss.conf}"
 	fi
-	[ "${ss_basic_dns_serverx:-0}" = "1" ] && listen_port="53"
+	[ "${ss_basic_dns_serverx:-0}" = "1" ] && { listen_port="53"; front_port="53"; }
 	if [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-0}" = "1" ]; then
+		local pub_uport=""
+		pub_uport="$(fss_fp_read airport_dns_upstream_port 2>/dev/null || true)"
+		[ -n "${pub_uport}" ] || pub_uport="${FSS_SHUNT_DNS_UPSTREAM_PORT}"
+		[ -n "${pub_uport}" ] || return 1
 		bind_addr="127.0.0.1"
-		listen_port="${FSS_SHUNT_DNS_UPSTREAM_PORT}"
+		listen_port="${pub_uport}"
 		[ -n "$(pidof fss-dns-filter 2>/dev/null)" ] || return 1
+		detect_running_status3 "fss-dns-filter" "${front_port}" "0" "1" "both" "::" "return" >/dev/null 2>&1 || return 1
 	fi
 	[ -s "${conf_file}" ] || return 1
 	local cur_csig="" pub_csig=""
@@ -3828,6 +3835,11 @@ start_dns_x(){
 		local _fp_dns_prev=""
 		_fp_dns_prev="$(fss_fp_read airport_dns 2>/dev/null || true)"
 		if fss_fp_matches "${_fp_dns_cand}" "${_fp_dns_prev}" && fss_fp_airport_dns_runtime_ok "${dns_plan_runtime}"; then
+			if [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-0}" = "1" ]; then
+				local _fp_pub_uport=""
+				_fp_pub_uport="$(fss_fp_read airport_dns_upstream_port 2>/dev/null || true)"
+				[ -n "${_fp_pub_uport}" ] && FSS_SHUNT_DNS_UPSTREAM_PORT="${_fp_pub_uport}"
+			fi
 			echo_date "[fp-reuse] 机场/运行态 DNS 签名命中且 TCP/UDP 监听正常（plan=${dns_plan_runtime}），跳过重启。"
 			return 0
 		fi
@@ -3884,7 +3896,7 @@ start_dns_x(){
 		fi
 	
 		start_chinadns_ng || {
-			type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; }
+			type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; fss_fp_clear airport_dns_upstream_port; }
 			return 1
 		}
 	elif [ "${dns_plan_runtime}" == "2" ];then
@@ -3907,13 +3919,13 @@ start_dns_x(){
 	
 		echo_date "start smartdns"
 		start_smartdns "${ss_basic_smrt}" || {
-			type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; }
+			type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; fss_fp_clear airport_dns_upstream_port; }
 			return 1
 		}
 	fi
 	if ! start_shunt_ipv6_dns_filter; then
 		stop_dns_process
-		type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; }
+		type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; fss_fp_clear airport_dns_upstream_port; }
 		return 1
 	fi
 	if [ "${ss_basic_fp_reuse_airport_dns:-0}" = "1" ]; then
@@ -3925,6 +3937,11 @@ start_dns_x(){
 		if [ -n "${_fp_dns_cand}" ] && [ -n "${_fp_dns_csig}" ]; then
 			fss_fp_publish airport_dns "${_fp_dns_cand}" >/dev/null 2>&1 || true
 			fss_fp_publish airport_dns_conf "${_fp_dns_csig}" >/dev/null 2>&1 || true
+			if [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-0}" = "1" ] && [ -n "${FSS_SHUNT_DNS_UPSTREAM_PORT:-}" ]; then
+				fss_fp_publish airport_dns_upstream_port "${FSS_SHUNT_DNS_UPSTREAM_PORT}" >/dev/null 2>&1 || true
+			else
+				fss_fp_clear airport_dns_upstream_port
+			fi
 		fi
 	fi
 }
@@ -12699,7 +12716,11 @@ apply_ss() {
 				echo_date "[hot-reload] 检测到 xray 分流热重载已启用，将在新配置生成后判断是否可保留当前 xray 进程。"
 			fi
 		fi
-		if [ -z "${rollback_node}" ] && [ "${force_xray_process_restart}" != "1" ] && { [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] || [ "${ss_basic_fp_reuse_airport_dns:-0}" = "1" ]; }; then
+		local _fp_has_cfg_helper="0"
+		if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_type}" = "0" ] && [ "${ss_basic_ss_obfs}" = "tls" ]; then
+			_fp_has_cfg_helper="1"
+		fi
+		if [ -z "${rollback_node}" ] && [ "${force_xray_process_restart}" != "1" ] && [ "${_fp_has_cfg_helper}" != "1" ] && { [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] || [ "${ss_basic_fp_reuse_airport_dns:-0}" = "1" ]; }; then
 			_fp_defer_kill="1"
 			FSS_FP_DEFER_DNS_KILL="1"
 		fi
@@ -12718,7 +12739,10 @@ apply_ss() {
 	echo_date ------------------------- 启动【科学上网】 -----------------------------
 	# start
 	FSS_SKIP_XRAY_PORT_CLEANUP=""
+	FSS_SKIP_DNS_PORT_CLEANUP="0"
 	[ "${shunt_hot_restart}" = "1" ] && FSS_SKIP_XRAY_PORT_CLEANUP="1"
+	[ "${_fp_defer_kill}" = "1" ] && [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && FSS_SKIP_XRAY_PORT_CLEANUP="1"
+	[ "${_fp_defer_kill}" = "1" ] && [ "${ss_basic_fp_reuse_airport_dns:-0}" = "1" ] && FSS_SKIP_DNS_PORT_CLEANUP="1"
 	prepare_system || return 1
 	resolv_server_ip
 	if [ "${FSS_FAIL_CLOSED_RESTART}" = "1" ]; then
@@ -13595,7 +13619,7 @@ fss_dns_reload_restore() {
 
 	echo_date "[dns-reload] 新 DNS 启动失败，正在回滚至原解析服务（${prev_resolver:-none}）..."
 	stop_dns_process
-	type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; }
+	type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; fss_fp_clear airport_dns_upstream_port; }
 
 	if [ -f "${snap_dir}/smartdns_fancyss.conf" ]; then
 		cp -f "${snap_dir}/smartdns_fancyss.conf" /tmp/smartdns_fancyss.conf 2>/dev/null || {
