@@ -1,8 +1,8 @@
 {
   "name": "fancyss",
-  "version": "3.6.9",
-  "md5_hnd_full": "b10555f37a1cdef7d754a9e65b59c966",
-  "md5_hnd_lite": "6aede8c8d95ce76b5e8078b5ab846538",
-  "md5_hnd_v8_full": "eb5c1158d1e30f2d2d9b7fca3f13c7dd",
-  "md5_hnd_v8_lite": "15a21f7de2f6c8b4942e429ec4f8cbda"
+  "version": "3.6.10",
+  "md5_hnd_full": "3f020ff3715b955f89c2c0a76a593964",
+  "md5_hnd_lite": "694ce229d86c9d9ce2334c186222f918",
+  "md5_hnd_v8_full": "ff2c45f8d777e30b0a2b7933865e7e34",
+  "md5_hnd_v8_lite": "277f9558cecd82036ca5cd3ef3418276"
 }
