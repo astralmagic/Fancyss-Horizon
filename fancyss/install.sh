@@ -176,8 +176,28 @@ stop_websocketd_for_install() {
 	rm -f "${WS_PIDFILE}" >/dev/null 2>&1 || true
 }
 
+install_mktemp_file() {
+	local prefix="${1:-fancyss_tmp}"
+	local out=""
+	if type mktemp >/dev/null 2>&1; then
+		out="$(mktemp "/tmp/${prefix}.XXXXXX" 2>/dev/null)" || out=""
+	fi
+	if [ -z "${out}" ]; then
+		local pdir="/tmp/fancyss_priv.$$"
+		[ -L "${pdir}" ] && rm -f "${pdir}" >/dev/null 2>&1 || true
+		mkdir -p "${pdir}" >/dev/null 2>&1 || return 1
+		chmod 700 "${pdir}" >/dev/null 2>&1 || true
+		out="${pdir}/${prefix}.$$"
+		rm -f "${out}" >/dev/null 2>&1 || true
+		: > "${out}" || return 1
+	fi
+	chmod 700 "${out}" >/dev/null 2>&1 || true
+	printf '%s\n' "${out}"
+}
+
 restart_websocketd_async() {
-	local helper="/tmp/fancyss_restart_websocketd.sh"
+	local helper=""
+	helper="$(install_mktemp_file fancyss_restart_websocketd)" || return 1
 	cat > "${helper}" <<-'EOF'
 		#!/bin/sh
 		WS_PIDFILE="/var/run/fancyss-websocketd.pid"
@@ -225,7 +245,8 @@ restart_websocketd_async() {
 }
 
 schedule_websocketd_after_self_update() {
-	local helper="/tmp/fancyss_self_update_websocketd_restart.sh"
+	local helper=""
+	helper="$(install_mktemp_file fancyss_self_update_ws)" || return 1
 	cat > "${helper}" <<-'EOF'
 		#!/bin/sh
 		WS_PIDFILE="/var/run/fancyss-websocketd.pid"
@@ -311,7 +332,9 @@ handle_websocketd_after_install() {
 
 defer_websocketd_binary_for_self_update() {
 	[ -f "/tmp/shadowsocks/bin/websocketd" ] || return 0
+	[ -L "/tmp/fancyss_deferred_websocketd" ] && rm -f /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || true
 	mkdir -p /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || return 0
+	chmod 700 /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || true
 	cp -f /tmp/shadowsocks/bin/websocketd /tmp/fancyss_deferred_websocketd/websocketd >/dev/null 2>&1 || return 0
 	chmod 755 /tmp/fancyss_deferred_websocketd/websocketd >/dev/null 2>&1 || true
 	rm -f /tmp/shadowsocks/bin/websocketd >/dev/null 2>&1 || true
@@ -319,7 +342,8 @@ defer_websocketd_binary_for_self_update() {
 }
 
 restart_status_runtime_async() {
-	local helper="/tmp/fancyss_restart_status_runtime.sh"
+	local helper=""
+	helper="$(install_mktemp_file fancyss_restart_status)" || return 1
 	cat > "${helper}" <<-'EOF'
 		#!/bin/sh
 		FSS_BASE_SKIP_SHUNT_SOURCE=1
@@ -1273,7 +1297,9 @@ append_backup_nodes_schema2(){
 full2lite(){
 	# 当从full版本切换到lite版本的时候，需要将full-only节点进行备份后，从节点列表里删除相应节点
 	# 1. 将所有不支持的节点数据储存到备份文件
-	local tmp_kv="/tmp/fancyss_kv.txt"
+	local tmp_kv=""
+	tmp_kv="$(install_mktemp_file fancyss_kv 2>/dev/null)" || tmp_kv="/tmp/fancyss_kv.$$"
+	chmod 600 "${tmp_kv}" >/dev/null 2>&1 || true
 	local backup_dir="/koolshare/configs/fanyss"
 	local backup_file="${backup_dir}/fancyss_kv.json"
 	if [ "$(fss_detect_storage_schema 2>/dev/null)" = "2" ];then
