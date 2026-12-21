@@ -726,6 +726,30 @@ class AssetTests(unittest.TestCase):
                     domains = gzip.decompress(path.read_bytes()).decode().splitlines()
                     self.assertTrue(all(re.fullmatch(r"[a-z0-9._-]+", domain) for domain in domains))
 
+    def test_daily_rule_inputs_match_local_shunt_lists(self):
+        # Check both additions and removals, including updates that keep the same count.
+        for target, sources in (
+            ("site/cn.txt", ("chnlist.gz",)),
+            ("site/gfw.txt", ("gfwlist.gz",)),
+            ("site/google-cn.txt", ("google_china.txt",)),
+            ("ip/cn.txt", ("chnroute.txt", "chnroute6.txt")),
+        ):
+            with self.subTest(target=target):
+                inputs = []
+                for name in sources:
+                    data = (ROOT / "rules_ng" / name).read_bytes()
+                    self.assertEqual(data, (ROOT / "fancyss/ss/rules" / name).read_bytes())
+                    inputs.append(gzip.decompress(data) if name.endswith(".gz") else data)
+                normalize = "normalize_site_plain_suffix" if target.startswith("site/") else "normalize_ip_plain"
+                script = shell_function("scripts/update_geodata_assets.sh", normalize)
+                result = subprocess.run(
+                    ["bash", "-c", script + "\n" + normalize],
+                    input=b"\n".join(inputs), capture_output=True, check=True,
+                )
+                actual = (ROOT / "rules_ng2" / target).read_bytes()
+                self.assertEqual(set(result.stdout.splitlines()), set(actual.splitlines()))
+                self.assertEqual(actual, (ROOT / "fancyss/ss/rules_ng2" / target).read_bytes())
+
     def test_geodata_manifest_and_package_mirror_are_consistent(self):
         counts = json.loads((ROOT / "rules_ng2/meta/rule_counts.json").read_text())
         manifest_text = (ROOT / "fancyss/res/shunt_manifest.json.js").read_text()
