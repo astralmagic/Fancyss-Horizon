@@ -23,8 +23,8 @@ SUB_RAW_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/raw"
 SUB_PARSED_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/parsed"
 # 订阅缓存的 raw / parsed / meta 都放在持久化目录。
 # 每次调整 meta 结构或缓存判定语义时，递增 schema 即可触发重建。
-# sub-tool 0.1.22 adds VLESS XHTTP to YAML. Reparse sources that previously skipped it.
-SUB_PARSED_CACHE_META_SCHEMA="7"
+# sub-tool 0.1.23 fixes single-pass URI credential decoding for SS2022/Trojan/Naive.
+SUB_PARSED_CACHE_META_SCHEMA="10"
 SUB_STORAGE_SCHEMA=""
 SUB_SCHEMA2_NATIVE_INITIALIZED=0
 NODES_SEQ=""
@@ -70,6 +70,44 @@ SUB_ONLINE_URLS_READY=0
 SUB_VERBOSE_NODE_LOG=1
 LOCAL_SPLIT_META_VALID=0
 alias urldecode='sed "s@+@ @g;s@%@\\\\x@g" | xargs -0 printf "%b"'
+
+# Single-pass lenient RFC 3986 percent-decoder for URI components:
+# decodes valid %XX sequences once, preserves literal '+' and malformed escapes verbatim.
+sub_uri_percent_decode() {
+	awk '
+		BEGIN {
+			hex = "0123456789abcdefABCDEF"
+			for (i = 0; i < 16; i++) {
+				h[substr("0123456789abcdef", i + 1, 1)] = i
+				h[substr("0123456789ABCDEF", i + 1, 1)] = i
+			}
+			first = 1
+		}
+		{
+			if (!first) printf "\n"
+			first = 0
+			s = $0
+			n = length(s)
+			i = 1
+			out = ""
+			while (i <= n) {
+				c = substr(s, i, 1)
+				if (c == "%" && i + 2 <= n) {
+					c1 = substr(s, i + 1, 1)
+					c2 = substr(s, i + 2, 1)
+					if ((c1 in h) && (c2 in h)) {
+						out = out sprintf("%c", h[c1] * 16 + h[c2])
+						i += 3
+						continue
+					}
+				}
+				out = out c
+				i++
+			}
+			printf "%s", out
+		}
+	'
+}
 SUB_WEBTEST_WARM_LOG="/tmp/upload/ss_webtest_cache.log"
 SUB_SOURCE_URL_HASH=""
 SUB_AIRPORT_IDENTITY=""
@@ -6661,80 +6699,155 @@ filter_nodes(){
 add_ss_node(){
 	local urllink="$1"
 	local action="$2"
-	unset info_first string_nu decrypt_info server_raw encrypt_method password remarks server server_port 
+	unset info_first string_nu decrypt_info server_raw encrypt_method password remarks server server_port
 	unset plugin_support obfs_para plugin_prog ss_obfs ss_obfs_host group
-	remarks=$(echo "${urllink}" | sed -n 's/.*#\(.*\).*$/\1/p' | urldecode | sed 's/^[[:space:]]//g')
-	
+	local ss_body="" ss_query="" ss_raw_userinfo="" ss_pct_userinfo="" ss_hostport="" ss_hostinfo=""
+
+	if [ "${urllink#*#}" != "${urllink}" ]; then
+		remarks=$(printf '%s' "${urllink#*#}" | sub_uri_percent_decode | sed 's/^[[:space:]]//g')
+	else
+		remarks=""
+	fi
+
 	echo "${remarks}" | isutf8 -q
 	if [ "$?" != "0" ];then
 		echo_date "当前节点名中存在特殊字符，节点添加后可能出现乱码！"
 		remarks=""
 	fi
 
+	ss_body="${urllink%%#*}"
+	if [ "${ss_body#*\?}" != "${ss_body}" ]; then
+		ss_query="${ss_body#*\?}"
+		ss_body="${ss_body%%\?*}"
+	else
+		ss_query=""
+	fi
+	ss_body="${ss_body%/}"
+
 	if [ "${action}" == "1" ];then
-		group=$(echo "${urllink}" | urldecode | sed -n 's/.\+group=\(.\+\)#.\+/\1/p')
+		if [ -n "${ss_query}" ]; then
+			group=$(sub_uri_query_value "?${ss_query}" "group" | sub_uri_percent_decode)
+		fi
 		if [ -n "${group}" ];then
-			group=$(dec64 $group)
+			group=$(dec64 "$group")
 		fi
 		group=$(normalize_group_name "${group}")
 		[ -z "${group}" ] && group=${DOMAIN_NAME}
 	fi
 
-	urllink=${urllink%%#*}
-	info_first=$(echo "${urllink}" | sed 's/[@:/?#]/\n/g' | sed -n '1p')
-	dec64 "${info_first}" >/dev/null 2>&1
-	if [ "$?" == "0" ];then
-		# first string is base64
-		string_nu=$(echo "${urllink}" | sed 's/[@:/?#]/\n/g' | wc -l)
-		if [ "${string_nu}" -eq "1" ];then
-			# method:password@server:port are base64
-			decrypt_info=$(dec64 "${info_first}")
-			server_raw=$(echo "${decrypt_info}" | sed -n 's/.\+@\(.\+:[0-9]\+\).*/\1/p')
-			if [ -n "${server_raw}" ];then
-				server="${server_raw%%:*}"
-				server_port="${server_raw##*:}"
+	if [ "${ss_body##*@}" != "${ss_body}" ]; then
+		ss_raw_userinfo="${ss_body%@*}"
+		ss_hostport="${ss_body##*@}"
+		# Decode the whole userinfo component once before choosing its form.
+		# The SIP022 method/password delimiter may be '%3A' while the
+		# multi-user key separator remains a literal ':' inside the password.
+		case "${ss_raw_userinfo}" in
+		*%*) ss_pct_userinfo=$(printf '%s' "${ss_raw_userinfo}" | sub_uri_percent_decode) ;;
+		*) ss_pct_userinfo="${ss_raw_userinfo}" ;;
+		esac
+		if [ "${ss_pct_userinfo#*:}" != "${ss_pct_userinfo}" ]; then
+			encrypt_method="${ss_pct_userinfo%%:*}"
+			password="${ss_pct_userinfo#*:}"
+		else
+			decrypt_info=$(dec64 "${ss_pct_userinfo}" 2>/dev/null)
+			if [ -n "${decrypt_info}" ] && [ "${decrypt_info#*:}" != "${decrypt_info}" ]; then
+				encrypt_method="${decrypt_info%%:*}"
+				password="${decrypt_info#*:}"
 			fi
-			encrypt_method="${decrypt_info%%:*}"
-			password="${decrypt_info%%@*}"
-			password="${password#*:}"
-		elif [ "${string_nu}" -gt "1" ];then
-			# method:passwor are base64
-			decrypt_info=$(dec64 "${info_first}")
-			server_raw=$(echo "${urllink}" | sed -n 's/.\+@\(.\+:[0-9]\+\).*/\1/p')
-			if [ -n "${server_raw}" ];then
-				server="${server_raw%%:*}"
-				server_port="${server_raw##*:}"
-			fi
-			encrypt_method="${decrypt_info%%:*}"
-			password="${decrypt_info%%@*}"
-			password="${password#*:}"
 		fi
+		ss_hostinfo=$(sub_uri_split_host_port "${ss_hostport}")
+		server=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $1}')
+		server_port=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $2}')
 	else
-		# first string not base64
-		# method:password@server:port/?group=group#remark
-		encrypt_method=${info_first}
-		server_raw=$(echo "${urllink}" | sed -n 's/.\+@\(.\+:[0-9]\+\).*/\1/p')
-		if [ -n "${server_raw}" ];then
-			server="${server_raw%%:*}"
-			server_port="${server_raw##*:}"
+		# Legacy full-Base64 ss://base64(method:password@host:port[#remark])
+		case "${ss_body}" in
+		*%*) ss_pct_userinfo=$(printf '%s' "${ss_body}" | sub_uri_percent_decode) ;;
+		*) ss_pct_userinfo="${ss_body}" ;;
+		esac
+		decrypt_info=$(dec64 "${ss_pct_userinfo}" 2>/dev/null)
+		if [ -n "${decrypt_info}" ] && [ "${decrypt_info##*@}" != "${decrypt_info}" ]; then
+			local _ss_split_idx="" _ss_after="" _ss_inner_remark=""
+			_ss_split_idx=$(SS_DEC_TMP="${decrypt_info}" awk '
+				function valid_hp(hp,    end, host, port, c) {
+					sub(/\/+$/, "", hp)
+					if (hp == "") return 0
+					if (substr(hp, 1, 1) == "[") {
+						end = index(hp, "]")
+						if (end <= 2 || substr(hp, end + 1, 1) != ":") return 0
+						host = substr(hp, 2, end - 2)
+						port = substr(hp, end + 2)
+					} else {
+						c = index(hp, ":")
+						if (c <= 1) return 0
+						host = substr(hp, 1, c - 1)
+						port = substr(hp, c + 1)
+						if (index(port, ":") > 0) return 0
+					}
+					if (host == "" || host ~ /[ \t\r\n@#\/]/) return 0
+					if (port !~ /^[0-9]+$/) return 0
+					if ((port + 0) < 1 || (port + 0) > 65535) return 0
+					return 1
+				}
+				BEGIN {
+					s = ENVIRON["SS_DEC_TMP"]
+					n = length(s)
+					# Stop at the first complete @host:port# marker. A later
+					# endpoint can be part of the remark, even with an outer name.
+					mp = index(s, ":")
+					if (mp <= 1) exit
+					fb = candidate = 0
+					for (i = mp + 1; i <= n; i++) {
+						c = substr(s, i, 1)
+						if (c == "@") fb = candidate = i
+						if (c == "#" && candidate) {
+							if (valid_hp(substr(s, candidate + 1, i - candidate - 1))) {
+								print candidate
+								exit
+							}
+							candidate = 0
+						}
+					}
+					if (fb > 0) print fb
+				}
+			')
+			if [ -n "${_ss_split_idx}" ]; then
+				ss_raw_userinfo=$(SS_DEC_TMP="${decrypt_info}" awk -v i="${_ss_split_idx}" 'BEGIN { printf "%s", substr(ENVIRON["SS_DEC_TMP"], 1, i - 1) }')
+				_ss_after=$(SS_DEC_TMP="${decrypt_info}" awk -v i="${_ss_split_idx}" 'BEGIN { printf "%s", substr(ENVIRON["SS_DEC_TMP"], i + 1) }')
+				if [ "${_ss_after#*#}" != "${_ss_after}" ]; then
+					ss_hostport="${_ss_after%%#*}"
+					_ss_inner_remark="${_ss_after#*#}"
+					if [ -z "${remarks}" ] && [ -n "${_ss_inner_remark}" ]; then
+						remarks=$(printf '%s' "${_ss_inner_remark}" | sub_uri_percent_decode | sed 's/^[[:space:]]//g')
+					fi
+				else
+					ss_hostport="${_ss_after}"
+				fi
+				ss_hostport="${ss_hostport%/}"
+				encrypt_method="${ss_raw_userinfo%%:*}"
+				password="${ss_raw_userinfo#*:}"
+				ss_hostinfo=$(sub_uri_split_host_port "${ss_hostport}")
+				server=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $1}')
+				server_port=$(printf '%s' "${ss_hostinfo}" | awk -F'\t' '{print $2}')
+			fi
 		fi
-		password=$(echo "${urllink}" | sed 's/[@:/?#]/\n/g' | sed -n '2p')
 	fi
 
 	if [ "${action}" == "2" ];then
-		password=$(printf '%s' "${password}" | sed 's/[[:space:]]$//g')
+		password=$(printf '%s' "${password}" | tr -d '\r\n')
 	else
-		password=$(echo ${password} | base64_encode | sed 's/[[:space:]]//g')
+		password=$(printf '%s' "${password}" | base64_encode | tr -d '\r\n ')
 	fi
 	ss_obfs="0"
 	ss_obfs_host=""
 
-	if [ -n $(echo "${urllink}"|grep -Eo "plugin=") ];then
-		obfs_para=$(echo "${urllink}" | sed -n 's/.\+plugin=\(\)/\1/p'|sed 's/@/|/g;s/:/|/g;s/?/|/g;s/#/|/g;s/&/|/g' | awk -F'|' '{print $1}'| urldecode)
-		plugin_prog=$(echo "${obfs_para}" | awk -F';' '{print $1}')
-		if [ "${plugin_prog}" == "obfs-local" -o "${plugin_prog}" == "simple-obfs" ];then
-			ss_obfs=$(echo "${obfs_para}" | awk -F';' '{print $2}'| awk -F'=' '{print $2}')
-			ss_obfs_host=$(echo "${obfs_para}" | awk -F';' '{print $3}'| awk -F'=' '{print $2}')
+	if [ -n "${ss_query}" ]; then
+		obfs_para=$(sub_uri_query_value "?${ss_query}" "plugin" | sub_uri_percent_decode)
+		if [ -n "${obfs_para}" ]; then
+			plugin_prog=$(printf '%s' "${obfs_para}" | awk -F';' '{print $1}')
+			if [ "${plugin_prog}" == "obfs-local" -o "${plugin_prog}" == "simple-obfs" ];then
+				ss_obfs=$(printf '%s' "${obfs_para}" | awk -F';' '{for(i=2;i<=NF;i++) if($i~/^obfs=/){sub(/^obfs=/,"",$i); print $i; exit}}')
+				ss_obfs_host=$(printf '%s' "${obfs_para}" | awk -F';' '{for(i=2;i<=NF;i++) if($i~/^obfs-host=/){sub(/^obfs-host=/,"",$i); print $i; exit}}')
+			fi
 		fi
 	fi
 
@@ -7242,11 +7355,13 @@ sub_uri_split_host_port(){
 
 	case "${hostport}" in
 	\[*\]:*)
-		host=$(printf '%s' "${hostport}" | sed -n 's/^\[\([^]]\+\)\]:.*$/\1/p')
-		port=$(printf '%s' "${hostport}" | sed -n 's/^\[[^]]\+\]:\(.*\)$/\1/p')
+		host="${hostport#\[}"
+		host="${host%%\]:*}"
+		port="${hostport##*\]:}"
 		;;
 	\[*\])
-		host=$(printf '%s' "${hostport}" | sed -n 's/^\[\([^]]\+\)\]$/\1/p')
+		host="${hostport#\[}"
+		host="${host%\]}"
 		;;
 	*:* )
 		if [ "$(printf '%s' "${hostport}" | awk -F':' '{print NF}')" -gt "2" ];then
@@ -7586,29 +7701,46 @@ add_vless_node(){
 }
 
 add_trojan_node(){
-	local decode_link="$1"
-	local decode_link=$(echo "$1" | urldecode)
+	local raw_link="$1"
 	local action="$2"
+	local t_main="" t_authority="" t_query="" t_hostport="" t_hostinfo="" t_plugin_raw=""
 	unset t_server t_server_port t_remarks t_uuid t_ai t_tfo t_sni_tmp t_peer_tmp t_sni t_group t_group_hash t_plugin t_obfs t_obfshost t_obfsuri t_pcs t_vcn
-	
-	t_uuid=$(echo "${decode_link}" | awk -F"@" '{print $1}')
-	t_server=$(echo "${decode_link}" | sed 's/@/ /g;s/:/ /g;s/?/ /g;s/#/ /g' | awk '{print $2}')
-	t_server_port=$(echo "${decode_link}" | sed 's/@/ /g;s/:/ /g;s/?/ /g;s/#/ /g' | awk '{print $3}')
 
-	echo "${decode_link}" | grep -Eqo "#"
-	if [ "$?" != "0" ];then
-		t_remarks=${t_server}
+	# 先按原始 URI 拆分 fragment / query / authority，再逐组件单次解码
+	t_main="${raw_link%%#*}"
+	if [ "${t_main#*\?}" != "${t_main}" ]; then
+		t_authority="${t_main%%\?*}"
+		t_query="${t_main#*\?}"
 	else
-		t_remarks=$(echo "${decode_link}" | awk -F"#" '{print $NF}')
+		t_authority="${t_main}"
+		t_query=""
+	fi
+	t_authority="${t_authority%/}"
+
+	if [ "${t_authority##*@}" != "${t_authority}" ]; then
+		t_uuid=$(printf '%s' "${t_authority%@*}" | sub_uri_percent_decode)
+		t_hostport="${t_authority##*@}"
+	else
+		t_uuid=""
+		t_hostport="${t_authority}"
+	fi
+	t_hostinfo=$(sub_uri_split_host_port "${t_hostport}")
+	t_server=$(printf '%s' "${t_hostinfo}" | awk -F'\t' '{print $1}')
+	t_server_port=$(printf '%s' "${t_hostinfo}" | awk -F'\t' '{print $2}')
+
+	if [ "${raw_link#*#}" != "${raw_link}" ]; then
+		t_remarks=$(printf '%s' "${raw_link#*#}" | sub_uri_percent_decode)
+	else
+		t_remarks="${t_server}"
 	fi
 
-	t_ai=$(sub_uri_query_bool "${decode_link}" "allowInsecure")
-	[ -z "${t_ai}" ] && t_ai=$(sub_uri_query_bool "${decode_link}" "insecure")
-	t_tfo=$(echo "${decode_link}" | awk -F"?" '{print $2}'|sed 's/&/\n/g;s/#/\n/g' | grep "tfo" | awk -F"=" '{print $2}')
-	t_sni_tmp=$(echo "${decode_link}" | awk -F"?" '{print $2}'|sed 's/&/\n/g;s/#/\n/g' | grep "sni" | awk -F"=" '{print $2}')
-	t_peer_tmp=$(echo "${decode_link}" | awk -F"?" '{print $2}'|sed 's/&/\n/g;s/#/\n/g' | grep "peer" | awk -F"=" '{print $2}')
-	t_pcs=$(sub_uri_query_value "${decode_link}" "pcs" | urldecode)
-	t_vcn=$(sub_uri_query_value "${decode_link}" "vcn" | urldecode)
+	t_ai=$(sub_uri_query_bool "${raw_link}" "allowInsecure")
+	[ -z "${t_ai}" ] && t_ai=$(sub_uri_query_bool "${raw_link}" "insecure")
+	t_tfo=$(sub_uri_query_value "${raw_link}" "tfo" | sub_uri_percent_decode)
+	t_sni_tmp=$(sub_uri_query_value "${raw_link}" "sni" | sub_uri_percent_decode)
+	t_peer_tmp=$(sub_uri_query_value "${raw_link}" "peer" | sub_uri_percent_decode)
+	t_pcs=$(sub_uri_query_value "${raw_link}" "pcs" | sub_uri_percent_decode)
+	t_vcn=$(sub_uri_query_value "${raw_link}" "vcn" | sub_uri_percent_decode)
 	if [ -n "${t_sni_tmp}" ];then
 		t_sni=${t_sni_tmp}
 	else
@@ -7616,15 +7748,18 @@ add_trojan_node(){
 			t_sni=${t_peer_tmp}
 		fi
 	fi
-	t_plugin=$(echo "${decode_link}" | awk -F"?" '{print $2}'|sed 's/&/\n/g;s/#/\n/g;s/;/\n/g' | grep -E "^plugin=" | awk -F"=" '{print $2}')
-	t_obfs=$(echo "${decode_link}" | awk -F"?" '{print $2}'|sed 's/&/\n/g;s/#/\n/g;s/;/\n/g' | grep -E "^obfs=" | awk -F"=" '{print $2}')
-	t_obfshost=$(echo "${decode_link}" | awk -F"?" '{print $2}'|sed 's/&/\n/g;s/#/\n/g;s/;/\n/g' | grep -E "^obfs-host=" | awk -F"=" '{print $2}')
-	t_obfsuri=$(echo "${decode_link}" | awk -F"?" '{print $2}'|sed 's/&/\n/g;s/#/\n/g;s/;/\n/g' | grep -E "^obfs-uri=" | awk -F"=" '{print $2}')
-	if [ -z "${t_plugin}" -a "$(sub_uri_query_value "${decode_link}" "type" | tr 'A-Z' 'a-z')" == "ws" ];then
+	t_plugin_raw=$(sub_uri_query_value "${raw_link}" "plugin" | sub_uri_percent_decode)
+	if [ -n "${t_plugin_raw}" ]; then
+		t_plugin=$(printf '%s' "${t_plugin_raw}" | awk -F';' '{print $1}')
+		t_obfs=$(printf '%s' "${t_plugin_raw}" | awk -F';' '{for(i=2;i<=NF;i++) if($i~/^obfs=/){sub(/^obfs=/,"",$i); print $i; exit}}')
+		t_obfshost=$(printf '%s' "${t_plugin_raw}" | awk -F';' '{for(i=2;i<=NF;i++) if($i~/^obfs-host=/){sub(/^obfs-host=/,"",$i); print $i; exit}}')
+		t_obfsuri=$(printf '%s' "${t_plugin_raw}" | awk -F';' '{for(i=2;i<=NF;i++) if($i~/^obfs-uri=/){sub(/^obfs-uri=/,"",$i); print $i; exit}}')
+	fi
+	if [ -z "${t_plugin}" -a "$(sub_uri_query_value "${raw_link}" "type" | tr 'A-Z' 'a-z')" == "ws" ];then
 		t_plugin="obfs-local"
 		t_obfs="websocket"
-		t_obfshost=$(sub_uri_query_value "${decode_link}" "host" | urldecode)
-		t_obfsuri=$(sub_uri_query_value "${decode_link}" "path" | urldecode)
+		t_obfshost=$(sub_uri_query_value "${raw_link}" "host" | sub_uri_percent_decode)
+		t_obfsuri=$(sub_uri_query_value "${raw_link}" "path" | sub_uri_percent_decode)
 	fi
 
 	[ "${SUB_AI}" == "1" ] && t_ai="1"
@@ -7696,12 +7831,12 @@ add_trojan_node(){
 
 add_naive_node(){
 	local scheme="$1"
-	local decode_link="$2"
+	local raw_link="$2"
 	local action="$3"
-	local decode_link=$(printf '%s' "${decode_link}" | urldecode)
 	unset naive_main naive_authority naive_query naive_auth naive_hostport naive_user naive_pass naive_server naive_port naive_remarks naive_group naive_group_hash naive_prot
 
-	naive_main="${decode_link%%#*}"
+	# 先按原始 URI 拆分 fragment / query / authority / user:pass，再逐组件单次解码
+	naive_main="${raw_link%%#*}"
 	if [ "${naive_main#*\?}" != "${naive_main}" ];then
 		naive_authority="${naive_main%%\?*}"
 		naive_query="${naive_main#*\?}"
@@ -7711,8 +7846,8 @@ add_naive_node(){
 	fi
 	naive_authority="${naive_authority%/}"
 
-	if [ "${decode_link#*#}" != "${decode_link}" ];then
-		naive_remarks=$(printf '%s' "${decode_link#*#}" | urldecode)
+	if [ "${raw_link#*#}" != "${raw_link}" ];then
+		naive_remarks=$(printf '%s' "${raw_link#*#}" | sub_uri_percent_decode)
 	fi
 
 	if [ "${naive_authority##*@}" != "${naive_authority}" ];then
@@ -7724,8 +7859,8 @@ add_naive_node(){
 	fi
 
 	if [ "${naive_auth#*:}" != "${naive_auth}" ];then
-		naive_user=$(printf '%s' "${naive_auth%%:*}" | urldecode)
-		naive_pass=$(printf '%s' "${naive_auth#*:}" | urldecode)
+		naive_user=$(printf '%s' "${naive_auth%%:*}" | sub_uri_percent_decode)
+		naive_pass=$(printf '%s' "${naive_auth#*:}" | sub_uri_percent_decode)
 	else
 		naive_user=""
 		naive_pass=""
@@ -7749,7 +7884,7 @@ add_naive_node(){
 		;;
 	esac
 
-	if [ -n "$(sub_uri_query_value "${decode_link}" "extra-headers")" ];then
+	if [ -n "$(sub_uri_query_value "${raw_link}" "extra-headers")" ];then
 		echo_date "⚠️Naïve节点：检测到extra-headers参数，当前订阅解析暂未纳入该参数。"
 	fi
 

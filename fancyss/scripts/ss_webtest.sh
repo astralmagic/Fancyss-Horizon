@@ -27,7 +27,7 @@ WT_BATCH_ACTIVE=0
 WT_BATCH_FINALIZED=0
 WT_BATCH_ABORT_REASON=""
 WT_WEBTEST_CACHE_REV="1"
-WT_WEBTEST_CACHE_GEN_REV="20261217_1"
+WT_WEBTEST_CACHE_GEN_REV="20261221_ss_controls"
 WT_WEBTEST_CACHE_LOCK="/tmp/fss_webtest_cache.lock"
 WT_WEBTEST_CACHE_STATE_DIR="/tmp/fancyss_cache_state"
 WT_WEBTEST_CACHE_STATE_FILE="${WT_WEBTEST_CACHE_STATE_DIR}/webtest.state"
@@ -3639,7 +3639,15 @@ test_11_nv(){
 		case "${naive_port}" in
 		''|*[!0-9]*) continue ;;
 		esac
-		proxy_uri="${naive_prot}://$(wt_node_get naive_user ${nu}):$(wt_node_get naive_pass ${nu} | base64_decode)@$(wt_node_get naive_server ${nu}):${naive_port}"
+		local naive_user="" naive_pass="" naive_server=""
+		naive_user="$(wt_node_get_plain naive_user ${nu})"
+		naive_pass="$(wt_node_get_plain naive_pass ${nu})"
+		naive_server="$(wt_node_get_plain naive_server ${nu})"
+		if type fss_naive_build_proxy_uri >/dev/null 2>&1; then
+			proxy_uri="$(fss_naive_build_proxy_uri "${naive_prot}" "${naive_user}" "${naive_pass}" "${naive_server}" "${naive_port}")" || continue
+		else
+			proxy_uri="${naive_prot}://${naive_user}:${naive_pass}@${naive_server}:${naive_port}"
+		fi
 		wt_write_pid_hook_scripts "${start_script}" "${stop_script}" "${pid_file}" "$(wt_shell_quote "${TMP2}/wt-naive") --listen=socks://127.0.0.1:${socks5_port} --proxy=$(wt_shell_quote "${proxy_uri}")" || continue
 		wt_append_protocol_target_row "${targets_file}" "${valid_nodes_file}" "${nu}" "${socks5_port}" "${start_script}" "${stop_script}" "${socks5_port}" "5000" || continue
 	done < "${file_path}"
