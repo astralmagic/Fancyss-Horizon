@@ -376,11 +376,39 @@ resolve_acl_ports() {
 cleanup_acl_rule() {
 	local acl="$1"
 	local field=""
-	for field in ip mac name mode port udp quic
+	for field in ip mac name mode port udp quic match
 	do
 		dbus remove ss_acl_${field}_${acl}
 		unset ss_acl_${field}_${acl}
 	done
+}
+
+normalize_acl_match_mode() {
+	local raw="$1"
+	case "${raw}" in
+	"")
+		echo ""
+		return 0
+		;;
+	mac|ip|ip_mac)
+		echo "${raw}"
+		return 0
+		;;
+	*)
+		echo "invalid"
+		return 1
+		;;
+	esac
+}
+
+get_acl_match_mode_raw() {
+	local acl="$1"
+	local raw=""
+	case "${acl}" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	eval "raw=\${ss_acl_match_${acl}:-}"
+	echo "${raw}"
 }
 
 get_acl_host_ip() {
@@ -432,14 +460,53 @@ resolve_acl_mac() {
 	local acl_ip=""
 	local orig_mac=""
 	local acl_mac=""
+	local raw_match=""
+	local match_mode=""
 	case "${acl}" in
 	''|*[!0-9]*) return 1 ;;
 	esac
-	eval acl_ip=\$ss_acl_ip_${acl}
-	eval orig_mac=\$ss_acl_mac_${acl}
-	acl_mac="${orig_mac}"
+	eval "acl_ip=\${ss_acl_ip_${acl}:-}"
+	eval "orig_mac=\${ss_acl_mac_${acl}:-}"
+	eval "raw_match=\${ss_acl_match_${acl}:-}"
+	match_mode="$(normalize_acl_match_mode "${raw_match}")" || return 1
 
-	acl_mac=$(normalize_acl_mac "${acl_mac}")
+	# Explicit IP/CIDR mode must never backfill or mutate ss_acl_mac_N.
+	if [ "${match_mode}" = "ip" ]; then
+		return 1
+	fi
+
+	acl_mac="$(normalize_acl_mac "${orig_mac}")"
+	if [ "${match_mode}" = "ip_mac" ]; then
+		if [ -z "${acl_ip}" ] || acl_is_cidr_rule "${acl_ip}" || ! is_valid_acl_source "${acl_ip}"; then
+			return 1
+		fi
+		if [ -z "${acl_mac}" ]; then
+			return 1
+		fi
+		if [ "${acl_mac}" != "${orig_mac}" ] && [ "${FSS_BASE_READONLY_ACL:-0}" != "1" ]; then
+			dbus set ss_acl_mac_${acl}=${acl_mac}
+		fi
+		eval ss_acl_mac_${acl}="${acl_mac}"
+		echo "${acl_mac}"
+		return 0
+	fi
+
+	if [ "${match_mode}" = "mac" ]; then
+		if [ -z "${orig_mac}" ] && [ -n "${acl_ip}" ] && ! acl_is_cidr_rule "${acl_ip}" && is_valid_acl_source "${acl_ip}"; then
+			acl_mac="$(get_arp_mac_by_ip "${acl_ip}")"
+		fi
+		if [ -n "${acl_mac}" ]; then
+			if [ "${acl_mac}" != "${orig_mac}" ] && [ "${FSS_BASE_READONLY_ACL:-0}" != "1" ]; then
+				dbus set ss_acl_mac_${acl}=${acl_mac}
+			fi
+			eval ss_acl_mac_${acl}="${acl_mac}"
+			echo "${acl_mac}"
+			return 0
+		fi
+		return 1
+	fi
+
+	# Legacy mode (ss_acl_match_N empty/absent)
 	if acl_is_cidr_rule "${acl_ip}"; then
 		if [ -n "${orig_mac}" ] && [ "${FSS_BASE_READONLY_ACL:-0}" != "1" ]; then
 			dbus remove ss_acl_mac_${acl}
@@ -448,8 +515,8 @@ resolve_acl_mac() {
 		return 1
 	fi
 
-	if [ -z "${acl_mac}" ]; then
-		acl_mac=$(get_arp_mac_by_ip "${acl_ip}")
+	if [ -z "${acl_mac}" ] && [ -n "${acl_ip}" ]; then
+		acl_mac="$(get_arp_mac_by_ip "${acl_ip}")"
 	fi
 
 	if [ -n "${acl_mac}" ]; then
@@ -536,37 +603,170 @@ EOF
 	printf "0x%02x%02x%02x%02x/0x%02x%02x%02x%02x\n" "${n1}" "${n2}" "${n3}" "${n4}" "${m1}" "${m2}" "${m3}" "${m4}"
 }
 
+resolve_acl_rule_spec() {
+	local acl="$1"
+	local acl_ip=""
+	local acl_mac_raw=""
+	local acl_mac=""
+	local raw_match=""
+	local match_mode=""
+	local acl_mode=""
+	local acl_port=""
+
+	ACL_SPEC_VALID="0"
+	ACL_SPEC_REASON=""
+	ACL_SPEC_MATCH=""
+	ACL_SPEC_IP=""
+	ACL_SPEC_MAC=""
+	ACL_SPEC_RULE4=""
+	ACL_SPEC_RULE6=""
+	ACL_SPEC_EXT_MARK=""
+	ACL_SPEC_DESC=""
+
+	case "${acl}" in
+	''|*[!0-9]*)
+		ACL_SPEC_REASON="invalid_index"
+		return 1
+		;;
+	esac
+
+	eval "acl_ip=\${ss_acl_ip_${acl}:-}"
+	eval "acl_mac_raw=\${ss_acl_mac_${acl}:-}"
+	eval "raw_match=\${ss_acl_match_${acl}:-}"
+	eval "acl_mode=\${ss_acl_mode_${acl}:-}"
+	eval "acl_port=\${ss_acl_port_${acl}:-}"
+
+	if ! match_mode="$(normalize_acl_match_mode "${raw_match}")"; then
+		ACL_SPEC_MATCH="invalid"
+		ACL_SPEC_REASON="invalid_match_mode"
+		return 1
+	fi
+	ACL_SPEC_MATCH="${match_mode:-legacy}"
+	ACL_SPEC_IP="${acl_ip}"
+
+	if [ -z "${acl_mode}" ] || [ -z "${acl_port}" ]; then
+		ACL_SPEC_REASON="missing_mode_or_port"
+		return 1
+	fi
+
+	case "${match_mode}" in
+	mac)
+		acl_mac="$(resolve_acl_mac "${acl}" 2>/dev/null)" || acl_mac=""
+		if [ -z "${acl_mac}" ]; then
+			ACL_SPEC_REASON="missing_or_invalid_mac"
+			return 1
+		fi
+		ACL_SPEC_MAC="${acl_mac}"
+		ACL_SPEC_RULE4="-m mac --mac-source ${acl_mac}"
+		ACL_SPEC_RULE6="-m mac --mac-source ${acl_mac}"
+		ACL_SPEC_EXT_MARK=""
+		if [ -n "${acl_ip}" ]; then
+			ACL_SPEC_DESC="${acl_ip}(MAC:${acl_mac})"
+		else
+			ACL_SPEC_DESC="MAC:${acl_mac}"
+		fi
+		ACL_SPEC_VALID="1"
+		return 0
+		;;
+	ip)
+		if [ -z "${acl_ip}" ] || ! is_valid_acl_source "${acl_ip}"; then
+			ACL_SPEC_REASON="missing_or_invalid_ip"
+			return 1
+		fi
+		ACL_SPEC_RULE4="-s ${acl_ip}"
+		ACL_SPEC_RULE6=""
+		ACL_SPEC_EXT_MARK="$(get_acl_ip_mark "${acl_ip}")"
+		ACL_SPEC_DESC="${acl_ip}"
+		ACL_SPEC_VALID="1"
+		return 0
+		;;
+	ip_mac)
+		if [ -z "${acl_ip}" ] || acl_is_cidr_rule "${acl_ip}" || ! is_valid_acl_source "${acl_ip}"; then
+			ACL_SPEC_REASON="ip_mac_requires_single_ipv4"
+			return 1
+		fi
+		acl_mac="$(resolve_acl_mac "${acl}" 2>/dev/null)" || acl_mac=""
+		if [ -z "${acl_mac}" ]; then
+			ACL_SPEC_REASON="ip_mac_requires_valid_mac"
+			return 1
+		fi
+		ACL_SPEC_MAC="${acl_mac}"
+		ACL_SPEC_RULE4="-s ${acl_ip} -m mac --mac-source ${acl_mac}"
+		ACL_SPEC_RULE6=""
+		ACL_SPEC_EXT_MARK=""
+		ACL_SPEC_DESC="${acl_ip}+${acl_mac}"
+		ACL_SPEC_VALID="1"
+		return 0
+		;;
+	"")
+		if [ -z "${acl_ip}" ] || ! is_valid_acl_source "${acl_ip}"; then
+			ACL_SPEC_REASON="missing_or_invalid_ip"
+			return 1
+		fi
+		ACL_SPEC_DESC="${acl_ip}"
+		ACL_SPEC_EXT_MARK="$(get_acl_ip_mark "${acl_ip}")"
+		if acl_is_cidr_rule "${acl_ip}"; then
+			ACL_SPEC_RULE4="-s ${acl_ip}"
+			ACL_SPEC_RULE6=""
+		else
+			acl_mac="$(resolve_acl_mac "${acl}" 2>/dev/null)" || acl_mac=""
+			ACL_SPEC_MAC="${acl_mac}"
+			if [ -n "${acl_mac}" ]; then
+				ACL_SPEC_RULE4="-m mac --mac-source ${acl_mac}"
+				ACL_SPEC_RULE6="-m mac --mac-source ${acl_mac}"
+			else
+				ACL_SPEC_RULE4="-s ${acl_ip}"
+				ACL_SPEC_RULE6=""
+			fi
+		fi
+		ACL_SPEC_VALID="1"
+		return 0
+		;;
+	esac
+	return 1
+}
+
 is_acl_rule_complete() {
 	local acl="$1"
 	local acl_ip=""
 	local acl_mode=""
 	local acl_port=""
+	local raw_match=""
 	case "${acl}" in
 	''|*[!0-9]*) return 1 ;;
 	esac
-	eval acl_ip=\$ss_acl_ip_${acl}
-	eval acl_mode=\$ss_acl_mode_${acl}
-	eval acl_port=\$ss_acl_port_${acl}
-
-	if [ -z "${acl_ip}" -o -z "${acl_mode}" -o -z "${acl_port}" ];then
-		return 1
+	if type resolve_acl_rule_spec >/dev/null 2>&1; then
+		resolve_acl_rule_spec "${acl}" && [ -n "${ACL_SPEC_RULE4}" ]
+		return $?
 	fi
-
-	is_valid_acl_source "${acl_ip}" || return 1
-	return 0
+	eval "acl_ip=\${ss_acl_ip_${acl}:-}"
+	eval "acl_mode=\${ss_acl_mode_${acl}:-}"
+	eval "acl_port=\${ss_acl_port_${acl}:-}"
+	eval "raw_match=\${ss_acl_match_${acl}:-}"
+	[ -n "${acl_mode}" ] && [ -n "${acl_port}" ] || return 1
+	[ -z "${raw_match}" ] && [ -n "${acl_ip}" ] && is_valid_acl_source "${acl_ip}"
 }
 
 get_acl_rule_indexes() {
 	local all_acl_nu=$(dbus list ss_acl_mode_ | cut -d "=" -f 1 | cut -d "_" -f 4 | grep -E '^[0-9]+$' | sort -n)
 	local valid_acl_nu=""
 	local acl=""
+	local raw_match=""
+	local raw_ip=""
+	local raw_mac=""
 	for acl in ${all_acl_nu}
 	do
-		if is_acl_rule_complete "${acl}";then
-			resolve_acl_mac "${acl}" >/dev/null 2>&1
+		if resolve_acl_rule_spec "${acl}";then
 			valid_acl_nu="${valid_acl_nu} ${acl}"
 		elif [ "${FSS_BASE_READONLY_ACL:-0}" != "1" ] && [ "${FSS_BASE_SKIP_DBUS_EXPORT:-0}" != "1" ]; then
-			cleanup_acl_rule "${acl}"
+			# Only clean genuinely orphaned legacy rules (no match mode, no IP, no MAC).
+			# Preserve explicit/invalid match rules so user config is not silently destroyed.
+			eval "raw_match=\${ss_acl_match_${acl}:-}"
+			eval "raw_ip=\${ss_acl_ip_${acl}:-}"
+			eval "raw_mac=\${ss_acl_mac_${acl}:-}"
+			if [ -z "${raw_match}" ] && [ -z "${raw_ip}" ] && [ -z "${raw_mac}" ]; then
+				cleanup_acl_rule "${acl}"
+			fi
 		fi
 	done
 	echo ${valid_acl_nu}

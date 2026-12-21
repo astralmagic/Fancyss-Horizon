@@ -14,7 +14,7 @@ const globals = {
 };
 const checkboxes = new Set(['ss_basic_enable', 'ss_basic_proxy_ipv6', 'ss_basic_block_webrtc', 'ss_basic_block_webrtc_ipv6']);
 
-function exercise(schema) {
+function exercise(schema, aclOnly = false) {
     const fields = {};
     for (const id of [...Object.keys(globals), 'ss_basic_mode', 'ssconf_basic_node', 'ss_basic_name',
         'ss_basic_password', 'ss_basic_port', 'ss_basic_server', 'ss_basic_method', 'ss_basic_ss_obfs',
@@ -74,6 +74,10 @@ function exercise(schema) {
         is_node_type_chain_supported is_node_id_chain_supported apply_dialer_proxy_to_node_bag
         get_node_storage_schema is_node_runtime_field is_node_bool_field sync_ipv6_proxy_ui
         refresh_ipv6_node_options refresh_webrtc_node_options save compfilter get_compare_store
+        validate_acl_row_source is_valid_acl_mac_str is_valid_acl_ipv4_host is_valid_acl_ipv4_source
+        handle_acl_ip_input handle_acl_match_change update_acl_input_source_title setClientIP set_acl_input_mac
+        get_acl_source_title get_acl_source_meta acl_ipv6_proxy_enabled is_acl_cidr_ip
+        addTr delTr getACLConfigs refresh_acl_table get_acl_udp_value get_acl_quic_value is_acl_game_mode
         is_valid_static_ipv4_addr is_valid_static_ipv6_addr is_valid_static_ip_cidr validate_static_ip_cidr_textarea
         get_node_type should_save_main_panel_node sync_shunt_current_node_selection normalize_xray_alpn_selection save_xray_alpn_fields`.split(/\s+/);
     ctx.$.inArray = (item, array) => array.indexOf(item);
@@ -101,6 +105,64 @@ function exercise(schema) {
             assert.equal(displayed, expectedChanges[key] ?? saved, key);
         }
     }
+    if (aclOnly) {
+        // addTr/delTr persist immediately and only refresh db_acl. Reuse the last row ID
+        // and switch back to the original match mode before applying the page.
+        Object.assign(store, {ss_acl_ip_1: '192.168.50.10', ss_acl_match_1: 'ip',
+            ss_acl_mode_1: '0', ss_acl_port_1: 'all'});
+        ctx.get_dbus_data();
+        const acl = Object.fromEntries(Object.entries(store).filter(([key]) => key.startsWith('ss_acl_')));
+        ctx.$ = Object.assign(id => ({attr: () => id.id, val: () => fields[id.slice(1)].value}), ctx.$);
+        ctx.$.trim = s => s.trim();
+        ctx.$.ajax = opts => {
+            if (opts.type === 'POST') {
+                for (const [key, value] of Object.entries(JSON.parse(opts.data).fields)) {
+                    if (value === '') delete acl[key];
+                    else acl[key] = value;
+                }
+                opts.success({});
+            } else opts.success({result: [{...acl}]});
+        };
+        ctx.apply_acl_form_states = ctx.bind_acl_mode_sync = ctx.hideClients_Block = () => {};
+        ctx.get_acl_port_save_value = () => 'all';
+        ctx.get_acl_checkbox_save_value = () => '0';
+        ctx.refresh_acl_html = () => {
+            const rows = Object.keys(ctx.getACLConfigs()).map(id => ({getAttribute: () => 'acl_tr_' + id}));
+            for (const [key, value] of Object.entries(acl)) fields[key] = {value};
+            fields.ACL_table = {getElementsByTagName: () => [{}, ...rows, {}]};
+        };
+        ctx.refresh_acl_table();
+        ctx.delTr({id: 'del_1'});
+        assert.equal(ctx.acl_node_max, 0);
+        for (const key of ['ip', 'mac', 'match', 'name', 'mode']) {
+            fields['ss_acl_' + key] = {value: '', removeAttribute() {}};
+        }
+        const mac = 'aa:bb:cc:dd:ee:11';
+        fields.ss_acl_mode.value = '0';
+        ctx.setClientIP('192.168.50.11', mac, 'new');
+        fields.ss_acl_match.value = 'ip_mac';
+        ctx.addTr();
+        assert.equal(acl.ss_acl_match_1, 'ip_mac');
+        fields.ss_acl_match_1.value = 'ip';
+        ctx.save();
+        assert.ok(submitted);
+        assert.equal(submitted.ss_acl_match_1, 'ip');
+        assert.equal(submitted.ss_acl_mac_1, '');
+
+        // A manual IP edit invalidates the previously selected device only in auto mode.
+        for (const suffix of ['', '_1']) {
+            for (const mode of ['', 'mac', 'ip_mac']) {
+                fields['ss_acl_match' + suffix].value = mode;
+                if (!suffix) ctx.setClientIP('192.168.50.11', mac, 'new');
+                else fields.ss_acl_mac_1.value = mac;
+                fields['ss_acl_ip' + suffix].value = '192.168.50.12';
+                ctx.handle_acl_ip_input(suffix);
+                assert.equal(fields['ss_acl_mac' + suffix].value, mode ? mac : '');
+            }
+        }
+        return;
+    }
+
     ctx.get_dbus_data();
     assert.equal(fields.ss_basic_name.value, 'first');
     saveAndCheck({});
@@ -233,6 +295,8 @@ function exercise(schema) {
 
 exercise(1);
 exercise(2);
+exercise(1, true);
+exercise(2, true);
 
 function exerciseRuleIPv6() {
     const fields = {
