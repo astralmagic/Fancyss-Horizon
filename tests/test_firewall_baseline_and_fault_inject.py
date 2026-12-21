@@ -546,29 +546,153 @@ class FirewallBaselineAndFaultInjectTests(unittest.TestCase):
             st = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertTrue(any("ipset:" in h and ":swap" in h for h in st["fault_hits"]))
 
+        # 4) Verify Nth fault injection counter persists across separate read-only invocations (e.g. 2nd iptables -S)
+        with tempfile.TemporaryDirectory(prefix="fss_67a_nth_") as td:
+            tmp = Path(td)
+            _, state_file, env = build_firewall_sim_harness(
+                tmp,
+                {"ss_basic_mode": "2"},
+                extra_env={
+                    "FSS_INJECT_FAIL_FAMILY": "v4",
+                    "FSS_INJECT_FAIL_TABLE": "nat",
+                    "FSS_INJECT_FAIL_OP": "-S",
+                    "FSS_INJECT_FAIL_NTH": "2",
+                },
+            )
+            r1 = subprocess.run(["iptables", "-t", "nat", "-S"], env=env, capture_output=True, text=True, timeout=15)
+            r2 = subprocess.run(["iptables", "-t", "nat", "-S"], env=env, capture_output=True, text=True, timeout=15)
+            r3 = subprocess.run(["iptables", "-t", "nat", "-S"], env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(r1.returncode, 0, "1st read-only call should succeed when NTH=2")
+            self.assertNotEqual(r2.returncode, 0, "2nd read-only call must trigger NTH=2 fault")
+            self.assertEqual(r3.returncode, 0, "3rd read-only call should succeed after NTH=2")
+            st = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(st["cmd_counts"].get("v4:nat:-S"), 3)
+            self.assertEqual(st["fault_hits"], ["iptables:v4:nat:-S#2"])
+
+        # 5) Verify eval_packet separates TPROXY rule hit from table 310 route delivery
+        st_route = sim.empty_net_state()
+        sim.seed_default_ipsets(st_route)
+        st_route["v4"]["mangle"]["PREROUTING"] = ["-p udp -j TPROXY --on-port 3333 --tproxy-mark 0x07"]
+        probe_udp = {
+            "name": "v4_udp_tproxy",
+            "family": "v4",
+            "proto": "udp",
+            "src_ip": "192.168.50.50",
+            "src_mac": "aa:bb:cc:dd:ee:50",
+            "dst_ip": "142.250.190.14",
+            "dst_port": 443,
+            "in_iface": "br0",
+            "hook": "PREROUTING",
+        }
+        got_missing = sim.eval_packet(st_route, probe_udp)
+        self.assertEqual(got_missing["verdict"], "MISSING_ROUTE:TPROXY:3333")
+        self.assertEqual(got_missing["rule_hit"], "TPROXY:3333")
+        self.assertFalse(got_missing["route_ok"])
+        st_route["ip_rules_v4"] = ["fwmark 0x7 lookup 310"]
+        st_route["ip_routes_v4"] = ["local 0.0.0.0/0 dev lo table 310"]
+        got_ok = sim.eval_packet(st_route, probe_udp)
+        self.assertEqual(got_ok["verdict"], "TPROXY:3333")
+        self.assertTrue(got_ok["route_ok"])
+
     def test_outer_dispatcher_fallback_and_lock_release_on_reload_failure(self):
-        """67-A: Verify ss_config.sh reload_fancyss_scopes falls back to start_fancyss and releases lock."""
-        fn_code = extract_shell_functions(SS_CONFIG_SH_PATH, ["reload_fancyss_scopes"])
+        """67-A: Verify ss_config.sh lock contention, reload_fancyss_scopes fallback, and lock release."""
+        fn_code = extract_shell_functions(SS_CONFIG_SH_PATH, ["set_lock", "unset_lock", "reload_fancyss_scopes"])
+        # macOS bash 3.2 drops flock state on FDs >= 10 across exec; keep unmodified FD 1000 on Linux CI.
+        if os.uname().sysname == "Darwin":
+            fn_code = fn_code.replace("1000", "9")
         with tempfile.TemporaryDirectory(prefix="fss_67a_disp_") as td:
             tmp = Path(td)
             calls_log = tmp / "calls.log"
-            script = f"""#!/bin/sh
+            lock_file = tmp / "fancyss.lock"
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            if shutil.which("flock") is None:
+                # Portable fcntl-based flock shim on hosts without util-linux flock (e.g. macOS)
+                flock_shim = bin_dir / "flock"
+                flock_shim.write_text(
+                    """#!/usr/bin/env python3
+import fcntl, os, sys
+args = sys.argv[1:]
+nonblock = "-n" in args
+unlock = "-u" in args
+fds = [int(a) for a in args if a.isdigit()]
+if not fds:
+    sys.exit(2)
+fd = fds[-1]
+try:
+    if unlock:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    else:
+        flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblock else 0)
+        fcntl.flock(fd, flags)
+except BlockingIOError:
+    sys.exit(1)
+sys.exit(0)
+""",
+                    encoding="utf-8",
+                )
+                flock_shim.chmod(0o755)
+
+            # Helper child script simulating a second concurrent ss_config.sh invocation
+            contender = tmp / "contender.sh"
+            contender.write_text(
+                f"""#!/bin/bash
 set -u
+export PATH="{bin_dir}:$PATH"
+LOCK_FILE="{lock_file}"
+ACTION="2"
 CALLS_LOG="{calls_log}"
+http_response() {{ printf 'LOCK_BUSY:%s\\n' "$1" >> "${{CALLS_LOG}}"; }}
+{fn_code}
+set_lock
+printf 'ACQUIRED:%s\\n' "$1" >> "${{CALLS_LOG}}"
+unset_lock
+""",
+                encoding="utf-8",
+            )
+            contender.chmod(0o755)
+
+            script = f"""#!/bin/bash
+set -u
+export PATH="{bin_dir}:$PATH"
+LOCK_FILE="{lock_file}"
+ACTION="1"
+CALLS_LOG="{calls_log}"
+http_response() {{ printf 'LOCK_BUSY:%s\\n' "$1" >> "${{CALLS_LOG}}"; }}
 start_fancyss() {{ printf 'FALLBACK_START\\n' >> "${{CALLS_LOG}}"; return 0; }}
 sh() {{
     printf 'SH %s\\n' "$*" >> "${{CALLS_LOG}}"
     return 1
 }}
-rm() {{ /bin/rm "$@"; }}
 {fn_code}
+
+# 1) Acquire real lock via set_lock
+set_lock
+[ -f "${{LOCK_FILE}}" ] || exit 10
+
+# 2) Verify a separate concurrent process CANNOT acquire the lock while held
+if bash "{contender}" while_held; then
+    echo "concurrent lock unexpectedly succeeded" >&2
+    exit 11
+fi
+
+# 3) Run reload_fancyss_scopes (fails -> falls back to start_fancyss), then release via unset_lock
 reload_fancyss_scopes "reload_iptables"
+unset_lock
+[ ! -e "${{LOCK_FILE}}" ] || exit 12
+
+# 4) Verify a separate subsequent process CAN re-acquire and release the lock cleanly
+bash "{contender}" after_release || exit 13
+[ ! -e "${{LOCK_FILE}}" ] || exit 14
 """
-            res = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=15)
             self.assertEqual(res.returncode, 0, res.stderr)
             logged = calls_log.read_text(encoding="utf-8")
+            self.assertIn("LOCK_BUSY:2", logged)
+            self.assertNotIn("ACQUIRED:while_held", logged)
             self.assertIn("reload_scopes iptables", logged)
             self.assertIn("FALLBACK_START", logged)
+            self.assertIn("ACQUIRED:after_release", logged)
 
     def test_probe_script_syntax_and_readonly_execution(self):
         """67-A: Verify scripts/probe_67a_firewall_baseline.sh syntax & read-only probe output."""

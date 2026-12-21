@@ -130,6 +130,7 @@ def should_inject_fault(st, family, table, op):
     cnt = st["cmd_counts"].get(key, 0) + 1
     st["cmd_counts"][key] = cnt
     if inj_nth > 0 and cnt != inj_nth:
+        save_state(st)
         return False
     st["fault_hits"].append(f"{TOOL}:{key}#{cnt}")
     save_state(st)
@@ -526,7 +527,14 @@ def handle_ip():
 
     if sub == "rule":
         if action in ("show", "list", ""):
+            want_tbl = ""
+            if "table" in args:
+                tidx = args.index("table")
+                if tidx + 1 < len(args):
+                    want_tbl = args[tidx + 1]
             for r in st[rules_key]:
+                if want_tbl and f"lookup {want_tbl}" not in r and f"table {want_tbl}" not in r:
+                    continue
                 print(r)
             return 0
         if action == "add":
@@ -545,7 +553,14 @@ def handle_ip():
             return 0
     if sub == "route":
         if action in ("show", "list", ""):
+            want_tbl = ""
+            if "table" in args:
+                tidx = args.index("table")
+                if tidx + 1 < len(args):
+                    want_tbl = args[tidx + 1]
             for r in st[routes_key]:
+                if want_tbl and f"table {want_tbl}" not in r:
+                    continue
                 print(r)
             return 0
         if action in ("add", "replace"):
@@ -772,10 +787,30 @@ def _eval_chain(tmap: dict[str, list[str]], chain: str, pkt: dict[str, Any], sta
     return "CONTINUE", chain
 
 
-def eval_packet(state: dict[str, Any], pkt: dict[str, Any]) -> dict[str, str]:
+def _has_tproxy_policy_route(state: dict[str, Any], fam: str) -> bool:
+    rules = state.get("ip_rules_v6" if fam == "v6" else "ip_rules_v4", [])
+    routes = state.get("ip_routes_v6" if fam == "v6" else "ip_routes_v4", [])
+    has_rule = any(
+        ("fwmark 0x7" in r or "fwmark 0x07" in r) and ("lookup 310" in r or "table 310" in r)
+        for r in rules
+    )
+    if fam == "v6":
+        has_route = any(
+            ("local ::/0 dev lo" in r or "local default dev lo" in r) and "table 310" in r
+            for r in routes
+        )
+    else:
+        has_route = any(
+            ("local 0.0.0.0/0 dev lo" in r or "local default dev lo" in r) and "table 310" in r
+            for r in routes
+        )
+    return has_rule and has_route
+
+
+def eval_packet(state: dict[str, Any], pkt: dict[str, Any]) -> dict[str, Any]:
     """Evaluate a packet across mangle/nat/filter in Netfilter hook order.
 
-    Returns dict with keys: verdict, hit_table, hit_chain.
+    Returns dict with keys: verdict, hit_table, hit_chain (and rule_hit/route_ok for TPROXY/MARK).
     """
     fam = pkt["family"]
     hook = pkt.get("hook", "PREROUTING")
@@ -783,7 +818,9 @@ def eval_packet(state: dict[str, Any], pkt: dict[str, Any]) -> dict[str, str]:
         # 1. mangle/PREROUTING (UDP TPROXY & WebRTC proxy)
         v, hc = _eval_chain(state[fam]["mangle"], "PREROUTING", pkt, state)
         if v.startswith("TPROXY:"):
-            return {"verdict": v, "hit_table": "mangle", "hit_chain": hc}
+            route_ok = _has_tproxy_policy_route(state, fam)
+            verdict = v if route_ok else f"MISSING_ROUTE:{v}"
+            return {"verdict": verdict, "rule_hit": v, "route_ok": route_ok, "hit_table": "mangle", "hit_chain": hc}
         # 2. nat/PREROUTING (TCP REDIRECT & DNS DNAT)
         v, hc = _eval_chain(state[fam]["nat"], "PREROUTING", pkt, state)
         if v.startswith(("REDIRECT:", "DNAT:")):
@@ -796,7 +833,9 @@ def eval_packet(state: dict[str, Any], pkt: dict[str, Any]) -> dict[str, str]:
     if hook == "OUTPUT":
         v, hc = _eval_chain(state[fam]["mangle"], "OUTPUT", pkt, state)
         if v.startswith("MARK:"):
-            return {"verdict": v, "hit_table": "mangle", "hit_chain": hc}
+            route_ok = _has_tproxy_policy_route(state, fam)
+            verdict = v if route_ok else f"MISSING_ROUTE:{v}"
+            return {"verdict": verdict, "rule_hit": v, "route_ok": route_ok, "hit_table": "mangle", "hit_chain": hc}
         v, hc = _eval_chain(state[fam]["nat"], "OUTPUT", pkt, state)
         if v.startswith("REDIRECT:"):
             return {"verdict": v, "hit_table": "nat", "hit_chain": hc}
