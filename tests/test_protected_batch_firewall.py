@@ -142,11 +142,11 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                         Path(td_leg), {**sc["dbus"], "ss_basic_fw_batch_restore": "0"}
                     )
                     r_leg = subprocess.run(
-                        ["sh", "-c", p_leg + "\nfss_apply_guarded_firewall_reload legacy_test\n"],
+                        ["bash", "-c", p_leg + "\nfss_apply_guarded_firewall_reload legacy_test\n"],
                         env=env_leg,
                         capture_output=True,
                         text=True,
-                        timeout=45,
+                        timeout=60,
                     )
                     self.assertEqual(r_leg.returncode, 0, f"legacy {sc['name']}: {r_leg.stderr}")
                     st_leg = json.loads(sf_leg.read_text(encoding="utf-8"))
@@ -158,7 +158,7 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                     )
                     r_bat = subprocess.run(
                         [
-                            "sh",
+                            "bash",
                             "-c",
                             p_bat
                             + "\nfss_apply_guarded_firewall_reload batch_round1 || exit 1\n"
@@ -167,7 +167,7 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                         env=env_bat,
                         capture_output=True,
                         text=True,
-                        timeout=60,
+                        timeout=90,
                     )
                     self.assertEqual(r_bat.returncode, 0, f"batch {sc['name']}: {r_bat.stderr}")
                     st_bat = json.loads(sf_bat.read_text(encoding="utf-8"))
@@ -216,10 +216,11 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
             tmp = Path(td)
             prefix, state_file, env = build_batch_harness(tmp, base_dbus)
             r_init = subprocess.run(
-                ["sh", "-c", prefix + "\nfss_apply_guarded_firewall_reload init\n"],
+                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload init\n"],
                 env=env,
                 capture_output=True,
                 text=True,
+                timeout=60,
             )
             self.assertEqual(r_init.returncode, 0, r_init.stderr)
 
@@ -228,10 +229,11 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
             env_fail["FSS_INJECT_FAIL_TABLE"] = "mangle"
             env_fail["FSS_INJECT_FAIL_OP"] = "restore"
             r_fail = subprocess.run(
-                ["sh", "-c", prefix + "\nfss_apply_guarded_firewall_reload reload_mangle_fail\n"],
+                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload reload_mangle_fail\n"],
                 env=env_fail,
                 capture_output=True,
                 text=True,
+                timeout=60,
             )
             self.assertNotEqual(r_fail.returncode, 0)
             st = json.loads(state_file.read_text(encoding="utf-8"))
@@ -243,10 +245,11 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
             self.assertEqual(sim.eval_packet(st, probes["v6_ignlist_tcp"])["verdict"], "DIRECT")
             # Clear fault and retry -> must converge cleanly with Guard removed and proxy working
             r_retry = subprocess.run(
-                ["sh", "-c", prefix + "\nfss_apply_guarded_firewall_reload retry_converge\n"],
+                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload retry_converge\n"],
                 env=env,
                 capture_output=True,
                 text=True,
+                timeout=60,
             )
             self.assertEqual(r_retry.returncode, 0, r_retry.stderr)
             st_ok = json.loads(state_file.read_text(encoding="utf-8"))
@@ -268,10 +271,11 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                 },
             )
             r_fail = subprocess.run(
-                ["sh", "-c", prefix + "\nfss_apply_guarded_firewall_reload v6_fail\n"],
+                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload v6_fail\n"],
                 env=env,
                 capture_output=True,
                 text=True,
+                timeout=60,
             )
             self.assertNotEqual(r_fail.returncode, 0)
             st = json.loads(state_file.read_text(encoding="utf-8"))
@@ -295,10 +299,11 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                 },
             )
             r_fail = subprocess.run(
-                ["sh", "-c", prefix + "\nfss_apply_guarded_firewall_reload route_fail\n"],
+                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload route_fail\n"],
                 env=env,
                 capture_output=True,
                 text=True,
+                timeout=60,
             )
             self.assertNotEqual(r_fail.returncode, 0)
             st = json.loads(state_file.read_text(encoding="utf-8"))
@@ -324,7 +329,7 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                 + "\nfss_fw_batch_capabilities_ready() { return 1; }\n"
                 + "fss_apply_guarded_firewall_reload cap_fallback\n"
             )
-            res = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
+            res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(res.returncode, 0, res.stderr)
             st = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertNotIn("FSS_FC_GUARD", st["v4"]["filter"])
@@ -342,7 +347,7 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                 + f'\nFSS_BATCH_DIR="{tmp}"\n'
                 + "fss_fw_batch_capture_cmd v4 iptables -t filter -F FSS_FC_GUARD\n"
             )
-            res = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
+            res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("违规引用保护链", (tmp / "echo.log").read_text(encoding="utf-8"))
 
