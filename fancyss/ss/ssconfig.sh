@@ -1109,6 +1109,7 @@ write_ipv6_runtime_state() {
 		printf '%s\n' "RUNTIME_MODE=${rt_mode}" "WAIT_STATE=${wait_state}" \
 			"WAIT_REASON=${wait_reason}" "WANT_MODE=${want_mode}" \
 			"SHUNT_INGRESS=${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-0}" \
+			"NODE_IPV4_ONLY=${ss_basic_node_ipv4_only:-0}" \
 			"CONFIG_VER=${cfg_ver}" "GENERATION=${gen}" "UPDATED_AT=${now_ts}"
 	} > "${tmp_file}" 2>/dev/null && mv -f "${tmp_file}" "${state_file}" 2>/dev/null || {
 		rm -f "${tmp_file}" >/dev/null 2>&1 || true
@@ -1147,6 +1148,7 @@ read_ipv6_runtime_state() {
 	FSS_IPV6_STATE_WAIT_REASON=""
 	FSS_IPV6_STATE_WANT_MODE=""
 	FSS_IPV6_STATE_SHUNT_INGRESS=""
+	FSS_IPV6_STATE_NODE_IPV4_ONLY="0"
 	FSS_IPV6_STATE_CONFIG_VER=""
 	FSS_IPV6_STATE_GENERATION=""
 	FSS_IPV6_STATE_UPDATED_AT=""
@@ -1158,6 +1160,7 @@ read_ipv6_runtime_state() {
 		WAIT_REASON) FSS_IPV6_STATE_WAIT_REASON="${val}" ;;
 		WANT_MODE) FSS_IPV6_STATE_WANT_MODE="${val}" ;;
 		SHUNT_INGRESS) FSS_IPV6_STATE_SHUNT_INGRESS="${val}" ;;
+		NODE_IPV4_ONLY) FSS_IPV6_STATE_NODE_IPV4_ONLY="${val}" ;;
 		CONFIG_VER) FSS_IPV6_STATE_CONFIG_VER="${val}" ;;
 		GENERATION) FSS_IPV6_STATE_GENERATION="${val}" ;;
 		UPDATED_AT) FSS_IPV6_STATE_UPDATED_AT="${val}" ;;
@@ -3203,6 +3206,9 @@ shunt_hot_restart_eligible() {
 	[ -x "/koolshare/scripts/ss_shunt_hot_reload.sh" ] || return 1
 	[ -s "/koolshare/ss/xray.json" ] || return 1
 	ipv6_rule_policy_requires_restart && return 1
+	# 节点保留域名时，切换解析策略不会改变 xray.json，已有连接仍沿用旧地址。
+	read_ipv6_runtime_state || return 1
+	[ "${FSS_IPV6_STATE_NODE_IPV4_ONLY}" = "${ss_basic_node_ipv4_only:-0}" ] || return 1
 	pidof xray >/dev/null 2>&1 || return 1
 	return 0
 }
