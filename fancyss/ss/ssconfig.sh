@@ -8792,28 +8792,88 @@ get_acl_source_rule4() {
 	local acl="$1"
 	local ipaddr=""
 	local acl_mac=""
-	eval ipaddr=\$ss_acl_ip_${acl}
-	if acl_is_cidr_rule "${ipaddr}"; then
-		echo "$(factor "${ipaddr}" "-s")"
+	local raw_match=""
+	if type resolve_acl_rule_spec >/dev/null 2>&1; then
+		resolve_acl_rule_spec "${acl}" || return 1
+		[ -n "${ACL_SPEC_RULE4}" ] || return 1
+		echo "${ACL_SPEC_RULE4}"
 		return 0
 	fi
-	acl_mac=$(resolve_acl_mac "${acl}")
-	if [ -n "${acl_mac}" ]; then
+	eval "ipaddr=\${ss_acl_ip_${acl}:-}"
+	eval "raw_match=\${ss_acl_match_${acl}:-}"
+	case "${raw_match}" in
+	mac)
+		acl_mac=$(resolve_acl_mac "${acl}")
+		[ -n "${acl_mac}" ] || return 1
 		echo "-m mac --mac-source ${acl_mac}"
-	else
-		echo "$(factor "${ipaddr}" "-s")"
-	fi
+		return 0
+		;;
+	ip)
+		[ -n "${ipaddr}" ] && is_valid_acl_source "${ipaddr}" || return 1
+		echo "-s ${ipaddr}"
+		return 0
+		;;
+	ip_mac)
+		[ -n "${ipaddr}" ] && ! acl_is_cidr_rule "${ipaddr}" && is_valid_acl_source "${ipaddr}" || return 1
+		acl_mac=$(resolve_acl_mac "${acl}")
+		[ -n "${acl_mac}" ] || return 1
+		echo "-s ${ipaddr} -m mac --mac-source ${acl_mac}"
+		return 0
+		;;
+	"")
+		if acl_is_cidr_rule "${ipaddr}"; then
+			echo "$(factor "${ipaddr}" "-s")"
+			return 0
+		fi
+		acl_mac=$(resolve_acl_mac "${acl}")
+		if [ -n "${acl_mac}" ]; then
+			echo "-m mac --mac-source ${acl_mac}"
+		else
+			[ -n "${ipaddr}" ] || return 1
+			echo "$(factor "${ipaddr}" "-s")"
+		fi
+		return 0
+		;;
+	*)
+		return 1
+		;;
+	esac
 }
 
 get_acl_source_rule6() {
 	local acl="$1"
 	local ipaddr=""
 	local acl_mac=""
-	eval ipaddr=\$ss_acl_ip_${acl}
-	acl_is_cidr_rule "${ipaddr}" && return 1
-	acl_mac=$(resolve_acl_mac "${acl}")
-	[ -n "${acl_mac}" ] || return 1
-	echo "-m mac --mac-source ${acl_mac}"
+	local raw_match=""
+	if type resolve_acl_rule_spec >/dev/null 2>&1; then
+		resolve_acl_rule_spec "${acl}" || return 1
+		[ -n "${ACL_SPEC_RULE6}" ] || return 1
+		echo "${ACL_SPEC_RULE6}"
+		return 0
+	fi
+	eval "ipaddr=\${ss_acl_ip_${acl}:-}"
+	eval "raw_match=\${ss_acl_match_${acl}:-}"
+	case "${raw_match}" in
+	ip|ip_mac)
+		return 1
+		;;
+	mac)
+		acl_mac=$(resolve_acl_mac "${acl}")
+		[ -n "${acl_mac}" ] || return 1
+		echo "-m mac --mac-source ${acl_mac}"
+		return 0
+		;;
+	"")
+		acl_is_cidr_rule "${ipaddr}" && return 1
+		acl_mac=$(resolve_acl_mac "${acl}")
+		[ -n "${acl_mac}" ] || return 1
+		echo "-m mac --mac-source ${acl_mac}"
+		return 0
+		;;
+	*)
+		return 1
+		;;
+	esac
 }
 
 apply_acl_udp_rule() {
@@ -8882,10 +8942,14 @@ resolve_ipv6_default_acl() {
 	local acl_nu=$(get_acl_rule_indexes)
 	local acl=""
 	local ipaddr=""
+	local acl_desc=""
+	local raw_match=""
 	local source_rule6=""
 
 	IPV6_ACL_RULES=""
 	IPV6_ACL_SKIP_CIDR=""
+	IPV6_ACL_SKIP_IP_MODE=""
+	IPV6_ACL_SKIP_IP_MAC=""
 	IPV6_ACL_SKIP_NOMAC=""
 	IPV6_ACL_TOTAL_COUNT="0"
 	IPV6_ACL_ACTIVE_COUNT="0"
@@ -8895,10 +8959,23 @@ resolve_ipv6_default_acl() {
 		IPV6_ACL_DEFAULT_MODE="$(resolve_acl_default_mode 1)"
 		for acl in ${acl_nu}
 		do
-			ipaddr=$(eval echo \$ss_acl_ip_${acl})
+			eval "ipaddr=\${ss_acl_ip_${acl}:-}"
+			eval "raw_match=\${ss_acl_match_${acl}:-}"
+			acl_desc="${ipaddr}"
+			if type resolve_acl_rule_spec >/dev/null 2>&1 && resolve_acl_rule_spec "${acl}"; then
+				acl_desc="${ACL_SPEC_DESC:-${ipaddr}}"
+			fi
 			IPV6_ACL_TOTAL_COUNT=$((${IPV6_ACL_TOTAL_COUNT} + 1))
-			if acl_is_cidr_rule "${ipaddr}"; then
-				IPV6_ACL_SKIP_CIDR=$(append_acl_desc_list "${IPV6_ACL_SKIP_CIDR}" "${ipaddr}")
+			if [ "${raw_match}" = "ip" ]; then
+				IPV6_ACL_SKIP_IP_MODE=$(append_acl_desc_list "${IPV6_ACL_SKIP_IP_MODE}" "${acl_desc}")
+				continue
+			fi
+			if [ "${raw_match}" = "ip_mac" ]; then
+				IPV6_ACL_SKIP_IP_MAC=$(append_acl_desc_list "${IPV6_ACL_SKIP_IP_MAC}" "${acl_desc}")
+				continue
+			fi
+			if [ -z "${raw_match}" ] && acl_is_cidr_rule "${ipaddr}"; then
+				IPV6_ACL_SKIP_CIDR=$(append_acl_desc_list "${IPV6_ACL_SKIP_CIDR}" "${acl_desc}")
 				continue
 			fi
 			source_rule6=$(get_acl_source_rule6 ${acl})
@@ -8906,7 +8983,7 @@ resolve_ipv6_default_acl() {
 				IPV6_ACL_RULES="${IPV6_ACL_RULES} ${acl}"
 				IPV6_ACL_ACTIVE_COUNT=$((${IPV6_ACL_ACTIVE_COUNT} + 1))
 			else
-				IPV6_ACL_SKIP_NOMAC=$(append_acl_desc_list "${IPV6_ACL_SKIP_NOMAC}" "${ipaddr}")
+				IPV6_ACL_SKIP_NOMAC=$(append_acl_desc_list "${IPV6_ACL_SKIP_NOMAC}" "${acl_desc}")
 			fi
 		done
 		if [ "${IPV6_ACL_ACTIVE_COUNT}" -gt "0" ];then
@@ -8979,11 +9056,14 @@ apply_quic_block() {
 	if [ -n "$acl_nu" ]; then
 		# 先设定访问控制内的主机
 		for acl in $acl_nu; do
-			ipaddr=$(eval echo \$ss_acl_ip_$acl)
+			eval "ipaddr=\${ss_acl_ip_${acl}:-}"
+			source_rule=$(get_acl_source_rule4 ${acl}) || continue
+			[ -n "${source_rule}" ] || continue
+			acl_desc="${ACL_SPEC_DESC:-${ipaddr}}"
 			proxy_mode=$(eval echo \$ss_acl_mode_$acl)
 			udp_flag=$(get_acl_udp_flag ${acl} ${proxy_mode})
 			quic_flag=$(get_acl_quic_flag ${acl} ${proxy_mode} "${udp_flag}")
-			apply_acl_quic_filter_rule "${ipaddr}" "$(get_acl_source_rule4 ${acl})" "${proxy_mode}" "${quic_flag}" || return 1
+			apply_acl_quic_filter_rule "${acl_desc}" "${source_rule}" "${proxy_mode}" "${quic_flag}" || return 1
 		done
 		default_mode="$(resolve_acl_default_mode 1)"
 		udp_flag=$(get_acl_udp_flag "" "${default_mode}")
@@ -9146,9 +9226,25 @@ lan_access_control() {
 	if [ -n "$acl_nu" ]; then
 		acl_default_label="剩余主机"
 		for acl in $acl_nu; do
-			ipaddr=$(eval echo \$ss_acl_ip_$acl)
-			ipaddr_hex=$(get_acl_ip_mark "${ipaddr}")
-			source_rule=$(get_acl_source_rule4 ${acl})
+			eval "ipaddr=\${ss_acl_ip_${acl}:-}"
+			source_rule=""
+			ipaddr_hex=""
+			acl_desc="${ipaddr}"
+			acl_match_label="legacy"
+			if type resolve_acl_rule_spec >/dev/null 2>&1; then
+				if ! resolve_acl_rule_spec "${acl}"; then
+					echo_date "⚠️跳过无效ACL规则 #${acl}（原因：${ACL_SPEC_REASON:-invalid}），保留原配置不编译为全客户端规则。"
+					continue
+				fi
+				source_rule="${ACL_SPEC_RULE4}"
+				ipaddr_hex="${ACL_SPEC_EXT_MARK}"
+				acl_desc="${ACL_SPEC_DESC:-${ipaddr}}"
+				acl_match_label="${ACL_SPEC_MATCH:-legacy}"
+			else
+				source_rule=$(get_acl_source_rule4 ${acl}) || continue
+				[ -n "${ipaddr}" ] && ipaddr_hex=$(get_acl_ip_mark "${ipaddr}")
+			fi
+			[ -n "${source_rule}" ] || continue
 			proxy_mode=$(eval echo \$ss_acl_mode_$acl)
 			ports=$(resolve_acl_ports "$(eval echo \$ss_acl_port_$acl)" "${proxy_mode}")
 			proxy_name=$(eval echo \$ss_acl_name_$acl)
@@ -9156,18 +9252,22 @@ lan_access_control() {
 			quic_flag=$(get_acl_quic_flag ${acl} ${proxy_mode} "${udp_flag}")
 			if [ "$ports" == "all" ]; then
 				ports=""
-				echo_date "加载ACL规则：【$ipaddr】【全部端口】模式为：$(get_mode_name $proxy_mode)"
+				echo_date "加载ACL规则：【${acl_desc}】【全部端口】模式为：$(get_mode_name $proxy_mode)"
 			else
-				echo_date "加载ACL规则：【$ipaddr】【$ports】模式为：$(get_mode_name $proxy_mode)"
+				echo_date "加载ACL规则：【${acl_desc}】【${ports}】模式为：$(get_mode_name $proxy_mode)"
 			fi
 			# 1 acl in SHADOWSOCKS for nat
 			iptables -t nat -A SHADOWSOCKS ${source_rule} -p tcp $(factor $ports "-m multiport --dport") -$(get_jump_mode $proxy_mode) $(get_action_chain $proxy_mode) || return 1
 			
 			# 2 acl in OUTPUT（used by koolproxy）
-			iptables -t nat -A SHADOWSOCKS_EXT -p tcp $(factor $ports "-m multiport --dport") -m mark --mark "$ipaddr_hex" -$(get_jump_mode $proxy_mode) $(get_action_chain $proxy_mode) || return 1
+			if [ -n "${ipaddr_hex}" ]; then
+				iptables -t nat -A SHADOWSOCKS_EXT -p tcp $(factor $ports "-m multiport --dport") -m mark --mark "$ipaddr_hex" -$(get_jump_mode $proxy_mode) $(get_action_chain $proxy_mode) || return 1
+			else
+				echo_date "ACL提示：【${acl_desc}】（匹配方式：${acl_match_label}）无法在SHADOWSOCKS_EXT中按单IP mark精确表达，已跳过EXT映射以避免扩大匹配范围。"
+			fi
 			
 			# 3 acl in SHADOWSOCKS for mangle
-			apply_acl_udp_rule "${ipaddr}" "${source_rule}" "${ports}" "${proxy_mode}" "${udp_flag}" "${quic_flag}" || return 1
+			apply_acl_udp_rule "${acl_desc}" "${source_rule}" "${ports}" "${proxy_mode}" "${udp_flag}" "${quic_flag}" || return 1
 		done
 
 		default_mode="$(resolve_acl_default_mode 1)"
@@ -9196,6 +9296,7 @@ lan_access_control() {
 	dbus remove ss_acl_port
 	dbus remove ss_acl_udp
 	dbus remove ss_acl_quic
+	dbus remove ss_acl_match
 	return 0
 }
 
@@ -10246,6 +10347,12 @@ _start_ipv6_iptables() {
 	if [ -n "${IPV6_ACL_SKIP_CIDR}" ];then
 		echo_date "IPv6 ACL提示：以下CIDR规则继续仅用于IPv4：${IPV6_ACL_SKIP_CIDR}"
 	fi
+	if [ -n "${IPV6_ACL_SKIP_IP_MODE}" ];then
+		echo_date "IPv6 ACL提示：以下仅IP(CIDR)匹配规则无法确定IPv6来源，继续仅用于IPv4并走IPv6默认规则：${IPV6_ACL_SKIP_IP_MODE}"
+	fi
+	if [ -n "${IPV6_ACL_SKIP_IP_MAC}" ];then
+		echo_date "IPv6 ACL提示：以下IP+MAC规则禁止退化为共享MAC匹配，继续仅用于IPv4并走IPv6默认规则：${IPV6_ACL_SKIP_IP_MAC}"
+	fi
 	if [ -n "${IPV6_ACL_SKIP_NOMAC}" ];then
 		echo_date "IPv6 ACL提示：以下主机未获取到MAC，继续仅用于IPv4：${IPV6_ACL_SKIP_NOMAC}"
 	fi
@@ -10413,6 +10520,7 @@ _start_ipv6_iptables() {
 			if [ -z "${source_rule6}" ];then
 				continue
 			fi
+			acl_desc="${ACL_SPEC_DESC:-${ipaddr}}"
 
 			proxy_mode=$(eval echo \$ss_acl_mode_${acl})
 			ports=$(resolve_acl_ports "$(eval echo \$ss_acl_port_${acl})" "${proxy_mode}")
@@ -10420,14 +10528,14 @@ _start_ipv6_iptables() {
 			quic_flag=$(get_acl_quic_flag ${acl} ${proxy_mode} "${udp_flag}")
 			if [ "${ports}" == "all" ]; then
 				ports=""
-				echo_date "加载IPv6 ACL规则：【${ipaddr}】【全部端口】模式为：$(get_mode_name ${proxy_mode})"
+				echo_date "加载IPv6 ACL规则：【${acl_desc}】【全部端口】模式为：$(get_mode_name ${proxy_mode})"
 			else
-				echo_date "加载IPv6 ACL规则：【${ipaddr}】【${ports}】模式为：$(get_mode_name ${proxy_mode})"
+				echo_date "加载IPv6 ACL规则：【${acl_desc}】【${ports}】模式为：$(get_mode_name ${proxy_mode})"
 			fi
 
 			append_if_not_exists6 nat -A SHADOWSOCKS6 ${source_rule6} -p tcp $(factor ${ports} "-m multiport --dport") -$(get_jump_mode ${proxy_mode}) $(get_action_chain6 ${proxy_mode}) || return 1
-			apply_acl_udp_rule6 "${ipaddr}" "${source_rule6}" "${ports}" "${proxy_mode}" "${udp_flag}" "${quic_flag}" || return 1
-			apply_acl_quic_filter_rule6 "${ipaddr}" "${source_rule6}" "${proxy_mode}" "${quic_flag}" || return 1
+			apply_acl_udp_rule6 "${acl_desc}" "${source_rule6}" "${ports}" "${proxy_mode}" "${udp_flag}" "${quic_flag}" || return 1
+			apply_acl_quic_filter_rule6 "${acl_desc}" "${source_rule6}" "${proxy_mode}" "${quic_flag}" || return 1
 		done
 	fi
 
