@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SSCONFIG_SH = ROOT / "fancyss/ss/ssconfig.sh"
 WEBTEST_GEN_SH = ROOT / "fancyss/scripts/ss_webtest_gen.sh"
 WEBTEST_SH = ROOT / "fancyss/scripts/ss_webtest.sh"
-NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.20-linux-x86_64"))
+NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.21-linux-x86_64"))
 XRAY_AARCH64 = ROOT / "fancyss/bin-hnd_v8/xray"
 
 
