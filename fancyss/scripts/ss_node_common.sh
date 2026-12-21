@@ -5648,19 +5648,17 @@ fss_hy2_first_port() {
 }
 
 fss_hy2_parse_hop_interval_opt() {
-	local raw="$1"
-	raw="$(printf '%s' "${raw}" | tr -d ' \t\r\n')"
-	[ -n "${raw}" ] || return 1
-	case "${raw}" in
-	*[sS]) raw="${raw%?}" ;;
-	esac
-	case "${raw}" in
-	""|*[!0-9]*) return 1 ;;
-	esac
-	if [ "${raw}" -lt 5 ] 2>/dev/null; then
-		return 1
-	fi
-	printf '%s\n' "${raw}"
+	awk -v raw="$1" 'BEGIN {
+		gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", raw)
+		sub(/[sS]$/, "", raw)
+		if (raw !~ /^[0-9]+$/) exit 1
+		sub(/^0+/, "", raw)
+		if (raw == "") exit 1
+		if (length(raw) > 10) exit 1
+		val = raw + 0
+		if (val < 5 || val > 2147483647) exit 1
+		printf "%.0f\n", val
+	}'
 }
 
 fss_hy2_hop_seconds() {
