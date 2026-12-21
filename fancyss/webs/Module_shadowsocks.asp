@@ -7970,6 +7970,9 @@ function save() {
 			}
 			dbus["ss_acl_ip_" + rowid] = aclChk.ip;
 			dbus["ss_acl_mac_" + rowid] = aclChk.mac;
+			if (aclChk.match === "ip" && E("ss_acl_mac_" + rowid)) {
+				E("ss_acl_mac_" + rowid).value = "";
+			}
 			if (aclChk.match !== "" || (db_acl && typeof db_acl["ss_acl_match_" + rowid] != "undefined")) {
 				dbus["ss_acl_match_" + rowid] = aclChk.match;
 			}
@@ -8286,6 +8289,14 @@ function save() {
 		strip_legacy_node_fields(dbus, node_sel);
 	}
 	var post_dbus = compfilter(get_compare_store(), dbus);
+	if (typeof db_acl !== "undefined" && db_acl) {
+		var aclClearRegex = /^ss_acl_(?:ip|mac|match|name)_(\d+)$/;
+		for (var aclKey in dbus) {
+			if (aclClearRegex.test(aclKey) && dbus[aclKey] === "" && db_acl[aclKey]) {
+				post_dbus[aclKey] = "";
+			}
+		}
+	}
 	var submit_arg = "start";
 	if (dbus["ss_basic_enable"] == "1") {
 		submit_arg = resolve_config_submit_action(post_dbus);
@@ -16520,7 +16531,7 @@ function validate_acl_row_source(matchMode, ipRaw, macRaw, rowLabel) {
 		if (!is_valid_acl_ipv4_source(ip)) {
 			return { ok: false, reason: label + "：仅 IP(CIDR) 匹配必须填写合法 IPv4 或 IPv4 CIDR。" };
 		}
-		return { ok: true, match: match, ip: ip, mac: mac };
+		return { ok: true, match: match, ip: ip, mac: "" };
 	}
 	if (match === "ip_mac") {
 		if (!is_valid_acl_ipv4_host(ip)) {
@@ -16796,6 +16807,11 @@ function get_acl_source_meta(ip, mac, matchMode) {
 			title: "IP + MAC 组合匹配（" + (ip || "?") + " + " + (mac ? String(mac).toLowerCase() : "?") + "）：IPv4 需同时命中 IP 与 MAC；" + (ipv6Enabled ? "禁止退化为共享 MAC 匹配 IPv6，IPv6 走默认规则" : "仅作用于 IPv4 ACL")
 		};
 	}
+	if (match !== "") {
+		return {
+			title: "无效的匹配方式（" + match + "）：该规则将被后台跳过，请重新选择有效的匹配方式"
+		};
+	}
 	if (is_acl_cidr_ip(ip)) {
 		return {
 			title: ipv6Enabled ? "CIDR规则使用IP/CIDR匹配，仅用于IPv4 ACL，不使用MAC匹配" : "CIDR规则使用IP/CIDR匹配，当前仅用于IPv4 ACL"
@@ -16871,6 +16887,16 @@ function show_acl_source_tip(event, obj) {
 	var ip = obj.getAttribute("data-acl-ip") || obj.textContent || "";
 	var mac = obj.getAttribute("data-acl-mac") || "";
 	var matchMode = obj.getAttribute("data-acl-match") || "";
+	var rowMatch = /^ss_acl_src_span_(\d+)$/.exec(obj.id || "");
+	if (rowMatch) {
+		var rid = rowMatch[1];
+		if (E("ss_acl_ip_" + rid)) ip = $.trim(E("ss_acl_ip_" + rid).value || "");
+		if (E("ss_acl_mac_" + rid)) mac = $.trim(E("ss_acl_mac_" + rid).value || "").toLowerCase();
+		if (E("ss_acl_match_" + rid)) matchMode = String(E("ss_acl_match_" + rid).value || "");
+		obj.setAttribute("data-acl-ip", ip);
+		obj.setAttribute("data-acl-mac", mac);
+		obj.setAttribute("data-acl-match", matchMode);
+	}
 	var text = get_acl_source_title(ip, mac, matchMode);
 	if (!text) {
 		return;
@@ -16915,9 +16941,11 @@ function handle_acl_match_change(selectId) {
 	var rid = m[1];
 	var span = E("ss_acl_src_span_" + rid);
 	if (span) {
-		var ip = E("ss_acl_ip_" + rid) ? E("ss_acl_ip_" + rid).value : (span.getAttribute("data-acl-ip") || "");
-		var mac = E("ss_acl_mac_" + rid) ? E("ss_acl_mac_" + rid).value : (span.getAttribute("data-acl-mac") || "");
+		var ip = E("ss_acl_ip_" + rid) ? $.trim(E("ss_acl_ip_" + rid).value || "") : (span.getAttribute("data-acl-ip") || "");
+		var mac = E("ss_acl_mac_" + rid) ? $.trim(E("ss_acl_mac_" + rid).value || "").toLowerCase() : (span.getAttribute("data-acl-mac") || "");
 		var mv = E(selectId) ? E(selectId).value : "";
+		span.setAttribute("data-acl-ip", ip);
+		span.setAttribute("data-acl-mac", mac);
 		span.setAttribute("data-acl-match", mv);
 		span.setAttribute("data-acl-tip", get_acl_source_title(ip, mac, mv));
 	}
@@ -16926,15 +16954,11 @@ function handle_acl_match_change(selectId) {
 function render_acl_source_cell(rowid, ip, mac, matchMode) {
 	var title = get_acl_source_title(ip, mac, matchMode);
 	var macLower = String(mac || "").toLowerCase();
-	var display = ip || (macLower ? ("MAC:" + macLower) : "");
 	var code = '';
 	code += '<td width="16%">';
 	code += '<div id="ss_acl_src_span_' + rowid + '" style="display:flex;flex-direction:column;gap:2px;cursor:help;" data-acl-ip="' + escape_acl_attr(ip) + '" data-acl-mac="' + escape_acl_attr(macLower) + '" data-acl-match="' + escape_acl_attr(matchMode || "") + '" data-acl-tip="' + escape_acl_attr(title) + '" onmouseenter="show_acl_source_tip(event, this)" onmousemove="move_acl_source_tip(event)" onmouseleave="hide_acl_source_tip()">';
-	code += '<input type="text" maxlength="18" id="ss_acl_ip_' + rowid + '" class="input_option_2" value="' + escape_acl_attr(ip) + '" placeholder="IP/CIDR(可空)" style="width:94%;margin:0 auto;height:22px;line-height:22px;text-align:center;box-sizing:border-box;" />';
-	code += '<input type="text" maxlength="17" id="ss_acl_mac_' + rowid + '" class="input_option_2" value="' + escape_acl_attr(macLower) + '" placeholder="MAC(可选)" style="width:94%;margin:0 auto;height:20px;line-height:20px;font-size:11px;text-align:center;box-sizing:border-box;" />';
-	if (!ip && !macLower && display) {
-		code += '<span>' + escape_acl_html(display) + '</span>';
-	}
+	code += '<input type="text" maxlength="18" id="ss_acl_ip_' + rowid + '" class="input_option_2" value="' + escape_acl_attr(ip) + '" placeholder="IP/CIDR(可空)" style="width:94%;margin:0 auto;height:22px;line-height:22px;text-align:center;box-sizing:border-box;" oninput="handle_acl_match_change(\'ss_acl_match_' + rowid + '\')" />';
+	code += '<input type="text" maxlength="17" id="ss_acl_mac_' + rowid + '" class="input_option_2" value="' + escape_acl_attr(macLower) + '" placeholder="MAC(可选)" style="width:94%;margin:0 auto;height:20px;line-height:20px;font-size:11px;text-align:center;box-sizing:border-box;" oninput="handle_acl_match_change(\'ss_acl_match_' + rowid + '\')" />';
 	code += '</div>';
 	code += '</td>';
 	return code;

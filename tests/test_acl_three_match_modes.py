@@ -554,6 +554,8 @@ function assert(cond, msg) {{ if (!cond) {{ console.error("FAIL:", msg); process
 assert(validate_acl_row_source("mac", "", "AA:BB:CC:DD:EE:01", "r1").ok === true, "mac empty ip ok");
 assert(validate_acl_row_source("mac", "", "", "r2").ok === false, "mac missing mac rejected");
 assert(validate_acl_row_source("ip", "192.168.50.0/24", "", "r3").ok === true, "ip cidr ok");
+var ipCleared = validate_acl_row_source("ip", "192.168.50.10", "aa:bb:cc:dd:ee:01", "r3b");
+assert(ipCleared.ok === true && ipCleared.mac === "", "ip mode must clear stale mac");
 assert(validate_acl_row_source("ip_mac", "192.168.50.10", "aa:bb:cc:dd:ee:01", "r4").ok === true, "ip_mac ok");
 assert(validate_acl_row_source("ip_mac", "192.168.50.0/24", "aa:bb:cc:dd:ee:01", "r5").ok === false, "ip_mac cidr rejected");
 assert(validate_acl_row_source("ip_mac", "192.168.50.10", "", "r6").ok === false, "ip_mac missing mac rejected");
@@ -568,6 +570,50 @@ console.log("JS_OK");
             res = subprocess.run(["node", "-e", js_test], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("JS_OK", res.stdout)
+
+    def test_premerge_review_regressions(self):
+        # 1) Malformed MAC in explicit mac mode must NOT be silently overwritten by ARP
+        # 2) Invalid ACL rule must emit skip warning during lan_access_control
+        # 3) apply_quic_block must preserve per-rule ACL_SPEC_DESC (not subshell-stale)
+        dbus_data = {
+            "ss_acl_match_1": "mac",
+            "ss_acl_ip_1": "192.168.50.30",
+            "ss_acl_mac_1": "zz:bb:cc:dd:ee:01",
+            "ss_acl_mode_1": "2",
+            "ss_acl_port_1": "80,443",
+            "ss_acl_match_2": "mac",
+            "ss_acl_ip_2": "",
+            "ss_acl_mac_2": "AA:BB:CC:DD:EE:02",
+            "ss_acl_mode_2": "2",
+            "ss_acl_port_2": "all",
+            "ss_acl_match_3": "ip",
+            "ss_acl_ip_3": "192.168.50.33",
+            "ss_acl_mac_3": "",
+            "ss_acl_mode_3": "2",
+            "ss_acl_port_3": "80,443",
+        }
+        arp_map = {"192.168.50.30": "11:22:33:44:55:66"}
+        harness, tmpdir = build_common_harness(dbus_data, arp_map=arp_map)
+        try:
+            script = harness + """
+lan_access_control
+apply_quic_block
+"""
+            res = run_sh_script(script)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse((tmpdir / "arp.log").exists(), "malformed MAC must not trigger ARP backfill")
+            db_log = (tmpdir / "dbus.log").read_text(encoding="utf-8") if (tmpdir / "dbus.log").exists() else ""
+            self.assertNotIn("SET ss_acl_mac_1", db_log)
+            echo_out = (tmpdir / "echo.log").read_text(encoding="utf-8")
+            self.assertIn("跳过无效ACL规则 #1", echo_out)
+            self.assertIn("UDP 443过滤规则：【MAC:aa:bb:cc:dd:ee:02】", echo_out)
+            self.assertIn("UDP 443过滤规则：【192.168.50.33】", echo_out)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+        asp = ASP_PATH.read_text(encoding="utf-8")
+        self.assertIn("var aclClearRegex = /^ss_acl_(?:ip|mac|match|name)_(\\d+)$/;", asp)
+        self.assertIn("无效的匹配方式", asp)
 
 
 if __name__ == "__main__":
