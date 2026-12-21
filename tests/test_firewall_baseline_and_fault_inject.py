@@ -588,6 +588,14 @@ class FirewallBaselineAndFaultInjectTests(unittest.TestCase):
         self.assertEqual(got_missing["verdict"], "MISSING_ROUTE:TPROXY:3333")
         self.assertEqual(got_missing["rule_hit"], "TPROXY:3333")
         self.assertFalse(got_missing["route_ok"])
+        # Anti-cases: fwmark 0x70 and table 3100 must NOT satisfy fwmark 0x7 / table 310
+        st_route["ip_rules_v4"] = ["fwmark 0x70 lookup 310"]
+        st_route["ip_routes_v4"] = ["local 0.0.0.0/0 dev lo table 310"]
+        self.assertFalse(sim.eval_packet(st_route, probe_udp)["route_ok"])
+        st_route["ip_rules_v4"] = ["fwmark 0x7 lookup 3100"]
+        st_route["ip_routes_v4"] = ["local 0.0.0.0/0 dev lo table 3100"]
+        self.assertFalse(sim.eval_packet(st_route, probe_udp)["route_ok"])
+        # Valid exact rule + route passes
         st_route["ip_rules_v4"] = ["fwmark 0x7 lookup 310"]
         st_route["ip_routes_v4"] = ["local 0.0.0.0/0 dev lo table 310"]
         got_ok = sim.eval_packet(st_route, probe_udp)
