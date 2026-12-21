@@ -123,25 +123,20 @@ wt_get_xray_ss_http_obfs_tcp_settings() {
 
 wt_json_escape_str() {
 	if type jq >/dev/null 2>&1; then
-		jq -nr --arg v "$1" '$v | tojson | .[1:-1]'
+		printf '%s' "$1" | jq -Rrs 'tojson[1:-1]'
 		return $?
 	fi
 	_JSON_ESC_IN="$1" awk 'BEGIN {
+		# Shell variables can represent every JSON control byte except NUL.
+		for (i = 1; i < 32; i++) esc[sprintf("%c", i)] = sprintf("\\u%04x", i)
+		esc["\\"] = "\\\\"
+		esc["\""] = "\\\""
 		s = ENVIRON["_JSON_ESC_IN"]
-		out = ""
 		n = length(s)
 		for (i = 1; i <= n; i++) {
 			c = substr(s, i, 1)
-			if (c == "\\") out = out "\\\\"
-			else if (c == "\"") out = out "\\\""
-			else if (c == "\b") out = out "\\b"
-			else if (c == "\f") out = out "\\f"
-			else if (c == "\n") out = out "\\n"
-			else if (c == "\r") out = out "\\r"
-			else if (c == "\t") out = out "\\t"
-			else out = out c
+			printf "%s", (c in esc ? esc[c] : c)
 		}
-		printf "%s", out
 	}'
 }
 
