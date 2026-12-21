@@ -8477,7 +8477,13 @@ flush_iptables_restore_append() {
 
 	[ -n "${ipt}" ] || return 1
 	[ -n "${restore_file}" ] || return 1
-	rules="$("${ipt}" -t "${table}" -S 2>/dev/null | grep -E "${match}")"
+	if type fss_fw_filter_plugin_rules >/dev/null 2>&1; then
+		local _fam="v4"
+		[ "${ipt}" = "ip6tables" ] && _fam="v6"
+		rules="$("${ipt}" -t "${table}" -S 2>/dev/null | fss_fw_filter_plugin_rules "${_fam}" "${table}")"
+	else
+		rules="$("${ipt}" -t "${table}" -S 2>/dev/null | grep -E "${match}")"
+	fi
 	[ -n "${rules}" ] || return 1
 	echo_date "${label}"
 	{
@@ -8517,7 +8523,13 @@ flush_iptables_legacy_table() {
 	local line=""
 	local chain=""
 
-	rules="$("${ipt}" -t "${table}" -S 2>/dev/null | grep -E "${match}" | sort)"
+	if type fss_fw_filter_plugin_rules >/dev/null 2>&1; then
+		local _fam="v4"
+		[ "${ipt}" = "ip6tables" ] && _fam="v6"
+		rules="$("${ipt}" -t "${table}" -S 2>/dev/null | fss_fw_filter_plugin_rules "${_fam}" "${table}" | sort)"
+	else
+		rules="$("${ipt}" -t "${table}" -S 2>/dev/null | grep -E "${match}" | sort)"
+	fi
 	[ -n "${rules}" ] || return 0
 	echo_date "${label}"
 	while IFS= read -r line
@@ -9713,6 +9725,99 @@ fss_fw_batch_match_pattern() {
 	esac
 }
 
+fss_fw_filter_plugin_rules() {
+	local fam="$1"
+	local tbl="$2"
+	awk -v fam="${fam}" -v tbl="${tbl}" '
+		{
+			if (index($0, "FSS_FC_GUARD") > 0) next
+			if ($1 == "-N") {
+				if (fam == "v6") {
+					if ($2 ~ /^(SHADOWSOCKS6|FSS_ANYTLS_MB6)/) print $0
+				} else {
+					if ($2 ~ /^(SHADOWSOCKS|FSS_ANYTLS_MB4)/ && $2 !~ /^SHADOWSOCKS6/) print $0
+				}
+				next
+			}
+			if ($1 != "-A") next
+			ch = $2
+			if (fam == "v6") {
+				if (ch ~ /^(SHADOWSOCKS6|FSS_ANYTLS_MB6)/) { print $0; next }
+			} else {
+				if (ch ~ /^(SHADOWSOCKS|FSS_ANYTLS_MB4)/ && ch !~ /^SHADOWSOCKS6/) { print $0; next }
+			}
+			for (i = 3; i < NF; i++) {
+				if ($i == "-j" || $i == "-g") {
+					tgt = $(i + 1)
+					if (fam == "v6") {
+						if (tgt ~ /^(SHADOWSOCKS6|FSS_ANYTLS_MB6)/) { print $0; next }
+					} else {
+						if (tgt ~ /^(SHADOWSOCKS|FSS_ANYTLS_MB4)/ && tgt !~ /^SHADOWSOCKS6/) { print $0; next }
+					}
+				}
+			}
+			if (ch == "OUTPUT") {
+				rset = (fam == "v6") ? "router6" : "router"
+				has_rset = 0
+				has_port = 0
+				has_mark = 0
+				for (i = 3; i <= NF; i++) {
+					if ($i == "--match-set" && (i + 1) <= NF && $(i + 1) == rset) has_rset = 1
+					if ($i == "--to-ports" && (i + 1) <= NF && ($(i + 1) == "3333" || $(i + 1) == "3334")) has_port = 1
+					if (($i == "--set-mark" || $i == "--set-xmark") && (i + 1) <= NF && ($(i + 1) ~ /^0x0?7(\/0xffffffff)?$/)) has_mark = 1
+				}
+				if (tbl == "nat" && has_rset && has_port) { print $0; next }
+				if (tbl == "mangle" && has_rset && has_mark) { print $0; next }
+			}
+		}
+	'
+}
+
+fss_fw_batch_extract_positions() {
+	local fam="$1"
+	local tbl="$2"
+	awk -v fam="${fam}" -v tbl="${tbl}" '
+		{
+			if (index($0, "FSS_FC_GUARD") > 0) next
+			if ($1 != "-A") next
+			ch = $2
+			is_own_ch = (fam == "v6") ? (ch ~ /^(SHADOWSOCKS6|FSS_ANYTLS_MB6)/) : (ch ~ /^(SHADOWSOCKS|FSS_ANYTLS_MB4)/ && ch !~ /^SHADOWSOCKS6/)
+			if (is_own_ch) {
+				print "APPEND\t" ch "\t0\t" substr($0, 4)
+				next
+			}
+			pos[ch]++
+			matched = 0
+			for (i = 3; i < NF; i++) {
+				if ($i == "-j" || $i == "-g") {
+					tgt = $(i + 1)
+					if (fam == "v6") {
+						if (tgt ~ /^(SHADOWSOCKS6|FSS_ANYTLS_MB6)/) matched = 1
+					} else {
+						if (tgt ~ /^(SHADOWSOCKS|FSS_ANYTLS_MB4)/ && tgt !~ /^SHADOWSOCKS6/) matched = 1
+					}
+				}
+			}
+			if (!matched && ch == "OUTPUT") {
+				rset = (fam == "v6") ? "router6" : "router"
+				has_rset = 0; has_port = 0; has_mark = 0
+				for (i = 3; i <= NF; i++) {
+					if ($i == "--match-set" && (i + 1) <= NF && $(i + 1) == rset) has_rset = 1
+					if ($i == "--to-ports" && (i + 1) <= NF && ($(i + 1) == "3333" || $(i + 1) == "3334")) has_port = 1
+					if (($i == "--set-mark" || $i == "--set-xmark") && (i + 1) <= NF && ($(i + 1) ~ /^0x0?7(\/0xffffffff)?$/)) has_mark = 1
+				}
+				if ((tbl == "nat" && has_rset && has_port) || (tbl == "mangle" && has_rset && has_mark)) matched = 1
+			}
+			if (matched) {
+				# strip leading "-A <ch> "
+				prefix = "-A " ch " "
+				body = substr($0, length(prefix) + 1)
+				print "INSERT\t" ch "\t" pos[ch] "\t" body
+			}
+		}
+	'
+}
+
 fss_fw_batch_resolve_bin() {
 	local name="$1"
 	local old_ifs="${IFS}"
@@ -9752,28 +9857,35 @@ fss_fw_batch_snapshot_table() {
 	local snap_dir="$3"
 	local real_cmd="iptables"
 	[ "${fam}" = "v6" ] && real_cmd="ip6tables"
-	local match=""
-	match="$(fss_fw_batch_match_pattern "${fam}" "${tbl}")" || return 1
+	local live_f="${snap_dir}/${fam}_${tbl}.live"
+	local err_f="${snap_dir}/${fam}_${tbl}.err"
+	local matched_f="${snap_dir}/${fam}_${tbl}.matched"
+	local pos_f="${snap_dir}/${fam}_${tbl}.pos"
 
-	local live_s=""
-	if type "${real_cmd}" >/dev/null 2>&1; then
-		live_s="$("${real_cmd}" -t "${tbl}" -S 2>/dev/null)" || live_s=""
-	fi
-	if [ -n "${live_s}" ]; then
-		printf '%s\n' "${live_s}" > "${snap_dir}/${fam}_${tbl}.live"
-	else
-		: > "${snap_dir}/${fam}_${tbl}.live"
+	if ! type "${real_cmd}" >/dev/null 2>&1; then
+		if [ "${fam}" = "v6" ] && ! { type ipv6_proxy_uses_tproxy >/dev/null 2>&1 && { ipv6_proxy_uses_tproxy || ipv6_proxy_uses_reject_fw; }; } && [ "${ss_basic_proxy_ipv6:-0}" != "1" ]; then
+			: > "${live_f}"
+			: > "${matched_f}"
+			: > "${pos_f}"
+			return 0
+		fi
+		echo_date "错误：批量快照缺少 ${real_cmd}，无法安全读取 ${fam}/${tbl}。"
+		return 1
 	fi
 
-	local matched=""
-	if [ -n "${live_s}" ]; then
-		matched="$(printf '%s\n' "${live_s}" | grep -E "${match}" | grep -Fv "FSS_FC_GUARD" || true)"
+	if ! "${real_cmd}" -t "${tbl}" -S > "${live_f}" 2> "${err_f}"; then
+		if [ "${fam}" = "v6" ] && ! { type ipv6_proxy_uses_tproxy >/dev/null 2>&1 && { ipv6_proxy_uses_tproxy || ipv6_proxy_uses_reject_fw; }; } && [ "${ss_basic_proxy_ipv6:-0}" != "1" ] && grep -Eiq "Table does not exist|can't initialize ip6tables table|Protocol not supported|Address family not supported|No such file" "${err_f}" 2>/dev/null; then
+			: > "${live_f}"
+			: > "${matched_f}"
+			: > "${pos_f}"
+			return 0
+		fi
+		echo_date "错误：读取 ${fam}/${tbl} 现网快照失败，拒绝跳过清理或盲目提交。"
+		return 1
 	fi
-	if [ -n "${matched}" ]; then
-		printf '%s\n' "${matched}" > "${snap_dir}/${fam}_${tbl}.matched"
-	else
-		: > "${snap_dir}/${fam}_${tbl}.matched"
-	fi
+
+	fss_fw_filter_plugin_rules "${fam}" "${tbl}" < "${live_f}" > "${matched_f}"
+	fss_fw_batch_extract_positions "${fam}" "${tbl}" < "${live_f}" > "${pos_f}"
 	return 0
 }
 
@@ -9806,17 +9918,16 @@ fss_fw_batch_build_rollback_restore() {
 	local out_file="${snap_dir}/${fam}_${tbl}.rollback"
 	local real_cmd="iptables"
 	[ "${fam}" = "v6" ] && real_cmd="ip6tables"
-	local match=""
-	match="$(fss_fw_batch_match_pattern "${fam}" "${tbl}")" || return 1
 
-	# Capture CURRENT partial state so rollback removes partial rules/chains first, then re-applies pre-commit matched rules
+	# Capture CURRENT partial state so rollback removes partial rules/chains first, then restores pre-commit rules in exact order
 	local cur_matched_file="${snap_dir}/${fam}_${tbl}.cur_matched"
 	if type "${real_cmd}" >/dev/null 2>&1; then
-		"${real_cmd}" -t "${tbl}" -S 2>/dev/null | grep -E "${match}" | grep -Fv "FSS_FC_GUARD" > "${cur_matched_file}" || true
+		"${real_cmd}" -t "${tbl}" -S 2>/dev/null | fss_fw_filter_plugin_rules "${fam}" "${tbl}" > "${cur_matched_file}" || true
 	else
 		: > "${cur_matched_file}"
 	fi
 	local prev_matched_file="${snap_dir}/${fam}_${tbl}.matched"
+	local prev_pos_file="${snap_dir}/${fam}_${tbl}.pos"
 
 	if [ ! -s "${cur_matched_file}" ] && [ ! -s "${prev_matched_file}" ]; then
 		return 0
@@ -9831,11 +9942,22 @@ fss_fw_batch_build_rollback_restore() {
 				-N\ *) printf '%s\n' "${line}" ;;
 				esac
 			done < "${prev_matched_file}"
-			while IFS= read -r line; do
-				case "${line}" in
-				-A\ *) printf '%s\n' "${line}" ;;
-				esac
-			done < "${prev_matched_file}"
+			if [ -s "${prev_pos_file}" ]; then
+				local kind="" ch="" rpos="" body=""
+				local tab="$(printf '\t')"
+				while IFS="${tab}" read -r kind ch rpos body; do
+					[ "${kind}" = "APPEND" ] && printf -- '-A %s\n' "${body}"
+				done < "${prev_pos_file}"
+				while IFS="${tab}" read -r kind ch rpos body; do
+					[ "${kind}" = "INSERT" ] && printf -- '-I %s %s %s\n' "${ch}" "${rpos}" "${body}"
+				done < "${prev_pos_file}"
+			else
+				while IFS= read -r line; do
+					case "${line}" in
+					-A\ *) printf '%s\n' "${line}" ;;
+					esac
+				done < "${prev_matched_file}"
+			fi
 		fi
 		echo "COMMIT"
 	} > "${out_file}"
@@ -9876,7 +9998,7 @@ fss_fw_batch_capture_cmd() {
 		-C)
 			_has_c="1"
 			;;
-		*SHADOWSOCKS*|*FSS_ANYTLS_MB*|*3333*|*3334*|*0x7*)
+		SHADOWSOCKS*|FSS_ANYTLS_MB*|3333|3334|0x7|0x07|0x7/0xffffffff|0x07/0xffffffff|router|router6)
 			_is_plugin_ref="1"
 			;;
 		esac
@@ -10165,8 +10287,101 @@ fss_fw_batch_validate_candidates() {
 	return 0
 }
 
+verify_tproxy_policy_routes() {
+	type ip >/dev/null 2>&1 || return 0
+	if [ "${mangle:-0}" = "1" ]; then
+		ip rule show table 310 2>/dev/null | grep -Eq 'fwmark 0x0?7' || return 1
+		ip route show table 310 2>/dev/null | grep -Eq '^local (0\.0\.0\.0/0|default) dev lo' || return 1
+		local v6_tproxy="0"
+		if type ipv6_proxy_uses_tproxy >/dev/null 2>&1; then
+			ipv6_proxy_uses_tproxy && v6_tproxy="1"
+		elif [ "${ss_basic_proxy_ipv6:-0}" = "1" ]; then
+			v6_tproxy="1"
+		fi
+		if [ "${v6_tproxy}" = "1" ]; then
+			ip -6 rule show table 310 2>/dev/null | grep -Eq 'fwmark 0x0?7' || return 1
+			ip -6 route show table 310 2>/dev/null | grep -Eq '^local (::/0|default) dev lo' || return 1
+		fi
+	fi
+	return 0
+}
+
+verify_disabled_ipv6_cleaned() {
+	local v6_tproxy="0" v6_reject="0"
+	if type ipv6_proxy_uses_tproxy >/dev/null 2>&1; then
+		ipv6_proxy_uses_tproxy && v6_tproxy="1"
+		ipv6_proxy_uses_reject_fw && v6_reject="1"
+	elif [ "${ss_basic_proxy_ipv6:-0}" = "1" ]; then
+		v6_tproxy="1"
+	fi
+	[ "${v6_tproxy}" = "0" ] && [ "${v6_reject}" = "0" ] || return 0
+	type ip6tables >/dev/null 2>&1 || return 0
+	local _tbl="" _out="" _rem=""
+	for _tbl in nat mangle filter; do
+		_out="$(ip6tables -t "${_tbl}" -S 2>/dev/null)" || continue
+		_rem="$(printf '%s\n' "${_out}" | fss_fw_filter_plugin_rules v6 "${_tbl}")"
+		if [ "${ss_basic_block_webrtc:-0}" = "1" ] && [ "${ss_basic_block_webrtc_ipv6:-1}" = "1" ]; then
+			_rem="$(printf '%s\n' "${_rem}" | grep -Fv "SHADOWSOCKS6_WEBRTC" || true)"
+		fi
+		if [ -n "${_rem}" ]; then
+			echo_date "错误：IPv6 代理已关闭，但 ip6tables/${_tbl} 仍残留旧 SHADOWSOCKS6 规则！"
+			return 1
+		fi
+	done
+	return 0
+}
+
+fss_fw_batch_rollback_ip_ops() {
+	local committed_ip_file="$1"
+	[ -s "${committed_ip_file}" ] || return 0
+	local rev_lines="" ip_line="" inv_line=""
+	rev_lines="$(awk '{a[NR]=$0} END {for(i=NR;i>=1;i--) print a[i]}' "${committed_ip_file}")"
+	while IFS= read -r ip_line; do
+		[ -n "${ip_line}" ] || continue
+		inv_line=""
+		case "${ip_line}" in
+		*" rule add "*) inv_line="$(printf '%s\n' "${ip_line}" | sed 's/ rule add / rule del /')" ;;
+		*" route add "*) inv_line="$(printf '%s\n' "${ip_line}" | sed 's/ route add / route del /')" ;;
+		*" route replace "*) inv_line="$(printf '%s\n' "${ip_line}" | sed 's/ route replace / route del /')" ;;
+		"rule add "*) inv_line="rule del ${ip_line#rule add }" ;;
+		"route add "*) inv_line="route del ${ip_line#route add }" ;;
+		"route replace "*) inv_line="route del ${ip_line#route replace }" ;;
+		esac
+		if [ -n "${inv_line}" ]; then
+			# shellcheck disable=SC2086
+			ip ${inv_line} >/dev/null 2>&1 || true
+		fi
+	done <<-EOF
+${rev_lines}
+	EOF
+}
+
+fss_fw_cleanup_unused_policy_routes() {
+	type ip >/dev/null 2>&1 || return 0
+	if [ "${mangle:-0}" != "1" ]; then
+		while ip rule show table 310 2>/dev/null | grep -Eq 'fwmark 0x0?7'; do
+			ip rule del fwmark 0x07 table 310 >/dev/null 2>&1 || ip rule del fwmark 0x7 lookup 310 >/dev/null 2>&1 || break
+		done
+		ip route del local 0.0.0.0/0 dev lo table 310 >/dev/null 2>&1 || true
+	fi
+	local v6_tproxy="0"
+	if type ipv6_proxy_uses_tproxy >/dev/null 2>&1; then
+		ipv6_proxy_uses_tproxy && v6_tproxy="1"
+	elif [ "${ss_basic_proxy_ipv6:-0}" = "1" ]; then
+		v6_tproxy="1"
+	fi
+	if [ "${mangle:-0}" != "1" ] || [ "${v6_tproxy}" != "1" ]; then
+		while ip -6 rule show table 310 2>/dev/null | grep -Eq 'fwmark 0x0?7'; do
+			ip -6 rule del fwmark 0x07 table 310 >/dev/null 2>&1 || ip -6 rule del fwmark 0x7 lookup 310 >/dev/null 2>&1 || break
+		done
+		ip -6 route del local ::/0 dev lo table 310 >/dev/null 2>&1 || true
+	fi
+}
+
 verify_firewall_batch_postchecks() {
 	verify_proxy_ingress_rules || return 1
+	verify_tproxy_policy_routes || return 1
+	verify_disabled_ipv6_cleaned || return 1
 	if [ "${mangle:-0}" = "1" ]; then
 		iptables -t mangle -C PREROUTING -p udp -j SHADOWSOCKS >/dev/null 2>&1 || return 1
 	fi
@@ -10238,16 +10453,20 @@ fss_fw_batch_apply() {
 		return 2
 	fi
 
-	# Stage 3: Commit policy routes first (if any)
+	# Stage 3: Commit policy routes first (if any), recording newly added ops for inverse rollback
+	local ip_committed_f="${batch_dir}/ip_committed.txt"
+	: > "${ip_committed_f}"
 	if [ -s "${batch_dir}/ip_ops.txt" ]; then
 		while IFS= read -r ip_line; do
 			[ -n "${ip_line}" ] || continue
 			# shellcheck disable=SC2086
 			if ! ip ${ip_line} >/dev/null 2>&1; then
-				echo_date "错误：批量提交策略路由失败（ip ${ip_line}），中止提交并保留保护链。"
+				echo_date "错误：批量提交策略路由失败（ip ${ip_line}），回滚已添加策略路由并保留保护链。"
+				fss_fw_batch_rollback_ip_ops "${ip_committed_f}"
 				rm -rf "${batch_dir}" >/dev/null 2>&1 || true
 				return 1
 			fi
+			printf '%s\n' "${ip_line}" >> "${ip_committed_f}"
 		done < "${batch_dir}/ip_ops.txt"
 	fi
 
@@ -10263,6 +10482,7 @@ fss_fw_batch_apply() {
 				if [ -n "${committed}" ]; then
 					fss_fw_batch_rollback_committed "${batch_dir}" "${committed}" || true
 				fi
+				fss_fw_batch_rollback_ip_ops "${ip_committed_f}"
 				rm -rf "${batch_dir}" >/dev/null 2>&1 || true
 				return 1
 			fi
@@ -10275,10 +10495,12 @@ fss_fw_batch_apply() {
 		if [ -n "${committed}" ]; then
 			fss_fw_batch_rollback_committed "${batch_dir}" "${committed}" || true
 		fi
+		fss_fw_batch_rollback_ip_ops "${ip_committed_f}"
 		rm -rf "${batch_dir}" >/dev/null 2>&1 || true
 		return 1
 	fi
 
+	fss_fw_cleanup_unused_policy_routes
 	rm -rf "${batch_dir}" >/dev/null 2>&1 || true
 	return 0
 }
@@ -10321,6 +10543,15 @@ fss_apply_guarded_firewall_reload() {
 		echo_date "错误：[${caller_label}] 透明代理入口核验失败，保留 Fail-Closed 保护链不予卸载！"
 		return 1
 	fi
+	if ! verify_tproxy_policy_routes; then
+		echo_date "错误：[${caller_label}] TPROXY 策略路由（table 310）核验失败，保留 Fail-Closed 保护链不予卸载！"
+		return 1
+	fi
+	if ! verify_disabled_ipv6_cleaned; then
+		echo_date "错误：[${caller_label}] 已关闭的 IPv6 代理仍有残留规则，保留 Fail-Closed 保护链不予卸载！"
+		return 1
+	fi
+	fss_fw_cleanup_unused_policy_routes
 	if ! remove_fail_closed_guard; then
 		echo_date "警告：[${caller_label}] 卸载临时 Fail-Closed 保护链失败！"
 		return 1
@@ -10722,12 +10953,11 @@ _start_iptables() {
 	#-----------------------FOR TPROXY---------------------
 	if [ "${mangle}" = "1" ]; then
 		load_tproxy
-		if [ -z "$(ip rule show table 310 2>/dev/null)" ];then
-			ip rule add fwmark 0x07 table 310
+		if [ -z "$(ip rule show table 310 2>/dev/null | grep -E 'fwmark 0x0?7')" ]; then
+			ip rule add fwmark 0x07 table 310 >/dev/null 2>&1 || return 1
 		fi
-		
-		if [ -z "$(ip route show table 310 2>/dev/null)" ];then
-			ip route add local 0.0.0.0/0 dev lo table 310
+		if [ -z "$(ip route show table 310 2>/dev/null | grep -E '^local (0\.0\.0\.0/0|default) dev lo')" ]; then
+			ip route add local 0.0.0.0/0 dev lo table 310 >/dev/null 2>&1 || return 1
 		fi
 	fi
 
@@ -11945,6 +12175,10 @@ apply_ss() {
 		fi
 		if ! verify_proxy_ingress_rules; then
 			echo_date "错误：未检测到透明代理 PREROUTING 入口跳转，保留 Fail-Closed 保护链不予卸载！"
+			close_in_five flag
+		fi
+		if type verify_tproxy_policy_routes >/dev/null 2>&1 && ! verify_tproxy_policy_routes; then
+			echo_date "错误：未检测到有效 TPROXY 策略路由（table 310），保留 Fail-Closed 保护链不予卸载！"
 			close_in_five flag
 		fi
 		if ! remove_fail_closed_guard; then
