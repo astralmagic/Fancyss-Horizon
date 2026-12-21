@@ -61,7 +61,7 @@ wt_get_grpc_multimode() {
 
 wt_get_ws_header() {
 	if [ -n "$1" ]; then
-		echo {\"Host\": \"$1\"}
+		printf '{"Host": "%s"}\n' "$(wt_json_escape_str "$1")"
 	else
 		echo null
 	fi
@@ -87,7 +87,7 @@ wt_get_xray_ws_settings() {
 
 wt_get_host() {
 	if [ -n "$1" ]; then
-		echo [\"$1\"]
+		printf '["%s"]\n' "$(wt_json_escape_str "$1")"
 	else
 		echo null
 	fi
@@ -121,9 +121,28 @@ wt_get_xray_ss_http_obfs_tcp_settings() {
 	EOF
 }
 
+wt_json_escape_str() {
+	if type jq >/dev/null 2>&1; then
+		printf '%s' "$1" | jq -Rrs 'tojson[1:-1]'
+		return $?
+	fi
+	_JSON_ESC_IN="$1" awk 'BEGIN {
+		# Shell variables can represent every JSON control byte except NUL.
+		for (i = 1; i < 32; i++) esc[sprintf("%c", i)] = sprintf("\\u%04x", i)
+		esc["\\"] = "\\\\"
+		esc["\""] = "\\\""
+		s = ENVIRON["_JSON_ESC_IN"]
+		n = length(s)
+		for (i = 1; i <= n; i++) {
+			c = substr(s, i, 1)
+			printf "%s", (c in esc ? esc[c] : c)
+		}
+	}'
+}
+
 wt_get_value_null() {
 	if [ -n "$1" ]; then
-		echo \"$1\"
+		printf '"%s"\n' "$(wt_json_escape_str "$1")"
 	else
 		echo null
 	fi
@@ -131,7 +150,7 @@ wt_get_value_null() {
 
 wt_get_value_speed() {
 	if [ -n "$1" ]; then
-		echo \"${1}mbps\"
+		printf '"%smbps"\n' "$(wt_json_escape_str "$1")"
 	else
 		echo null
 	fi
@@ -139,9 +158,9 @@ wt_get_value_speed() {
 
 wt_get_value_empty() {
 	if [ -n "$1" ]; then
-		echo \"$1\"
+		printf '"%s"\n' "$(wt_json_escape_str "$1")"
 	else
-		echo \"\"
+		echo '""'
 	fi
 }
 
@@ -278,7 +297,7 @@ wt_append_hy2_finalmask() {
 						{
 							"type": "salamander",
 							"settings": {
-								"password": "${obfs_pass}"
+								"password": "$(wt_json_escape_str "${obfs_pass}")"
 							}
 						}]
 		EOF
@@ -577,7 +596,7 @@ wt_gen_ss_outbound() {
 					{
 						"address": "${_server_ip_tmp}",
 						"port": ${_server_port_tmp},
-						"password": "${ss_pass}",
+						"password": "$(wt_json_escape_str "${ss_pass}")",
 						"method": "${ss_meth}",
 						"uot": ${_uot}
 					}
@@ -1090,7 +1109,7 @@ wt_gen_trojan_outbound() {
 				"servers": [{
 					"address": "${_server_ip}",
 					"port": ${trojan_port},
-					"password": "${trojan_uuid}"
+					"password": "$(wt_json_escape_str "${trojan_uuid}")"
 				}
 				]
 			},
