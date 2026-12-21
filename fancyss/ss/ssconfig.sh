@@ -8884,9 +8884,9 @@ apply_acl_udp_rule() {
 	local udp_flag="$5"
 	local quic_flag="$6"
 
-	if [ "${proxy_mode}" != "0" -a "${udp_flag}" == "1" ];then
+	if [ "${proxy_mode}" != "0" ] && [ "${udp_flag}" = "1" ];then
 		echo_date "UDP代理规则：【${acl_desc}】开启UDP代理，模式：$(get_mode_name ${proxy_mode})"
-		if [ "${quic_flag}" == "1" ];then
+		if [ "${quic_flag}" = "1" ];then
 			echo_date "UDP 443处理：【${acl_desc}】屏蔽QUIC流量，先直连放行至filter表进一步处理。"
 			iptables -t mangle -A SHADOWSOCKS ${source_rule} -p udp --dport 443 -j RETURN || return 1
 		else
@@ -8894,7 +8894,7 @@ apply_acl_udp_rule() {
 		fi
 		iptables -t mangle -A SHADOWSOCKS ${source_rule} -p udp $(factor ${ports} "-m multiport --dport") -$(get_jump_mode ${proxy_mode}) $(get_action_chain ${proxy_mode}) || return 1
 	else
-		if [ "${proxy_mode}" == "0" ];then
+		if [ "${proxy_mode}" = "0" ];then
 			echo_date "UDP代理规则：【${acl_desc}】不通过代理，UDP流量直连。"
 		elif ! acl_proxy_supports_udp; then
 			echo_date "UDP代理规则：【${acl_desc}】当前节点不支持UDP代理，已忽略UDP代理设置。"
@@ -8911,13 +8911,13 @@ apply_acl_quic_filter_rule() {
 	local proxy_mode="$3"
 	local quic_flag="$4"
 
-	if [ "${proxy_mode}" == "0" ];then
+	if [ "${proxy_mode}" = "0" ];then
 		echo_date "UDP 443过滤规则：【${acl_desc}】不通过代理，UDP 443直连。"
 		append_if_not_exists filter -A SHADOWSOCKS ${source_rule} -p udp --dport 443 -j RETURN
 	elif ! acl_proxy_supports_udp; then
 		echo_date "UDP 443过滤规则：【${acl_desc}】因当前节点不支持UDP代理，默认屏蔽QUIC流量，按$(get_mode_name ${proxy_mode})处理海外UDP 443。"
 		append_if_not_exists filter -A SHADOWSOCKS ${source_rule} -p udp --dport 443 -$(get_jump_mode ${proxy_mode}) $(get_action_chain ${proxy_mode})
-	elif [ "${quic_flag}" == "1" ];then
+	elif [ "${quic_flag}" = "1" ];then
 		echo_date "UDP 443过滤规则：【${acl_desc}】屏蔽QUIC流量，按$(get_mode_name ${proxy_mode})处理海外UDP 443。"
 		append_if_not_exists filter -A SHADOWSOCKS ${source_rule} -p udp --dport 443 -$(get_jump_mode ${proxy_mode}) $(get_action_chain ${proxy_mode})
 	else
@@ -9007,9 +9007,9 @@ apply_acl_udp_rule6() {
 	local udp_flag="$5"
 	local quic_flag="$6"
 
-	if [ "${proxy_mode}" != "0" -a "${udp_flag}" == "1" ];then
+	if [ "${proxy_mode}" != "0" ] && [ "${udp_flag}" = "1" ];then
 		echo_date "IPv6 UDP代理规则：【${acl_desc}】开启UDP代理，模式：$(get_mode_name ${proxy_mode})"
-		if [ "${quic_flag}" == "1" ];then
+		if [ "${quic_flag}" = "1" ];then
 			echo_date "IPv6 UDP 443处理：【${acl_desc}】屏蔽QUIC流量，先直连放行至filter表进一步处理。"
 			append_if_not_exists6 mangle -A SHADOWSOCKS6 ${source_rule} -p udp --dport 443 -j RETURN || return 1
 		else
@@ -9017,7 +9017,7 @@ apply_acl_udp_rule6() {
 		fi
 		append_if_not_exists6 mangle -A SHADOWSOCKS6 ${source_rule} -p udp $(factor ${ports} "-m multiport --dport") -$(get_jump_mode ${proxy_mode}) $(get_action_chain6 ${proxy_mode}) || return 1
 	else
-		if [ "${proxy_mode}" == "0" ];then
+		if [ "${proxy_mode}" = "0" ];then
 			echo_date "IPv6 UDP代理规则：【${acl_desc}】不通过代理，UDP流量直连。"
 		elif ! acl_proxy_supports_udp; then
 			echo_date "IPv6 UDP代理规则：【${acl_desc}】当前节点不支持UDP代理，已忽略UDP代理设置。"
@@ -9034,13 +9034,13 @@ apply_acl_quic_filter_rule6() {
 	local proxy_mode="$3"
 	local quic_flag="$4"
 
-	if [ "${proxy_mode}" == "0" ];then
+	if [ "${proxy_mode}" = "0" ];then
 		echo_date "IPv6 UDP 443过滤规则：【${acl_desc}】不通过代理，UDP 443直连。"
 		append_if_not_exists6 filter -A SHADOWSOCKS6 ${source_rule} -p udp --dport 443 -j RETURN || return 1
 	elif ! acl_proxy_supports_udp; then
 		echo_date "IPv6 UDP 443过滤规则：【${acl_desc}】因当前节点不支持UDP代理，默认屏蔽QUIC流量，按$(get_mode_name ${proxy_mode})处理海外UDP 443。"
 		append_if_not_exists6 filter -A SHADOWSOCKS6 ${source_rule} -p udp --dport 443 -$(get_jump_mode ${proxy_mode}) $(get_action_chain6 ${proxy_mode}) || return 1
-	elif [ "${quic_flag}" == "1" ];then
+	elif [ "${quic_flag}" = "1" ];then
 		echo_date "IPv6 UDP 443过滤规则：【${acl_desc}】屏蔽QUIC流量，按$(get_mode_name ${proxy_mode})处理海外UDP 443。"
 		append_if_not_exists6 filter -A SHADOWSOCKS6 ${source_rule} -p udp --dport 443 -$(get_jump_mode ${proxy_mode}) $(get_action_chain6 ${proxy_mode}) || return 1
 	else
@@ -9250,7 +9250,7 @@ lan_access_control() {
 			proxy_name=$(eval echo \$ss_acl_name_$acl)
 			udp_flag=$(get_acl_udp_flag ${acl} ${proxy_mode})
 			quic_flag=$(get_acl_quic_flag ${acl} ${proxy_mode} "${udp_flag}")
-			if [ "$ports" == "all" ]; then
+			if [ "$ports" = "all" ]; then
 				ports=""
 				echo_date "加载ACL规则：【${acl_desc}】【全部端口】模式为：$(get_mode_name $proxy_mode)"
 			else
@@ -9272,7 +9272,7 @@ lan_access_control() {
 
 		default_mode="$(resolve_acl_default_mode 1)"
 		default_ports="$(resolve_acl_ports "$(resolve_acl_default_ports_raw)" "${default_mode}")"
-		if [ "${default_ports}" == "all" ]; then
+		if [ "${default_ports}" = "all" ]; then
 			default_ports=""
 			echo_date "加载ACL规则：【${acl_default_label}】【全部端口】模式为：$(get_mode_name ${default_mode})"
 		else
@@ -9282,7 +9282,7 @@ lan_access_control() {
 		acl_default_label="全部主机"
 		default_mode="$(resolve_acl_default_mode 0)"
 		default_ports="$(resolve_acl_ports "$(resolve_acl_default_ports_raw)" "${default_mode}")"
-		if [ "${default_ports}" == "all" ]; then
+		if [ "${default_ports}" = "all" ]; then
 			default_ports=""
 			echo_date "加载ACL规则：【${acl_default_label}】【全部端口】模式为：$(get_mode_name ${default_mode})"
 		else
