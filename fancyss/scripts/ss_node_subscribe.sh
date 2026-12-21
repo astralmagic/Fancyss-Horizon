@@ -24,7 +24,7 @@ SUB_PARSED_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/parsed"
 # 订阅缓存的 raw / parsed / meta 都放在持久化目录。
 # 每次调整 meta 结构或缓存判定语义时，递增 schema 即可触发重建。
 # sub-tool 0.1.23 fixes single-pass URI credential decoding for SS2022/Trojan/Naive.
-SUB_PARSED_CACHE_META_SCHEMA="8"
+SUB_PARSED_CACHE_META_SCHEMA="10"
 SUB_STORAGE_SCHEMA=""
 SUB_SCHEMA2_NATIVE_INITIALIZED=0
 NODES_SEQ=""
@@ -6791,17 +6791,20 @@ add_ss_node(){
 				BEGIN {
 					s = ENVIRON["SS_DEC_TMP"]
 					n = length(s)
-					fb = 0
-					for (i = n; i >= 1; i--) {
-						if (substr(s, i, 1) == "@") {
-							ui = substr(s, 1, i - 1)
-							if (index(ui, ":") > 1) {
-								if (fb == 0) fb = i
-								after = substr(s, i + 1)
-								h = index(after, "#")
-								hp = (h > 0) ? substr(after, 1, h - 1) : after
-								if (valid_hp(hp)) { print i; exit 0 }
+					# Stop at the first complete @host:port# marker. A later
+					# endpoint can be part of the remark, even with an outer name.
+					mp = index(s, ":")
+					if (mp <= 1) exit
+					fb = candidate = 0
+					for (i = mp + 1; i <= n; i++) {
+						c = substr(s, i, 1)
+						if (c == "@") fb = candidate = i
+						if (c == "#" && candidate) {
+							if (valid_hp(substr(s, candidate + 1, i - candidate - 1))) {
+								print candidate
+								exit
 							}
+							candidate = 0
 						}
 					}
 					if (fb > 0) print fb
