@@ -209,7 +209,7 @@ exit 0
                 "max_concurrent_connections",
                 "tryAcquireConnectionSlot",
                 "setStreamTimeouts",
-                "c.setsockopt",
+                "c_sys.setsockopt",
                 "stream_owned",
             ),
             "tool/sub-tool/src/main.zig": ("const sni_owned = try rawUriQueryValueAlloc",),
