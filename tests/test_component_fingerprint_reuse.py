@@ -1,0 +1,826 @@
+from __future__ import annotations
+
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SSCONFIG_PATH = ROOT / "fancyss/ss/ssconfig.sh"
+
+
+def extract_shell_functions(path: Path, names: list[str]) -> str:
+    text = path.read_text(encoding="utf-8")
+    out: list[str] = []
+    for name in names:
+        m = re.search(rf"^{re.escape(name)}\s*\(\)\s*\{{", text, re.MULTILINE)
+        if not m:
+            raise AssertionError(f"Function {name} not found in {path}")
+        start = m.start()
+        depth = 0
+        pos = m.end() - 1
+        while pos < len(text):
+            ch = text[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    out.append(text[start : pos + 1])
+                    break
+            pos += 1
+        else:
+            raise AssertionError(f"Unclosed function {name} in {path}")
+    return "\n\n".join(out)
+
+
+FP_CORE_FNS = [
+    "fss_fp_dir",
+    "fss_fp_hash_stdin",
+    "fss_fp_file_sig",
+    "fss_fp_read",
+    "fss_fp_matches",
+    "fss_fp_publish",
+    "fss_fp_clear",
+    "fss_fp_clear_all",
+    "fss_fp_dnsmasq_main_sig",
+    "fss_fp_dnsmasq_hosts_sig",
+    "fss_fp_dnsmasq_runtime_ok",
+    "fss_fp_chnroute_sig",
+    "fss_fp_chnroute_runtime_ok",
+    "fss_fp_xray_input_sig",
+    "fss_fp_xray_runtime_ok",
+    "fss_fp_airport_dns_sig",
+    "fss_fp_airport_dns_runtime_ok",
+]
+
+
+def make_exec(path: Path, content: str) -> Path:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+class ComponentFingerprintReuseTests(unittest.TestCase):
+    def test_default_off_gates_and_syntax_and_disable_clear(self):
+        """67-C: All 4 reuse gates default to 0, ssconfig.sh passes sh -n, and disable_ss clears fingerprints."""
+        syn = subprocess.run(["sh", "-n", str(SSCONFIG_PATH)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+
+        src = SSCONFIG_PATH.read_text(encoding="utf-8")
+        for flag in (
+            "ss_basic_fp_reuse_dnsmasq",
+            "ss_basic_fp_reuse_chnroute",
+            "ss_basic_fp_reuse_xray",
+            "ss_basic_fp_reuse_airport_dns",
+        ):
+            self.assertIn(f'set_default "{flag}" "0"', src)
+        self.assertIn("type fss_fp_clear_all >/dev/null 2>&1 && fss_fp_clear_all", src)
+
+        fn_code = extract_shell_functions(SSCONFIG_PATH, FP_CORE_FNS)
+        with tempfile.TemporaryDirectory(prefix="fss_67c_clear_") as td:
+            fp_dir = Path(td) / "fp"
+            script = f"""
+export FSS_FP_DIR="{fp_dir}"
+{fn_code}
+fss_fp_publish dnsmasq_main "sig1" || exit 1
+fss_fp_publish chnroute "sig2" || exit 2
+[ -f "{fp_dir}/dnsmasq_main.fp" ] || exit 3
+[ "$(fss_fp_read dnsmasq_main)" = "sig1" ] || exit 4
+fss_fp_matches "" "" && exit 5
+fss_fp_matches "sig1" "" && exit 6
+fss_fp_matches "sig1" "sig1" || exit 7
+fss_fp_clear_all
+[ ! -d "{fp_dir}" ] || exit 8
+"""
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=15)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_dnsmasq_reuse_sighup_invalidation_and_live_drift(self):
+        """67-C Component 1: dnsmasq hit, hosts-only SIGHUP, SIGHUP failure fallback, main invalidation, live drift."""
+        fn_code = extract_shell_functions(SSCONFIG_PATH, FP_CORE_FNS + ["restart_dnsmasq"])
+        with tempfile.TemporaryDirectory(prefix="fss_67c_dm_") as td:
+            tmp = Path(td)
+            fp_dir = tmp / "fp"
+            etc_conf = tmp / "dnsmasq.conf"
+            postconf_src = tmp / "dnsmasq.postconf.src"
+            custom_conf = tmp / "custom.conf"
+            conf_add = tmp / "dnsmasq.conf.add"
+            conf_dir = tmp / "dnsmasq.d"
+            conf_dir.mkdir()
+            postconf_link = tmp / "dnsmasq.postconf"
+            sdn_link = tmp / "dnsmasq-sdn.postconf"
+            custom_link = conf_dir / "custom.conf"
+            resolv_conf = tmp / "resolv.conf"
+            hosts_file = tmp / "hosts"
+            hosts_dm = tmp / "hosts.dnsmasq"
+            events = tmp / "events.log"
+            echo_log = tmp / "echo.log"
+
+            etc_conf.write_text("server=127.0.0.1#7913\ncache-size=0\n", encoding="utf-8")
+            postconf_src.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            custom_conf.write_text("address=/a.test/1.2.3.4\n", encoding="utf-8")
+            postconf_link.symlink_to(postconf_src)
+            custom_link.symlink_to(custom_conf)
+            resolv_conf.write_text("nameserver 127.0.0.1\n", encoding="utf-8")
+            hosts_file.write_text("127.0.0.1 localhost\n", encoding="utf-8")
+            hosts_dm.write_text("192.168.50.10 nas.lan\n", encoding="utf-8")
+
+            script = f"""
+export FSS_FP_DIR="{fp_dir}"
+export FSS_ETC_DNSMASQ_CONF="{etc_conf}"
+export FSS_DNSMASQ_POSTCONF_SRC="{postconf_src}"
+export FSS_DNSMASQ_CUSTOM_CONF="{custom_conf}"
+export FSS_DNSMASQ_CONF_ADD="{conf_add}"
+export FSS_DNSMASQ_CONF_DIR="{conf_dir}"
+export FSS_DNSMASQ_POSTCONF_LINK="{postconf_link}"
+export FSS_DNSMASQ_SDN_POSTCONF_LINK="{sdn_link}"
+export FSS_DNSMASQ_CUSTOM_LINK="{custom_link}"
+export FSS_ETC_RESOLV_CONF="{resolv_conf}"
+export FSS_ETC_HOSTS="{hosts_file}"
+export FSS_ETC_HOSTS_DNSMASQ="{hosts_dm}"
+EVENTS="{events}"
+ECHO_LOG="{echo_log}"
+DM_ALIVE="1"
+DM_PORT53="1"
+DM_HUP_OK="1"
+ss_basic_dns_serverx="0"
+ss_basic_dns_plan="1"
+ss_basic_fp_reuse_dnsmasq="1"
+
+echo_date() {{ printf '%s\\n' "$*" >> "${{ECHO_LOG}}"; }}
+nvram() {{ echo "1"; }}
+pidof() {{ [ "$1" = "dnsmasq" ] && [ "${{DM_ALIVE}}" = "1" ] && echo "1234"; }}
+detect_running_status() {{ printf 'DETECT:%s\\n' "$1" >> "${{EVENTS}}"; return 0; }}
+detect_running_status3() {{
+    [ "$1" = "dnsmasq" ] && [ "$2" = "53" ] && [ "${{DM_ALIVE}}" = "1" ] && [ "${{DM_PORT53}}" = "1" ]
+}}
+service() {{
+    printf 'SERVICE:%s\\n' "$*" >> "${{EVENTS}}"
+    DM_ALIVE="1"
+    DM_PORT53="1"
+}}
+killall() {{
+    printf 'KILLALL:%s\\n' "$*" >> "${{EVENTS}}"
+    [ "${{DM_HUP_OK}}" = "1" ]
+}}
+
+{fn_code}
+
+# 1) Cold start -> full restart + publish
+printf '=== STEP1 ===\\n' >> "${{EVENTS}}"
+restart_dnsmasq
+
+# 2) Identical -> skip
+printf '=== STEP2 ===\\n' >> "${{EVENTS}}"
+restart_dnsmasq
+
+# 3) Hosts-only change -> SIGHUP only (no service restart)
+printf '=== STEP3 ===\\n' >> "${{EVENTS}}"
+printf '192.168.50.11 tv.lan\\n' >> "${{FSS_ETC_HOSTS_DNSMASQ}}"
+restart_dnsmasq
+
+# 4) Identical after SIGHUP -> skip
+printf '=== STEP4 ===\\n' >> "${{EVENTS}}"
+restart_dnsmasq
+
+# 5) Hosts change + SIGHUP failure -> fallback to full restart
+printf '=== STEP5 ===\\n' >> "${{EVENTS}}"
+DM_HUP_OK="0"
+printf '192.168.50.12 pc.lan\\n' >> "${{FSS_ETC_HOSTS_DNSMASQ}}"
+restart_dnsmasq
+DM_HUP_OK="1"
+
+# 6) Main config change (custom.conf) -> full restart
+printf '=== STEP6 ===\\n' >> "${{EVENTS}}"
+printf 'address=/b.test/5.6.7.8\\n' >> "${{FSS_DNSMASQ_CUSTOM_CONF}}"
+restart_dnsmasq
+
+# 7) Extra file in dnsmasq.d -> full restart
+printf '=== STEP7 ===\\n' >> "${{EVENTS}}"
+printf 'server=/corp.lan/10.0.0.1\\n' > "{conf_dir}/extra.conf"
+restart_dnsmasq
+
+# 8) Live drift: dnsmasq alive but port 53 missing in dns_serverx=0 -> full restart
+printf '=== STEP8 ===\\n' >> "${{EVENTS}}"
+DM_PORT53="0"
+restart_dnsmasq
+
+# 9) dns_serverx=1 (port=0 mode): port 53 not required -> first switch restarts, second hits without port 53
+printf '=== STEP9 ===\\n' >> "${{EVENTS}}"
+ss_basic_dns_serverx="1"
+DM_PORT53="0"
+restart_dnsmasq
+printf '=== STEP10 ===\\n' >> "${{EVENTS}}"
+DM_PORT53="0"
+restart_dnsmasq
+
+# 11) Flag disabled -> always restarts even when unchanged
+printf '=== STEP11 ===\\n' >> "${{EVENTS}}"
+ss_basic_fp_reuse_dnsmasq="0"
+restart_dnsmasq
+"""
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            ev = events.read_text(encoding="utf-8")
+
+            def section(n: int) -> str:
+                m = re.search(rf"=== STEP{n} ===\n(.*?)(?==== STEP|\Z)", ev, re.S)
+                self.assertIsNotNone(m, f"Missing STEP{n} in:\n{ev}")
+                return m.group(1)
+
+            self.assertIn("SERVICE:restart_dnsmasq", section(1))
+            self.assertEqual(section(2).strip(), "", f"STEP2 should skip restart: {section(2)}")
+            self.assertIn("KILLALL:-HUP dnsmasq", section(3))
+            self.assertNotIn("SERVICE:restart_dnsmasq", section(3))
+            self.assertEqual(section(4).strip(), "", f"STEP4 should skip restart: {section(4)}")
+            self.assertIn("KILLALL:-HUP dnsmasq", section(5))
+            self.assertIn("SERVICE:restart_dnsmasq", section(5))
+            self.assertIn("SERVICE:restart_dnsmasq", section(6))
+            self.assertIn("SERVICE:restart_dnsmasq", section(7))
+            self.assertIn("SERVICE:restart_dnsmasq", section(8))
+            self.assertIn("SERVICE:restart_dnsmasq", section(9))
+            self.assertEqual(section(10).strip(), "", f"STEP10 port=0 hit should skip: {section(10)}")
+            self.assertIn("SERVICE:restart_dnsmasq", section(11))
+
+    def test_chnroute_reuse_independent_v4_v6_and_live_drift(self):
+        """67-C Component 2: chnroute/chnroute6 reuse, independent v4/v6 invalidation, rules.json.js & live drift."""
+        fn_code = extract_shell_functions(SSCONFIG_PATH, FP_CORE_FNS + ["creat_ipset"])
+        with tempfile.TemporaryDirectory(prefix="fss_67c_chn_") as td:
+            tmp = Path(td)
+            fp_dir = tmp / "fp"
+            chn4 = tmp / "chnroute.txt"
+            chn6 = tmp / "chnroute6.txt"
+            rules_json = tmp / "rules.json.js"
+            state_dir = tmp / "ipset_state"
+            state_dir.mkdir()
+            restore_log = tmp / "ipset_restore.log"
+            echo_log = tmp / "echo.log"
+
+            chn4.write_text("1.0.1.0/24\n1.0.2.0/23\n", encoding="utf-8")
+            chn6.write_text("2400:3200::/32\n240e::/20\n", encoding="utf-8")
+            rules_json.write_text('{"chnroute":{"date":"2026-12-21"}}', encoding="utf-8")
+
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            make_exec(
+                bin_dir / "ipset",
+                f"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+STATE = Path("{state_dir}") / "sets.json"
+RLOG = Path("{restore_log}")
+sets = json.loads(STATE.read_text()) if STATE.exists() else {{}}
+
+def save():
+    STATE.write_text(json.dumps(sets))
+
+args = sys.argv[1:]
+if args[:2] == ["list", "-t"] and len(args) >= 3:
+    name = args[2]
+    if name not in sets:
+        sys.exit(1)
+    s = sets[name]
+    print(f"Name: {{name}}")
+    print(f"Type: {{s['type']}}")
+    print("Revision: 6")
+    print(f"Header: family {{s['family']}} hashsize 1024 maxelem 65536")
+    print(f"Number of entries: {{len(s['entries'])}}")
+    sys.exit(0)
+if args[:1] == ["destroy"] and len(args) >= 2:
+    sets.pop(args[1], None)
+    save()
+    sys.exit(0)
+if args[:1] == ["-R"]:
+    data = sys.stdin.read()
+    with RLOG.open("a") as f:
+        f.write("=== RESTORE ===\\n" + data)
+    for raw in data.splitlines():
+        toks = raw.strip().split()
+        if not toks or toks[0] == "COMMIT":
+            continue
+        cmd = toks[0]
+        if cmd == "create":
+            name = toks[1]
+            fam = "inet6" if "inet6" in toks else "inet"
+            if name not in sets:
+                sets[name] = {{"type": "hash:net", "family": fam, "entries": []}}
+        elif cmd == "flush":
+            if toks[1] in sets:
+                sets[toks[1]]["entries"] = []
+        elif cmd == "add":
+            if toks[1] in sets and toks[2] not in sets[toks[1]]["entries"]:
+                sets[toks[1]]["entries"].append(toks[2])
+        elif cmd == "swap":
+            a, b = toks[1], toks[2]
+            sets[a], sets[b] = sets[b], sets[a]
+        elif cmd == "destroy":
+            sets.pop(toks[1], None)
+    save()
+    sys.exit(0)
+sys.exit(0)
+""",
+            )
+
+            script = f"""
+export PATH="{bin_dir}:$PATH"
+export FSS_FP_DIR="{fp_dir}"
+export FSS_CHNROUTE4_FILE="{chn4}"
+export FSS_CHNROUTE6_FILE="{chn6}"
+export FSS_RULES_JSON_FILE="{rules_json}"
+ECHO_LOG="{echo_log}"
+FSS_FAIL_CLOSED_RESTART="1"
+ss_basic_mode="2"
+ss_basic_fp_reuse_chnroute="1"
+echo_date() {{ printf '%s\\n' "$*" >> "${{ECHO_LOG}}"; }}
+
+{fn_code}
+
+# 1) Cold build -> loads both chnroute and chnroute6
+creat_ipset || exit 1
+
+# 2) Identical -> skips BOTH chnroute and chnroute6
+creat_ipset || exit 2
+
+# 3) Change chnroute4 only -> rebuilds chnroute, skips chnroute6
+printf '223.5.5.0/24\\n' >> "{chn4}"
+creat_ipset || exit 3
+
+# 4) Live drift: flush chnroute (entries=0) without touching file -> rebuilds chnroute only
+python3 -c 'import json; from pathlib import Path; p=Path("{state_dir}/sets.json"); d=json.loads(p.read_text()); d["chnroute"]["entries"]=[]; p.write_text(json.dumps(d))'
+creat_ipset || exit 4
+
+# 5) Change rules.json.js -> invalidates both chnroute and chnroute6
+printf '{{"chnroute":{{"date":"2026-12-22"}}}}' > "{rules_json}"
+creat_ipset || exit 5
+"""
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            blocks = [b for b in restore_log.read_text(encoding="utf-8").split("=== RESTORE ===\n") if b.strip()]
+            self.assertEqual(len(blocks), 5, f"Expected 5 restore calls, got {len(blocks)}")
+            # Round 1: both built
+            self.assertIn("add chnroute_tmp 1.0.1.0/24", blocks[0])
+            self.assertIn("add chnroute6_tmp 2400:3200::/32", blocks[0])
+            # Round 2: both skipped!
+            self.assertNotIn("chnroute_tmp", blocks[1])
+            self.assertNotIn("chnroute6_tmp", blocks[1])
+            # Round 3: v4 rebuilt, v6 skipped!
+            self.assertIn("add chnroute_tmp 223.5.5.0/24", blocks[2])
+            self.assertNotIn("chnroute6_tmp", blocks[2])
+            # Round 4: live drift on chnroute -> v4 rebuilt, v6 skipped!
+            self.assertIn("add chnroute_tmp 223.5.5.0/24", blocks[3])
+            self.assertNotIn("chnroute6_tmp", blocks[3])
+            # Round 5: rules.json.js changed -> both rebuilt!
+            self.assertIn("add chnroute_tmp", blocks[4])
+            self.assertIn("add chnroute6_tmp", blocks[4])
+
+    def test_xray_reuse_invalidation_live_drift_defer_kill_and_zero_secret_leak(self):
+        """67-C Component 3: Xray signature sensitivity, live port/obfs checks, deferred kill, zero credential leak."""
+        fn_code = extract_shell_functions(SSCONFIG_PATH, FP_CORE_FNS + ["start_xray"])
+        secret = "SECRET_UUID_DO_NOT_LEAK_9f8e7d6c"
+        with tempfile.TemporaryDirectory(prefix="fss_67c_xr_") as td:
+            tmp = Path(td)
+            fp_dir = tmp / "fp"
+            xray_json = tmp / "xray.json"
+            obfs_sh = tmp / "start-obfs.sh"
+            echo_log = tmp / "echo.log"
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            fake_xray = make_exec(bin_dir / "xray", "#!/bin/sh\necho 'Xray 25.1.1 (Xray, Penetrates Everything.)'\n")
+
+            xray_json.write_text(
+                f'{{"outbounds":[{{"protocol":"vless","settings":{{"vnext":[{{"users":[{{"id":"{secret}"}}]}}]}}}}]}}\n',
+                encoding="utf-8",
+            )
+
+            script = f"""
+export FSS_FP_DIR="{fp_dir}"
+export XRAY_RUNTIME_CONF="{xray_json}"
+export XRAY_BIN="{fake_xray}"
+export FSS_OBFS_START_SCRIPT="{obfs_sh}"
+ECHO_LOG="{echo_log}"
+ss_basic_mode="2"
+ss_basic_type="4"
+ssconf_basic_node="3"
+ss_basic_tfo="0"
+ss_basic_node_ipv4_only="0"
+ss_basic_proxy_ipv6="1"
+FSS_IPV6_RUNTIME_MODE="tproxy_v6"
+ss_basic_proxy_ipv6_outbound="follow"
+ss_basic_proxy_ipv6_priority="override"
+ss_basic_block_webrtc="1"
+ss_basic_block_webrtc_action="reject"
+WAN_IPADDR="203.0.113.9"
+ss_basic_fp_reuse_xray="1"
+ss_basic_vless_uuid="{secret}"
+ss_basic_password="{secret}"
+
+XRAY_ALIVE="1"
+PORT_23456="1"
+PORT_3333="1"
+PORT_3334="1"
+OBFS_ALIVE="0"
+RELAY_SPEC="1055:8.8.8.8:53"
+MEMLIM="96MiB"
+
+echo_date() {{ printf '%s\\n' "$*" >> "${{ECHO_LOG}}"; }}
+pidof() {{
+    [ "$1" = "xray" ] && [ "${{XRAY_ALIVE}}" = "1" ] && echo "2222"
+    [ "$1" = "obfs-local" ] && [ "${{OBFS_ALIVE}}" = "1" ] && echo "3333"
+}}
+iter_dns_udp_relay_targets() {{ printf '%s\\n' "${{RELAY_SPEC}}"; }}
+fss_xray_gomemlimit() {{ printf '%s\\n' "${{MEMLIM}}"; }}
+ipv6_proxy_uses_dedicated_port() {{ [ "${{FSS_IPV6_RUNTIME_MODE}}" = "tproxy_v6" ]; }}
+detect_running_status3() {{
+    [ "$1" = "xray" ] || return 1
+    case "$2" in
+    23456) [ "${{PORT_23456}}" = "1" ] ;;
+    3333) [ "${{PORT_3333}}" = "1" ] ;;
+    3334) [ "${{PORT_3334}}" = "1" ] ;;
+    *) return 1 ;;
+    esac
+}}
+
+{fn_code}
+
+# Publish baseline
+sig0="$(fss_fp_xray_input_sig "${{XRAY_RUNTIME_CONF}}")" || exit 10
+jsig0="$(fss_fp_file_sig "${{XRAY_RUNTIME_CONF}}")" || exit 11
+fss_fp_publish xray "${{sig0}}" || exit 12
+fss_fp_publish xray_json "${{jsig0}}" || exit 13
+
+# 1) Runtime ok passes when all 3 ports listening
+fss_fp_xray_runtime_ok "${{XRAY_RUNTIME_CONF}}" || exit 14
+
+# 2) Dedicated IPv6 port 3334 dies -> runtime_ok MUST fail
+PORT_3334="0"
+fss_fp_xray_runtime_ok "${{XRAY_RUNTIME_CONF}}" && exit 15
+PORT_3334="1"
+
+# 3) Single-input invalidation checks (each must yield a different signature)
+ss_basic_node_ipv4_only="1"
+sig_v4="$(fss_fp_xray_input_sig "${{XRAY_RUNTIME_CONF}}")"
+[ "${{sig_v4}}" != "${{sig0}}" ] || exit 16
+ss_basic_node_ipv4_only="0"
+
+WAN_IPADDR="203.0.113.10"
+sig_wan="$(fss_fp_xray_input_sig "${{XRAY_RUNTIME_CONF}}")"
+[ "${{sig_wan}}" != "${{sig0}}" ] || exit 17
+WAN_IPADDR="203.0.113.9"
+
+RELAY_SPEC="1055:1.1.1.1:53"
+sig_rel="$(fss_fp_xray_input_sig "${{XRAY_RUNTIME_CONF}}")"
+[ "${{sig_rel}}" != "${{sig0}}" ] || exit 18
+RELAY_SPEC="1055:8.8.8.8:53"
+
+# 4) SS + TLS obfs requires obfs-local alive
+ss_basic_type="0"
+ss_basic_ss_obfs="tls"
+fss_fp_xray_runtime_ok "${{XRAY_RUNTIME_CONF}}" && exit 19
+OBFS_ALIVE="1"
+fss_fp_xray_runtime_ok "${{XRAY_RUNTIME_CONF}}" || exit 20
+
+# 5) Out-of-band xray.json edit fails runtime_ok against published xray_json
+printf '{{"outbounds":[{{"protocol":"freedom"}}]}}\\n' > "${{XRAY_RUNTIME_CONF}}"
+fss_fp_xray_runtime_ok "${{XRAY_RUNTIME_CONF}}" && exit 21
+exit 0
+"""
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(res.returncode, 0, f"rc={res.returncode} stderr={res.stderr}")
+
+            # Verify zero credential leaks in stdout, stderr, echo.log, and all .fp files
+            self.assertNotIn(secret, res.stdout)
+            self.assertNotIn(secret, res.stderr)
+            if echo_log.exists():
+                self.assertNotIn(secret, echo_log.read_text(encoding="utf-8"))
+            for fp_file in fp_dir.glob("*.fp"):
+                self.assertNotIn(secret, fp_file.read_text(encoding="utf-8"))
+
+    def test_airport_dns_reuse_invalidation_dual_proto_drift_and_defer_stop(self):
+        """67-C Component 4: airport/runtime DNS reuse, arbitrary upstream invalidation, UDP drift, and deferred stop."""
+        fn_code = extract_shell_functions(SSCONFIG_PATH, FP_CORE_FNS + ["start_dns_x"])
+        with tempfile.TemporaryDirectory(prefix="fss_67c_dns_") as td:
+            tmp = Path(td)
+            fp_dir = tmp / "fp"
+            smrt_conf = tmp / "smartdns_fancyss.conf"
+            chng_conf = tmp / "chinadns_ng.conf"
+            node_doms = tmp / "ss_node_domains.txt"
+            noipset = tmp / "smartdns_chnlist_noipset.txt"
+            ap_dom = tmp / "ap1.domains"
+            ap_dns = tmp / "ap1.dns"
+            events = tmp / "events.log"
+            echo_log = tmp / "echo.log"
+
+            node_doms.write_text("node1.example.com\n", encoding="utf-8")
+            noipset.write_text("dl.google.com\n", encoding="utf-8")
+            ap_dom.write_text("ap.example.com\n", encoding="utf-8")
+            ap_dns.write_text("223.5.5.5\n", encoding="utf-8")
+
+            script = f"""
+export FSS_FP_DIR="{fp_dir}"
+export FSS_SMARTDNS_CONF_FILE="{smrt_conf}"
+export FSS_CHNG_CONF_FILE="{chng_conf}"
+export FSS_NODE_DOMAINS_FILE="{node_doms}"
+export FSS_SMARTDNS_NOIPSET_FILE="{noipset}"
+export FSS_ETC_HOSTS="{tmp}/hosts"
+export FSS_ETC_HOSTS_DNSMASQ="{tmp}/hosts.dm"
+export FSS_TMP_CHNLIST_FILE="{tmp}/chnlist.txt"
+export FSS_TMP_GFWLIST_FILE="{tmp}/gfwlist.txt"
+export FSS_TMP_WHITELIST_FILE="{tmp}/white_list.txt"
+export FSS_TMP_BLACKLIST_FILE="{tmp}/black_list.txt"
+export FSS_SHUNT_DNS_IPV6_FILE="{tmp}/shunt_v6.rules"
+EVENTS="{events}"
+ECHO_LOG="{echo_log}"
+
+ss_basic_mode="2"
+ss_basic_type="4"
+ss_basic_dns_plan="2"
+ss_basic_dns_serverx="0"
+ss_basic_smrt="2"
+ss_basic_smrt_china_dns_1="223.5.5.5"
+ss_basic_smrt_china_dns_3="119.29.29.29"
+ss_basic_node_ipv4_only="0"
+ss_basic_fp_reuse_airport_dns="1"
+FSS_IPV6_RUNTIME_MODE="tproxy"
+FSS_SHUNT_DNS_FILTER_ACTIVE="1"
+FSS_SHUNT_DNS_UPSTREAM_PORT="7914"
+AIRPORT_DNS_CURRENT_MATCHED="1"
+AIRPORT_DNS_AIRPORT_IDENTITY="ap1"
+AIRPORT_DNS_PREFERRED_PLAN="smartdns"
+DNS_BOTH_OK="1"
+FILTER_ALIVE="1"
+AP_CONF_SIG="v1"
+
+echo_date() {{ printf '%s\\n' "$*" >> "${{ECHO_LOG}}"; }}
+set_default() {{ eval "[ -n \\"\\${{$1:-}}\\" ] || $1=\\"$2\\""; }}
+get_runtime_proxy_mode() {{ echo "${{ss_basic_mode}}"; }}
+prepare_shunt_ipv6_dns_filter() {{ return 0; }}
+fss_require_base_dns() {{ return 0; }}
+proxy_core_supports_udp_dns_relay() {{ return 0; }}
+proxy_core_supports_udp() {{ return 0; }}
+fss_airport_special_iter_active_tsv() {{ printf 'ap1\\037AirportOne\\037smartdns\\n'; }}
+fss_airport_special_conf_signature() {{ printf '%s\\n' "${{AP_CONF_SIG}}"; }}
+fss_airport_special_runtime_domain_file() {{ printf '%s\\n' "{ap_dom}"; }}
+fss_airport_special_runtime_dns_file() {{ printf '%s\\n' "{ap_dns}"; }}
+pidof() {{ [ "$1" = "fss-dns-filter" ] && [ "${{FILTER_ALIVE}}" = "1" ] && echo "5555"; }}
+detect_running_status3() {{
+    [ "$1" = "smartdns" ] && [ "$2" = "7914" ] && [ "$5" = "both" ] && [ "${{DNS_BOTH_OK}}" = "1" ]
+}}
+stop_dns_process() {{ printf 'STOP_DNS\\n' >> "${{EVENTS}}"; }}
+start_smartdns() {{
+    printf 'START_SMARTDNS:%s\\n' "$1" >> "${{EVENTS}}"
+    printf 'bind 127.0.0.1:7914\\nchina3=%s\\n' "${{ss_basic_smrt_china_dns_3}}" > "${{FSS_SMARTDNS_CONF_FILE}}"
+    DNS_BOTH_OK="1"
+}}
+start_shunt_ipv6_dns_filter() {{
+    printf 'START_FILTER\\n' >> "${{EVENTS}}"
+    FILTER_ALIVE="1"
+}}
+
+{fn_code}
+
+# 1) Cold start -> builds smartdns + filter + publishes
+printf '=== STEP1 ===\\n' >> "${{EVENTS}}"
+start_dns_x || exit 1
+
+# 2) Identical -> hits & skips restart
+printf '=== STEP2 ===\\n' >> "${{EVENTS}}"
+start_dns_x || exit 2
+
+# 3) Change arbitrary SmartDNS upstream (ss_basic_smrt_china_dns_3) -> invalidates & rebuilds
+printf '=== STEP3 ===\\n' >> "${{EVENTS}}"
+ss_basic_smrt_china_dns_3="114.114.114.114"
+start_dns_x || exit 3
+
+# 4) Change airport special conf signature -> invalidates & rebuilds
+printf '=== STEP4 ===\\n' >> "${{EVENTS}}"
+AP_CONF_SIG="v2"
+start_dns_x || exit 4
+
+# 5) Live drift: dual-proto check fails (UDP dead) -> rebuilds
+printf '=== STEP5 ===\\n' >> "${{EVENTS}}"
+DNS_BOTH_OK="0"
+start_dns_x || exit 5
+
+# 6) Live drift: fss-dns-filter dead -> rebuilds
+printf '=== STEP6 ===\\n' >> "${{EVENTS}}"
+FILTER_ALIVE="0"
+start_dns_x || exit 6
+
+# 7) Reuse OFF + FSS_FP_DEFER_DNS_KILL=1 (when only Xray reuse is ON) -> MUST still stop old DNS before start!
+printf '=== STEP7 ===\\n' >> "${{EVENTS}}"
+ss_basic_fp_reuse_airport_dns="0"
+FSS_FP_DEFER_DNS_KILL="1"
+start_dns_x || exit 7
+"""
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            ev = events.read_text(encoding="utf-8")
+
+            def section(n: int) -> str:
+                m = re.search(rf"=== STEP{n} ===\n(.*?)(?==== STEP|\Z)", ev, re.S)
+                self.assertIsNotNone(m, f"Missing STEP{n} in:\n{ev}")
+                return m.group(1)
+
+            self.assertIn("START_SMARTDNS:2", section(1))
+            self.assertEqual(section(2).strip(), "", f"STEP2 should skip DNS restart: {section(2)}")
+            self.assertIn("STOP_DNS", section(3))
+            self.assertIn("START_SMARTDNS:2", section(3))
+            self.assertIn("START_SMARTDNS:2", section(4))
+            self.assertIn("START_SMARTDNS:2", section(5))
+            self.assertIn("START_SMARTDNS:2", section(6))
+            self.assertIn("STOP_DNS", section(7))
+            self.assertIn("START_SMARTDNS:2", section(7))
+
+    def test_missing_hash_and_mktemp_degrades_safely_never_false_hits(self):
+        """67-C: Missing cksum/md5sum must never treat empty signatures as a hit; missing mktemp falls back cleanly."""
+        fn_code = extract_shell_functions(SSCONFIG_PATH, FP_CORE_FNS)
+        with tempfile.TemporaryDirectory(prefix="fss_67c_deg_") as td:
+            tmp = Path(td)
+            fp_dir = tmp / "fp"
+            empty_bin = tmp / "empty_bin"
+            empty_bin.mkdir()
+            # Symlink only essentials excluding cksum, md5sum, mktemp
+            for tool in ("mkdir", "mv", "rm", "awk", "grep", "cat", "sort", "tr", "wc", "head"):
+                for d in ("/bin", "/usr/bin"):
+                    cand = Path(d) / tool
+                    if cand.exists():
+                        (empty_bin / tool).symlink_to(cand)
+                        break
+
+            script = f"""
+export PATH="{empty_bin}"
+export FSS_FP_DIR="{fp_dir}"
+{fn_code}
+
+# Without cksum/md5sum/fss_content_signature, hashing must fail non-zero and return empty
+sig="$(printf 'hello\\n' | fss_fp_hash_stdin)" && exit 10
+[ -z "${{sig}}" ] || exit 11
+
+# Empty signatures must NEVER match
+fss_fp_matches "" "" && exit 12
+
+# Without mktemp, fss_fp_publish still succeeds atomically via fallback dir
+fss_fp_publish test_key "manual_sig_123" || exit 13
+[ "$(fss_fp_read test_key)" = "manual_sig_123" ] || exit 14
+exit 0
+"""
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=15)
+            self.assertEqual(res.returncode, 0, f"rc={res.returncode} stderr={res.stderr}")
+
+    def test_apply_ss_deferred_kill_and_force_restart_override(self):
+        """67-C: Verify apply_ss deferred-kill coordination across Xray/DNS flags and force_xray_process_restart."""
+        fn_code = extract_shell_functions(SSCONFIG_PATH, FP_CORE_FNS + ["apply_ss", "start_dns_x"])
+        with tempfile.TemporaryDirectory(prefix="fss_67c_apply_") as td:
+            tmp = Path(td)
+            fp_dir = tmp / "fp"
+            xray_json = tmp / "xray.json"
+            smrt_conf = tmp / "smartdns_fancyss.conf"
+            chng_conf = tmp / "chinadns_ng.conf"
+            events = tmp / "events.log"
+            echo_log = tmp / "echo.log"
+            xray_json.write_text('{"outbounds":[{"protocol":"freedom"}]}\n', encoding="utf-8")
+            smrt_conf.write_text("bind [::]:7913\n", encoding="utf-8")
+
+            base_script = f"""
+export FSS_FP_DIR="{fp_dir}"
+export XRAY_RUNTIME_CONF="{xray_json}"
+export FSS_SMARTDNS_CONF_FILE="{smrt_conf}"
+export FSS_CHNG_CONF_FILE="{chng_conf}"
+export FSS_NODE_DOMAINS_FILE="{tmp}/nd"
+export FSS_SMARTDNS_NOIPSET_FILE="{tmp}/noip"
+export FSS_ETC_HOSTS="{tmp}/hosts"
+export FSS_ETC_HOSTS_DNSMASQ="{tmp}/hosts_dm"
+export FSS_TMP_CHNLIST_FILE="{tmp}/chn"
+export FSS_TMP_GFWLIST_FILE="{tmp}/gfw"
+export FSS_TMP_WHITELIST_FILE="{tmp}/wl"
+export FSS_TMP_BLACKLIST_FILE="{tmp}/bl"
+export FSS_SHUNT_DNS_IPV6_FILE="{tmp}/v6.rules"
+export FSS_SHUNT_DNS_READY_FILE="{tmp}/shunt_dns_ready"
+export FSS_IPV6_RUNTIME_STATE_FILE="{tmp}/ipv6_state"
+export FIREWALL_PROFILE="{tmp}/fw_profile"
+EVENTS="{events}"
+ECHO_LOG="{echo_log}"
+
+ss_basic_status="1"
+ss_basic_mode="2"
+ss_basic_type="4"
+ssconf_basic_node="1"
+ss_basic_dns_plan="2"
+ss_basic_dns_serverx="0"
+ss_basic_smrt="2"
+ss_basic_proxy_ipv6="0"
+FSS_IPV6_RUNTIME_MODE="disabled"
+FSS_SHUNT_DNS_FILTER_ACTIVE="0"
+WAN_IPADDR="203.0.113.1"
+
+echo_date() {{ printf '%s\\n' "$*" >> "${{ECHO_LOG}}"; }}
+set_default() {{ eval "[ -n \\"\\${{$1:-}}\\" ] || $1=\\"$2\\""; }}
+get_runtime_proxy_mode() {{ echo "${{ss_basic_mode}}"; }}
+detect_ipv6_runtime_mode() {{ return 0; }}
+fss_base_load_current_node_env() {{ return 0; }}
+refresh_runtime_context() {{ return 0; }}
+init_protocol_config_paths() {{ return 0; }}
+init_current_node_server_state() {{ return 0; }}
+preflight_ipv6_runtime_state() {{ return 0; }}
+stop_ipv6_delayed_recovery() {{ return 0; }}
+shunt_hot_restart_eligible() {{ return 1; }}
+ss_pre_stop() {{ return 0; }}
+stop_status() {{ return 0; }}
+remove_ss_trigger_job() {{ return 0; }}
+remove_ss_reboot_job() {{ return 0; }}
+kill_cron_job() {{ return 0; }}
+prepare_system() {{ return 0; }}
+resolv_server_ip() {{ return 0; }}
+add_current_server_ip_to_ignlist() {{ return 0; }}
+load_module() {{ return 0; }}
+creat_ipset() {{ return 0; }}
+create_dnsmasq_conf() {{ return 0; }}
+add_white_black() {{ return 0; }}
+creat_vless_json() {{ return 0; }}
+should_bootstrap_dns_before_proxy() {{ return 1; }}
+restart_dnsmasq() {{ printf 'RESTART_DNSMASQ\\n' >> "${{EVENTS}}"; }}
+prepare_shunt_ipv6_dns_filter() {{ return 0; }}
+fss_require_base_dns() {{ return 0; }}
+proxy_core_supports_udp_dns_relay() {{ return 0; }}
+proxy_core_supports_udp() {{ return 0; }}
+start_smartdns() {{ printf 'START_SMARTDNS\\n' >> "${{EVENTS}}"; printf 'bind [::]:7913\\n' > "${{FSS_SMARTDNS_CONF_FILE}}"; }}
+start_shunt_ipv6_dns_filter() {{ return 0; }}
+kill_process() {{ printf 'KILL_PROCESS\\n' >> "${{EVENTS}}"; }}
+kill_proxy_only() {{ printf 'KILL_PROXY_ONLY\\n' >> "${{EVENTS}}"; }}
+stop_dns_process() {{ printf 'STOP_DNS_PROCESS\\n' >> "${{EVENTS}}"; }}
+start_xray() {{ printf 'START_XRAY\\n' >> "${{EVENTS}}"; }}
+get_proxy_server_ip() {{ return 0; }}
+install_fail_closed_guard() {{ return 0; }}
+reconcile_fail_closed_ipsets() {{ return 0; }}
+flush_iptables() {{ return 0; }}
+load_iptables() {{ return 0; }}
+verify_proxy_ingress_rules() {{ return 0; }}
+remove_fail_closed_guard() {{ return 0; }}
+record_running_status() {{ return 0; }}
+publish_ipv6_runtime_state() {{ return 0; }}
+write_cron_job() {{ return 0; }}
+start_status() {{ return 0; }}
+ss_post_start() {{ return 0; }}
+pidof() {{ echo "9999"; }}
+detect_running_status3() {{ return 0; }}
+dbus() {{ :; }}
+{fn_code}
+
+# Seed valid Xray + airport_dns fingerprints
+fss_fp_publish xray "$(fss_fp_xray_input_sig "${{XRAY_RUNTIME_CONF}}")"
+fss_fp_publish xray_json "$(fss_fp_file_sig "${{XRAY_RUNTIME_CONF}}")"
+fss_fp_publish airport_dns "$(fss_fp_airport_dns_sig 2)"
+fss_fp_publish airport_dns_conf "$(fss_fp_file_sig "${{FSS_SMARTDNS_CONF_FILE}}")"
+
+# Case 1: Only Xray reuse ON -> skip kill_process & start_xray, MUST still call stop_dns_process before start_smartdns
+printf '=== CASE1 ===\\n' >> "${{EVENTS}}"
+ss_basic_fp_reuse_xray="1"
+ss_basic_fp_reuse_airport_dns="0"
+apply_ss "" "" ""
+
+# Case 2: Only airport_dns reuse ON -> skip kill_process & start_smartdns, MUST call kill_proxy_only ONCE before start_xray
+printf '=== CASE2 ===\\n' >> "${{EVENTS}}"
+ss_basic_fp_reuse_xray="0"
+ss_basic_fp_reuse_airport_dns="1"
+apply_ss "" "" ""
+
+# Case 3: force_xray_process_restart=1 -> disables deferred kill & forces kill_process + start_xray
+printf '=== CASE3 ===\\n' >> "${{EVENTS}}"
+ss_basic_fp_reuse_xray="1"
+ss_basic_fp_reuse_airport_dns="1"
+apply_ss "" "1"
+"""
+            res = subprocess.run(["bash", "-c", base_script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            ev = events.read_text(encoding="utf-8")
+
+            def section(n: int) -> str:
+                m = re.search(rf"=== CASE{n} ===\n(.*?)(?==== CASE|\Z)", ev, re.S)
+                self.assertIsNotNone(m, f"Missing CASE{n} in:\n{ev}")
+                return m.group(1)
+
+            c1 = section(1)
+            self.assertNotIn("KILL_PROCESS", c1)
+            self.assertNotIn("START_XRAY", c1)
+            self.assertIn("STOP_DNS_PROCESS", c1)
+            self.assertIn("START_SMARTDNS", c1)
+
+            c2 = section(2)
+            self.assertNotIn("KILL_PROCESS", c2)
+            self.assertEqual(c2.count("KILL_PROXY_ONLY"), 1, c2)
+            self.assertIn("START_XRAY", c2)
+            self.assertNotIn("START_SMARTDNS", c2)
+
+            c3 = section(3)
+            self.assertIn("KILL_PROCESS", c3)
+            self.assertIn("START_XRAY", c3)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1616,6 +1616,10 @@ prepare_system() {
 	set_default "ss_basic_block_webrtc_ipv6" "1"
 	set_default "ss_basic_node_ipv4_only" "0"
 	set_default "ss_basic_fw_batch_restore" "0"
+	set_default "ss_basic_fp_reuse_dnsmasq" "0"
+	set_default "ss_basic_fp_reuse_chnroute" "0"
+	set_default "ss_basic_fp_reuse_xray" "0"
+	set_default "ss_basic_fp_reuse_airport_dns" "0"
 	normalize_server_resolv_mode
 	
 	# 0. set skin, 不管是否能启动成功，都检测下皮肤是否正确，如果不对，则设置下皮肤
@@ -3455,6 +3459,337 @@ start_shunt_ipv6_dns_filter() {
 	fi
 }
 
+fss_fp_dir() {
+	printf '%s\n' "${FSS_FP_DIR:-/var/run/fss_fp}"
+}
+
+fss_fp_hash_stdin() {
+	local sig=""
+	if type fss_content_signature >/dev/null 2>&1; then
+		sig="$(fss_content_signature 2>/dev/null)" || sig=""
+	elif type cksum >/dev/null 2>&1; then
+		sig="$(cksum 2>/dev/null | awk 'NF>=2 {print $1 ":" $2}')" || sig=""
+	elif type md5sum >/dev/null 2>&1; then
+		sig="$(md5sum 2>/dev/null | awk 'NF>=1 {print "md5:" $1}')" || sig=""
+	else
+		return 1
+	fi
+	[ -n "${sig}" ] || return 1
+	printf '%s\n' "${sig}"
+}
+
+fss_fp_file_sig() {
+	local path="$1"
+	if [ ! -f "${path}" ] || [ ! -r "${path}" ]; then
+		printf 'missing\n'
+		return 0
+	fi
+	fss_fp_hash_stdin < "${path}"
+}
+
+fss_fp_read() {
+	local name="$1"
+	local fp_file="$(fss_fp_dir)/${name}.fp"
+	[ -s "${fp_file}" ] || return 1
+	local val=""
+	IFS= read -r val < "${fp_file}" 2>/dev/null || return 1
+	[ -n "${val}" ] || return 1
+	printf '%s\n' "${val}"
+}
+
+fss_fp_matches() {
+	local cand="$1"
+	local prev="$2"
+	[ -n "${cand}" ] && [ -n "${prev}" ] && [ "${cand}" = "${prev}" ]
+}
+
+fss_fp_publish() {
+	local name="$1"
+	local sig="$2"
+	[ -n "${name}" ] && [ -n "${sig}" ] || return 1
+	local dir="$(fss_fp_dir)"
+	local tmp_dir=""
+	mkdir -p "${dir}" >/dev/null 2>&1 || return 1
+	if type fss_fw_batch_mktemp_dir >/dev/null 2>&1; then
+		tmp_dir="$(fss_fw_batch_mktemp_dir)" || return 1
+	elif type fss_mktemp_dir >/dev/null 2>&1; then
+		tmp_dir="$(fss_mktemp_dir fss_fp)" || return 1
+	else
+		tmp_dir="${dir}/.tmp.$$"
+		(umask 077 && mkdir -p "${tmp_dir}") >/dev/null 2>&1 || return 1
+	fi
+	if ! printf '%s\n' "${sig}" > "${tmp_dir}/${name}.fp" 2>/dev/null || ! mv -f "${tmp_dir}/${name}.fp" "${dir}/${name}.fp" 2>/dev/null; then
+		rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
+		return 1
+	fi
+	rm -rf "${tmp_dir}" >/dev/null 2>&1 || true
+	return 0
+}
+
+fss_fp_clear() {
+	local name="$1"
+	rm -f "$(fss_fp_dir)/${name}.fp" >/dev/null 2>&1 || true
+}
+
+fss_fp_clear_all() {
+	rm -rf "$(fss_fp_dir)" >/dev/null 2>&1 || true
+}
+
+fss_fp_dnsmasq_main_sig() {
+	local etc_conf="${FSS_ETC_DNSMASQ_CONF:-/etc/dnsmasq.conf}"
+	local postconf_src="${FSS_DNSMASQ_POSTCONF_SRC:-/koolshare/ss/rules/dnsmasq.postconf}"
+	local custom_conf="${FSS_DNSMASQ_CUSTOM_CONF:-/tmp/custom.conf}"
+	local conf_add="${FSS_DNSMASQ_CONF_ADD:-/jffs/configs/dnsmasq.conf.add}"
+	local postconf_link="${FSS_DNSMASQ_POSTCONF_LINK:-/jffs/scripts/dnsmasq.postconf}"
+	local sdn_link="${FSS_DNSMASQ_SDN_POSTCONF_LINK:-/jffs/scripts/dnsmasq-sdn.postconf}"
+	local custom_link="${FSS_DNSMASQ_CUSTOM_LINK:-/jffs/configs/dnsmasq.d/custom.conf}"
+	local conf_dir="${FSS_DNSMASQ_CONF_DIR:-/jffs/configs/dnsmasq.d}"
+	local s_main="" s_post="" s_cust="" s_add="" s_dir="missing"
+	s_main="$(fss_fp_file_sig "${etc_conf}")" || return 1
+	s_post="$(fss_fp_file_sig "${postconf_src}")" || return 1
+	s_cust="$(fss_fp_file_sig "${custom_conf}")" || return 1
+	s_add="$(fss_fp_file_sig "${conf_add}")" || return 1
+	if [ -d "${conf_dir}" ]; then
+		local _d_ent="" _d_sig=""
+		s_dir="$(
+			for _d_ent in "${conf_dir}"/*; do
+				[ -f "${_d_ent}" ] || continue
+				_d_sig="$(fss_fp_file_sig "${_d_ent}")" || exit 1
+				printf '%s=%s\n' "${_d_ent##*/}" "${_d_sig}"
+			done | LC_ALL=C sort | fss_fp_hash_stdin
+		)" || return 1
+	fi
+	{
+		printf 'v=1\n'
+		printf 'dns_serverx=%s\n' "${ss_basic_dns_serverx:-0}"
+		printf 'dns_plan=%s\n' "${ss_basic_dns_plan:-1}"
+		printf 'dns_local_cache=%s\n' "$(nvram get dns_local_cache 2>/dev/null || true)"
+		printf 'main=%s\n' "${s_main}"
+		printf 'postconf=%s\n' "${s_post}"
+		printf 'custom=%s\n' "${s_cust}"
+		printf 'conf_add=%s\n' "${s_add}"
+		printf 'conf_dir=%s\n' "${s_dir}"
+		printf 'postconf_link=%s\n' "$([ -e "${postconf_link}" ] && echo 1 || echo 0)"
+		printf 'sdn_link=%s\n' "$([ -e "${sdn_link}" ] && echo 1 || echo 0)"
+		printf 'custom_link=%s\n' "$([ -e "${custom_link}" ] && echo 1 || echo 0)"
+	} | fss_fp_hash_stdin
+}
+
+fss_fp_dnsmasq_hosts_sig() {
+	local h1="${FSS_ETC_HOSTS:-/etc/hosts}"
+	local h2="${FSS_ETC_HOSTS_DNSMASQ:-/etc/hosts.dnsmasq}"
+	local s_h1="" s_h2=""
+	s_h1="$(fss_fp_file_sig "${h1}")" || return 1
+	s_h2="$(fss_fp_file_sig "${h2}")" || return 1
+	printf 'hosts=%s\nhosts_dnsmasq=%s\n' "${s_h1}" "${s_h2}" | fss_fp_hash_stdin
+}
+
+fss_fp_dnsmasq_runtime_ok() {
+	local postconf_link="${FSS_DNSMASQ_POSTCONF_LINK:-/jffs/scripts/dnsmasq.postconf}"
+	local resolv_conf="${FSS_ETC_RESOLV_CONF:-/etc/resolv.conf}"
+	[ -n "$(pidof dnsmasq 2>/dev/null)" ] || return 1
+	[ -e "${postconf_link}" ] || return 1
+	grep -Fq "127.0.0.1" "${resolv_conf}" 2>/dev/null || return 1
+	if [ "${ss_basic_dns_serverx:-0}" = "0" ]; then
+		if type detect_running_status3 >/dev/null 2>&1; then
+			detect_running_status3 dnsmasq 53 0 1 udp "" "return" >/dev/null 2>&1 || return 1
+		elif type netstat >/dev/null 2>&1; then
+			netstat -nlp 2>/dev/null | grep -E '^udp[6]?[[:space:]].*:53[[:space:]]' | grep -Fq "dnsmasq" || return 1
+		fi
+	fi
+	return 0
+}
+
+fss_fp_chnroute_sig() {
+	local family="$1"
+	local src_file="$2"
+	local rules_json="${FSS_RULES_JSON_FILE:-/koolshare/ss/rules/rules.json.js}"
+	[ -r "${src_file}" ] || return 1
+	local s_rules="" s_src="" cnt=""
+	s_rules="$(fss_fp_file_sig "${rules_json}")" || return 1
+	s_src="$(fss_fp_file_sig "${src_file}")" || return 1
+	cnt="$(wc -l < "${src_file}" 2>/dev/null | tr -d ' ')" || cnt="0"
+	{
+		printf 'v=1\n'
+		printf 'family=%s\n' "${family}"
+		printf 'mode=%s\n' "${ss_basic_mode:-2}"
+		printf 'src_path=%s\n' "${src_file}"
+		printf 'rules_json=%s\n' "${s_rules}"
+		printf 'src_sig=%s\n' "${s_src}"
+		printf 'lines=%s\n' "${cnt}"
+	} | fss_fp_hash_stdin
+}
+
+fss_fp_chnroute_runtime_ok() {
+	local set_name="$1"
+	local family="$2"
+	local expected_entries="$3"
+	local meta="" actual_entries=""
+	meta="$(ipset list -t "${set_name}" </dev/null 2>/dev/null)" || return 1
+	printf '%s\n' "${meta}" | grep -Eq '^Type: (hash:net|nethash)$' || return 1
+	printf '%s\n' "${meta}" | grep -Fq "family ${family}" || return 1
+	actual_entries="$(printf '%s\n' "${meta}" | awk '/^Number of entries:/ {print $4; exit}')"
+	case "${actual_entries}" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	[ "${actual_entries}" -gt 0 ] || return 1
+	if [ -n "${expected_entries}" ]; then
+		case "${expected_entries}" in
+		''|*[!0-9]*) return 1 ;;
+		esac
+		[ "${actual_entries}" = "${expected_entries}" ] || return 1
+	fi
+	return 0
+}
+
+fss_fp_xray_input_sig() {
+	local xray_json="${1:-${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}}"
+	local xray_bin="${XRAY_BIN:-/koolshare/bin/xray}"
+	local obfs_script="${FSS_OBFS_START_SCRIPT:-/koolshare/ss/start-obfs.sh}"
+	[ -s "${xray_json}" ] || return 1
+	local s_json="" s_obfs="" xver="" relays="" memlim="" asset_dir=""
+	s_json="$(fss_fp_file_sig "${xray_json}")" || return 1
+	s_obfs="$(fss_fp_file_sig "${obfs_script}")" || return 1
+	if [ -x "${xray_bin}" ]; then
+		xver="$("${xray_bin}" version 2>/dev/null | head -n1 || true)"
+	fi
+	if type iter_dns_udp_relay_targets >/dev/null 2>&1; then
+		relays="$(iter_dns_udp_relay_targets 2>/dev/null | tr '\n' ',' || true)"
+	fi
+	if type fss_xray_gomemlimit >/dev/null 2>&1; then
+		memlim="$(fss_xray_gomemlimit 2>/dev/null || true)"
+	fi
+	if [ "${ss_basic_mode:-2}" = "7" ] && type fss_shunt_xray_asset_dir >/dev/null 2>&1; then
+		asset_dir="$(fss_shunt_xray_asset_dir 2>/dev/null || true)"
+	fi
+	{
+		printf 'v=1\n'
+		printf 'xray_ver=%s\n' "${xver}"
+		printf 'mode=%s\n' "${ss_basic_mode:-2}"
+		printf 'type=%s\n' "${ss_basic_type:-4}"
+		printf 'node=%s\n' "${ssconf_basic_node:-}"
+		printf 'tfo=%s\n' "${ss_basic_tfo:-0}"
+		printf 'udp=%s:%s\n' "${ss_basic_udpall:-0}" "${ss_basic_udpoff:-1}"
+		printf 'ss_obfs=%s:%s:%s\n' "${ss_basic_ss_obfs:-0}" "${ss_basic_ss_obfs_host:-}" "${s_obfs}"
+		printf 'node_ipv4_only=%s\n' "${ss_basic_node_ipv4_only:-0}"
+		printf 'proxy_ipv6=%s\n' "${ss_basic_proxy_ipv6:-0}"
+		printf 'ipv6_rt=%s\n' "${FSS_IPV6_RUNTIME_MODE:-disabled}"
+		printf 'ipv6_out=%s\n' "${ss_basic_proxy_ipv6_outbound:-follow}"
+		printf 'ipv6_prio=%s\n' "${ss_basic_proxy_ipv6_priority:-override}"
+		printf 'shunt_ingress=%s\n' "${ss_basic_shunt_ingress_mode:-}"
+		printf 'webrtc=%s:%s\n' "${ss_basic_block_webrtc:-0}" "${ss_basic_block_webrtc_action:-reject}"
+		printf 'wan_ip=%s\n' "${WAN_IPADDR:-}"
+		printf 'relays=%s\n' "${relays}"
+		printf 'memlim=%s\n' "${memlim}"
+		printf 'asset_dir=%s\n' "${asset_dir}"
+		printf 'json_sig=%s\n' "${s_json}"
+	} | fss_fp_hash_stdin
+}
+
+fss_fp_xray_runtime_ok() {
+	local xray_json="${1:-${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}}"
+	[ -n "$(pidof xray 2>/dev/null)" ] || return 1
+	[ -s "${xray_json}" ] || return 1
+	local cur_jsig="" pub_jsig=""
+	cur_jsig="$(fss_fp_file_sig "${xray_json}")" || return 1
+	pub_jsig="$(fss_fp_read xray_json)" || return 1
+	fss_fp_matches "${cur_jsig}" "${pub_jsig}" || return 1
+	if [ "${ss_basic_mode:-2}" != "7" ] && [ "${ss_basic_type:-4}" = "0" ] && [ "${ss_basic_ss_obfs:-0}" = "tls" ]; then
+		[ -n "$(pidof obfs-local 2>/dev/null)" ] || return 1
+	fi
+	if type detect_running_status3 >/dev/null 2>&1; then
+		detect_running_status3 xray 23456 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
+		detect_running_status3 xray 3333 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
+		if type ipv6_proxy_uses_dedicated_port >/dev/null 2>&1 && ipv6_proxy_uses_dedicated_port; then
+			detect_running_status3 xray 3334 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
+		fi
+	fi
+	return 0
+}
+
+fss_fp_airport_dns_sig() {
+	local dns_plan_runtime="$1"
+	local ap_sigs="" ap_id="" ap_f="" udp_relay_ok="0"
+	if type proxy_core_supports_udp_dns_relay >/dev/null 2>&1; then
+		proxy_core_supports_udp_dns_relay && udp_relay_ok="1"
+	elif type proxy_core_supports_udp >/dev/null 2>&1; then
+		proxy_core_supports_udp && udp_relay_ok="1"
+	fi
+	if type fss_airport_special_iter_active_tsv >/dev/null 2>&1; then
+		while IFS="$(printf '\037')" read -r ap_id _ap_lbl _ap_plan; do
+			[ -n "${ap_id}" ] || continue
+			local c_sig="missing" d_sig="missing" h_sig="missing"
+			if type fss_airport_special_conf_signature >/dev/null 2>&1; then
+				c_sig="$(fss_airport_special_conf_signature "${ap_id}" 2>/dev/null || echo missing)"
+			fi
+			if type fss_airport_special_runtime_domain_file >/dev/null 2>&1; then
+				ap_f="$(fss_airport_special_runtime_domain_file "${ap_id}" 2>/dev/null || true)"
+				[ -n "${ap_f}" ] && d_sig="$(fss_fp_file_sig "${ap_f}" || echo err)"
+			fi
+			if type fss_airport_special_runtime_dns_file >/dev/null 2>&1; then
+				ap_f="$(fss_airport_special_runtime_dns_file "${ap_id}" 2>/dev/null || true)"
+				[ -n "${ap_f}" ] && h_sig="$(fss_fp_file_sig "${ap_f}" || echo err)"
+			fi
+			ap_sigs="${ap_sigs}${ap_id}=${c_sig}:${d_sig}:${h_sig};"
+		done <<-EOF
+$(fss_airport_special_iter_active_tsv 2>/dev/null)
+		EOF
+	fi
+	local s_nd="" s_noip="" s_hosts="" s_hdns="" s_chn="" s_gfw="" s_wl="" s_bl="" s_fpol=""
+	s_nd="$(fss_fp_file_sig "${FSS_NODE_DOMAINS_FILE:-/tmp/ss_node_domains.txt}")" || return 1
+	s_noip="$(fss_fp_file_sig "${FSS_SMARTDNS_NOIPSET_FILE:-/tmp/smartdns_chnlist_noipset.txt}")" || return 1
+	s_hosts="$(fss_fp_file_sig "${FSS_ETC_HOSTS:-/etc/hosts}")" || return 1
+	s_hdns="$(fss_fp_file_sig "${FSS_ETC_HOSTS_DNSMASQ:-/etc/hosts.dnsmasq}")" || return 1
+	s_chn="$(fss_fp_file_sig "${FSS_TMP_CHNLIST_FILE:-/tmp/chnlist.txt}")" || return 1
+	s_gfw="$(fss_fp_file_sig "${FSS_TMP_GFWLIST_FILE:-/tmp/gfwlist.txt}")" || return 1
+	s_wl="$(fss_fp_file_sig "${FSS_TMP_WHITELIST_FILE:-/tmp/white_list.txt}")" || return 1
+	s_bl="$(fss_fp_file_sig "${FSS_TMP_BLACKLIST_FILE:-/tmp/black_list.txt}")" || return 1
+	s_fpol="$(fss_fp_file_sig "${FSS_SHUNT_DNS_IPV6_FILE:-/tmp/fss_shunt_dns_ipv6.rules}")" || return 1
+	local rt_mode="${ss_basic_mode:-2}"
+	type get_runtime_proxy_mode >/dev/null 2>&1 && rt_mode="$(get_runtime_proxy_mode 2>/dev/null || echo "${ss_basic_mode:-2}")"
+	{
+		printf 'v=1\n'
+		printf 'plan=%s\n' "${dns_plan_runtime}"
+		printf 'serverx=%s\n' "${ss_basic_dns_serverx:-0}"
+		printf 'mode=%s:%s\n' "${ss_basic_mode:-2}" "${rt_mode}"
+		printf 'type=%s\n' "${ss_basic_type:-4}"
+		printf 'udp_relay=%s\n' "${udp_relay_ok}"
+		printf 'node_ipv4_only=%s\n' "${ss_basic_node_ipv4_only:-0}"
+		printf 'ipv6_rt=%s\n' "${FSS_IPV6_RUNTIME_MODE:-disabled}"
+		printf 'filter=%s:%s:%s\n' "${FSS_SHUNT_DNS_FILTER_ACTIVE:-0}" "${FSS_SHUNT_DNS_UPSTREAM_PORT:-}" "${s_fpol}"
+		printf 'ap_cur=%s:%s:%s\n' "${AIRPORT_DNS_CURRENT_MATCHED:-0}" "${AIRPORT_DNS_AIRPORT_IDENTITY:-}" "${AIRPORT_DNS_PREFERRED_PLAN:-}"
+		printf 'ap_sigs=%s\n' "${ap_sigs}"
+		printf 'nd=%s\nnoip=%s\nhosts=%s\nhdns=%s\n' "${s_nd}" "${s_noip}" "${s_hosts}" "${s_hdns}"
+		printf 'lists=%s:%s:%s:%s\n' "${s_chn}" "${s_gfw}" "${s_wl}" "${s_bl}"
+		set | grep -E '^(ss_basic_(chng|smrt|dns|airport_dns|shunt_dns|proxy_ipv6)|ss_wan_(black|white)_domain)' | LC_ALL=C sort
+	} | fss_fp_hash_stdin
+}
+
+fss_fp_airport_dns_runtime_ok() {
+	local dns_plan_runtime="$1"
+	local proc="chinadns-ng"
+	local conf_file="${FSS_CHNG_CONF_FILE:-/tmp/chinadns_ng.conf}"
+	local listen_port="7913"
+	local bind_addr="::"
+	if [ "${dns_plan_runtime}" = "2" ]; then
+		proc="smartdns"
+		conf_file="${FSS_SMARTDNS_CONF_FILE:-/tmp/smartdns_fancyss.conf}"
+	fi
+	[ "${ss_basic_dns_serverx:-0}" = "1" ] && listen_port="53"
+	if [ "${FSS_SHUNT_DNS_FILTER_ACTIVE:-0}" = "1" ]; then
+		bind_addr="127.0.0.1"
+		listen_port="${FSS_SHUNT_DNS_UPSTREAM_PORT}"
+		[ -n "$(pidof fss-dns-filter 2>/dev/null)" ] || return 1
+	fi
+	[ -s "${conf_file}" ] || return 1
+	local cur_csig="" pub_csig=""
+	cur_csig="$(fss_fp_file_sig "${conf_file}")" || return 1
+	pub_csig="$(fss_fp_read airport_dns_conf)" || return 1
+	fss_fp_matches "${cur_csig}" "${pub_csig}" || return 1
+	detect_running_status3 "${proc}" "${listen_port}" "0" "1" "both" "${bind_addr}" "return" >/dev/null 2>&1 || return 1
+	return 0
+}
+
 start_dns_x(){
 	prepare_shunt_ipv6_dns_filter || return 1
 	fss_require_base_dns >/dev/null 2>&1 || true
@@ -3483,6 +3818,26 @@ start_dns_x(){
 		fi
 	fi
 	[ -n "${special_dns_hint}" ] && echo_date "${special_dns_hint}"
+	local _fp_dns_cand=""
+	if [ "${ss_basic_fp_reuse_airport_dns:-0}" = "1" ]; then
+		_fp_dns_cand="$(fss_fp_airport_dns_sig "${dns_plan_runtime}" 2>/dev/null || true)"
+		local _fp_dns_prev=""
+		_fp_dns_prev="$(fss_fp_read airport_dns 2>/dev/null || true)"
+		if fss_fp_matches "${_fp_dns_cand}" "${_fp_dns_prev}" && fss_fp_airport_dns_runtime_ok "${dns_plan_runtime}"; then
+			echo_date "[fp-reuse] 机场/运行态 DNS 签名命中且 TCP/UDP 监听正常（plan=${dns_plan_runtime}），跳过重启。"
+			return 0
+		fi
+		if [ -z "${_fp_dns_cand}" ]; then
+			echo_date "[fp-reuse] 机场/运行态 DNS 无法生成签名（缺少校验工具），执行完整重建。"
+		elif ! fss_fp_matches "${_fp_dns_cand}" "${_fp_dns_prev}"; then
+			echo_date "[fp-reuse] 机场/运行态 DNS 输入签名变化，执行重建。"
+		else
+			echo_date "[fp-reuse] 机场/运行态 DNS 签名命中但运行态核验未通过，执行重建。"
+		fi
+		type stop_dns_process >/dev/null 2>&1 && stop_dns_process
+	elif [ "${FSS_FP_DEFER_DNS_KILL:-0}" = "1" ]; then
+		type stop_dns_process >/dev/null 2>&1 && stop_dns_process
+	fi
 	if ! { type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp_dns_relay || { ! type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp; }; };then
 		local trust_udp_fallback=""
 		local udp_dns_reason="不支持 UDP 代理"
@@ -3524,7 +3879,10 @@ start_dns_x(){
 			fi
 		fi
 	
-		start_chinadns_ng || return 1
+		start_chinadns_ng || {
+			type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; }
+			return 1
+		}
 	elif [ "${dns_plan_runtime}" == "2" ];then
 		# DNS分流模式和iptables分流需要匹配，不然效果不好，这里需要检测用户当前代理模式和当前DNS模式
 		if [ "${runtime_mode}" == "1" ];then
@@ -3544,11 +3902,26 @@ start_dns_x(){
 		fi
 	
 		echo_date "start smartdns"
-		start_smartdns "${ss_basic_smrt}" || return 1
+		start_smartdns "${ss_basic_smrt}" || {
+			type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; }
+			return 1
+		}
 	fi
 	if ! start_shunt_ipv6_dns_filter; then
 		stop_dns_process
+		type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; }
 		return 1
+	fi
+	if [ "${ss_basic_fp_reuse_airport_dns:-0}" = "1" ]; then
+		local _fp_dns_conf="${FSS_CHNG_CONF_FILE:-/tmp/chinadns_ng.conf}"
+		[ "${dns_plan_runtime}" = "2" ] && _fp_dns_conf="${FSS_SMARTDNS_CONF_FILE:-/tmp/smartdns_fancyss.conf}"
+		local _fp_dns_csig=""
+		_fp_dns_csig="$(fss_fp_file_sig "${_fp_dns_conf}" 2>/dev/null || true)"
+		_fp_dns_cand="$(fss_fp_airport_dns_sig "${dns_plan_runtime}" 2>/dev/null || true)"
+		if [ -n "${_fp_dns_cand}" ] && [ -n "${_fp_dns_csig}" ]; then
+			fss_fp_publish airport_dns "${_fp_dns_cand}" >/dev/null 2>&1 || true
+			fss_fp_publish airport_dns_conf "${_fp_dns_csig}" >/dev/null 2>&1 || true
+		fi
 	fi
 }
 
@@ -7719,7 +8092,20 @@ start_xray() {
 	else
 		run_bg env "GOMEMLIMIT=${xray_memlimit}" /koolshare/bin/xray run -c /koolshare/ss/xray.json
 	fi
-	detect_running_status3 xray 23456 0 force
+	detect_running_status3 xray 23456 0 force || {
+		type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear xray; fss_fp_clear xray_json; }
+		return 1
+	}
+	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
+		local _fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
+		local _fp_x_sig="" _fp_x_jsig=""
+		_fp_x_sig="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
+		_fp_x_jsig="$(fss_fp_file_sig "${_fp_x_conf}" 2>/dev/null || true)"
+		if [ -n "${_fp_x_sig}" ] && [ -n "${_fp_x_jsig}" ]; then
+			fss_fp_publish xray "${_fp_x_sig}" >/dev/null 2>&1 || true
+			fss_fp_publish xray_json "${_fp_x_jsig}" >/dev/null 2>&1 || true
+		fi
+	fi
 }
 
 creat_trojan_json(){
@@ -8554,8 +8940,8 @@ EOF
 # creat ipset rules
 creat_ipset() {
 	echo_date "创建ipset名单"
-	local chnroute4_file="/koolshare/ss/rules/chnroute.txt"
-	local chnroute6_file="/koolshare/ss/rules/chnroute6.txt"
+	local chnroute4_file="${FSS_CHNROUTE4_FILE:-/koolshare/ss/rules/chnroute.txt}"
+	local chnroute6_file="${FSS_CHNROUTE6_FILE:-/koolshare/ss/rules/chnroute6.txt}"
 	if [ "${ss_basic_mode}" = "7" ] && type fss_shunt_get_runtime_chnroute4_file >/dev/null 2>&1; then
 		local runtime_chnroute4=""
 		local runtime_chnroute6=""
@@ -8586,6 +8972,33 @@ creat_ipset() {
 		fi
 		eval "_fss_dyn_opts_${_dyn_set}=\"${_dyn_opts}\""
 	done
+
+	local _fp_skip_chn4="0"
+	local _fp_skip_chn6="0"
+	local _fp_chn4_sig=""
+	local _fp_chn6_sig=""
+	if [ "${ss_basic_fp_reuse_chnroute:-0}" = "1" ] && type fss_fp_chnroute_sig >/dev/null 2>&1; then
+		_fp_chn4_sig="$(fss_fp_chnroute_sig inet "${chnroute4_file}" 2>/dev/null || true)"
+		local _fp_chn4_prev="" _fp_chn4_cnt=""
+		_fp_chn4_prev="$(fss_fp_read chnroute 2>/dev/null || true)"
+		_fp_chn4_cnt="$(fss_fp_read chnroute_entries 2>/dev/null || true)"
+		if fss_fp_matches "${_fp_chn4_sig}" "${_fp_chn4_prev}" && fss_fp_chnroute_runtime_ok chnroute inet "${_fp_chn4_cnt}"; then
+			_fp_skip_chn4="1"
+			echo_date "[fp-reuse] chnroute 签名命中且内核集合有效（entries=${_fp_chn4_cnt}），跳过重建。"
+		else
+			echo_date "[fp-reuse] chnroute 未命中或集合需重建（原因：$([ -z "${_fp_chn4_sig}" ] && echo 无签名 || { fss_fp_matches "${_fp_chn4_sig}" "${_fp_chn4_prev}" && echo 集合异常 || echo 输入变化; })）。"
+		fi
+		_fp_chn6_sig="$(fss_fp_chnroute_sig inet6 "${chnroute6_file}" 2>/dev/null || true)"
+		local _fp_chn6_prev="" _fp_chn6_cnt=""
+		_fp_chn6_prev="$(fss_fp_read chnroute6 2>/dev/null || true)"
+		_fp_chn6_cnt="$(fss_fp_read chnroute6_entries 2>/dev/null || true)"
+		if fss_fp_matches "${_fp_chn6_sig}" "${_fp_chn6_prev}" && fss_fp_chnroute_runtime_ok chnroute6 inet6 "${_fp_chn6_cnt}"; then
+			_fp_skip_chn6="1"
+			echo_date "[fp-reuse] chnroute6 签名命中且内核集合有效（entries=${_fp_chn6_cnt}），跳过重建。"
+		else
+			echo_date "[fp-reuse] chnroute6 未命中或集合需重建（原因：$([ -z "${_fp_chn6_sig}" ] && echo 无签名 || { fss_fp_matches "${_fp_chn6_sig}" "${_fp_chn6_prev}" && echo 集合异常 || echo 输入变化; })）。"
+		fi
+	fi
 
 	# 使用ipset restore批量创建/原子替换网段；Fail-Closed 重启期间不清空正在被防火墙链引用的既有集合，防止 GFWList/黑名单瞬间变空导致流量直连放行
 	{
@@ -8623,22 +9036,51 @@ creat_ipset() {
 		echo "create router6 nethash family inet6${_fss_dyn_opts_router6:+ ${_fss_dyn_opts_router6}} -exist"
 		[ "${FSS_FAIL_CLOSED_RESTART}" = "1" ] || echo "flush router6"
 
-		echo "create chnroute nethash -exist"
-		echo "create chnroute_tmp nethash -exist"
-		echo "flush chnroute_tmp"
-		sed -e "s/^/add chnroute_tmp &/g" "${chnroute4_file}"
-		echo "swap chnroute chnroute_tmp"
-		echo "destroy chnroute_tmp"
+		if [ "${_fp_skip_chn4}" != "1" ]; then
+			echo "create chnroute nethash -exist"
+			echo "create chnroute_tmp nethash -exist"
+			echo "flush chnroute_tmp"
+			sed -e "s/^/add chnroute_tmp &/g" "${chnroute4_file}"
+			echo "swap chnroute chnroute_tmp"
+			echo "destroy chnroute_tmp"
+		fi
 
-		echo "create chnroute6 nethash family inet6 -exist"
-		echo "create chnroute6_tmp nethash family inet6 -exist"
-		echo "flush chnroute6_tmp"
-		sed -e "s/^/add chnroute6_tmp &/g" "${chnroute6_file}"
-		echo "swap chnroute6 chnroute6_tmp"
-		echo "destroy chnroute6_tmp"
+		if [ "${_fp_skip_chn6}" != "1" ]; then
+			echo "create chnroute6 nethash family inet6 -exist"
+			echo "create chnroute6_tmp nethash family inet6 -exist"
+			echo "flush chnroute6_tmp"
+			sed -e "s/^/add chnroute6_tmp &/g" "${chnroute6_file}"
+			echo "swap chnroute6 chnroute6_tmp"
+			echo "destroy chnroute6_tmp"
+		fi
 
 		echo "COMMIT"
-	} | ipset -R
+	} | ipset -R || {
+		if type fss_fp_clear >/dev/null 2>&1; then
+			[ "${_fp_skip_chn4}" != "1" ] && { fss_fp_clear chnroute; fss_fp_clear chnroute_entries; }
+			[ "${_fp_skip_chn6}" != "1" ] && { fss_fp_clear chnroute6; fss_fp_clear chnroute6_entries; }
+		fi
+		return 1
+	}
+
+	if [ "${ss_basic_fp_reuse_chnroute:-0}" = "1" ] && type fss_fp_publish >/dev/null 2>&1; then
+		if [ "${_fp_skip_chn4}" != "1" ] && [ -n "${_fp_chn4_sig}" ]; then
+			local _c4_cnt=""
+			_c4_cnt="$(ipset list -t chnroute </dev/null 2>/dev/null | awk '/^Number of entries:/ {print $4; exit}')"
+			if fss_fp_chnroute_runtime_ok chnroute inet "${_c4_cnt}"; then
+				fss_fp_publish chnroute "${_fp_chn4_sig}" >/dev/null 2>&1 || true
+				fss_fp_publish chnroute_entries "${_c4_cnt}" >/dev/null 2>&1 || true
+			fi
+		fi
+		if [ "${_fp_skip_chn6}" != "1" ] && [ -n "${_fp_chn6_sig}" ]; then
+			local _c6_cnt=""
+			_c6_cnt="$(ipset list -t chnroute6 </dev/null 2>/dev/null | awk '/^Number of entries:/ {print $4; exit}')"
+			if fss_fp_chnroute_runtime_ok chnroute6 inet6 "${_c6_cnt}"; then
+				fss_fp_publish chnroute6 "${_fp_chn6_sig}" >/dev/null 2>&1 || true
+				fss_fp_publish chnroute6_entries "${_c6_cnt}" >/dev/null 2>&1 || true
+			fi
+		fi
+	fi
 }
 
 get_action_chain() {
@@ -11737,16 +12179,52 @@ restart_dnsmasq() {
 		nvram commit
 	fi
 	# 从梅林刷到官改固件，如果不重置固件，则dns_local_cache将会保留，会导致误判，所以需要改写一次以确保OK
-	local LOCAL_DNS=$(cat /etc/resolv.conf|grep "127.0.0.1")
+	local _resolv_conf="${FSS_ETC_RESOLV_CONF:-/etc/resolv.conf}"
+	local LOCAL_DNS=$(cat "${_resolv_conf}" 2>/dev/null | grep "127.0.0.1")
 	if [ -z "$LOCAL_DNS" ]; then
-		cat >/etc/resolv.conf <<-EOF
+		cat >"${_resolv_conf}" <<-EOF
 			nameserver 127.0.0.1
 		EOF
+	fi
+	if [ "${ss_basic_fp_reuse_dnsmasq:-0}" = "1" ] && type fss_fp_dnsmasq_main_sig >/dev/null 2>&1; then
+		local _dm_main="" _dm_hosts="" _dm_prev_main="" _dm_prev_hosts=""
+		_dm_main="$(fss_fp_dnsmasq_main_sig 2>/dev/null || true)"
+		_dm_hosts="$(fss_fp_dnsmasq_hosts_sig 2>/dev/null || true)"
+		_dm_prev_main="$(fss_fp_read dnsmasq_main 2>/dev/null || true)"
+		_dm_prev_hosts="$(fss_fp_read dnsmasq_hosts 2>/dev/null || true)"
+		if fss_fp_matches "${_dm_main}" "${_dm_prev_main}" && fss_fp_dnsmasq_runtime_ok; then
+			if fss_fp_matches "${_dm_hosts}" "${_dm_prev_hosts}"; then
+				echo_date "[fp-reuse] dnsmasq 主配置与 hosts 未变化且运行正常，跳过重启。"
+				return 0
+			fi
+			if [ -n "${_dm_hosts}" ]; then
+				echo_date "[fp-reuse] dnsmasq 主配置未变化，仅 hosts 变更，发送 SIGHUP 重载数据..."
+				if killall -HUP dnsmasq >/dev/null 2>&1 && fss_fp_dnsmasq_runtime_ok; then
+					fss_fp_publish dnsmasq_hosts "${_dm_hosts}" >/dev/null 2>&1 || true
+					return 0
+				fi
+				echo_date "[fp-reuse] dnsmasq SIGHUP 后核验失败，回退完整重启。"
+			fi
+		else
+			echo_date "[fp-reuse] dnsmasq 未命中复用（原因：$([ -z "${_dm_main}" ] && echo 无签名 || { fss_fp_matches "${_dm_main}" "${_dm_prev_main}" && echo 进程或监听异常 || echo 主配置变化; })），执行重启。"
+		fi
 	fi
 	# Restart dnsmasq
 	echo_date "重启dnsmasq服务..."
 	service restart_dnsmasq >/dev/null 2>&1 &
 	detect_running_status dnsmasq
+	if [ "${ss_basic_fp_reuse_dnsmasq:-0}" = "1" ] && type fss_fp_dnsmasq_main_sig >/dev/null 2>&1; then
+		local _dm_pub_m="" _dm_pub_h=""
+		_dm_pub_m="$(fss_fp_dnsmasq_main_sig 2>/dev/null || true)"
+		_dm_pub_h="$(fss_fp_dnsmasq_hosts_sig 2>/dev/null || true)"
+		if fss_fp_dnsmasq_runtime_ok; then
+			[ -n "${_dm_pub_m}" ] && fss_fp_publish dnsmasq_main "${_dm_pub_m}" >/dev/null 2>&1 || true
+			[ -n "${_dm_pub_h}" ] && fss_fp_publish dnsmasq_hosts "${_dm_pub_h}" >/dev/null 2>&1 || true
+		else
+			fss_fp_clear dnsmasq_main
+			fss_fp_clear dnsmasq_hosts
+		fi
+	fi
 }
 
 load_module() {
@@ -12106,6 +12584,7 @@ check_status() {
 disable_ss() {
 	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
 	type clear_ipv6_runtime_state >/dev/null 2>&1 && clear_ipv6_runtime_state
+	type fss_fp_clear_all >/dev/null 2>&1 && fss_fp_clear_all
 	rm -f "${FIREWALL_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_LAST_WAN_IP_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
@@ -12202,6 +12681,9 @@ apply_ss() {
 		return 1
 	fi
 	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
+	local _fp_defer_kill="0"
+	local _fp_proxy_killed="0"
+	local FSS_FP_DEFER_DNS_KILL="0"
 	if [ "${ss_basic_status}" = 1 ] || [ -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ]; then
 		ss_basic_status=1
 		FSS_FAIL_CLOSED_RESTART="1"
@@ -12213,11 +12695,15 @@ apply_ss() {
 				echo_date "[hot-reload] 检测到 xray 分流热重载已启用，将在新配置生成后判断是否可保留当前 xray 进程。"
 			fi
 		fi
+		if [ -z "${rollback_node}" ] && [ "${force_xray_process_restart}" != "1" ] && { [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] || [ "${ss_basic_fp_reuse_airport_dns:-0}" = "1" ]; }; then
+			_fp_defer_kill="1"
+			FSS_FP_DEFER_DNS_KILL="1"
+		fi
 		echo_date ------------------------- 重启【科学上网】 -----------------------------
 		echo_date "🛡️ 启用 Fail-Closed 无泄漏重启：重启期间保留现有防火墙劫持与 DNS 分流，避免出口 IP 直连泄漏。"
 		ss_pre_stop
 		stop_status
-		if [ "${shunt_hot_restart}" != "1" ]; then
+		if [ "${shunt_hot_restart}" != "1" ] && [ "${_fp_defer_kill}" != "1" ]; then
 			kill_process
 		fi
 		remove_ss_trigger_job
@@ -12268,7 +12754,14 @@ apply_ss() {
 			echo_date "[hot-reload] 检测到 xray 配置已变化，回退为重启 xray 主进程。"
 			shunt_hot_restart="0"
 			FSS_SKIP_XRAY_PORT_CLEANUP=""
-			kill_process
+			if [ "${_fp_defer_kill}" = "1" ] && [ "${ss_basic_fp_reuse_airport_dns:-0}" = "1" ]; then
+				kill_proxy_only
+				_fp_proxy_killed="1"
+			else
+				kill_process
+				_fp_defer_kill="0"
+				FSS_FP_DEFER_DNS_KILL="0"
+			fi
 		fi
 	fi
 
@@ -12289,20 +12782,41 @@ apply_ss() {
 	fi
 
 	# 开启代理主程序
+	local _fp_reuse_xray_live="0"
+	local _fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
+	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && [ "${force_xray_process_restart:-0}" != "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
+		if [ "${ss_basic_mode}" = "7" ] || [ "${ss_basic_type}" = "0" ] || [ "${ss_basic_type}" = "3" ] || [ "${ss_basic_type}" = "4" ]; then
+			local _fp_x_cand="" _fp_x_prev=""
+			_fp_x_cand="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
+			_fp_x_prev="$(fss_fp_read xray 2>/dev/null || true)"
+			if fss_fp_matches "${_fp_x_cand}" "${_fp_x_prev}" && fss_fp_xray_runtime_ok "${_fp_x_conf}"; then
+				_fp_reuse_xray_live="1"
+				echo_date "[fp-reuse] Xray 输入签名命中且运行态与监听一致，跳过重启。"
+			else
+				echo_date "[fp-reuse] Xray 未命中复用（原因：$([ -z "${_fp_x_cand}" ] && echo 无签名 || { fss_fp_matches "${_fp_x_cand}" "${_fp_x_prev}" && echo 进程或配置不一致 || echo 输入变化; })），执行重启。"
+			fi
+		fi
+	fi
 	if [ "${ss_basic_mode}" = "7" ]; then
-		if [ "${shunt_hot_restart}" != "1" ]; then
+		if [ "${shunt_hot_restart}" != "1" ] && [ "${_fp_reuse_xray_live}" != "1" ]; then
+			[ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }
 			start_xray
 		fi
 	else
-		[ "${ss_basic_type}" = "0" ] && start_xray
-		[ "${ss_basic_type}" = "1" ] && start_ssr_redir
-		[ "${ss_basic_type}" = "3" ] && start_xray
-		[ "${ss_basic_type}" = "4" ] && start_xray
-		[ "${ss_basic_type}" = "5" ] && start_trojan
-		[ "${ss_basic_type}" = "6" ] && start_naive
-		[ "${ss_basic_type}" = "7" ] && start_tuic
-		[ "${ss_basic_type}" = "8" ] && start_hy2
-		[ "${ss_basic_type}" = "9" ] && start_anytls
+		case "${ss_basic_type}" in
+		0|3|4)
+			if [ "${_fp_reuse_xray_live}" != "1" ]; then
+				[ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }
+				start_xray
+			fi
+			;;
+		1) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_ssr_redir ;;
+		5) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_trojan ;;
+		6) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_naive ;;
+		7) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_tuic ;;
+		8) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_hy2 ;;
+		9) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_anytls ;;
+		esac
 	fi
 
 	if [ "${bootstrap_dns_first}" != "1" ]; then
@@ -12749,6 +13263,10 @@ reload_iptables_only() {
 	set_default "ss_basic_block_webrtc_ipv6" "1"
 	set_default "ss_basic_node_ipv4_only" "0"
 	set_default "ss_basic_fw_batch_restore" "0"
+	set_default "ss_basic_fp_reuse_dnsmasq" "0"
+	set_default "ss_basic_fp_reuse_chnroute" "0"
+	set_default "ss_basic_fp_reuse_xray" "0"
+	set_default "ss_basic_fp_reuse_airport_dns" "0"
 	if [ "${ss_basic_udpoff}" != "1" -a "${ss_basic_udpall}" != "1" ]; then
 		ss_basic_udpoff=1
 		ss_basic_udpall=0
@@ -13073,6 +13591,7 @@ fss_dns_reload_restore() {
 
 	echo_date "[dns-reload] 新 DNS 启动失败，正在回滚至原解析服务（${prev_resolver:-none}）..."
 	stop_dns_process
+	type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; }
 
 	if [ -f "${snap_dir}/smartdns_fancyss.conf" ]; then
 		cp -f "${snap_dir}/smartdns_fancyss.conf" /tmp/smartdns_fancyss.conf 2>/dev/null || {
