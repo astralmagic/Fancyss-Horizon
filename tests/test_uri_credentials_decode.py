@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -19,7 +20,7 @@ SUB_SH = ROOT / "fancyss/scripts/ss_node_subscribe.sh"
 COMMON_SH = ROOT / "fancyss/scripts/ss_node_common.sh"
 WEBTEST_GEN_SH = ROOT / "fancyss/scripts/ss_webtest_gen.sh"
 ASP_PATH = ROOT / "fancyss/webs/Module_shadowsocks.asp"
-SUB_TOOL_DEFAULT = ROOT / "binaries/sub-tool/sub-tool-v0.1.25-linux-x86_64"
+SUB_TOOL_DEFAULT = ROOT / "binaries/sub-tool/sub-tool-v0.1.27-linux-x86_64"
 
 
 def extract_js_function(path: Path, name: str) -> str:
@@ -40,11 +41,11 @@ def run_bash_file(script: str, cwd: Path, env: dict[str, str] | None = None) -> 
 
 
 class TestUriCredentialsDecode(unittest.TestCase):
-    def test_parse_cache_schema_bumped_to_8(self):
+    def test_parse_cache_invalidates_old_ss_endpoints(self):
         text = SUB_SH.read_text(encoding="utf-8")
         m = re.search(r'^SUB_PARSED_CACHE_META_SCHEMA="(\d+)"', text, re.M)
         self.assertIsNotNone(m)
-        self.assertGreaterEqual(int(m.group(1)), 8)
+        self.assertGreaterEqual(int(m.group(1)), 10)
 
     def test_webtest_shell_json_helpers_escape_quotes_and_backslashes(self):
         names = (
@@ -86,6 +87,19 @@ get_value_null "$(printf 's\\tn\\010i')"
             self.assertEqual(values[6], "a\tb\rc\nd\x01e")
             self.assertEqual(values[7], "s\tn\x08i")
 
+    def test_json_helpers_preserve_shell_control_bytes_without_jq(self):
+        # NUL cannot be carried in a shell variable. Exercise all other C0 bytes.
+        value = "a" + "".join(map(chr, range(1, 32))) + 'b"\\中文'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "awk").symlink_to(shutil.which("awk"))
+            for path, helper in ((SSCONFIG_PATH, "json_escape_str"), (WEBTEST_GEN_SH, "wt_json_escape_str")):
+                with self.subTest(helper=helper):
+                    script = extract_shell_function(path, helper) + f'\nPATH="$AWK_DIR"\n{helper} "$VALUE"'
+                    res = run_bash_file(script, root, {"AWK_DIR": tmp, "VALUE": value})
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(json.loads('"' + res.stdout.rstrip("\n") + '"'), value)
+
     def test_shell_fallback_ss_trojan_naive_single_pass_component_decode(self):
         fns = "\n".join(
             extract_shell_function(SUB_SH, name)
@@ -104,6 +118,7 @@ get_value_null "$(printf 's\\tn\\010i')"
         b64_ss2022_pct = b64_ss2022.rstrip("=") + "%3D" * (len(b64_ss2022) - len(b64_ss2022.rstrip("=")))
         b64_lit = base64.b64encode(b"aes-256-gcm:raw+a%3Dpass%25").decode()
         b64_legacy = base64.b64encode(b"aes-256-gcm:leg+a%3D1@1.2.3.4:8388").decode()
+        b64_endpoint_remark = base64.b64encode(b"aes-256-gcm:a@b#c@s.example.com:8443#user@eu.example.com:9443").decode()
         b64_legacy_at_remark = base64.b64encode(b"aes-256-gcm:pass@s.example.com:8443#team@home").decode()
         b64_legacy_both = base64.b64encode(b"aes-256-gcm:a#b@c@[2001:db8::1]:8443#team@home").decode()
         b64_at_pass = base64.b64encode(b"aes-256-gcm:a@b").decode()
@@ -153,6 +168,8 @@ add_ss_node '{b64_hash_pass}@1.2.3.4:443#SS-B64-Hash' 2
 # 5. Legacy full-base64 SS URI (including inner #remark containing '@')
 add_ss_node '{b64_legacy}#SS-Legacy' 2
 add_ss_node '{b64_legacy_at_remark}' 2
+add_ss_node '{b64_endpoint_remark}' 2
+add_ss_node '{b64_endpoint_remark}#Outer' 2
 add_ss_node '{b64_legacy_both}#SS-Legacy-Both' 2
 # 6. Trojan URI
 add_trojan_node 'p+1%2B2%3D3%3A4%405%256%253D7%208%zz@t.example.com:443?sni=t.example.com#Trojan-Pct' 2
@@ -183,6 +200,10 @@ add_naive_node 'naive+quic' '%20u%40%3A+%2541%20:%20p%3A%40%2B%253D%20%zz@[2001:
             self.assertEqual(by_name["team@home"]["server"], "s.example.com")
             self.assertEqual(by_name["team@home"]["port"], "8443")
             self.assertEqual(by_name["team@home"]["password"], "pass")
+            for name in ("user@eu.example.com:9443", "Outer"):
+                self.assertEqual(by_name[name]["server"], "s.example.com")
+                self.assertEqual(by_name[name]["port"], "8443")
+                self.assertEqual(by_name[name]["password"], "a@b#c")
             self.assertEqual(by_name["SS-Legacy-Both"]["server"], "2001:db8::1")
             self.assertEqual(by_name["SS-Legacy-Both"]["port"], "8443")
             self.assertEqual(by_name["SS-Legacy-Both"]["password"], "a#b@c")
@@ -285,11 +306,12 @@ printf 'DIAL_URI=%s\\n' "$DIAL_URI"
 
     def test_native_sub_tool_matches_uri_and_clash_yaml_contracts(self):
         sub_tool = Path(os.environ.get("FSS_TEST_SUB_TOOL", SUB_TOOL_DEFAULT))
-        if not (platform.system() == "Linux" and platform.machine() == "x86_64" and sub_tool.is_file()):
+        if not os.environ.get("FSS_TEST_SUB_TOOL") and not (platform.system() == "Linux" and platform.machine() == "x86_64" and sub_tool.is_file()):
             self.skipTest("Native Linux x86_64 sub-tool binary not present on this host")
         b64_lit = base64.b64encode(b"aes-256-gcm:raw+a%3Dpass%25").decode()
         b64_at_pass = base64.b64encode(b"aes-256-gcm:a@b").decode()
         b64_hash_pass = base64.b64encode(b"aes-256-gcm:a#b").decode()
+        b64_endpoint_remark = base64.b64encode(b"aes-256-gcm:a@b#c@s.example.com:8443#user@eu.example.com:9443").decode()
         b64_legacy_at_remark = base64.b64encode(b"aes-256-gcm:pass@s.example.com:8443#team@home").decode()
         uri_payload = "\n".join(
             [
@@ -300,6 +322,8 @@ printf 'DIAL_URI=%s\\n' "$DIAL_URI"
                 f"ss://{b64_at_pass}@1.2.3.4:443#SS-B64-At",
                 f"ss://{b64_hash_pass}@1.2.3.4:443#SS-B64-Hash",
                 f"ss://{b64_legacy_at_remark}",
+                f"ss://{b64_endpoint_remark}",
+                f"ss://{b64_endpoint_remark}#Outer",
                 "trojan://p+1%2B2%3D3%3A4%405%256%253D7%208%zz@t.example.com:443?sni=t.example.com#Trojan-Pct",
                 "naive+https://%20u%40%3A+%2541%20:%20p%3A%40%2B%253D%20%zz@[2001:db8::1]:8443/#Naive-Pct",
             ]
@@ -331,6 +355,10 @@ printf 'DIAL_URI=%s\\n' "$DIAL_URI"
             self.assertEqual(u_rows["team@home"]["server"], "s.example.com")
             self.assertEqual(u_rows["team@home"]["port"], "8443")
             self.assertEqual(base64.b64decode(u_rows["team@home"]["password"]).decode(), "pass")
+            for name in ("user@eu.example.com:9443", "Outer"):
+                self.assertEqual(u_rows[name]["server"], "s.example.com")
+                self.assertEqual(str(u_rows[name]["port"]), "8443")
+                self.assertEqual(base64.b64decode(u_rows[name]["password"]).decode(), "a@b#c")
             self.assertEqual(u_rows["Trojan-Pct"]["trojan_uuid"], "p+1+2=3:4@5%6%3D7 8%zz")
             self.assertEqual(u_rows["Naive-Pct"]["naive_user"], " u@:+%41 ")
             self.assertEqual(base64.b64decode(u_rows["Naive-Pct"]["naive_pass"]).decode(), " p:@+%3D %zz")

@@ -1,5 +1,5 @@
 {
-  "generated_at": 1797676840,
+  "generated_at": 1797825522,
   "source": "geotool",
   "site": {
     "ai": {
@@ -30,7 +30,7 @@
       "total": 76
     },
     "cn": {
-      "total": 108065
+      "total": 107975
     },
     "connectivity-check": {
       "total": 28
@@ -515,9 +515,9 @@
         "cn",
         "private"
       ],
-      "site_count": 108065,
+      "site_count": 107975,
       "ip_count": 7772,
-      "total": 115837
+      "total": 115747
     },
     "proxy": {
       "site_assets": [
