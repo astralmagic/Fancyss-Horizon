@@ -401,7 +401,7 @@ class FirewallBaselineAndFaultInjectTests(unittest.TestCase):
                     prefix, state_file, env = build_firewall_sim_harness(tmp, sc["dbus"])
                     t0 = time.monotonic()
                     res = subprocess.run(
-                        ["sh", "-c", prefix + "\n_start_iptables\n"],
+                        ["bash", "-c", prefix + "\n_start_iptables\n"],
                         env=env,
                         capture_output=True,
                         text=True,
@@ -435,7 +435,7 @@ class FirewallBaselineAndFaultInjectTests(unittest.TestCase):
 
                     # Flush must clean plugin chains while preserving 3rd-party chains
                     res_flush = subprocess.run(
-                        ["sh", "-c", prefix + "\nflush_iptables\n"],
+                        ["bash", "-c", prefix + "\nflush_iptables\n"],
                         env=env,
                         capture_output=True,
                         text=True,
@@ -464,10 +464,11 @@ class FirewallBaselineAndFaultInjectTests(unittest.TestCase):
             prefix, state_file, env = build_firewall_sim_harness(tmp, dbus_kv)
             # Install guard first (no fault)
             r_guard = subprocess.run(
-                ["sh", "-c", prefix + "\ninstall_fail_closed_guard\n"],
+                ["bash", "-c", prefix + "\ninstall_fail_closed_guard\n"],
                 env=env,
                 capture_output=True,
                 text=True,
+                timeout=30,
             )
             self.assertEqual(r_guard.returncode, 0, r_guard.stderr)
 
@@ -477,10 +478,11 @@ class FirewallBaselineAndFaultInjectTests(unittest.TestCase):
             env_fault["FSS_INJECT_FAIL_TABLE"] = "mangle"
             env_fault["FSS_INJECT_FAIL_OP"] = "-N"
             r_fail = subprocess.run(
-                ["sh", "-c", prefix + "\nflush_iptables\n_start_iptables\n"],
+                ["bash", "-c", prefix + "\nflush_iptables\n_start_iptables\n"],
                 env=env_fault,
                 capture_output=True,
                 text=True,
+                timeout=30,
             )
             self.assertNotEqual(r_fail.returncode, 0, "Injected v4/mangle/-N fault must fail _start_iptables")
             st = json.loads(state_file.read_text(encoding="utf-8"))
@@ -512,10 +514,11 @@ class FirewallBaselineAndFaultInjectTests(unittest.TestCase):
                 },
             )
             r_fail = subprocess.run(
-                ["sh", "-c", prefix + "\n_start_iptables\n"],
+                ["bash", "-c", prefix + "\n_start_iptables\n"],
                 env=env,
                 capture_output=True,
                 text=True,
+                timeout=30,
             )
             self.assertNotEqual(r_fail.returncode, 0, "Injected ip -6 route add fault must propagate failure")
             st = json.loads(state_file.read_text(encoding="utf-8"))
@@ -533,10 +536,11 @@ class FirewallBaselineAndFaultInjectTests(unittest.TestCase):
                 },
             )
             r_swap = subprocess.run(
-                ["sh", "-c", prefix + "\nipset create ignlist_tmp hash:net\nipset swap ignlist_tmp ignlist\n"],
+                ["bash", "-c", prefix + "\nipset create ignlist_tmp hash:net\nipset swap ignlist_tmp ignlist\n"],
                 env=env,
                 capture_output=True,
                 text=True,
+                timeout=30,
             )
             self.assertNotEqual(r_swap.returncode, 0)
             st = json.loads(state_file.read_text(encoding="utf-8"))
