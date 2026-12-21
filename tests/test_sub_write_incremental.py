@@ -921,7 +921,7 @@ class NativeNodeToolIncrementalWriteTests(unittest.TestCase):
     def setUp(self):
         self.node_tool = pick_native_node_tool()
         if not self.node_tool:
-            self.skipTest("native runnable node-tool v0.1.20 binary not available on this host")
+            self.skipTest("native runnable node-tool v0.1.21 binary not available on this host")
 
     def _run_nt(self, srv: RecordingSkipdServer, args: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(

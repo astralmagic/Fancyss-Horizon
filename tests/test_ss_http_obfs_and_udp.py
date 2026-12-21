@@ -417,7 +417,7 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
         if platform.system() != "Linux" or platform.machine() != "x86_64":
             self.skipTest("Native Linux x86_64 node-tool only runs on Linux x86_64")
         if not NODE_TOOL.exists():
-            self.skipTest("Native node-tool v0.1.20 binary not yet synced")
+            self.skipTest("Native node-tool v0.1.21 binary not yet synced")
 
         def b64(obj: dict) -> str:
             return base64.b64encode(json.dumps(obj).encode("utf-8")).decode("ascii")
@@ -505,7 +505,7 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
         try:
             ver_res = subprocess.run([str(NODE_TOOL), "version"], capture_output=True, text=True)
             self.assertEqual(ver_res.returncode, 0, ver_res.stdout + ver_res.stderr)
-            self.assertIn("0.1.20", ver_res.stdout)
+            self.assertIn("0.1.21", ver_res.stdout)
 
             nt_res = subprocess.run(
                 [
