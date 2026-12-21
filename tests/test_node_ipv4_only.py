@@ -95,16 +95,21 @@ smartdns_append_ipv6_policy "{out_conf}" "{mode}"
                         res = run_sh_script(script)
                         self.assertEqual(res.returncode, 0, res.stderr)
                         conf = out_conf.read_text(encoding="utf-8")
-                        # DNS upstream group MUST always remain -6 (never suppressed!)
+                        # DNS upstream group MUST always remain -6 and appear AFTER node_direct & airport_grp
                         self.assertIn("address /domain-set:airport_dns_ap1/-6", conf)
+                        idx_dns = conf.rfind("address /domain-set:airport_dns_ap1/-6")
                         if flag == "1":
                             self.assertIn("address /domain-set:node_direct/#6", conf)
                             self.assertIn("address /domain-set:airport_grp_ap1/#6", conf)
                             self.assertNotIn("address /domain-set:node_direct/-6", conf)
                             self.assertNotIn("address /domain-set:airport_grp_ap1/-6", conf)
+                            self.assertLess(conf.rfind("address /domain-set:node_direct/#6"), idx_dns)
+                            self.assertLess(conf.rfind("address /domain-set:airport_grp_ap1/#6"), idx_dns)
                         else:
                             self.assertIn("address /domain-set:node_direct/-6", conf)
                             self.assertIn("address /domain-set:airport_grp_ap1/-6", conf)
+                            self.assertLess(conf.rfind("address /domain-set:node_direct/-6"), idx_dns)
+                            self.assertLess(conf.rfind("address /domain-set:airport_grp_ap1/-6"), idx_dns)
                         # Ordinary LAN/direct/proxy domains remain untouched
                         if ipv6_proxy == "1":
                             self.assertIn("force-AAAA-SOA no", conf)
@@ -303,11 +308,50 @@ hot_bypass_new_outbound_server "{outbound}"
             self.assertIn("new_outbound_domain:v6only.hot.example", reload_flag.read_text(encoding="utf-8"))
             self.assertIn("拒绝回退 IPv6", hot_log.read_text(encoding="utf-8"))
 
+            # Test shunt hot-reload when domain already exists in white.txt + multi-A CDN pre-bypass
+            white_pre = tmp / "white_pre.txt"
+            white_pre.write_text("cdn.hot.example\n", encoding="utf-8")
+            nodes_pre = tmp / "nodes_pre.txt"
+            nodes_pre.write_text("", encoding="utf-8")
+            outbound_cdn = tmp / "out_cdn.json"
+            outbound_cdn.write_text('{"settings":{"servers":[{"address":"cdn.hot.example"}]}}', encoding="utf-8")
+            reload_cdn = tmp / "need_reload_cdn"
+            ipset_cdn = tmp / "ipset_cdn.log"
+            script_cdn = f"""#!/bin/sh
+ss_basic_node_ipv4_only="1"
+HOT_WHITE_LIST_FILE="{white_pre}"
+HOT_NODE_DOMAINS_FILE="{nodes_pre}"
+hot_log() {{ :; }}
+hot_mark_need_dns_reload() {{ printf '%s\\n' "$1" >> "{reload_cdn}"; }}
+ipset() {{ printf 'ipset %s\\n' "$*" >> "{ipset_cdn}"; return 0; }}
+nslookup() {{
+    printf 'Address 1: 198.51.100.11\\nAddress 2: 198.51.100.12\\nAddress 3: 2001:db8::99\\n'
+}}
+run() {{
+    case "$1" in
+    jq) shift; jq "$@" ;;
+    *) echo "198.51.100.11" ;;
+    esac
+}}
+{fns_hot_p}
+hot_bypass_new_outbound_server "{outbound_cdn}"
+"""
+            res_cdn = run_sh_script(script_cdn)
+            self.assertEqual(res_cdn.returncode, 0, res_cdn.stderr)
+            self.assertIn("new_outbound_domain:cdn.hot.example", reload_cdn.read_text(encoding="utf-8"))
+            ipset_cdn_out = ipset_cdn.read_text(encoding="utf-8")
+            self.assertIn("ipset -! add ignlist 198.51.100.11", ipset_cdn_out)
+            self.assertIn("ipset -! add ignlist 198.51.100.12", ipset_cdn_out)
+            self.assertNotIn("2001:db8::99", ipset_cdn_out)
+
     def test_webui_default_off_full_reload_scope_and_hint_160(self):
         asp = ASP_PATH.read_text(encoding="utf-8")
         menu = MENU_JS_PATH.read_text(encoding="utf-8")
         ssconfig = SSCONFIG_PATH.read_text(encoding="utf-8")
+        ssconf = (ROOT / "fancyss/scripts/ss_conf.sh").read_text(encoding="utf-8")
         self.assertIn('set_default "ss_basic_node_ipv4_only" "0"', ssconfig)
+        self.assertIn('node_ipset_spec="#4:ignlist,#6:-"', ssconfig)
+        self.assertIn("dbus set ss_basic_node_ipv4_only=0", ssconf)
         self.assertIn('"ss_basic_node_ipv4_only"', asp)
         self.assertIn('"ss_basic_node_ipv4_only": "full"', asp)
         self.assertIn("id:'ss_basic_node_ipv4_only', hint:'160', type:'checkbox', value:false", asp)
