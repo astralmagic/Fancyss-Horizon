@@ -33,6 +33,8 @@ BATCH_EXTRA_FNS = [
     "fss_fw_batch_capture_ip",
     "fss_fw_batch_prepare_candidates",
     "fss_fw_batch_validate_candidates",
+    "fss_fw_has_policy_rule",
+    "fss_fw_has_policy_route",
     "verify_tproxy_policy_routes",
     "verify_disabled_ipv6_cleaned",
     "fss_fw_batch_rollback_ip_ops",
@@ -542,6 +544,149 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
             )
             self.assertEqual(st_rb["ip_rules_v4"], [], "Newly added IPv4 table 310 rule must be rolled back on commit failure")
             self.assertEqual(st_rb["ip_routes_v4"], [], "Newly added IPv4 table 310 route must be rolled back on commit failure")
+
+    def test_round3_review_regressions_v6_read_fail_0x70_koolproxy_guard_order_and_cleanup(self) -> None:
+        probes = {p["name"]: p for p in sim.STANDARD_TRAFFIC_PROBES}
+
+        # 1) P1-1: Persistent ip6tables -t nat -S read failure when disabling IPv6 MUST fail closed & keep Guard
+        for batch in ("0", "1"):
+            with tempfile.TemporaryDirectory(prefix=f"fss_67b_v6fail_{batch}_") as td:
+                tmp = Path(td)
+                prefix, sf, env = build_batch_harness(
+                    tmp,
+                    {
+                        "ss_basic_fw_batch_restore": batch,
+                        "ss_basic_mode": "3",
+                        "ss_basic_proxy_ipv6": "1",
+                        "FSS_IPV6_RUNTIME_MODE": "tproxy",
+                        "ss_acl_default_udp": "1",
+                    },
+                )
+                r1 = run_bash_script(tmp, "init", prefix + "\nfss_apply_guarded_firewall_reload init\n", env)
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                env_fail = dict(env)
+                env_fail["FSS_INJECT_FAIL_FAMILY"] = "v6"
+                env_fail["FSS_INJECT_FAIL_TABLE"] = "nat"
+                env_fail["FSS_INJECT_FAIL_OP"] = "-S"
+                env_fail["FSS_INJECT_FAIL_NTH"] = "0"
+                r2 = run_bash_script(
+                    tmp,
+                    "disable_v6_fail",
+                    prefix + '\nss_basic_proxy_ipv6="0"\nFSS_IPV6_RUNTIME_MODE="off"\nfss_apply_guarded_firewall_reload disable_v6\n',
+                    env_fail,
+                )
+                self.assertNotEqual(r2.returncode, 0, f"batch={batch}: persistent v6 nat -S failure must fail closed")
+                st = json.loads(sf.read_text(encoding="utf-8"))
+                self.assertIn("FSS_FC_GUARD", st["v4"]["filter"])
+                self.assertIn("FSS_FC_GUARD6", st["v6"]["filter"])
+
+        # 2) P1-2: Third-party fwmark 0x70 lookup 310 must NOT satisfy 0x7 check and must be preserved
+        for batch in ("0", "1"):
+            with tempfile.TemporaryDirectory(prefix=f"fss_67b_mark0x70_{batch}_") as td:
+                tmp = Path(td)
+                prefix, sf, env = build_batch_harness(
+                    tmp,
+                    {
+                        "ss_basic_fw_batch_restore": batch,
+                        "ss_basic_mode": "3",
+                        "ss_basic_proxy_ipv6": "0",
+                        "FSS_IPV6_RUNTIME_MODE": "off",
+                        "ss_acl_default_udp": "1",
+                    },
+                )
+                st = json.loads(sf.read_text(encoding="utf-8"))
+                st["ip_rules_v4"] = ["fwmark 0x70 lookup 310"]
+                sf.write_text(json.dumps(st), encoding="utf-8")
+                r = run_bash_script(tmp, "mark", prefix + "\nfss_apply_guarded_firewall_reload mark\n", env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                st_after = json.loads(sf.read_text(encoding="utf-8"))
+                self.assertIn("fwmark 0x70 lookup 310", st_after["ip_rules_v4"])
+                self.assertTrue(
+                    any("fwmark 0x07" in x or "fwmark 0x7 " in x for x in st_after["ip_rules_v4"]),
+                    f"Real 0x07 rule must be installed alongside 0x70: {st_after['ip_rules_v4']}",
+                )
+                self.assertEqual(sim.eval_packet(st_after, probes["v4_webrtc_stun"])["verdict"], "TPROXY:3333")
+
+        # 3) P2-7: Third-party VSERVER --dport 33333 before KOOLPROXY must not shift KOOLPROXY index in batch mode
+        for batch in ("0", "1"):
+            with tempfile.TemporaryDirectory(prefix=f"fss_67b_kp33333_{batch}_") as td:
+                tmp = Path(td)
+                prefix, sf, env = build_batch_harness(
+                    tmp,
+                    {
+                        "ss_basic_fw_batch_restore": batch,
+                        "ss_basic_mode": "3",
+                        "ss_basic_proxy_ipv6": "0",
+                        "FSS_IPV6_RUNTIME_MODE": "off",
+                        "ss_acl_default_udp": "1",
+                    },
+                )
+                st = json.loads(sf.read_text(encoding="utf-8"))
+                st["v4"]["nat"]["PREROUTING"].insert(0, "-p tcp --dport 33333 -j VSERVER")
+                sf.write_text(json.dumps(st), encoding="utf-8")
+                r = run_bash_script(tmp, "kp", prefix + "\nfss_apply_guarded_firewall_reload kp\n", env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                st_after = json.loads(sf.read_text(encoding="utf-8"))
+                pre = st_after["v4"]["nat"]["PREROUTING"]
+                self.assertLess(pre.index("-p tcp -j KOOLPROXY"), pre.index("-p tcp -j SHADOWSOCKS"), f"batch={batch}: {pre}")
+                http_probe = dict(probes["v4_gfw_tcp"], dst_port=80)
+                self.assertEqual(sim.eval_packet(st_after, http_probe)["verdict"], "REDIRECT:3000")
+
+        # 4) P2-8: Cross-table rollback must keep FSS_FC_GUARD at rule #1 in FORWARD and OUTPUT
+        with tempfile.TemporaryDirectory(prefix="fss_67b_guardpos_") as td:
+            tmp = Path(td)
+            prefix, sf, env = build_batch_harness(
+                tmp,
+                {
+                    "ss_basic_fw_batch_restore": "1",
+                    "ss_basic_mode": "3",
+                    "ss_basic_proxy_ipv6": "1",
+                    "FSS_IPV6_RUNTIME_MODE": "tproxy",
+                    "ss_acl_default_udp": "1",
+                },
+            )
+            r1 = run_bash_script(tmp, "init", prefix + "\nfss_apply_guarded_firewall_reload init\n", env)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            env_fail = dict(env)
+            env_fail["FSS_INJECT_FAIL_FAMILY"] = "v6"
+            env_fail["FSS_INJECT_FAIL_TABLE"] = "nat"
+            env_fail["FSS_INJECT_FAIL_OP"] = "restore"
+            env_fail["FSS_INJECT_FAIL_NTH"] = "1"
+            r2 = run_bash_script(tmp, "fail_v6_nat", prefix + "\nfss_apply_guarded_firewall_reload fail_v6_nat\n", env_fail)
+            self.assertNotEqual(r2.returncode, 0)
+            st_rb = json.loads(sf.read_text(encoding="utf-8"))
+            self.assertEqual(st_rb["v4"]["filter"]["FORWARD"][0], "-j FSS_FC_GUARD")
+            self.assertEqual(st_rb["v4"]["filter"]["OUTPUT"][0], "-j FSS_FC_GUARD_OUT")
+
+        # 5) P2-9: Unused policy route deletion failure must fail closed & full apply_ss must clean IPv4 table 310 when mangle=0
+        with tempfile.TemporaryDirectory(prefix="fss_67b_cleanup_fail_") as td:
+            tmp = Path(td)
+            prefix, sf, env = build_batch_harness(
+                tmp,
+                {
+                    "ss_basic_fw_batch_restore": "1",
+                    "ss_basic_mode": "3",
+                    "ss_basic_proxy_ipv6": "1",
+                    "FSS_IPV6_RUNTIME_MODE": "tproxy",
+                    "ss_acl_default_udp": "1",
+                },
+            )
+            r1 = run_bash_script(tmp, "init", prefix + "\nfss_apply_guarded_firewall_reload init\n", env)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            env_fail = dict(env)
+            env_fail["FSS_INJECT_FAIL_FAMILY"] = "ip_v4"
+            env_fail["FSS_INJECT_FAIL_TABLE"] = "route"
+            env_fail["FSS_INJECT_FAIL_OP"] = "del"
+            env_fail["FSS_INJECT_FAIL_NTH"] = "0"
+            r2 = run_bash_script(
+                tmp,
+                "cleanup_fail",
+                prefix + '\nss_basic_proxy_ipv6="0"\nFSS_IPV6_RUNTIME_MODE="off"\nmangle="0"\nfss_apply_guarded_firewall_reload cleanup\n',
+                env_fail,
+            )
+            self.assertNotEqual(r2.returncode, 0, "Failed table 310 route deletion must fail closed")
+            st = json.loads(sf.read_text(encoding="utf-8"))
+            self.assertIn("FSS_FC_GUARD", st["v4"]["filter"])
 
 
 if __name__ == "__main__":

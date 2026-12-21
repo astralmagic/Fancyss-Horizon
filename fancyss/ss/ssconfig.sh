@@ -9778,15 +9778,16 @@ fss_fw_batch_extract_positions() {
 	local tbl="$2"
 	awk -v fam="${fam}" -v tbl="${tbl}" '
 		{
-			if (index($0, "FSS_FC_GUARD") > 0) next
 			if ($1 != "-A") next
 			ch = $2
 			is_own_ch = (fam == "v6") ? (ch ~ /^(SHADOWSOCKS6|FSS_ANYTLS_MB6)/) : (ch ~ /^(SHADOWSOCKS|FSS_ANYTLS_MB4)/ && ch !~ /^SHADOWSOCKS6/)
 			if (is_own_ch) {
+				if (index($0, "FSS_FC_GUARD") > 0) next
 				print "APPEND\t" ch "\t0\t" substr($0, 4)
 				next
 			}
 			pos[ch]++
+			if (index($0, "FSS_FC_GUARD") > 0) next
 			matched = 0
 			for (i = 3; i < NF; i++) {
 				if ($i == "-j" || $i == "-g") {
@@ -10071,9 +10072,28 @@ fss_fw_batch_capture_cmd() {
 			local _pre_s=""
 			_pre_s="$("${real_cmd}" -t "${tbl}" -S PREROUTING 2>/dev/null)" || return 1
 			printf '%s\n' "${_pre_s}" \
-				| grep -E '^-A PREROUTING ' \
-				| grep -Ev 'SHADOWSOCKS|3333|3334|FSS_ANYTLS_MB' \
-				| awk 'BEGIN { print "Chain PREROUTING (policy ACCEPT)"; print "num   pkts bytes target" } { printf "%d 0 0 %s\n", NR, $0 }'
+				| awk '
+					BEGIN {
+						print "Chain PREROUTING (policy ACCEPT)"
+						print "num   pkts bytes target"
+						n = 0
+					}
+					$1 == "-A" && $2 == "PREROUTING" {
+						is_plugin = 0
+						for (i = 3; i < NF; i++) {
+							if ($i == "-j" || $i == "-g") {
+								tgt = $(i + 1)
+								if (tgt ~ /^(SHADOWSOCKS|FSS_ANYTLS_MB4)/ && tgt !~ /^SHADOWSOCKS6/) {
+									is_plugin = 1
+								}
+							}
+						}
+						if (!is_plugin) {
+							n++
+							printf "%d 0 0 %s\n", n, $0
+						}
+					}
+				'
 			return 0
 		fi
 		if [ -n "${chain}" ]; then
@@ -10287,11 +10307,72 @@ fss_fw_batch_validate_candidates() {
 	return 0
 }
 
+fss_fw_has_policy_rule() {
+	local fam="${1:-v4}"
+	type ip >/dev/null 2>&1 || return 1
+	local _out=""
+	if [ "${fam}" = "v6" ]; then
+		_out="$(ip -6 rule show table 310 2>/dev/null)" || return 2
+	else
+		_out="$(ip rule show table 310 2>/dev/null)" || return 2
+	fi
+	printf '%s\n' "${_out}" | awk '
+		{
+			has_mark = 0
+			has_table = 0
+			for (i = 1; i < NF; i++) {
+				if ($i == "fwmark" && $(i + 1) ~ /^0[xX]0*7(\/0[xX][fF][fF][fF][fF][fF][fF][fF][fF])?$/) {
+					has_mark = 1
+				}
+				if (($i == "lookup" || $i == "table") && $(i + 1) == "310") {
+					has_table = 1
+				}
+			}
+			if (has_mark && has_table) {
+				found = 1
+				exit 0
+			}
+		}
+		END { exit (found ? 0 : 1) }
+	'
+}
+
+fss_fw_has_policy_route() {
+	local fam="${1:-v4}"
+	type ip >/dev/null 2>&1 || return 1
+	local _out=""
+	if [ "${fam}" = "v6" ]; then
+		_out="$(ip -6 route show table 310 2>/dev/null)" || return 2
+	else
+		_out="$(ip route show table 310 2>/dev/null)" || return 2
+	fi
+	printf '%s\n' "${_out}" | awk -v fam="${fam}" '
+		{
+			target_ok = 0
+			if (fam == "v6") {
+				if ($1 == "local" && ($2 == "::/0" || $2 == "default") && $3 == "dev" && $4 == "lo") target_ok = 1
+			} else {
+				if ($1 == "local" && ($2 == "0.0.0.0/0" || $2 == "default") && $3 == "dev" && $4 == "lo") target_ok = 1
+			}
+			if (!target_ok) next
+			table_ok = 1
+			for (i = 1; i < NF; i++) {
+				if ($i == "table" && $(i + 1) != "310") table_ok = 0
+			}
+			if (table_ok) {
+				found = 1
+				exit 0
+			}
+		}
+		END { exit (found ? 0 : 1) }
+	'
+}
+
 verify_tproxy_policy_routes() {
 	type ip >/dev/null 2>&1 || return 0
 	if [ "${mangle:-0}" = "1" ]; then
-		ip rule show table 310 2>/dev/null | grep -Eq 'fwmark 0x0?7' || return 1
-		ip route show table 310 2>/dev/null | grep -Eq '^local (0\.0\.0\.0/0|default) dev lo' || return 1
+		fss_fw_has_policy_rule v4 || return 1
+		fss_fw_has_policy_route v4 || return 1
 		local v6_tproxy="0"
 		if type ipv6_proxy_uses_tproxy >/dev/null 2>&1; then
 			ipv6_proxy_uses_tproxy && v6_tproxy="1"
@@ -10299,8 +10380,8 @@ verify_tproxy_policy_routes() {
 			v6_tproxy="1"
 		fi
 		if [ "${v6_tproxy}" = "1" ]; then
-			ip -6 rule show table 310 2>/dev/null | grep -Eq 'fwmark 0x0?7' || return 1
-			ip -6 route show table 310 2>/dev/null | grep -Eq '^local (::/0|default) dev lo' || return 1
+			fss_fw_has_policy_rule v6 || return 1
+			fss_fw_has_policy_route v6 || return 1
 		fi
 	fi
 	return 0
@@ -10316,9 +10397,36 @@ verify_disabled_ipv6_cleaned() {
 	fi
 	[ "${v6_tproxy}" = "0" ] && [ "${v6_reject}" = "0" ] || return 0
 	type ip6tables >/dev/null 2>&1 || return 0
-	local _tbl="" _out="" _rem=""
+	local _tbl="" _out="" _rem="" _try=0 _rc=0 _err="" _err_f=""
 	for _tbl in nat mangle filter; do
-		_out="$(ip6tables -t "${_tbl}" -S 2>/dev/null)" || continue
+		_try=0
+		_rc=1
+		_out=""
+		_err=""
+		while [ "${_try}" -lt 2 ]; do
+			_err_f="/tmp/fss_v6_verify.$$.${_tbl}.err"
+			if _out="$(ip6tables -t "${_tbl}" -S 2>"${_err_f}")"; then
+				rm -f "${_err_f}"
+				_rc=0
+				break
+			else
+				_rc=$?
+				[ "${_rc}" = "0" ] && _rc=1
+			fi
+			_err="$(cat "${_err_f}" 2>/dev/null || true)"
+			rm -f "${_err_f}"
+			if printf '%s\n' "${_err}" | grep -Eiq "Table does not exist|can't initialize ip6tables table|Protocol not supported|Address family not supported|No such file"; then
+				_out=""
+				_rc=0
+				break
+			fi
+			_try=$((_try + 1))
+		done
+		if [ "${_rc}" != "0" ]; then
+			echo_date "错误：IPv6 代理已关闭，但读取 ip6tables/${_tbl} 规则失败，无法确认旧 SHADOWSOCKS6 规则已清理！"
+			return 1
+		fi
+		[ -n "${_out}" ] || continue
 		_rem="$(printf '%s\n' "${_out}" | fss_fw_filter_plugin_rules v6 "${_tbl}")"
 		if [ "${ss_basic_block_webrtc:-0}" = "1" ] && [ "${ss_basic_block_webrtc_ipv6:-1}" = "1" ]; then
 			_rem="$(printf '%s\n' "${_rem}" | grep -Fv "SHADOWSOCKS6_WEBRTC" || true)"
@@ -10358,11 +10466,39 @@ ${rev_lines}
 
 fss_fw_cleanup_unused_policy_routes() {
 	type ip >/dev/null 2>&1 || return 0
+	local _rc=0 _chk=0 _iter=0
 	if [ "${mangle:-0}" != "1" ]; then
-		while ip rule show table 310 2>/dev/null | grep -Eq 'fwmark 0x0?7'; do
+		_iter=0
+		while [ "${_iter}" -lt 16 ]; do
+			fss_fw_has_policy_rule v4
+			_chk=$?
+			[ "${_chk}" = "1" ] && break
+			if [ "${_chk}" = "2" ]; then
+				echo_date "错误：读取 IPv4 table 310 策略规则失败，无法确认清理！"
+				_rc=1
+				break
+			fi
 			ip rule del fwmark 0x07 table 310 >/dev/null 2>&1 || ip rule del fwmark 0x7 lookup 310 >/dev/null 2>&1 || break
+			_iter=$((_iter + 1))
 		done
-		ip route del local 0.0.0.0/0 dev lo table 310 >/dev/null 2>&1 || true
+		fss_fw_has_policy_rule v4
+		_chk=$?
+		if [ "${_chk}" != "1" ]; then
+			echo_date "错误：清理 IPv4 table 310 策略规则失败，仍检测到残留！"
+			_rc=1
+		fi
+
+		fss_fw_has_policy_route v4
+		_chk=$?
+		if [ "${_chk}" = "0" ]; then
+			ip route del local 0.0.0.0/0 dev lo table 310 >/dev/null 2>&1 || true
+			fss_fw_has_policy_route v4
+			_chk=$?
+		fi
+		if [ "${_chk}" != "1" ]; then
+			echo_date "错误：清理 IPv4 table 310 本地回环路由失败，仍检测到残留！"
+			_rc=1
+		fi
 	fi
 	local v6_tproxy="0"
 	if type ipv6_proxy_uses_tproxy >/dev/null 2>&1; then
@@ -10371,11 +10507,51 @@ fss_fw_cleanup_unused_policy_routes() {
 		v6_tproxy="1"
 	fi
 	if [ "${mangle:-0}" != "1" ] || [ "${v6_tproxy}" != "1" ]; then
-		while ip -6 rule show table 310 2>/dev/null | grep -Eq 'fwmark 0x0?7'; do
+		_iter=0
+		while [ "${_iter}" -lt 16 ]; do
+			fss_fw_has_policy_rule v6
+			_chk=$?
+			[ "${_chk}" = "1" ] && break
+			if [ "${_chk}" = "2" ]; then
+				local _v6_err=""
+				_v6_err="$(ip -6 rule show table 310 2>&1 || true)"
+				if printf '%s\n' "${_v6_err}" | grep -Eiq "Address family not supported|Protocol not supported|Operation not supported"; then
+					break
+				fi
+				echo_date "错误：读取 IPv6 table 310 策略规则失败，无法确认清理！"
+				_rc=1
+				break
+			fi
 			ip -6 rule del fwmark 0x07 table 310 >/dev/null 2>&1 || ip -6 rule del fwmark 0x7 lookup 310 >/dev/null 2>&1 || break
+			_iter=$((_iter + 1))
 		done
-		ip -6 route del local ::/0 dev lo table 310 >/dev/null 2>&1 || true
+		fss_fw_has_policy_rule v6
+		_chk=$?
+		if [ "${_chk}" = "0" ]; then
+			echo_date "错误：清理 IPv6 table 310 策略规则失败，仍检测到残留！"
+			_rc=1
+		fi
+
+		fss_fw_has_policy_route v6
+		_chk=$?
+		if [ "${_chk}" = "0" ]; then
+			ip -6 route del local ::/0 dev lo table 310 >/dev/null 2>&1 || true
+			fss_fw_has_policy_route v6
+			_chk=$?
+		fi
+		if [ "${_chk}" = "0" ]; then
+			echo_date "错误：清理 IPv6 table 310 本地回环路由失败，仍检测到残留！"
+			_rc=1
+		elif [ "${_chk}" = "2" ]; then
+			local _v6_rerr=""
+			_v6_rerr="$(ip -6 route show table 310 2>&1 || true)"
+			if ! printf '%s\n' "${_v6_rerr}" | grep -Eiq "Address family not supported|Protocol not supported|Operation not supported"; then
+				echo_date "错误：读取 IPv6 table 310 路由失败，无法确认清理！"
+				_rc=1
+			fi
+		fi
 	fi
+	return "${_rc}"
 }
 
 verify_firewall_batch_postchecks() {
@@ -10500,7 +10676,11 @@ fss_fw_batch_apply() {
 		return 1
 	fi
 
-	fss_fw_cleanup_unused_policy_routes
+	if ! fss_fw_cleanup_unused_policy_routes; then
+		echo_date "错误：批量提交后清理冗余 TPROXY 策略路由（table 310）失败，保留保护链。"
+		rm -rf "${batch_dir}" >/dev/null 2>&1 || true
+		return 1
+	fi
 	rm -rf "${batch_dir}" >/dev/null 2>&1 || true
 	return 0
 }
@@ -10551,7 +10731,10 @@ fss_apply_guarded_firewall_reload() {
 		echo_date "错误：[${caller_label}] 已关闭的 IPv6 代理仍有残留规则，保留 Fail-Closed 保护链不予卸载！"
 		return 1
 	fi
-	fss_fw_cleanup_unused_policy_routes
+	if ! fss_fw_cleanup_unused_policy_routes; then
+		echo_date "错误：[${caller_label}] 清理冗余 TPROXY 策略路由（table 310）失败，保留 Fail-Closed 保护链不予卸载！"
+		return 1
+	fi
 	if ! remove_fail_closed_guard; then
 		echo_date "警告：[${caller_label}] 卸载临时 Fail-Closed 保护链失败！"
 		return 1
@@ -10953,10 +11136,10 @@ _start_iptables() {
 	#-----------------------FOR TPROXY---------------------
 	if [ "${mangle}" = "1" ]; then
 		load_tproxy
-		if [ -z "$(ip rule show table 310 2>/dev/null | grep -E 'fwmark 0x0?7')" ]; then
+		if ! ip rule show table 310 2>/dev/null | awk '{m=0;t=0;for(i=1;i<NF;i++){if($i=="fwmark"&&$(i+1)~/^0[xX]0*7(\/0[xX][fF][fF][fF][fF][fF][fF][fF][fF])?$/)m=1;if(($i=="lookup"||$i=="table")&&$(i+1)=="310")t=1}if(m&&t){f=1;exit 0}}END{exit(f?0:1)}'; then
 			ip rule add fwmark 0x07 table 310 >/dev/null 2>&1 || return 1
 		fi
-		if [ -z "$(ip route show table 310 2>/dev/null | grep -E '^local (0\.0\.0\.0/0|default) dev lo')" ]; then
+		if ! ip route show table 310 2>/dev/null | awk '{if($1=="local"&&($2=="0.0.0.0/0"||$2=="default")&&$3=="dev"&&$4=="lo"){ok=1;for(i=1;i<NF;i++)if($i=="table"&&$(i+1)!="310")ok=0;if(ok){f=1;exit 0}}}END{exit(f?0:1)}'; then
 			ip route add local 0.0.0.0/0 dev lo table 310 >/dev/null 2>&1 || return 1
 		fi
 	fi
@@ -11367,10 +11550,10 @@ _start_ipv6_iptables() {
 	#-----------------------FOR TPROXY UDP---------------------
 	if [ "${mangle}" = "1" ]; then
 		load_tproxy
-		if [ -z "$(ip -6 rule show table 310 2>/dev/null | grep "fwmark 0x7")" ];then
+		if ! ip -6 rule show table 310 2>/dev/null | awk '{m=0;t=0;for(i=1;i<NF;i++){if($i=="fwmark"&&$(i+1)~/^0[xX]0*7(\/0[xX][fF][fF][fF][fF][fF][fF][fF][fF])?$/)m=1;if(($i=="lookup"||$i=="table")&&$(i+1)=="310")t=1}if(m&&t){f=1;exit 0}}END{exit(f?0:1)}'; then
 			ip -6 rule add fwmark 0x07 table 310 >/dev/null 2>&1 || return 1
 		fi
-		if [ -z "$(ip -6 route show table 310 2>/dev/null | grep "^local ::/0 dev lo")" ];then
+		if ! ip -6 route show table 310 2>/dev/null | awk '{if($1=="local"&&($2=="::/0"||$2=="default")&&$3=="dev"&&$4=="lo"){ok=1;for(i=1;i<NF;i++)if($i=="table"&&$(i+1)!="310")ok=0;if(ok){f=1;exit 0}}}END{exit(f?0:1)}'; then
 			ip -6 route add local ::/0 dev lo table 310 >/dev/null 2>&1 || return 1
 		fi
 	fi
@@ -12179,6 +12362,14 @@ apply_ss() {
 		fi
 		if type verify_tproxy_policy_routes >/dev/null 2>&1 && ! verify_tproxy_policy_routes; then
 			echo_date "错误：未检测到有效 TPROXY 策略路由（table 310），保留 Fail-Closed 保护链不予卸载！"
+			close_in_five flag
+		fi
+		if type verify_disabled_ipv6_cleaned >/dev/null 2>&1 && ! verify_disabled_ipv6_cleaned; then
+			echo_date "错误：已关闭的 IPv6 代理仍有残留规则或无法确认清理，保留 Fail-Closed 保护链不予卸载！"
+			close_in_five flag
+		fi
+		if type fss_fw_cleanup_unused_policy_routes >/dev/null 2>&1 && ! fss_fw_cleanup_unused_policy_routes; then
+			echo_date "错误：清理冗余 TPROXY 策略路由（table 310）失败，保留 Fail-Closed 保护链不予卸载！"
 			close_in_five flag
 		fi
 		if ! remove_fail_closed_guard; then
