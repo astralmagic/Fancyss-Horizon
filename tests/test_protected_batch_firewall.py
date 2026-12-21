@@ -21,6 +21,8 @@ BATCH_EXTRA_FNS = [
     "fss_fw_batch_mktemp_dir",
     "fss_fw_batch_capabilities_ready",
     "fss_fw_batch_match_pattern",
+    "fss_fw_filter_plugin_rules",
+    "fss_fw_batch_extract_positions",
     "fss_fw_batch_resolve_bin",
     "fss_fw_batch_wait_nat_ready",
     "fss_fw_batch_snapshot_table",
@@ -31,6 +33,10 @@ BATCH_EXTRA_FNS = [
     "fss_fw_batch_capture_ip",
     "fss_fw_batch_prepare_candidates",
     "fss_fw_batch_validate_candidates",
+    "verify_tproxy_policy_routes",
+    "verify_disabled_ipv6_cleaned",
+    "fss_fw_batch_rollback_ip_ops",
+    "fss_fw_cleanup_unused_policy_routes",
     "verify_firewall_batch_postchecks",
     "fss_fw_batch_rollback_committed",
     "fss_fw_batch_apply",
@@ -375,6 +381,167 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
             # AnyTLS merlin-box compat chain MUST be created and hooked in mangle
             self.assertIn("FSS_ANYTLS_MB4", st["v4"]["mangle"])
             self.assertIn("-j FSS_ANYTLS_MB4", st["v4"]["mangle"]["MERLINKBOX_PROXY"])
+
+    def test_p1_p2_route_propagation_3p_preservation_snapshot_error_and_ordered_rollback(self):
+        """67-B P1/P2 regressions: v4 route failure on legacy, VSERVER 33333 / QOSO0 0x70, v6 snapshot fault, ordered rollback & stale route cleanup."""
+        probes = {p["name"]: p for p in sim.STANDARD_TRAFFIC_PROBES}
+
+        # 1) P1-B1: Legacy mode (batch=0), mode 3, UDP on, inject ip_v4/route/add failure -> MUST fail & keep Guard!
+        with tempfile.TemporaryDirectory(prefix="fss_67b_v4rt_") as td:
+            tmp = Path(td)
+            prefix, state_file, env = build_batch_harness(
+                tmp,
+                {
+                    "ss_basic_mode": "3",
+                    "mangle": "1",
+                    "ss_basic_udpall": "1",
+                    "ss_basic_proxy_ipv6": "0",
+                    "FSS_IPV6_RUNTIME_MODE": "disabled",
+                    "ss_basic_fw_batch_restore": "0",
+                },
+                extra_env={
+                    "FSS_INJECT_FAIL_FAMILY": "ip_v4",
+                    "FSS_INJECT_FAIL_TABLE": "route",
+                    "FSS_INJECT_FAIL_OP": "add",
+                },
+            )
+            res = run_bash_script(tmp, "v4_route_fail", prefix + "\nfss_apply_guarded_firewall_reload legacy_v4rt\n", env)
+            self.assertNotEqual(res.returncode, 0, "Legacy mode must propagate IPv4 table 310 route failure")
+            st = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertIn("FSS_FC_GUARD", st["v4"]["filter"], "Guard must remain active when table 310 route fails")
+
+        # 2) P1-B2: Third-party VSERVER port 33333 and QOSO0 mark 0x70/0xff preserved in BOTH legacy & batch paths
+        for batch_flag in ("0", "1"):
+            with self.subTest(batch_flag=batch_flag), tempfile.TemporaryDirectory(prefix="fss_67b_3p_") as td:
+                tmp = Path(td)
+                prefix, state_file, env = build_batch_harness(
+                    tmp,
+                    {
+                        "ss_basic_mode": "2",
+                        "mangle": "1",
+                        "ss_basic_proxy_ipv6": "0",
+                        "FSS_IPV6_RUNTIME_MODE": "disabled",
+                        "ss_basic_fw_batch_restore": batch_flag,
+                    },
+                )
+                st0 = json.loads(state_file.read_text(encoding="utf-8"))
+                vserver_rule = "-p tcp --dport 33333 -j DNAT --to-destination 192.168.50.200:33333"
+                qos_rule = "-m mark --mark 0x70/0xff -j RETURN"
+                st0["v4"]["nat"]["VSERVER"].append(vserver_rule)
+                st0["v4"]["mangle"]["QOSO0"].append(qos_rule)
+                state_file.write_text(json.dumps(st0), encoding="utf-8")
+
+                res = run_bash_script(
+                    tmp,
+                    f"preserve_3p_{batch_flag}",
+                    prefix
+                    + "\nfss_apply_guarded_firewall_reload r1 || exit 1\n"
+                    + "fss_apply_guarded_firewall_reload r2 || exit 2\n",
+                    env,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                st = json.loads(state_file.read_text(encoding="utf-8"))
+                self.assertIn(vserver_rule, st["v4"]["nat"]["VSERVER"])
+                self.assertIn(qos_rule, st["v4"]["mangle"]["QOSO0"])
+
+        # 3) P1-B3: Dual-stack -> IPv4 switch with 1st ip6tables -t nat -S failure must NOT leave stale SHADOWSOCKS6
+        with tempfile.TemporaryDirectory(prefix="fss_67b_snap_") as td:
+            tmp = Path(td)
+            p_v6, state_file, env_v6 = build_batch_harness(
+                tmp,
+                {
+                    "ss_basic_mode": "2",
+                    "mangle": "1",
+                    "ss_basic_proxy_ipv6": "1",
+                    "FSS_IPV6_RUNTIME_MODE": "tproxy",
+                    "ss_basic_fw_batch_restore": "1",
+                },
+            )
+            r_v6 = run_bash_script(tmp, "init_v6", p_v6 + "\nfss_apply_guarded_firewall_reload init_v6\n", env_v6)
+            self.assertEqual(r_v6.returncode, 0, r_v6.stderr)
+
+            # Now disable IPv6 and inject 1st ip6tables -t nat -S read failure during batch snapshot
+            env_snap_fail = dict(env_v6)
+            env_snap_fail["FSS_INJECT_FAIL_FAMILY"] = "v6"
+            env_snap_fail["FSS_INJECT_FAIL_TABLE"] = "nat"
+            env_snap_fail["FSS_INJECT_FAIL_OP"] = "-S"
+            env_snap_fail["FSS_INJECT_FAIL_NTH"] = "1"
+            r_sw = run_bash_script(
+                tmp,
+                "switch_v4_snap_fail",
+                p_v6
+                + '\nss_basic_proxy_ipv6="0"\nFSS_IPV6_RUNTIME_MODE="disabled"\nmangle="0"\n'
+                + "fss_apply_guarded_firewall_reload switch_v4\n",
+                env_snap_fail,
+            )
+            self.assertEqual(r_sw.returncode, 0, f"Snapshot fault should degrade cleanly to guarded legacy flush: {r_sw.stderr}")
+            st_after = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertNotIn("SHADOWSOCKS6", st_after["v6"]["nat"], "Stale SHADOWSOCKS6 must be cleaned")
+            self.assertEqual(sim.eval_packet(st_after, probes["v6_gfw_tcp"])["verdict"], "DIRECT")
+            self.assertEqual(st_after["ip_rules_v6"], [], "Stale IPv6 table 310 rules must be cleaned")
+            self.assertEqual(st_after["ip_routes_v6"], [], "Stale IPv6 table 310 routes must be cleaned")
+            self.assertEqual(st_after["ip_rules_v4"], [], "Stale IPv4 table 310 rules must be cleaned when mangle=0")
+            self.assertEqual(st_after["ip_routes_v4"], [], "Stale IPv4 table 310 routes must be cleaned when mangle=0")
+
+            # Also verify pure batch-mode switch from dual-stack (mangle=1) -> IPv4-only (mangle=0) cleans table 310 routes
+            r_v6_2 = run_bash_script(tmp, "reinit_v6", p_v6 + "\nfss_apply_guarded_firewall_reload reinit_v6\n", env_v6)
+            self.assertEqual(r_v6_2.returncode, 0, r_v6_2.stderr)
+            r_batch_sw = run_bash_script(
+                tmp,
+                "batch_switch_v4",
+                p_v6
+                + '\nss_basic_proxy_ipv6="0"\nFSS_IPV6_RUNTIME_MODE="disabled"\nmangle="0"\n'
+                + "fss_apply_guarded_firewall_reload batch_switch_v4\n",
+                env_v6,
+            )
+            self.assertEqual(r_batch_sw.returncode, 0, r_batch_sw.stderr)
+            st_b = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(st_b["ip_rules_v6"], [], "Batch switch must clean stale IPv6 table 310 rules")
+            self.assertEqual(st_b["ip_routes_v6"], [], "Batch switch must clean stale IPv6 table 310 routes")
+            self.assertEqual(st_b["ip_rules_v4"], [], "Batch switch must clean stale IPv4 table 310 rules")
+            self.assertEqual(st_b["ip_routes_v4"], [], "Batch switch must clean stale IPv4 table 310 routes")
+
+        # 4) P2-B4: Partial commit failure preserves EXACT pre-commit rule order on rollback + rolls back newly added ip ops
+        with tempfile.TemporaryDirectory(prefix="fss_67b_ord_") as td:
+            tmp = Path(td)
+            prefix, state_file, env = build_batch_harness(
+                tmp,
+                {
+                    "ss_basic_mode": "2",
+                    "mangle": "0",
+                    "ss_basic_proxy_ipv6": "0",
+                    "FSS_IPV6_RUNTIME_MODE": "disabled",
+                    "ss_basic_dns_hijack": "1",
+                    "ss_basic_fw_batch_restore": "1",
+                },
+            )
+            r1 = run_bash_script(tmp, "ord_init", prefix + "\nfss_apply_guarded_firewall_reload init\n", env)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            st_before = json.loads(state_file.read_text(encoding="utf-8"))
+            pre_before = list(st_before["v4"]["nat"]["PREROUTING"])
+            self.assertLess(pre_before.index("-p tcp -j SHADOWSOCKS"), pre_before.index("-d 203.0.113.1/32 -j PUPNP"))
+
+            # Now enable mangle=1 (adds new table 310 rules/routes) and fail v4/mangle restore AFTER v4/nat committed
+            env_mfail = dict(env)
+            env_mfail["FSS_INJECT_FAIL_FAMILY"] = "v4"
+            env_mfail["FSS_INJECT_FAIL_TABLE"] = "mangle"
+            env_mfail["FSS_INJECT_FAIL_OP"] = "restore"
+            r2 = run_bash_script(
+                tmp,
+                "ord_fail",
+                prefix + '\nmangle="1"\nfss_apply_guarded_firewall_reload fail_mangle\n',
+                env_mfail,
+            )
+            self.assertNotEqual(r2.returncode, 0)
+            st_rb = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertIn("FSS_FC_GUARD", st_rb["v4"]["filter"])
+            self.assertEqual(
+                st_rb["v4"]["nat"]["PREROUTING"],
+                pre_before,
+                f"Rollback must preserve exact PREROUTING order!\nbefore={pre_before}\nafter={st_rb['v4']['nat']['PREROUTING']}",
+            )
+            self.assertEqual(st_rb["ip_rules_v4"], [], "Newly added IPv4 table 310 rule must be rolled back on commit failure")
+            self.assertEqual(st_rb["ip_routes_v4"], [], "Newly added IPv4 table 310 route must be rolled back on commit failure")
 
 
 if __name__ == "__main__":
