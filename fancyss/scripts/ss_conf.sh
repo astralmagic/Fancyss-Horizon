@@ -245,6 +245,7 @@ remove_now(){
 	[ -z "${ss_basic_proxy_ipv6}" ] && dbus set ss_basic_proxy_ipv6=0
 	[ -z "${ss_basic_proxy_ipv6_outbound}" ] && dbus set ss_basic_proxy_ipv6_outbound=follow
 	[ -z "${ss_basic_proxy_ipv6_priority}" ] && dbus set ss_basic_proxy_ipv6_priority=override
+	[ -z "${ss_basic_node_ipv4_only}" ] && dbus set ss_basic_node_ipv4_only=0
 	[ -z "${ss_basic_block_webrtc}" ] && dbus set ss_basic_block_webrtc=0
 	[ -z "${ss_basic_block_webrtc_action}" ] && dbus set ss_basic_block_webrtc_action=reject
 	[ -z "${ss_basic_block_webrtc_ports}" ] && dbus set ss_basic_block_webrtc_ports=common

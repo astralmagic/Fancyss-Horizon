@@ -145,18 +145,38 @@ hot_bypass_new_outbound_server() {
 		ipset -! add ignlist6 "${addr}" >/dev/null 2>&1 || return 1
 		ipset -! add white_static6 "${addr}" >/dev/null 2>&1 || return 1
 	else
+		local need_dns_reload="0"
 		if [ ! -f "${node_domains_file}" ] || ! grep -Fxq "${addr}" "${node_domains_file}" 2>/dev/null; then
 			printf '%s\n' "${addr}" >> "${node_domains_file}" 2>/dev/null || true
+			need_dns_reload="1"
 		fi
 		if [ ! -f "${white_list_file}" ] || ! grep -Fxq "${addr}" "${white_list_file}" 2>/dev/null; then
 			printf '%s\n' "${addr}" >> "${white_list_file}" 2>/dev/null || true
+			need_dns_reload="1"
+		fi
+		if [ "${need_dns_reload}" = "1" ]; then
 			hot_log "新节点域名 ${addr} 已加入节点直连与白名单，热更新后联动刷新 DNS。"
 			hot_mark_need_dns_reload "new_outbound_domain:${addr}"
+		fi
+		local node_ipv4_only="${ss_basic_node_ipv4_only:-}"
+		if [ -z "${node_ipv4_only}" ] && type dbus >/dev/null 2>&1; then
+			node_ipv4_only="$(dbus get ss_basic_node_ipv4_only 2>/dev/null)" || node_ipv4_only="0"
+		fi
+		local resolved_any="0"
+		if [ "${node_ipv4_only}" = "1" ] && [ -x "/koolshare/bin/dnsclient" ]; then
+			for resolved_ip in $(run /koolshare/bin/dnsclient -4 -p 53 -t 1 -i 1 @127.0.0.1 "${addr}" 2>/dev/null | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | grep -v '^127\.'); do
+				ipset -! add ignlist "${resolved_ip}" >/dev/null 2>&1 || true
+				resolved_any="1"
+			done
 		fi
 		if type nslookup >/dev/null 2>&1; then
 			for resolved_ip in $(nslookup "${addr}" 2>/dev/null | awk '/^Address [0-9]+: /{print $3}' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | grep -v '^127\.'); do
 				ipset -! add ignlist "${resolved_ip}" >/dev/null 2>&1 || true
+				resolved_any="1"
 			done
+		fi
+		if [ "${node_ipv4_only}" = "1" ] && [ "${resolved_any}" != "1" ]; then
+			hot_log "⚠️新节点域名 ${addr} 已开启「节点域名仅解析 IPv4」，暂未解析到 IPv4(A) 记录，拒绝回退 IPv6 或直连。"
 		fi
 	fi
 	return 0
