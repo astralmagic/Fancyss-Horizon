@@ -1611,6 +1611,7 @@ prepare_system() {
 	set_default "ss_basic_block_webrtc_node" ""
 	set_default "ss_basic_block_webrtc_ports" "common"
 	set_default "ss_basic_block_webrtc_ipv6" "1"
+	set_default "ss_basic_node_ipv4_only" "0"
 	normalize_server_resolv_mode
 	
 	# 0. set skin, 不管是否能启动成功，都检测下皮肤是否正确，如果不对，则设置下皮肤
@@ -2177,22 +2178,49 @@ refresh_node_direct_dns() {
 	return 0
 }
 
+node_domain_ipv4_only_enabled() {
+	[ "${ss_basic_node_ipv4_only:-0}" = "1" ]
+}
+
 refresh_current_node_server_ip_runtime() {
 	local resolved_ip=""
+	local dns_family_flag="-46"
+	local valid_rc=2
 	[ -n "${ss_basic_server_orig}" ] || return 1
 	[ -n "$(is_domain "${ss_basic_server_orig}")" ] || return 1
 
+	if node_domain_ipv4_only_enabled; then
+		dns_family_flag="-4"
+	fi
+
 	if [ "${CURRENT_NODE_SERVER_RESOLVED_HOST}" = "${ss_basic_server_orig}" ] && [ -n "${CURRENT_NODE_SERVER_RESOLVED_IP}" ];then
 		__valid_ip46 "${CURRENT_NODE_SERVER_RESOLVED_IP}" >/dev/null 2>&1
-		if [ "$?" = "0" -o "$?" = "1" ];then
+		valid_rc=$?
+		if node_domain_ipv4_only_enabled; then
+			if [ "${valid_rc}" = "0" ];then
+				echo_date "节点服务器域名运行时解析复用IPv4缓存：${ss_basic_server_orig} -> ${CURRENT_NODE_SERVER_RESOLVED_IP}"
+				return 0
+			fi
+			echo_date "已开启「节点域名仅解析 IPv4」，丢弃旧 IPv6 解析缓存：${ss_basic_server_orig} -> ${CURRENT_NODE_SERVER_RESOLVED_IP}"
+			CURRENT_NODE_SERVER_RESOLVED_IP=""
+			CURRENT_NODE_SERVER_RESOLVED_HOST=""
+		elif [ "${valid_rc}" = "0" -o "${valid_rc}" = "1" ];then
 			echo_date "节点服务器域名运行时解析复用缓存：${ss_basic_server_orig} -> ${CURRENT_NODE_SERVER_RESOLVED_IP}"
 			return 0
 		fi
 	fi
 
-	resolved_ip=$(run dnsclient -46 -p 53 -t 1 -i 1 @127.0.0.1 "${ss_basic_server_orig}" 2>/dev/null | head -n1)
+	resolved_ip=$(run dnsclient ${dns_family_flag} -p 53 -t 1 -i 1 @127.0.0.1 "${ss_basic_server_orig}" 2>/dev/null | head -n1)
 	__valid_ip46 "${resolved_ip}" >/dev/null 2>&1
-	[ "$?" = "0" -o "$?" = "1" ] || resolved_ip=""
+	valid_rc=$?
+	if node_domain_ipv4_only_enabled; then
+		if [ "${valid_rc}" != "0" ]; then
+			echo_date "⚠️节点服务器域名【${ss_basic_server_orig}】已开启「节点域名仅解析 IPv4」，未获取到 IPv4(A) 记录（原始结果：${resolved_ip:-空}），拒绝回退 IPv6 或直连。"
+			return 1
+		fi
+	else
+		[ "${valid_rc}" = "0" -o "${valid_rc}" = "1" ] || resolved_ip=""
+	fi
 	[ -n "${resolved_ip}" ] || return 1
 	record_current_node_server_ip "${resolved_ip}" || return 1
 	echo_date "节点服务器域名运行时解析成功：${ss_basic_server_orig} -> ${resolved_ip}"
@@ -3736,10 +3764,27 @@ smartdns_append_ipv6_policy() {
 	local outfile="$1"
 	local mode="$2"
 	local has_node_direct="0"
+	local node_aaaa_action="-6"
 	local airport_identity=""
+	local airport_group=""
+	local airport_domain_file=""
 	local airport_dns_group=""
 	local airport_dns_file=""
 	[ -s /tmp/ss_node_domains.txt ] && has_node_direct="1"
+	if node_domain_ipv4_only_enabled; then
+		node_aaaa_action="#6"
+	fi
+	smartdns_append_airport_node_ipv6_lines() {
+		while IFS="$(printf '\037')" read -r airport_identity _airport_label _airport_plan
+		do
+			[ -n "${airport_identity}" ] || continue
+			airport_group="$(smartdns_airport_group_name "${airport_identity}" 2>/dev/null)" || continue
+			airport_domain_file="$(fss_airport_special_runtime_domain_file "${airport_identity}" 2>/dev/null)" || continue
+			[ -s "${airport_domain_file}" ] && echo "address /domain-set:${airport_group}/${node_aaaa_action}" >> "${outfile}"
+		done <<-EOF
+$(fss_airport_special_iter_active_tsv 2>/dev/null)
+		EOF
+	}
 	smartdns_append_airport_dns_ipv6_lines() {
 		while IFS="$(printf '\037')" read -r airport_identity _airport_label _airport_plan
 		do
@@ -3751,14 +3796,18 @@ smartdns_append_ipv6_policy() {
 $(fss_airport_special_iter_active_tsv 2>/dev/null)
 		EOF
 	}
+	smartdns_append_node_ipv6_tail() {
+		smartdns_append_airport_dns_ipv6_lines
+		if [ "${has_node_direct}" = "1" ];then
+			echo "address /domain-set:node_direct/${node_aaaa_action}" >> "${outfile}"
+		fi
+		smartdns_append_airport_node_ipv6_lines
+	}
 	if ipv6_proxy_allows_proxy_aaaa; then
 		cat >> "${outfile}" <<-'EOF'
 force-AAAA-SOA no
 EOF
-		if [ "${has_node_direct}" = "1" ];then
-			echo "address /domain-set:node_direct/-6" >> "${outfile}"
-		fi
-		smartdns_append_airport_dns_ipv6_lines
+		smartdns_append_node_ipv6_tail
 		return
 	fi
 	case "${mode}" in
@@ -3775,10 +3824,7 @@ EOF
 		if grep -q '^domain-set -name chnlist_noipset ' "${outfile}" 2>/dev/null; then
 			echo "address /domain-set:chnlist_noipset/-6" >> "${outfile}"
 		fi
-		if [ "${has_node_direct}" = "1" ];then
-			echo "address /domain-set:node_direct/-6" >> "${outfile}"
-		fi
-		smartdns_append_airport_dns_ipv6_lines
+		smartdns_append_node_ipv6_tail
 		;;
 	2|3)
 		cat >> "${outfile}" <<-'EOF'
@@ -3786,29 +3832,20 @@ force-AAAA-SOA yes
 address /domain-set:chnlist/-6
 address /domain-set:white_list/-6
 EOF
-		if [ "${has_node_direct}" = "1" ];then
-			echo "address /domain-set:node_direct/-6" >> "${outfile}"
-		fi
-		smartdns_append_airport_dns_ipv6_lines
+		smartdns_append_node_ipv6_tail
 		;;
 	5)
 		cat >> "${outfile}" <<-'EOF'
 force-AAAA-SOA yes
 address /domain-set:white_list/-6
 EOF
-		if [ "${has_node_direct}" = "1" ];then
-			echo "address /domain-set:node_direct/-6" >> "${outfile}"
-		fi
-		smartdns_append_airport_dns_ipv6_lines
+		smartdns_append_node_ipv6_tail
 		;;
 	*)
 		cat >> "${outfile}" <<-'EOF'
 force-AAAA-SOA no
 EOF
-		if [ "${has_node_direct}" = "1" ];then
-			echo "address /domain-set:node_direct/-6" >> "${outfile}"
-		fi
-		smartdns_append_airport_dns_ipv6_lines
+		smartdns_append_node_ipv6_tail
 		;;
 	esac
 }
@@ -4224,13 +4261,17 @@ EOF
 	# Node direct domains and airport special/DNS groups must appear AFTER proxy lists
 	# and explicitly target ignlist/ignlist6 so overlapping proxy parent domains never
 	# leak proxy ipset or -n gfw inheritance into bootstrap/node resolution (anti-loop).
-	[ -s /tmp/ss_node_domains.txt ] && echo "domain-rules /domain-set:node_direct/ -p #4:ignlist,#6:ignlist6 -c ping,tcp:80,tcp:443 -r first-ping -d yes -n chn" >> "${outfile}"
+	local node_ipset_spec="#4:ignlist,#6:ignlist6"
+	if node_domain_ipv4_only_enabled; then
+		node_ipset_spec="#4:ignlist"
+	fi
+	[ -s /tmp/ss_node_domains.txt ] && echo "domain-rules /domain-set:node_direct/ -p ${node_ipset_spec} -c ping,tcp:80,tcp:443 -r first-ping -d yes -n chn" >> "${outfile}"
 	while IFS="$(printf '\037')" read -r airport_identity airport_label airport_plan
 	do
 		[ -n "${airport_identity}" ] || continue
 		airport_group="$(smartdns_airport_group_name "${airport_identity}" 2>/dev/null)" || continue
 		airport_domain_file="$(fss_airport_special_runtime_domain_file "${airport_identity}" 2>/dev/null)" || continue
-		[ -s "${airport_domain_file}" ] && echo "domain-rules /domain-set:${airport_group}/ -p #4:ignlist,#6:ignlist6 -c none -n ${airport_group}" >> "${outfile}"
+		[ -s "${airport_domain_file}" ] && echo "domain-rules /domain-set:${airport_group}/ -p ${node_ipset_spec} -c none -n ${airport_group}" >> "${outfile}"
 	done <<-EOF
 $(fss_airport_special_iter_active_tsv 2>/dev/null)
 	EOF
@@ -4923,11 +4964,15 @@ start_chinadns_ng(){
 		# 当前节点服务器域名直连解析
 	EOF
 	if [ -s /tmp/ss_node_domains.txt ];then
+		local chng_node_ipset="ignlist,ignlist6"
+		if node_domain_ipv4_only_enabled; then
+			chng_node_ipset="ignlist"
+		fi
 		cat >>"/tmp/chinadns_ng.conf" <<-EOF
 			group node
 			group-dnl /tmp/ss_node_domains.txt
 			group-upstream ${CDNS_LINE}
-			group-ipset ignlist,ignlist6
+			group-ipset ${chng_node_ipset}
 
 		EOF
 	fi
@@ -4986,20 +5031,21 @@ start_chinadns_ng(){
 		elif ipv6_proxy_uses_reject_fw; then
 			chng_drop_proxy="1"
 		fi
+		local chng_no_ipv6_tags=""
 		if [ "${chng_drop_direc}" == "0" -a "${chng_drop_proxy}" == "1" ];then
-			cat >>"/tmp/chinadns_ng.conf" <<-EOF
-				# ipv6请求行为，过滤代理域名
-				no-ipv6 tag:gfw,tag:router,tag:black,tag:none@ip:non_china
-			EOF
+			chng_no_ipv6_tags="tag:gfw,tag:router,tag:black,tag:none@ip:non_china"
 		elif [ "${chng_drop_direc}" == "1" -a "${chng_drop_proxy}" == "1" ];then
-			cat >>"/tmp/chinadns_ng.conf" <<-EOF
-				# ipv6请求行为：过滤全部业务域名，保留节点服务器域名直连解析
-				no-ipv6 tag:chn,tag:white,tag:gfw,tag:router,tag:black,tag:none@ip:china,tag:none@ip:non_china
-			EOF
+			chng_no_ipv6_tags="tag:chn,tag:white,tag:gfw,tag:router,tag:black,tag:none@ip:china,tag:none@ip:non_china"
 		elif [ "${chng_drop_direc}" == "1" -a "${chng_drop_proxy}" == "0" ];then
+			chng_no_ipv6_tags="tag:chn,tag:white,tag:none@ip:china"
+		fi
+		if node_domain_ipv4_only_enabled && [ -s /tmp/ss_node_domains.txt ]; then
+			chng_no_ipv6_tags="${chng_no_ipv6_tags:+${chng_no_ipv6_tags},}tag:node"
+		fi
+		if [ -n "${chng_no_ipv6_tags}" ]; then
 			cat >>"/tmp/chinadns_ng.conf" <<-EOF
-				# ipv6请求行为：全部直连域名
-				no-ipv6 tag:chn,tag:white,tag:none@ip:china
+				# ipv6请求行为
+				no-ipv6 ${chng_no_ipv6_tags}
 			EOF
 		fi
 	fi
@@ -5374,7 +5420,14 @@ record_chain_bypass_host_or_ip() {
 		return 0
 	fi
 	if [ -x "/koolshare/bin/dnsclient" ]; then
-		resolved_ip="$(run dnsclient -46 -p 53 -t 1 -i 1 @127.0.0.1 "${host}" 2>/dev/null | head -n1)" || resolved_ip=""
+		local chain_dns_flag="-46"
+		if node_domain_ipv4_only_enabled; then
+			chain_dns_flag="-4"
+		fi
+		resolved_ip="$(run dnsclient ${chain_dns_flag} -p 53 -t 1 -i 1 @127.0.0.1 "${host}" 2>/dev/null | head -n1)" || resolved_ip=""
+		if node_domain_ipv4_only_enabled && [ -n "${resolved_ip}" ]; then
+			printf '%s' "${resolved_ip}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || resolved_ip=""
+		fi
 	fi
 	if [ -z "${resolved_ip}" ] && type nslookup >/dev/null 2>&1; then
 		resolved_ip="$(nslookup "${host}" 2>/dev/null | awk '/^Address [0-9]+: /{print $3}' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | grep -v '^127\.' | head -n1)" || resolved_ip=""
@@ -11018,7 +11071,11 @@ apply_ss() {
 		restart_dnsmasq
 		start_dns_x || close_in_five flag
 		if ! refresh_current_node_server_ip_runtime; then
-			echo_date "节点服务器域名运行时解析失败，将继续启动代理主程序，并等待客户端后续自行解析。"
+			if node_domain_ipv4_only_enabled; then
+				echo_date "⚠️节点服务器域名【${ss_basic_server_orig}】启用了「节点域名仅解析 IPv4」，当前未解析到 IPv4(A) 记录，拒绝回退 IPv6 或直连，请检查节点域名 A 记录与直连 DNS 上游。"
+			else
+				echo_date "节点服务器域名运行时解析失败，将继续启动代理主程序，并等待客户端后续自行解析。"
+			fi
 		elif [ "${FSS_FAIL_CLOSED_RESTART}" = "1" ]; then
 			add_current_server_ip_to_ignlist "${CURRENT_NODE_SERVER_RESOLVED_IP:-${ss_basic_server_ip}}"
 		fi
@@ -11441,6 +11498,7 @@ reload_iptables_only() {
 	set_default "ss_basic_block_webrtc_node" ""
 	set_default "ss_basic_block_webrtc_ports" "common"
 	set_default "ss_basic_block_webrtc_ipv6" "1"
+	set_default "ss_basic_node_ipv4_only" "0"
 	if [ "${ss_basic_udpoff}" != "1" -a "${ss_basic_udpall}" != "1" ]; then
 		ss_basic_udpoff=1
 		ss_basic_udpall=0

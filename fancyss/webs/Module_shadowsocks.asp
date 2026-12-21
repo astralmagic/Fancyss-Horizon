@@ -7825,6 +7825,7 @@ function save() {
 	  "ss_basic_proxy_ipv6",
 	  "ss_basic_block_webrtc",
 	  "ss_basic_block_webrtc_ipv6",
+	  "ss_basic_node_ipv4_only",
 	  "ss_basic_udpoff",
 	  "ss_basic_udpall",
 	  "ss_basic_block_quic",
@@ -8552,7 +8553,8 @@ var PARTIAL_RELOAD_KEY_SCOPES = {
 	"ss_basic_proxy_ipv6": "full",
 	"ss_basic_proxy_ipv6_outbound": "full",
 	"ss_basic_proxy_ipv6_node": "full",
-	"ss_basic_proxy_ipv6_priority": "full"
+	"ss_basic_proxy_ipv6_priority": "full",
+	"ss_basic_node_ipv4_only": "full"
 };
 
 function resolve_config_submit_action(post_dbus){
@@ -19010,6 +19012,7 @@ function toggleKeyMask(o, show){
 															{ title: 'IPv6出口策略', rid:'ss_basic_proxy_ipv6_outbound_row', hint:'146', id:'ss_basic_proxy_ipv6_outbound', type:'select', func:'u', style:'width:auto', options:option_ipv6_outbound, value:'follow'},
 															{ title: 'IPv6出口节点', rid:'ss_basic_proxy_ipv6_node_row', hint:'146', id:'ss_basic_proxy_ipv6_node', type:'select', style:'width:auto', options:option_ipv6_node, value:''},
 															{ title: '分流模式IPv6优先级', rid:'ss_basic_proxy_ipv6_priority_row', hint:'146', id:'ss_basic_proxy_ipv6_priority', type:'select', func:'u', style:'width:auto', options:option_ipv6_priority, value:'override'},
+															{ title: '节点域名仅解析IPv4', id:'ss_basic_node_ipv4_only', hint:'160', type:'checkbox', value:false},
 															{ title: 'New Bing模式', id:'ss_basic_proxy_newb', hint:'149', type:'checkbox', value:true},
 															{ title: '开启WebRTC防泄漏', id:'ss_basic_block_webrtc', hint:'157', type:'checkbox', func:'u', value:false},
 															{ title: 'WebRTC处理行为', rid:'ss_basic_block_webrtc_action_row', hint:'157', id:'ss_basic_block_webrtc_action', type:'select', func:'u', style:'width:auto', options:option_webrtc_action, value:'reject'},
