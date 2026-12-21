@@ -9713,6 +9713,39 @@ fss_fw_batch_match_pattern() {
 	esac
 }
 
+fss_fw_batch_resolve_bin() {
+	local name="$1"
+	local old_ifs="${IFS}"
+	local dir=""
+	IFS=":"
+	for dir in ${PATH}; do
+		[ -n "${dir}" ] || dir="."
+		if [ -f "${dir}/${name}" ] && [ -x "${dir}/${name}" ]; then
+			IFS="${old_ifs}"
+			printf '%s\n' "${dir}/${name}"
+			return 0
+		fi
+	done
+	IFS="${old_ifs}"
+	return 1
+}
+
+fss_fw_batch_wait_nat_ready() {
+	local nat_ready=""
+	local i=300
+	nat_ready="$(iptables -t nat -L PREROUTING -v -n --line-numbers 2>/dev/null | grep -v PREROUTING | grep -v destination || true)"
+	until [ -n "${nat_ready}" ]; do
+		i=$((i - 1))
+		if [ "${i}" -lt 1 ]; then
+			echo_date "错误：批量准备阶段等待 nat/PREROUTING 就绪超时。"
+			return 1
+		fi
+		usleep 100000 2>/dev/null || sleep 1
+		nat_ready="$(iptables -t nat -L PREROUTING -v -n --line-numbers 2>/dev/null | grep -v PREROUTING | grep -v destination || true)"
+	done
+	return 0
+}
+
 fss_fw_batch_snapshot_table() {
 	local fam="$1"
 	local tbl="$2"
@@ -9723,12 +9756,24 @@ fss_fw_batch_snapshot_table() {
 	match="$(fss_fw_batch_match_pattern "${fam}" "${tbl}")" || return 1
 
 	local live_s=""
-	live_s="$(command "${real_cmd}" -t "${tbl}" -S 2>/dev/null)" || live_s=""
-	printf '%s\n' "${live_s}" > "${snap_dir}/${fam}_${tbl}.live"
+	if type "${real_cmd}" >/dev/null 2>&1; then
+		live_s="$("${real_cmd}" -t "${tbl}" -S 2>/dev/null)" || live_s=""
+	fi
+	if [ -n "${live_s}" ]; then
+		printf '%s\n' "${live_s}" > "${snap_dir}/${fam}_${tbl}.live"
+	else
+		: > "${snap_dir}/${fam}_${tbl}.live"
+	fi
 
 	local matched=""
-	matched="$(printf '%s\n' "${live_s}" | grep -E "${match}" | grep -Fv "FSS_FC_GUARD" || true)"
-	printf '%s\n' "${matched}" > "${snap_dir}/${fam}_${tbl}.matched"
+	if [ -n "${live_s}" ]; then
+		matched="$(printf '%s\n' "${live_s}" | grep -E "${match}" | grep -Fv "FSS_FC_GUARD" || true)"
+	fi
+	if [ -n "${matched}" ]; then
+		printf '%s\n' "${matched}" > "${snap_dir}/${fam}_${tbl}.matched"
+	else
+		: > "${snap_dir}/${fam}_${tbl}.matched"
+	fi
 	return 0
 }
 
@@ -9766,7 +9811,11 @@ fss_fw_batch_build_rollback_restore() {
 
 	# Capture CURRENT partial state so rollback removes partial rules/chains first, then re-applies pre-commit matched rules
 	local cur_matched_file="${snap_dir}/${fam}_${tbl}.cur_matched"
-	command "${real_cmd}" -t "${tbl}" -S 2>/dev/null | grep -E "${match}" | grep -Fv "FSS_FC_GUARD" > "${cur_matched_file}" || true
+	if type "${real_cmd}" >/dev/null 2>&1; then
+		"${real_cmd}" -t "${tbl}" -S 2>/dev/null | grep -E "${match}" | grep -Fv "FSS_FC_GUARD" > "${cur_matched_file}" || true
+	else
+		: > "${cur_matched_file}"
+	fi
 	local prev_matched_file="${snap_dir}/${fam}_${tbl}.matched"
 
 	if [ ! -s "${cur_matched_file}" ] && [ ! -s "${prev_matched_file}" ]; then
@@ -9814,15 +9863,29 @@ fss_fw_batch_capture_cmd() {
 	local prev_was_w="0"
 	local pos_args=""
 
-	# Safety invariant: candidate rules MUST NEVER reference Fail-Closed Guard chains
+	# Safety invariant: candidate rules MUST NEVER reference Fail-Closed Guard chains.
+	# Also detect non-plugin -C probes (e.g., MERLINKBOX_PROXY) and delegate them verbatim to real iptables/ip6tables.
+	local _has_c="0"
+	local _is_plugin_ref="0"
 	for arg in "$@"; do
 		case "${arg}" in
 		*FSS_FC_GUARD*)
 			echo_date "错误：批量防火墙候选规则违规引用保护链（${arg}），中止生成。"
 			return 1
 			;;
+		-C)
+			_has_c="1"
+			;;
+		*SHADOWSOCKS*|*FSS_ANYTLS_MB*|*3333*|*3334*|*0x7*)
+			_is_plugin_ref="1"
+			;;
 		esac
 	done
+	if [ "${_has_c}" = "1" ] && [ "${_is_plugin_ref}" = "0" ]; then
+		[ -n "${real_cmd}" ] || return 1
+		"${real_cmd}" "$@" >/dev/null 2>&1
+		return $?
+	fi
 
 	# Parse -t <table> and strip -w / -n / -v
 	while [ "$#" -gt 0 ]; do
@@ -9881,25 +9944,29 @@ fss_fw_batch_capture_cmd() {
 			grep -Fxq "${chain}" "${chains_file}" 2>/dev/null
 			return $?
 		fi
-		if [ "${tbl}" = "nat" ] && [ "${chain}" = "PREROUTING" ]; then
-			command "${real_cmd}" -t "${tbl}" -S PREROUTING 2>/dev/null \
+		[ -n "${real_cmd}" ] || return 1
+		if [ "${fam}" = "v4" ] && [ "${tbl}" = "nat" ] && [ "${chain}" = "PREROUTING" ]; then
+			local _pre_s=""
+			_pre_s="$("${real_cmd}" -t "${tbl}" -S PREROUTING 2>/dev/null)" || return 1
+			printf '%s\n' "${_pre_s}" \
 				| grep -E '^-A PREROUTING ' \
 				| grep -Ev 'SHADOWSOCKS|3333|3334|FSS_ANYTLS_MB' \
 				| awk 'BEGIN { print "Chain PREROUTING (policy ACCEPT)"; print "num   pkts bytes target" } { printf "%d 0 0 %s\n", NR, $0 }'
 			return 0
 		fi
 		if [ -n "${chain}" ]; then
-			command "${real_cmd}" -t "${tbl}" -L "${chain}" >/dev/null 2>&1
+			"${real_cmd}" -t "${tbl}" -L "${chain}" >/dev/null 2>&1
 		else
-			command "${real_cmd}" -t "${tbl}" -L >/dev/null 2>&1
+			"${real_cmd}" -t "${tbl}" -L >/dev/null 2>&1
 		fi
 		return $?
 		;;
 	-S)
+		[ -n "${real_cmd}" ] || return 1
 		if [ -n "${chain}" ]; then
-			command "${real_cmd}" -t "${tbl}" -S "${chain}" 2>/dev/null
+			"${real_cmd}" -t "${tbl}" -S "${chain}" 2>/dev/null
 		else
-			command "${real_cmd}" -t "${tbl}" -S 2>/dev/null
+			"${real_cmd}" -t "${tbl}" -S 2>/dev/null
 		fi
 		return $?
 		;;
@@ -9921,7 +9988,7 @@ fss_fw_batch_capture_cmd() {
 		[ -n "${chain}" ] || return 0
 		if grep -Fxq "${chain}" "${chains_file}" 2>/dev/null; then
 			printf -- '-F %s\n' "${chain}" >> "${ops_file}"
-			grep -Fv -- "${chain} " "${rules_file}" > "${rules_file}.tmp" 2>/dev/null || true
+			awk -v p="${chain} " 'index($0, p) != 1' "${rules_file}" > "${rules_file}.tmp" 2>/dev/null || true
 			mv -f "${rules_file}.tmp" "${rules_file}"
 		fi
 		return 0
@@ -9976,6 +10043,8 @@ fss_fw_batch_capture_cmd() {
 }
 
 fss_fw_batch_capture_ip() {
+	local real_ip="$1"
+	shift
 	local ip_ops="${FSS_BATCH_DIR}/ip_ops.txt"
 	case " $* " in
 	*" rule add "*|*" rule del "*|*" route add "*|*" route del "*|*" route replace "*)
@@ -9983,7 +10052,8 @@ fss_fw_batch_capture_ip() {
 		return 0
 		;;
 	*)
-		command ip "$@"
+		[ -n "${real_ip}" ] || return 1
+		"${real_ip}" "$@"
 		return $?
 		;;
 	esac
@@ -9992,6 +10062,13 @@ fss_fw_batch_capture_ip() {
 fss_fw_batch_prepare_candidates() {
 	local batch_dir="$1"
 	local fam="" tbl=""
+	local real_ipt="" real_ip6t="" real_ip=""
+
+	fss_fw_batch_wait_nat_ready || return 1
+	real_ipt="$(fss_fw_batch_resolve_bin iptables 2>/dev/null || true)"
+	real_ip6t="$(fss_fw_batch_resolve_bin ip6tables 2>/dev/null || true)"
+	real_ip="$(fss_fw_batch_resolve_bin ip 2>/dev/null || true)"
+	[ -n "${real_ipt}" ] && [ -n "${real_ip}" ] || return 1
 
 	for fam in v4 v6; do
 		for tbl in nat mangle filter; do
@@ -9999,12 +10076,14 @@ fss_fw_batch_prepare_candidates() {
 		done
 	done
 
-	# Generate candidate ops in an isolated subshell shadowing iptables/ip6tables/ip
+	# Generate candidate ops in an isolated subshell shadowing iptables/ip6tables/ip.
+	# Disable in-subshell IPv6 DNS fallback so any IPv6 capture failure degrades pre-commit (rc=2).
 	(
 		FSS_BATCH_DIR="${batch_dir}"
-		iptables() { fss_fw_batch_capture_cmd v4 iptables "$@"; }
-		ip6tables() { fss_fw_batch_capture_cmd v6 ip6tables "$@"; }
-		ip() { fss_fw_batch_capture_ip "$@"; }
+		FSS_GUARDED_FW_ALLOW_V6_FALLBACK="0"
+		iptables() { fss_fw_batch_capture_cmd v4 "${real_ipt}" "$@"; }
+		ip6tables() { fss_fw_batch_capture_cmd v6 "${real_ip6t}" "$@"; }
+		ip() { fss_fw_batch_capture_ip "${real_ip}" "$@"; }
 		_start_iptables
 	) || return 1
 
@@ -10032,14 +10111,17 @@ fss_fw_batch_validate_candidates() {
 	local batch_dir="$1"
 	local fam="" tbl="" rf="" last_line=""
 	local v4_nat_rf="${batch_dir}/v4_nat.restore"
+	local v4_nat_ops="${batch_dir}/v4_nat.ops"
+	local has_v6_restore="0"
 
-	[ -s "${v4_nat_rf}" ] || return 1
-	grep -Fq -- "-j SHADOWSOCKS" "${v4_nat_rf}" || return 1
+	[ -s "${v4_nat_rf}" ] && [ -s "${v4_nat_ops}" ] || return 1
+	grep -Eq '^-(A|I) PREROUTING .*-j SHADOWSOCKS($|[[:space:]])' "${v4_nat_ops}" || return 1
 
 	for fam in v4 v6; do
 		for tbl in nat mangle filter; do
 			rf="${batch_dir}/${fam}_${tbl}.restore"
 			[ -f "${rf}" ] || continue
+			[ "${fam}" = "v6" ] && [ -s "${rf}" ] && has_v6_restore="1"
 			# Never touch Fail-Closed Guard chains
 			if grep -Fq "FSS_FC_GUARD" "${rf}"; then
 				echo_date "错误：候选批量规则 ${fam}/${tbl} 含保护链引用，拒绝提交。"
@@ -10058,6 +10140,14 @@ fss_fw_batch_validate_candidates() {
 		done
 	done
 
+	# If any v6 restore payload was generated (e.g. cleanup on IPv6->IPv4 switch), require ip6tables-restore -n pre-commit
+	if [ "${has_v6_restore}" = "1" ]; then
+		if ! type ip6tables-restore >/dev/null 2>&1 || ! ip6tables-restore --help 2>&1 | grep -Eq -- '--noflush|\[?-n'; then
+			echo_date "⚠️检测到 IPv6 候选规则或清理任务但缺少 ip6tables-restore -n，回退受保护逐条路径。"
+			return 1
+		fi
+	fi
+
 	local v6_tproxy="0"
 	local v6_reject="0"
 	if type ipv6_proxy_uses_tproxy >/dev/null 2>&1; then
@@ -10067,10 +10157,10 @@ fss_fw_batch_validate_candidates() {
 		v6_tproxy="1"
 	fi
 	if [ "${v6_tproxy}" = "1" ]; then
-		[ -s "${batch_dir}/v6_nat.restore" ] && grep -Fq -- "-j SHADOWSOCKS6" "${batch_dir}/v6_nat.restore" || return 1
+		[ -s "${batch_dir}/v6_nat.ops" ] && grep -Eq '^-(A|I) PREROUTING .*-j SHADOWSOCKS6($|[[:space:]])' "${batch_dir}/v6_nat.ops" || return 1
 	fi
-	if [ "${v6_reject}" = "1" ]; then
-		[ -s "${batch_dir}/v6_filter.restore" ] && grep -Fq -- "-j SHADOWSOCKS6_BLOCK" "${batch_dir}/v6_filter.restore" || return 1
+	if [ "${v6_reject}" = "1" ] || { [ "${v6_tproxy}" = "1" ] && [ "${ss_basic_mode:-}" = "7" ] && [ "${ss_basic_proxy_ipv6_outbound:-}" = "reject" ]; }; then
+		[ -s "${batch_dir}/v6_filter.ops" ] && grep -Eq '^-(A|I) FORWARD .*-j SHADOWSOCKS6_BLOCK($|[[:space:]])' "${batch_dir}/v6_filter.ops" || return 1
 	fi
 	return 0
 }
@@ -10381,7 +10471,9 @@ start_ipv6_proxy_rules() {
 	case "${rt_mode}" in
 	tproxy|tproxy_v6)
 		if ! _start_ipv6_iptables || ! prepare_anytls_merlinbox_compat6; then
-			[ "${FSS_FAIL_CLOSED_RESTART}" != "1" ] || return 1
+			if [ "${FSS_FAIL_CLOSED_RESTART}" = "1" ] && [ "${FSS_GUARDED_FW_ALLOW_V6_FALLBACK:-0}" != "1" ]; then
+				return 1
+			fi
 			if [ "${ss_basic_proxy_ipv6_outbound:-follow}" != "follow" ] ||
 				{ type ipv6_proxy_has_rule_policy >/dev/null 2>&1 && ipv6_proxy_has_rule_policy; }; then
 				return 1
@@ -12171,9 +12263,8 @@ apply_ss_by_nat() {
 		fi
 	else
 		if type fss_apply_guarded_firewall_reload >/dev/null 2>&1; then
-			fss_apply_guarded_firewall_reload "apply_ss_by_nat" || return 1
+			FSS_GUARDED_FW_ALLOW_V6_FALLBACK="1" fss_apply_guarded_firewall_reload "apply_ss_by_nat" || return 1
 		else
-			local FSS_FAIL_CLOSED_RESTART=1
 			flush_iptables
 			load_iptables || return 1
 		fi
@@ -12265,12 +12356,11 @@ reload_iptables_only() {
 		return $?
 	fi
 	if type fss_apply_guarded_firewall_reload >/dev/null 2>&1; then
-		fss_apply_guarded_firewall_reload "reload_iptables_only" || {
+		FSS_GUARDED_FW_ALLOW_V6_FALLBACK="1" fss_apply_guarded_firewall_reload "reload_iptables_only" || {
 			echo_date "[partial-reload] 防火墙规则加载失败，保留保护状态并回退完整重启。"
 			return 1
 		}
 	else
-		local FSS_FAIL_CLOSED_RESTART=1
 		flush_iptables
 		load_iptables || {
 			echo_date "[partial-reload] 防火墙规则加载失败，回退完整重启。"

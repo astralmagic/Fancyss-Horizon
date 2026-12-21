@@ -21,6 +21,8 @@ BATCH_EXTRA_FNS = [
     "fss_fw_batch_mktemp_dir",
     "fss_fw_batch_capabilities_ready",
     "fss_fw_batch_match_pattern",
+    "fss_fw_batch_resolve_bin",
+    "fss_fw_batch_wait_nat_ready",
     "fss_fw_batch_snapshot_table",
     "fss_fw_batch_build_cleanup_lines",
     "fss_fw_batch_build_rollback_restore",
@@ -37,6 +39,24 @@ BATCH_EXTRA_FNS = [
     "load_iptables",
     "reload_waiting_ipv6_firewall",
 ]
+
+
+def run_bash_script(
+    tmpdir: Path,
+    name: str,
+    script: str,
+    env: dict[str, str],
+    timeout: int = 60,
+) -> subprocess.CompletedProcess[str]:
+    script_path = tmpdir / f"{name}.sh"
+    script_path.write_text(script, encoding="utf-8")
+    return subprocess.run(
+        ["bash", str(script_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
 
 
 def build_batch_harness(
@@ -141,11 +161,11 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                     p_leg, sf_leg, env_leg = build_batch_harness(
                         Path(td_leg), {**sc["dbus"], "ss_basic_fw_batch_restore": "0"}
                     )
-                    r_leg = subprocess.run(
-                        ["bash", "-c", p_leg + "\nfss_apply_guarded_firewall_reload legacy_test\n"],
-                        env=env_leg,
-                        capture_output=True,
-                        text=True,
+                    r_leg = run_bash_script(
+                        Path(td_leg),
+                        "legacy",
+                        p_leg + "\nfss_apply_guarded_firewall_reload legacy_test\n",
+                        env_leg,
                         timeout=60,
                     )
                     self.assertEqual(r_leg.returncode, 0, f"legacy {sc['name']}: {r_leg.stderr}")
@@ -156,17 +176,13 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                     p_bat, sf_bat, env_bat = build_batch_harness(
                         Path(td_bat), {**sc["dbus"], "ss_basic_fw_batch_restore": "1"}
                     )
-                    r_bat = subprocess.run(
-                        [
-                            "bash",
-                            "-c",
-                            p_bat
-                            + "\nfss_apply_guarded_firewall_reload batch_round1 || exit 1\n"
-                            + "fss_apply_guarded_firewall_reload batch_round2 || exit 2\n",
-                        ],
-                        env=env_bat,
-                        capture_output=True,
-                        text=True,
+                    r_bat = run_bash_script(
+                        Path(td_bat),
+                        "batch",
+                        p_bat
+                        + "\nfss_apply_guarded_firewall_reload batch_round1 || exit 1\n"
+                        + "fss_apply_guarded_firewall_reload batch_round2 || exit 2\n",
+                        env_bat,
                         timeout=90,
                     )
                     self.assertEqual(r_bat.returncode, 0, f"batch {sc['name']}: {r_bat.stderr}")
@@ -215,26 +231,14 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="fss_67b_f1_") as td:
             tmp = Path(td)
             prefix, state_file, env = build_batch_harness(tmp, base_dbus)
-            r_init = subprocess.run(
-                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload init\n"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            r_init = run_bash_script(tmp, "init", prefix + "\nfss_apply_guarded_firewall_reload init\n", env)
             self.assertEqual(r_init.returncode, 0, r_init.stderr)
 
             env_fail = dict(env)
             env_fail["FSS_INJECT_FAIL_FAMILY"] = "v4"
             env_fail["FSS_INJECT_FAIL_TABLE"] = "mangle"
             env_fail["FSS_INJECT_FAIL_OP"] = "restore"
-            r_fail = subprocess.run(
-                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload reload_mangle_fail\n"],
-                env=env_fail,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            r_fail = run_bash_script(tmp, "fail1", prefix + "\nfss_apply_guarded_firewall_reload reload_mangle_fail\n", env_fail)
             self.assertNotEqual(r_fail.returncode, 0)
             st = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertTrue(any("v4:mangle:restore" in h for h in st["fault_hits"]))
@@ -244,13 +248,7 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
             self.assertEqual(sim.eval_packet(st, probes["v4_ignlist_tcp"])["verdict"], "DIRECT")
             self.assertEqual(sim.eval_packet(st, probes["v6_ignlist_tcp"])["verdict"], "DIRECT")
             # Clear fault and retry -> must converge cleanly with Guard removed and proxy working
-            r_retry = subprocess.run(
-                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload retry_converge\n"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            r_retry = run_bash_script(tmp, "retry", prefix + "\nfss_apply_guarded_firewall_reload retry_converge\n", env)
             self.assertEqual(r_retry.returncode, 0, r_retry.stderr)
             st_ok = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertNotIn("FSS_FC_GUARD", st_ok["v4"]["filter"])
@@ -270,13 +268,7 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                     "FSS_INJECT_FAIL_OP": "restore",
                 },
             )
-            r_fail = subprocess.run(
-                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload v6_fail\n"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            r_fail = run_bash_script(tmp, "fail2", prefix + "\nfss_apply_guarded_firewall_reload v6_fail\n", env)
             self.assertNotEqual(r_fail.returncode, 0)
             st = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertIn("FSS_FC_GUARD", st["v4"]["filter"])
@@ -298,13 +290,7 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                     "FSS_INJECT_FAIL_OP": "add",
                 },
             )
-            r_fail = subprocess.run(
-                ["bash", "-c", prefix + "\nfss_apply_guarded_firewall_reload route_fail\n"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            r_fail = run_bash_script(tmp, "fail3", prefix + "\nfss_apply_guarded_firewall_reload route_fail\n", env)
             self.assertNotEqual(r_fail.returncode, 0)
             st = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertIn("FSS_FC_GUARD", st["v4"]["filter"])
@@ -329,7 +315,7 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                 + "\nfss_fw_batch_capabilities_ready() { return 1; }\n"
                 + "fss_apply_guarded_firewall_reload cap_fallback\n"
             )
-            res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+            res = run_bash_script(tmp, "cap_fb", script, env)
             self.assertEqual(res.returncode, 0, res.stderr)
             st = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertNotIn("FSS_FC_GUARD", st["v4"]["filter"])
@@ -347,9 +333,48 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                 + f'\nFSS_BATCH_DIR="{tmp}"\n'
                 + "fss_fw_batch_capture_cmd v4 iptables -t filter -F FSS_FC_GUARD\n"
             )
-            res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+            res = run_bash_script(tmp, "guard_ref", script, env)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("违规引用保护链", (tmp / "echo.log").read_text(encoding="utf-8"))
+
+    def test_ax86u_no_command_ipv4_only_no_ip6tables_restore_and_anytls_merlinbox(self):
+        """67-B P1 regressions: no `command` builtin (AX86U), IPv4-only without ip6tables-restore, AnyTLS merlin-box."""
+        with tempfile.TemporaryDirectory(prefix="fss_67b_p1_") as td:
+            tmp = Path(td)
+            prefix, state_file, env = build_batch_harness(
+                tmp,
+                {
+                    "ss_basic_mode": "2",
+                    "ss_basic_type": "9",
+                    "ss_basic_proxy_ipv6": "0",
+                    "FSS_IPV6_RUNTIME_MODE": "disabled",
+                    "ss_basic_fw_batch_restore": "1",
+                    "ss_basic_dns_hijack": "1",
+                },
+            )
+            # Remove ip6tables-restore shim AND seed MERLINKBOX_PROXY with -i br+ in mangle PREROUTING
+            (tmp / "bin" / "ip6tables-restore").unlink()
+            st_init = json.loads(state_file.read_text(encoding="utf-8"))
+            st_init["v4"]["mangle"]["PREROUTING"].append("-i br+ -j MERLINKBOX_PROXY")
+            state_file.write_text(json.dumps(st_init), encoding="utf-8")
+
+            # Disable `command` builtin just like RT-AX86U 388.11_0 BusyBox ash
+            script = (
+                prefix
+                + "\ncommand() { return 127; }\n"
+                + "fss_apply_guarded_firewall_reload ax86u_anytls_v4only || exit 1\n"
+                + "fss_apply_guarded_firewall_reload ax86u_anytls_v4only_r2 || exit 2\n"
+            )
+            res = run_bash_script(tmp, "ax86u_p1", script, env, timeout=60)
+            self.assertEqual(res.returncode, 0, f"stderr={res.stderr}\necho={(tmp / 'echo.log').read_text()}")
+            st = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertNotIn("FSS_FC_GUARD", st["v4"]["filter"])
+            self.assertGreater(len(st["restore_log"]), 0)
+            for entry in st["restore_log"]:
+                self.assertEqual(entry["tool"], "iptables-restore", f"IPv4-only mode must not call ip6tables-restore: {entry}")
+            # AnyTLS merlin-box compat chain MUST be created and hooked in mangle
+            self.assertIn("FSS_ANYTLS_MB4", st["v4"]["mangle"])
+            self.assertIn("-j FSS_ANYTLS_MB4", st["v4"]["mangle"]["MERLINKBOX_PROXY"])
 
 
 if __name__ == "__main__":
