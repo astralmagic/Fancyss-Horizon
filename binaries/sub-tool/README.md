@@ -4,7 +4,7 @@ Source project:
 - `tool/sub-tool`
 
 Current bundled version:
-- `v0.1.26`
+- `v0.1.27`
 
 Purpose:
 - lightweight subscription parsing / filtering / diff tool for fancyss

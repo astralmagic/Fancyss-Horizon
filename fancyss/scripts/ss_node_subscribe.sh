@@ -23,8 +23,8 @@ SUB_RAW_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/raw"
 SUB_PARSED_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/parsed"
 # 订阅缓存的 raw / parsed / meta 都放在持久化目录。
 # 每次调整 meta 结构或缓存判定语义时，递增 schema 即可触发重建。
-# sub-tool 0.1.23 fixes single-pass URI credential decoding for SS2022/Trojan/Naive.
-SUB_PARSED_CACHE_META_SCHEMA="10"
+# Invalidate stale SS endpoints and unnormalized HY2 hop intervals.
+SUB_PARSED_CACHE_META_SCHEMA="11"
 SUB_STORAGE_SCHEMA=""
 SUB_SCHEMA2_NATIVE_INITIALIZED=0
 NODES_SEQ=""
@@ -8154,7 +8154,7 @@ add_tuic_node(){
 add_hy2_node(){
 	local decode_link="$1"
 	local action="$2"
-	unset hy2_authority hy2_hostport hy2_server hy2_port hy2_query hy2_remarks hy2_ai hy2_tfo hy2_sni hy2_group hy2_group_hash hy2_pcs hy2_vcn
+	unset hy2_authority hy2_hostport hy2_server hy2_port hy2_hop_interval hy2_hop_raw hy2_query hy2_remarks hy2_ai hy2_tfo hy2_sni hy2_group hy2_group_hash hy2_pcs hy2_vcn hy2_mport hy2_obfs hy2_obfs_pass hy2_pass
 
 	if [ -z "${HY2_UP_SPEED}" -a -n "${HY2_DL_SPEED}" ];then
 		unset HY2_DL_SPEED
@@ -8180,11 +8180,11 @@ add_hy2_node(){
 	fi
 	hy2_authority="${hy2_authority%/}"
 	if [ "${decode_link#*#}" != "${decode_link}" ];then
-		hy2_remarks=$(printf '%s' "${decode_link#*#}" | urldecode)
+		hy2_remarks=$(printf '%s' "${decode_link#*#}" | sub_uri_percent_decode)
 	fi
 
 	if [ "${hy2_authority##*@}" != "${hy2_authority}" ];then
-		hy2_pass=$(printf '%s' "${hy2_authority%@*}" | urldecode)
+		hy2_pass=$(printf '%s' "${hy2_authority%@*}" | sub_uri_percent_decode)
 		hy2_hostport="${hy2_authority##*@}"
 	else
 		hy2_pass=""
@@ -8193,14 +8193,36 @@ add_hy2_node(){
 
 	case "${hy2_hostport}" in
 	\[*\]*)
-		hy2_server=$(printf '%s' "${hy2_hostport}" | sed -n 's/^\[\([^]]\+\)\].*/\1/p')
-		hy2_port=$(printf '%s' "${hy2_hostport}" | sed -n 's/^\[[^]]\+\]:\(.*\)$/\1/p')
+		local _hy2_bracket_rest="${hy2_hostport#\[}"
+		hy2_server="${_hy2_bracket_rest%%\]*}"
+		local _hy2_after_bracket="${_hy2_bracket_rest#*\]}"
+		case "${_hy2_after_bracket}" in
+		:*) hy2_port="${_hy2_after_bracket#:}" ;;
+		"") hy2_port="" ;;
+		*) hy2_server=""; hy2_port="" ;;
+		esac
 		;;
 	*)
-		hy2_server="${hy2_hostport%%:*}"
 		if [ "${hy2_hostport#*:}" != "${hy2_hostport}" ];then
-			hy2_port="${hy2_hostport#*:}"
+			local _hy2_cand_host="${hy2_hostport%%:*}"
+			local _hy2_cand_port="${hy2_hostport#*:}"
+			if [ "${_hy2_cand_port#*:}" != "${_hy2_cand_port}" ];then
+				case "${hy2_hostport}" in
+				*[!0-9a-fA-F:]*)
+					hy2_server="${_hy2_cand_host}"
+					hy2_port="${_hy2_cand_port}"
+					;;
+				*)
+					hy2_server="${hy2_hostport}"
+					hy2_port=""
+					;;
+				esac
+			else
+				hy2_server="${_hy2_cand_host}"
+				hy2_port="${_hy2_cand_port}"
+			fi
 		else
+			hy2_server="${hy2_hostport}"
 			hy2_port=""
 		fi
 		;;
@@ -8209,24 +8231,31 @@ add_hy2_node(){
 	[ -z "${hy2_port}" ] && hy2_port="443"
 	[ -z "${hy2_remarks}" ] && hy2_remarks="${hy2_server}"
 
-	hy2_sni=$(sub_uri_query_value "${decode_link}" "sni" | urldecode)
+	hy2_sni=$(sub_uri_query_value "${decode_link}" "sni" | sub_uri_percent_decode)
 	hy2_obfs=$(sub_uri_query_value "${decode_link}" "obfs")
-	if [ -z "${hy2_obfs}" -o "${hy2_obfs}" == "none" ];then
+	if [ -z "${hy2_obfs}" -o "${hy2_obfs}" = "none" ];then
 		hy2_obfs="0"
 	fi
-	if [ "${hy2_obfs}" == "salamander" ];then
+	if [ "${hy2_obfs}" = "salamander" ];then
 		hy2_obfs="1"
 	fi
-	hy2_obfs_pass=$(sub_uri_query_value "${decode_link}" "obfs-password" | urldecode)
+	hy2_obfs_pass=$(sub_uri_query_value "${decode_link}" "obfs-password" | sub_uri_percent_decode)
 	hy2_ai=$(sub_uri_query_bool "${decode_link}" "insecure")
 	[ -z "${hy2_ai}" ] && hy2_ai=$(sub_uri_query_bool "${decode_link}" "allowInsecure")
 	hy2_tfo=$(sub_uri_query_value "${decode_link}" "tfo")
-	hy2_mport=$(sub_uri_query_value "${decode_link}" "mport")
-	hy2_pcs=$(sub_uri_query_value "${decode_link}" "pinSHA256" | urldecode)
-	[ -z "${hy2_pcs}" ] && hy2_pcs=$(sub_uri_query_value "${decode_link}" "pcs" | urldecode)
-	hy2_vcn=$(sub_uri_query_value "${decode_link}" "vcn" | urldecode)
+	hy2_mport=$(sub_uri_query_value "${decode_link}" "mport" | sub_uri_percent_decode)
+	hy2_hop_raw=$(sub_uri_query_value "${decode_link}" "hopInterval" | sub_uri_percent_decode)
+	[ -z "${hy2_hop_raw}" ] && hy2_hop_raw=$(sub_uri_query_value "${decode_link}" "hop-interval" | sub_uri_percent_decode)
+	[ -z "${hy2_hop_raw}" ] && hy2_hop_raw=$(sub_uri_query_value "${decode_link}" "hop_interval" | sub_uri_percent_decode)
+	hy2_hop_interval=$(fss_hy2_parse_hop_interval_opt "${hy2_hop_raw}" 2>/dev/null || true)
+	hy2_pcs=$(sub_uri_query_value "${decode_link}" "pinSHA256" | sub_uri_percent_decode)
+	[ -z "${hy2_pcs}" ] && hy2_pcs=$(sub_uri_query_value "${decode_link}" "pcs" | sub_uri_percent_decode)
+	hy2_vcn=$(sub_uri_query_value "${decode_link}" "vcn" | sub_uri_percent_decode)
 	if [ -n "${hy2_mport}" ];then
-		hy2_port=${hy2_mport}
+		hy2_port="${hy2_mport}"
+	fi
+	if ! hy2_port="$(fss_hy2_normalize_port_spec "${hy2_port}" 2>/dev/null)"; then
+		hy2_port=""
 	fi
 
 	[ "${SUB_AI}" == "1" ] && hy2_ai="1"
@@ -8276,6 +8305,7 @@ add_hy2_node(){
 	json_add_string name "${hy2_remarks}"
 	json_add_string hy2_server "${hy2_server}"
 	json_add_string hy2_port "${hy2_port}"
+	[ -n "${hy2_hop_interval}" ] && json_add_string hy2_hop_interval "${hy2_hop_interval}"
 	json_add_string hy2_pass "${hy2_pass}"
 	json_add_string hy2_ai "${hy2_ai}"
 	json_add_string hy2_pcs "${hy2_pcs}"

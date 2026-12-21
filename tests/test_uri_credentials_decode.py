@@ -20,7 +20,7 @@ SUB_SH = ROOT / "fancyss/scripts/ss_node_subscribe.sh"
 COMMON_SH = ROOT / "fancyss/scripts/ss_node_common.sh"
 WEBTEST_GEN_SH = ROOT / "fancyss/scripts/ss_webtest_gen.sh"
 ASP_PATH = ROOT / "fancyss/webs/Module_shadowsocks.asp"
-SUB_TOOL_DEFAULT = ROOT / "binaries/sub-tool/sub-tool-v0.1.26-linux-x86_64"
+SUB_TOOL_DEFAULT = ROOT / "binaries/sub-tool/sub-tool-v0.1.27-linux-x86_64"
 
 
 def extract_js_function(path: Path, name: str) -> str:

@@ -32,8 +32,8 @@ jobs:
             /binaries/Makefile
             /binaries/chinadns-ng/
             /fancyss/bin-*/chinadns-ng
-            /binaries/sub-tool/sub-tool-v0.1.26-linux-x86_64
-            /binaries/node-tool/node-tool-v0.1.18-linux-x86_64
+            /binaries/sub-tool/sub-tool-v0.1.27-linux-x86_64
+            /binaries/node-tool/node-tool-v0.1.19-linux-x86_64
             /binaries/anytls-zig/anytls-zig-v0.1.12-linux-x86_64
             /binaries/tuic-client/get_latest.sh
             /binaries/tuic-client/latest.txt
