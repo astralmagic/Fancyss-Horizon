@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SS_BASE_PATH = ROOT / "fancyss/scripts/ss_base.sh"
 SSCONFIG_PATH = ROOT / "fancyss/ss/ssconfig.sh"
 
 
@@ -554,7 +555,9 @@ AIRPORT_DNS_AIRPORT_IDENTITY="ap1"
 AIRPORT_DNS_PREFERRED_PLAN="smartdns"
 DNS_BOTH_OK="1"
 FILTER_ALIVE="1"
+FILTER_PORT_OK="1"
 AP_CONF_SIG="v1"
+ss_basic_block_resov="0"
 
 echo_date() {{ printf '%s\\n' "$*" >> "${{ECHO_LOG}}"; }}
 set_default() {{ eval "[ -n \\"\\${{$1:-}}\\" ] || $1=\\"$2\\""; }}
@@ -569,6 +572,10 @@ fss_airport_special_runtime_domain_file() {{ printf '%s\\n' "{ap_dom}"; }}
 fss_airport_special_runtime_dns_file() {{ printf '%s\\n' "{ap_dns}"; }}
 pidof() {{ [ "$1" = "fss-dns-filter" ] && [ "${{FILTER_ALIVE}}" = "1" ] && echo "5555"; }}
 detect_running_status3() {{
+    if [ "$1" = "fss-dns-filter" ]; then
+        [ "$2" = "7913" ] && [ "$5" = "both" ] && [ "${{FILTER_ALIVE}}" = "1" ] && [ "${{FILTER_PORT_OK}}" = "1" ]
+        return $?
+    fi
     [ "$1" = "smartdns" ] && [ "$2" = "7914" ] && [ "$5" = "both" ] && [ "${{DNS_BOTH_OK}}" = "1" ]
 }}
 stop_dns_process() {{ printf 'STOP_DNS\\n' >> "${{EVENTS}}"; }}
@@ -580,17 +587,21 @@ start_smartdns() {{
 start_shunt_ipv6_dns_filter() {{
     printf 'START_FILTER\\n' >> "${{EVENTS}}"
     FILTER_ALIVE="1"
+    FILTER_PORT_OK="1"
 }}
 
 {fn_code}
 
-# 1) Cold start -> builds smartdns + filter + publishes
+# 1) Cold start -> builds smartdns + filter + publishes (including upstream port 7914)
 printf '=== STEP1 ===\\n' >> "${{EVENTS}}"
 start_dns_x || exit 1
 
-# 2) Identical -> hits & skips restart
+# 2) Ephemeral FSS_SHUNT_DNS_UPSTREAM_PORT changed by prepare_shunt_ipv6_dns_filter (7914 -> 8914)
+#    MUST STILL hit reuse against published port 7914 and restore FSS_SHUNT_DNS_UPSTREAM_PORT=7914!
 printf '=== STEP2 ===\\n' >> "${{EVENTS}}"
+FSS_SHUNT_DNS_UPSTREAM_PORT="8914"
 start_dns_x || exit 2
+[ "${{FSS_SHUNT_DNS_UPSTREAM_PORT}}" = "7914" ] || exit 22
 
 # 3) Change arbitrary SmartDNS upstream (ss_basic_smrt_china_dns_3) -> invalidates & rebuilds
 printf '=== STEP3 ===\\n' >> "${{EVENTS}}"
@@ -607,9 +618,9 @@ printf '=== STEP5 ===\\n' >> "${{EVENTS}}"
 DNS_BOTH_OK="0"
 start_dns_x || exit 5
 
-# 6) Live drift: fss-dns-filter dead -> rebuilds
+# 6) Live drift: fss-dns-filter PID alive but front port 7913 dead -> rebuilds
 printf '=== STEP6 ===\\n' >> "${{EVENTS}}"
-FILTER_ALIVE="0"
+FILTER_PORT_OK="0"
 start_dns_x || exit 6
 
 # 7) Reuse OFF + FSS_FP_DEFER_DNS_KILL=1 (when only Xray reuse is ON) -> MUST still stop old DNS before start!
@@ -617,6 +628,14 @@ printf '=== STEP7 ===\\n' >> "${{EVENTS}}"
 ss_basic_fp_reuse_airport_dns="0"
 FSS_FP_DEFER_DNS_KILL="1"
 start_dns_x || exit 7
+
+# 8) ss_basic_block_resov change invalidates airport_dns signature
+printf '=== STEP8 ===\\n' >> "${{EVENTS}}"
+ss_basic_fp_reuse_airport_dns="1"
+FSS_FP_DEFER_DNS_KILL="0"
+start_dns_x || exit 8
+ss_basic_block_resov="1"
+start_dns_x || exit 9
 """
             res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -636,6 +655,8 @@ start_dns_x || exit 7
             self.assertIn("START_SMARTDNS:2", section(6))
             self.assertIn("STOP_DNS", section(7))
             self.assertIn("START_SMARTDNS:2", section(7))
+            # First call in STEP8 hits reuse (same state as STEP6), second call after ss_basic_block_resov=1 rebuilds once
+            self.assertEqual(section(8).count("START_SMARTDNS:2"), 1, section(8))
 
     def test_missing_hash_and_mktemp_degrades_safely_never_false_hits(self):
         """67-C: Missing cksum/md5sum must never treat empty signatures as a hit; missing mktemp falls back cleanly."""
@@ -820,6 +841,115 @@ apply_ss "" "1"
             c3 = section(3)
             self.assertIn("KILL_PROCESS", c3)
             self.assertIn("START_XRAY", c3)
+
+    def test_kill_used_port_preserves_reusable_xray_and_dns_and_ss_tls_obfs_avoids_defer_kill(self):
+        """67-C round-2 P1: kill_used_port respects skip flags (still kills rogue); SS+TLS obfs avoids deferred kill."""
+        kill_used_code = extract_shell_functions(SS_BASE_PATH, ["kill_used_port"])
+        apply_code = extract_shell_functions(SSCONFIG_PATH, FP_CORE_FNS + ["apply_ss"])
+        with tempfile.TemporaryDirectory(prefix="fss_67c_kup_") as td:
+            tmp = Path(td)
+            proc_root = tmp / "proc"
+            for pid, comm in (("101", "xray"), ("102", "smartdns"), ("103", "fss-dns-filter"), ("104", "rogue_bin")):
+                d = proc_root / pid
+                d.mkdir(parents=True)
+                (d / "comm").write_text(comm + "\n", encoding="utf-8")
+            killed = tmp / "killed.log"
+            script1 = f"""
+export FSS_PROC_ROOT="{proc_root}"
+KILLED="{killed}"
+SMARTDNS_RELAY_PORT_BASE="1055"
+SMARTDNS_RELAY_PORT_MAX="1055"
+FSS_SKIP_XRAY_PORT_CLEANUP="1"
+FSS_SKIP_DNS_PORT_CLEANUP="1"
+echo_date() {{ :; }}
+netstat() {{
+    printf 'tcp 0 0 0.0.0.0:3333 0.0.0.0:* LISTEN 101/xray\\n'
+    printf 'udp 0 0 :::7913 :::* 102/smartdns\\n'
+    printf 'tcp 0 0 :::7913 :::* LISTEN 103/fss-dns-filter\\n'
+    printf 'tcp 0 0 0.0.0.0:23456 0.0.0.0:* LISTEN 104/rogue_bin\\n'
+}}
+fss_port_owner_pids() {{
+    case "$1" in
+    3333) echo "101" ;;
+    7913) echo "102 103" ;;
+    23456) echo "104" ;;
+    esac
+}}
+kill() {{ printf 'KILL:%s\\n' "$*" >> "${{KILLED}}"; }}
+{kill_used_code}
+kill_used_port
+"""
+            r1 = subprocess.run(["bash", "-c", script1], capture_output=True, text=True, timeout=15)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            klog = killed.read_text(encoding="utf-8")
+            self.assertNotIn("101", klog, "xray must be preserved when FSS_SKIP_XRAY_PORT_CLEANUP=1")
+            self.assertNotIn("102", klog, "smartdns must be preserved when FSS_SKIP_DNS_PORT_CLEANUP=1")
+            self.assertNotIn("103", klog, "fss-dns-filter must be preserved when FSS_SKIP_DNS_PORT_CLEANUP=1")
+            self.assertIn("KILL:-9 104", klog, "rogue process on conflicting port must still be killed")
+
+            # Verify SS+TLS obfs does NOT defer kill (so kill_proxy_only never kills obfs-local spawned by creat_xray_ss_json)
+            events = tmp / "obfs_events.log"
+            script2 = f"""
+export FSS_FP_DIR="{tmp}/fp"
+export XRAY_RUNTIME_CONF="{tmp}/xray.json"
+export FSS_SHUNT_DNS_READY_FILE="{tmp}/dns_ready"
+export FSS_IPV6_RUNTIME_STATE_FILE="{tmp}/v6_state"
+export FIREWALL_PROFILE="{tmp}/fw_prof"
+EVENTS="{events}"
+ss_basic_status="1"
+ss_basic_mode="2"
+ss_basic_type="0"
+ss_basic_ss_obfs="tls"
+ss_basic_fp_reuse_xray="1"
+ss_basic_fp_reuse_airport_dns="1"
+echo_date() {{ :; }}
+fss_base_load_current_node_env() {{ return 0; }}
+refresh_runtime_context() {{ return 0; }}
+preflight_ipv6_runtime_state() {{ return 0; }}
+stop_ipv6_delayed_recovery() {{ return 0; }}
+shunt_hot_restart_eligible() {{ return 1; }}
+ss_pre_stop() {{ return 0; }}
+stop_status() {{ return 0; }}
+remove_ss_trigger_job() {{ return 0; }}
+remove_ss_reboot_job() {{ return 0; }}
+kill_cron_job() {{ return 0; }}
+prepare_system() {{ printf 'PREP:X=%s:D=%s\\n' "${{FSS_SKIP_XRAY_PORT_CLEANUP:-0}}" "${{FSS_SKIP_DNS_PORT_CLEANUP:-0}}" >> "${{EVENTS}}"; }}
+resolv_server_ip() {{ return 0; }}
+add_current_server_ip_to_ignlist() {{ return 0; }}
+load_module() {{ return 0; }}
+creat_ipset() {{ return 0; }}
+create_dnsmasq_conf() {{ return 0; }}
+add_white_black() {{ return 0; }}
+creat_xray_ss_json() {{ printf 'CREAT_SS_OBFS\\n' >> "${{EVENTS}}"; }}
+should_bootstrap_dns_before_proxy() {{ return 1; }}
+restart_dnsmasq() {{ return 0; }}
+start_dns_x() {{ return 0; }}
+kill_process() {{ printf 'KILL_PROCESS\\n' >> "${{EVENTS}}"; }}
+kill_proxy_only() {{ printf 'KILL_PROXY_ONLY\\n' >> "${{EVENTS}}"; }}
+start_xray() {{ printf 'START_XRAY\\n' >> "${{EVENTS}}"; }}
+get_proxy_server_ip() {{ return 0; }}
+install_fail_closed_guard() {{ return 0; }}
+reconcile_fail_closed_ipsets() {{ return 0; }}
+flush_iptables() {{ return 0; }}
+load_iptables() {{ return 0; }}
+verify_proxy_ingress_rules() {{ return 0; }}
+remove_fail_closed_guard() {{ return 0; }}
+record_running_status() {{ return 0; }}
+publish_ipv6_runtime_state() {{ return 0; }}
+write_cron_job() {{ return 0; }}
+start_status() {{ return 0; }}
+ss_post_start() {{ return 0; }}
+dbus() {{ :; }}
+{apply_code}
+apply_ss "" ""
+"""
+            r2 = subprocess.run(["bash", "-c", script2], capture_output=True, text=True, timeout=15)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            ev2 = events.read_text(encoding="utf-8").splitlines()
+            self.assertIn("KILL_PROCESS", ev2)
+            self.assertNotIn("KILL_PROXY_ONLY", ev2)
+            self.assertLess(ev2.index("KILL_PROCESS"), ev2.index("CREAT_SS_OBFS"))
+            self.assertIn("PREP:X=0:D=0", ev2)
 
 
 if __name__ == "__main__":
