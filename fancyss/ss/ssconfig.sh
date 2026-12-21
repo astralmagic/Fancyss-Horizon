@@ -2409,7 +2409,7 @@ kill_process() {
 	if [ "${LINUX_VER}" != "26" ]; then
 		echo 1 >/proc/sys/net/ipv4/tcp_fastopen
 	fi
-	type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
+	type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray || true
 }
 
 kill_proxy_only() {
@@ -2472,7 +2472,7 @@ kill_proxy_only() {
 		echo_date "关闭obfs-local进程..."
 		killall obfs-local >/dev/null 2>&1
 	fi
-	type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
+	type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray || true
 }
 
 add_current_server_ip_to_ignlist() {
