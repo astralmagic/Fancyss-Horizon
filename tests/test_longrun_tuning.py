@@ -199,39 +199,9 @@ fss_add_router_static_dns_ips
                         suffix = " timeout 0" if expect_timeout else ""
                         self.assertEqual(call, f"-! add router {ip}{suffix}")
 
-    def test_wan_change_forces_xray_process_restart_even_when_config_matches(self):
-        fns = "\n".join(
-            extract_shell_function(SSCONFIG_PATH, name)
-            for name in ("shunt_configs_equivalent", "shunt_hot_restart_allows_process_reuse")
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            old_cfg, new_cfg = root / "old.json", root / "new.json"
-            old_cfg.write_text('{"outbounds":[{"tag":"proxy"}]}\n', encoding="utf-8")
-            new_cfg.write_text('{"outbounds":[{"tag":"proxy"}]}\n', encoding="utf-8")
-            script = f"""
-{fns}
-reuse() {{
-    if shunt_hot_restart_allows_process_reuse "$1" "$2" "{old_cfg}" "{new_cfg}"; then
-        echo REUSE
-    else
-        echo RESTART
-    fi
-}}
-reuse 1 0
-reuse 1 1
-reuse 0 0
-"""
-            res = run_sh_file(script, root)
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertEqual(res.stdout.splitlines(), ["REUSE", "RESTART", "RESTART"])
-
-    def test_apply_ss_wan_change_flag_forces_restart_with_equal_config(self):
+    def test_apply_ss_decides_process_reuse_before_dns_bootstrap(self):
         apply_ss = extract_shell_function(SSCONFIG_PATH, "apply_ss")
-        logic_fns = "\n".join(
-            extract_shell_function(SSCONFIG_PATH, name)
-            for name in ("shunt_configs_equivalent", "shunt_hot_restart_allows_process_reuse")
-        )
+        logic_fns = extract_shell_function(SSCONFIG_PATH, "shunt_configs_equivalent")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg = root / "xray.json"
@@ -273,12 +243,13 @@ load_module() { :; }
 creat_ipset() { :; }
 create_dnsmasq_conf() { :; }
 add_white_black() { return 0; }
-creat_shunt_json() { :; }
+creat_shunt_json() { if [ "$CHANGED" = 1 ]; then echo '{"outbounds":[]}' > "$CONFIG_PATH"; fi; }
 prepare_shunt_ipv6_ingress() { return 0; }
 add_wan_bypass_ips_to_ignlist() { :; }
-should_bootstrap_dns_before_proxy() { return 1; }
+should_bootstrap_dns_before_proxy() { [ "$BOOTSTRAP" = 1 ]; }
+refresh_current_node_server_ip_runtime() { return 0; }
 restart_dnsmasq() { :; }
-start_dns_x() { return 0; }
+start_dns_x() { log_event start_dns_x; }
 start_xray() { log_event start_xray; }
 get_proxy_server_ip() { :; }
 install_fail_closed_guard() { log_event install_guard; return 0; }
@@ -299,8 +270,14 @@ ss_post_start() { :; }
 check_status() { :; }
 __CALL__
 """
-            for call, expected_reuse in (("apply_ss", True), ('apply_ss "" 1', False)):
-                with self.subTest(call=call):
+            for call, bootstrap, changed, expected_reuse in (
+                ("apply_ss", 0, 0, True),
+                ("apply_ss", 1, 0, True),
+                ('apply_ss "" 1', 0, 0, False),
+                ('apply_ss "" 1', 1, 0, False),
+                ("apply_ss", 1, 1, False),
+            ):
+                with self.subTest(call=call, bootstrap=bootstrap, changed=changed):
                     log = root / ("reuse.log" if expected_reuse else "forced.log")
                     log.unlink(missing_ok=True)
                     script = (
@@ -309,11 +286,12 @@ __CALL__
                         .replace("__CFG__", str(cfg))
                         .replace("__LOG__", str(log))
                         .replace("__ROOT__", str(root))
-                        .replace("__CALL__", call)
+                        .replace("__CALL__", f"BOOTSTRAP={bootstrap} CHANGED={changed} {call}")
                     )
                     res = run_sh_file(script, root)
                     self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                     events = log.read_text(encoding="utf-8")
+                    self.assertEqual(events.splitlines().count("start_dns_x"), 1, events)
                     if expected_reuse:
                         self.assertIn("检测到 xray 配置未变化", events)
                         self.assertNotIn("kill_process", events)
@@ -322,7 +300,10 @@ __CALL__
                         self.assertNotIn("检测到 xray 配置未变化", events)
                         self.assertIn("kill_process", events)
                         self.assertIn("start_xray", events)
+                        self.assertEqual(events.splitlines().count("kill_process"), 1, events)
                         self.assertLess(events.index("kill_process"), events.index("start_xray"))
+                        self.assertLess(events.index("kill_process"), events.index("start_dns_x"))
+                        self.assertEqual(events.index("start_dns_x") < events.index("start_xray"), bool(bootstrap))
 
     def test_apply_ss_by_nat_restarts_only_when_wan_ip_changes(self):
         fn = extract_shell_function(SSCONFIG_PATH, "apply_ss_by_nat")
@@ -349,13 +330,25 @@ FSS_LAST_WAN_IP_FILE="{wan_file}"
             self.assertIn("FAST_LOAD", r_same.stdout)
             self.assertNotIn("FULL_APPLY_CALLED", r_same.stdout)
 
-            # Changed WAN IP (PPPoE redial) -> triggers Fail-Closed apply_ss rebuild
-            r_chg = run_sh_file(base + 'refresh_runtime_context() { WAN_IPADDR="203.0.113.25"; }\napply_ss_by_nat\n', root)
-            self.assertEqual(r_chg.returncode, 0, r_chg.stdout + r_chg.stderr)
-            # The second argument is the explicit process-restart flag consumed
-            # by the real apply_ss hot-reload decision.
-            self.assertIn("FULL_APPLY_CALLED:args= 1", r_chg.stdout)
-            self.assertNotIn("FAST_LOAD", r_chg.stdout)
+            # IPv6 recovery and stale state both used to return before checking IPv4.
+            for extra in (
+                "",
+                "restore_firewall_ipv6_mode() { return 1; }",
+                """
+read_ipv6_runtime_state() { FSS_IPV6_STATE_WAIT_STATE=waiting; }
+dbus() { echo 1; }
+check_wan_ipv6_ready() { return 0; }
+check_internet6() { return 0; }
+""",
+            ):
+                with self.subTest(extra=extra):
+                    r_chg = run_sh_file(
+                        base + extra + '\nrefresh_runtime_context() { WAN_IPADDR="203.0.113.25"; }\napply_ss_by_nat\n', root
+                    )
+                    self.assertEqual(r_chg.returncode, 0, r_chg.stdout + r_chg.stderr)
+                    self.assertIn("FULL_APPLY_CALLED:args= 1", r_chg.stdout)
+                    self.assertNotIn("FAST_LOAD", r_chg.stdout)
+                    self.assertEqual(wan_file.read_text().strip(), "198.51.100.10")
 
 
 if __name__ == "__main__":
