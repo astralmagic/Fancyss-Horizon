@@ -6263,7 +6263,7 @@ get_xray_ss_http_obfs_tcp_settings() {
 	local _host="$1"
 	local _host_json="[]"
 
-	[ -n "${_host}" ] && _host_json="[\"${_host}\"]"
+	[ -n "${_host}" ] && _host_json="[\"$(json_escape_str "${_host}")\"]"
 	cat <<-EOF
 		{
 			"header": {
@@ -6278,7 +6278,8 @@ get_xray_ss_http_obfs_tcp_settings() {
 							"Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/55.0.2883.75 Safari/537.36"
 						],
 						"Accept-Encoding": ["gzip, deflate"],
-						"Connection": ["keep-alive"],
+						"Connection": ["Upgrade"],
+						"Upgrade": ["websocket"],
 						"Pragma": ["no-cache"]
 					}
 				}
@@ -6976,7 +6977,6 @@ creat_xray_ss_json() {
 	# outbounds area
 	local _xray_ss_server="${ss_basic_server}"
 	local _xray_ss_port="${ss_basic_port}"
-	local _xray_ss_uot="false"
 	local _xray_ss_network="raw"
 	local _xray_ss_tcp_settings=""
 	local _xray_ss_tcp_settings_line=""
@@ -6984,7 +6984,6 @@ creat_xray_ss_json() {
 	if [ "${ss_basic_ss_obfs}" = "http" ]; then
 		echo_date "检测到SS http obfs，使用Xray原生HTTP伪装运行。"
 		_xray_ss_network="tcp"
-		_xray_ss_uot="true"
 		_xray_ss_tcp_settings="$(get_xray_ss_http_obfs_tcp_settings "${ss_basic_ss_obfs_host}")"
 		_xray_ss_tcp_settings_line=',"tcpSettings": '"${_xray_ss_tcp_settings}"
 	elif [ "${ss_basic_ss_obfs}" = "tls" ]; then
@@ -7000,7 +6999,6 @@ creat_xray_ss_json() {
 		start_ss_obfs_helper
 		_xray_ss_server="127.0.0.1"
 		_xray_ss_port="${obfs_port}"
-		_xray_ss_uot="true"
 	fi
 
 	if [ "${ss_basic_ss_obfs}" = "http" -o "${ss_basic_ss_obfs}" = "tls" ]; then
@@ -7017,7 +7015,6 @@ creat_xray_ss_json() {
 								,"port": ${_xray_ss_port}
 								,"password": "$(json_escape_str "${ss_basic_password}")"
 								,"method": "${ss_basic_method}"
-								,"uot": ${_xray_ss_uot}
 							}
 						]
 					},
@@ -7048,7 +7045,6 @@ creat_xray_ss_json() {
 								,"port": ${ss_basic_port}
 								,"password": "$(json_escape_str "${ss_basic_password}")"
 								,"method": "${ss_basic_method}"
-								,"uot": false
 							}
 						]
 					},
@@ -7064,6 +7060,49 @@ creat_xray_ss_json() {
 			]
 			}
 		EOF
+	fi
+	if [ "${ss_basic_ss_obfs}" = "tls" ]; then
+		# The bundled Xray Shadowsocks client has no UoT implementation and
+		# ignores the legacy "uot" field. TCP must use the local obfs-local
+		# helper, but sending native UDP to that loopback TCP-only helper
+		# fails. Route UDP directly to the real server:port, where the
+		# Shadowsocks server owns the UDP socket while the obfs server owns
+		# only TCP. This is native UDP, not UoT.
+		local _xray_ss_udp_tmp="${SS_CONFIG_TEMP}.udp.$$"
+		if ! run jq \
+			--arg addr "${ss_basic_server}" \
+			--argjson port "${ss_basic_port}" \
+			--arg password "${ss_basic_password}" \
+			--arg method "${ss_basic_method}" '
+			.outbounds += [{
+				"tag": "proxy-udp",
+				"protocol": "shadowsocks",
+				"settings": {
+					"servers": [{
+						"address": $addr,
+						"port": $port,
+						"password": $password,
+						"method": $method
+					}]
+				},
+				"streamSettings": {"network": "raw"}
+			}]
+			| .routing = (
+				(.routing // {})
+				| .domainStrategy = (.domainStrategy // "AsIs")
+				| .rules = ((.rules // []) + [{
+					"type": "field",
+					"ruleTag": "fss_ss_native_udp",
+					"network": "udp",
+					"outboundTag": "proxy-udp"
+				}])
+			)
+		' "${SS_CONFIG_TEMP}" > "${_xray_ss_udp_tmp}"; then
+			rm -f "${_xray_ss_udp_tmp}" >/dev/null 2>&1
+			echo_date "错误：生成SS tls obfs原生UDP回退出站失败。"
+			close_in_five flag
+		fi
+		mv -f "${_xray_ss_udp_tmp}" "${SS_CONFIG_TEMP}" || close_in_five flag
 	fi
 	
 	echo_date "解析Xray配置文件..."

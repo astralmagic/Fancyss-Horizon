@@ -68,6 +68,7 @@ jobs:
           python3 tests/test_anytls_integration.py -v
           python3 tests/test_uri_credentials_decode.py -v
           python3 tests/test_hy2_port_hopping_obfs.py -v
+          python3 tests/test_ss_http_obfs_and_udp.py -v
           python3 tests/test_static_ip_cidr.py -v
 
       - name: Check lazy node environment derivation
@@ -345,9 +346,26 @@ jobs:
             packages/version.json.js
           retention-days: 7
 
+  ss-obfs-protocol:
+    # Ubuntu 24.04's archive still provides the real simple-obfs package.
+    # Keep this focused transport test separate from the broad regression job.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+
+      - name: Install simple-obfs protocol test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq qemu-user simple-obfs
+
+      - name: Run real simple-obfs and Shadowsocks UDP transport tests
+        run: python3 tests/test_ss_http_obfs_and_udp.py -v
+
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [build, ss-obfs-protocol]
     runs-on: ubuntu-latest
     permissions:
       contents: write
