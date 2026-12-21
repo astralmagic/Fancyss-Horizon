@@ -23,6 +23,7 @@ FSS_IPV6_RUNTIME_STATE_FILE="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_ru
 FSS_IPV6_RECOVER_PID_FILE="${FSS_IPV6_RECOVER_PID_FILE:-/var/run/fss_ipv6_recover.pid}"
 FSS_IPV6_RECOVER_DELAYS="${FSS_IPV6_RECOVER_DELAYS:-5 10 15 30 30 60}"
 FSS_IPV6_RECOVER_CMD="${FSS_IPV6_RECOVER_CMD:-/koolshare/ss/ssconfig.sh}"
+FSS_LAST_WAN_IP_FILE="${FSS_LAST_WAN_IP_FILE:-/var/run/fss_last_wan_ip}"
 WS_PIDFILE=/var/run/fancyss-websocketd.pid
 DNSC_PORT=53
 ISP_DNS1=""
@@ -3204,6 +3205,7 @@ shunt_configs_equivalent() {
 	fi
 	cmp -s "${old_file}" "${new_file}"
 }
+
 # ================================= ss start ==============================
 
 init_current_node_server_state() {
@@ -4276,7 +4278,7 @@ EOF
 		echo "serve-expired yes" >> "${outfile}"
 	fi
 	cat >> "${outfile}" <<-'EOF'
-serve-expired-ttl 259200
+serve-expired-ttl 3600
 serve-expired-reply-ttl 3
 cache-checkpoint-time 86400
 EOF
@@ -5015,7 +5017,7 @@ start_chinadns_ng(){
 		
 		# dns 缓存
 		cache 8192
-		cache-stale 86400
+		cache-stale 3600
 		cache-refresh 20
 		cache-ignore asuscomm.com
 		#cache-db /tmp/chinadns_cache.db
@@ -5660,6 +5662,86 @@ prepare_single_node_ipv6_outbound_json() {
 	return 0
 }
 
+fss_xray_gomemlimit() {
+	local override="${ss_basic_xray_gomemlimit:-}"
+	case "${override}" in
+	*[!0-9A-Za-z]*|'') override="" ;;
+	esac
+	if [ -n "${override}" ] && printf '%s' "${override}" | grep -Eq '^[0-9]+(MiB|GiB|B)$'; then
+		printf '%s\n' "${override}"
+		return 0
+	fi
+	local meminfo="${FSS_PROC_MEMINFO:-/proc/meminfo}"
+	local total_kb=""
+	if [ -r "${meminfo}" ]; then
+		total_kb="$(awk '/^MemTotal:/ {print $2; exit}' "${meminfo}" 2>/dev/null)"
+	fi
+	case "${total_kb}" in
+	''|*[!0-9]*)
+		printf '128MiB\n'
+		return 0
+		;;
+	esac
+	if [ "${total_kb}" -le 262144 ]; then
+		printf '64MiB\n'
+	elif [ "${total_kb}" -le 524288 ]; then
+		printf '128MiB\n'
+	elif [ "${total_kb}" -le 1048576 ]; then
+		printf '256MiB\n'
+	else
+		printf '384MiB\n'
+	fi
+}
+
+fss_xray_apply_longrun_tuning() {
+	local config_file="$1"
+	local tmp_file="${config_file}.tune.$$"
+	[ -f "${config_file}" ] || return 1
+	if ! run jq '
+		.policy = (.policy // {}) |
+		.policy.levels = (.policy.levels // {}) |
+		.policy.levels["0"] = (
+			{
+				"handshake": 4,
+				"connIdle": 120,
+				"uplinkOnly": 2,
+				"downlinkOnly": 5,
+				"bufferSize": 128
+			} + (.policy.levels["0"] // {})
+		) |
+		if (.outbounds | type) == "array" then
+			.outbounds |= map(
+				if (.protocol // "") as $p | ($p == "vmess" or $p == "vless" or $p == "trojan" or $p == "shadowsocks" or $p == "socks" or $p == "http") then
+					.streamSettings = (.streamSettings // {}) |
+					(.streamSettings.sockopt // {}) as $sockopt |
+					.streamSettings.sockopt = (
+						if ((($sockopt.tcpKeepAliveIdle? // 0) | type == "number" and . < 0) or
+						    (($sockopt.tcpKeepAliveInterval? // 0) | type == "number" and . < 0)) then
+							# Xray rejects mixed negative/positive KeepAlive values. A negative
+							# value is the explicit disable knob, so do not fill the missing
+							# companion with a positive default.
+							$sockopt
+						else
+							{
+								"tcpKeepAliveIdle": 60,
+								"tcpKeepAliveInterval": 15
+							} + $sockopt
+						end
+					)
+				else
+					.
+				end
+			)
+		else
+			.
+		end
+	' "${config_file}" > "${tmp_file}"; then
+		rm -f "${tmp_file}" >/dev/null 2>&1 || true
+		return 1
+	fi
+	mv -f "${tmp_file}" "${config_file}"
+}
+
 append_xray_ipv6_tproxy_inbound() {
 	local config_file="$1"
 	local tmp_file="${config_file}.ipv6"
@@ -5797,6 +5879,29 @@ get_dns(){
 	fi
 }
 
+fss_add_router_static_dns_ips() {
+	local _router_hdr=""
+	local _timeout_args=""
+	local _ip=""
+
+	# router is also a 24h dynamic DNS set. Fixed upstream DNS addresses must
+	# explicitly use timeout 0 or they expire after 24h with the set default.
+	# Pre-timeout legacy sets reject the timeout option, so keep plain add as
+	# the compatibility path.
+	_router_hdr="$(ipset list -t router </dev/null 2>/dev/null | sed -n '/^Header:/p')"
+	case "${_router_hdr}" in
+	*timeout*) _timeout_args="timeout 0" ;;
+	esac
+
+	for _ip in 8.8.8.8 8.8.4.4 1.1.1.1 9.9.9.9 9.9.9.10 9.9.9.11 149.112.112.112 149.112.112.11 149.112.112.10; do
+		if [ -n "${_timeout_args}" ]; then
+			ipset -! add router "${_ip}" timeout 0 >/dev/null 2>&1 || true
+		else
+			ipset -! add router "${_ip}" >/dev/null 2>&1 || true
+		fi
+	done
+}
+
 add_white_black() {
 	# 白名单： 
 	# 1. ignlist	 (ipv4 + ipv6保留地址, host地址如: router.asuscomm.com)
@@ -5915,15 +6020,7 @@ add_white_black() {
 	#cp -rf /koolshare/ss/rules/gfwlist.txt /tmp/gfwlist.txt
 	
 	# {router} foreign dns ip go proxy inside router
-	ipset -! add router 8.8.8.8 >/dev/null 2>&1
-	ipset -! add router 8.8.4.4 >/dev/null 2>&1
-	ipset -! add router 1.1.1.1 >/dev/null 2>&1
-	ipset -! add router 9.9.9.9 >/dev/null 2>&1
-	ipset -! add router 9.9.9.10 >/dev/null 2>&1
-	ipset -! add router 9.9.9.11 >/dev/null 2>&1
-	ipset -! add router 149.112.112.112 >/dev/null 2>&1
-	ipset -! add router 149.112.112.11 >/dev/null 2>&1
-	ipset -! add router 149.112.112.10 >/dev/null 2>&1
+	fss_add_router_static_dns_ips
 
 	# {ignlist},ip: reserve ip (单一静态数据源 fss_static_ignlist_v4 / v6)
 	echo_date "应用ignlist"
@@ -6689,6 +6786,7 @@ creat_vmess_json() {
 			echo_date "错误：追加IPv6透明代理入口到${VCORE_NAME}配置文件失败！"
 			close_in_five flag
 		fi
+		fss_xray_apply_longrun_tuning "${VMESS_CONFIG_FILE}" || true
 	else
 		echo_date "使用自定义的${VCORE_NAME} json配置文件..."
 		echo "$ss_basic_v2ray_json" | base64_decode >"$VMESS_CONFIG_TEMP"
@@ -6772,6 +6870,7 @@ creat_vmess_json() {
 			echo_date "错误：追加IPv6透明代理入口到${VCORE_NAME}配置文件失败！"
 			close_in_five flag
 		fi
+		fss_xray_apply_longrun_tuning "${VMESS_CONFIG_FILE}" || true
 
 		if [ -n "${ss_basic_server_orig}" ]; then
 			fss_set_current_node_field_plain server "${ss_basic_server_orig}"
@@ -6990,6 +7089,7 @@ creat_xray_ss_json() {
 		echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 		close_in_five flag
 	fi
+	fss_xray_apply_longrun_tuning "${SS_CONFIG_FILE}" || true
 }
 
 creat_vless_json() {
@@ -7305,6 +7405,7 @@ ${xray_user_json}
 			echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 			close_in_five flag
 		fi
+		fss_xray_apply_longrun_tuning "${VLESS_CONFIG_FILE}" || true
 	else
 		echo_date "使用自定义的Xray json配置文件..."
 		echo "$ss_basic_xray_json" | base64_decode >"$VLESS_CONFIG_TEMP"
@@ -7389,6 +7490,7 @@ ${xray_user_json}
 			echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 			close_in_five flag
 		fi
+		fss_xray_apply_longrun_tuning "${VLESS_CONFIG_FILE}" || true
 
 		if [ -n "${ss_basic_server_orig}" ]; then
 			fss_set_current_node_field_plain server "${ss_basic_server_orig}"
@@ -7451,6 +7553,7 @@ creat_shunt_json() {
 	}
 	resolve_ipv6_exit_server_addr >/dev/null 2>&1 || true
 	record_chain_bypass_addrs_from_config "${shunt_config}" >/dev/null 2>&1 || true
+	fss_xray_apply_longrun_tuning "${shunt_config}" || true
 	test_xray_conf "${shunt_config}"
 	case "$?" in
 	0)
@@ -7502,13 +7605,15 @@ start_xray() {
 	echo_date "开启Xray主进程..."
 	cd /koolshare/bin
 	local xray_asset_dir=""
+	local xray_memlimit=""
+	xray_memlimit="$(fss_xray_gomemlimit)"
 	if [ "$(get_runtime_proxy_mode)" = "7" ] && type fss_shunt_xray_asset_dir >/dev/null 2>&1; then
 		xray_asset_dir="$(fss_shunt_xray_asset_dir 2>/dev/null || true)"
 	fi
 	if [ -n "${xray_asset_dir}" ]; then
-		run_bg env "xray.location.asset=${xray_asset_dir}" /koolshare/bin/xray run -c /koolshare/ss/xray.json
+		run_bg env "GOMEMLIMIT=${xray_memlimit}" "xray.location.asset=${xray_asset_dir}" /koolshare/bin/xray run -c /koolshare/ss/xray.json
 	else
-		run_bg /koolshare/bin/xray run -c /koolshare/ss/xray.json
+		run_bg env "GOMEMLIMIT=${xray_memlimit}" /koolshare/bin/xray run -c /koolshare/ss/xray.json
 	fi
 	detect_running_status3 xray 23456 0 force
 }
@@ -7631,6 +7736,7 @@ creat_trojan_json(){
 		echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 		close_in_five flag
 	fi
+	fss_xray_apply_longrun_tuning "${TROJAN_CONFIG_FILE}" || true
 }
 
 start_trojan(){
@@ -7646,7 +7752,9 @@ start_trojan(){
 
 	echo_date "开启Xray主进程，用以运行trojan协议节点..."
 	cd /koolshare/bin
-	run_bg /koolshare/bin/xray run -c $TROJAN_CONFIG_FILE
+	local xray_memlimit=""
+	xray_memlimit="$(fss_xray_gomemlimit)"
+	run_bg env "GOMEMLIMIT=${xray_memlimit}" /koolshare/bin/xray run -c $TROJAN_CONFIG_FILE
 	detect_running_status3 xray 23456 0 force
 }
 
@@ -7791,6 +7899,7 @@ creat_hy2_json(){
 		echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 		close_in_five flag
 	fi
+	fss_xray_apply_longrun_tuning "${HY2_CONFIG_FILE}" || true
 }
 
 validate_hy2_speed_settings() {
@@ -7837,7 +7946,9 @@ start_hy2(){
 
 	echo_date "开启Xray主进程，用以运行hysteria2协议节点..."
 	cd /koolshare/bin
-	run_bg /koolshare/bin/xray run -c $HY2_CONFIG_FILE
+	local xray_memlimit=""
+	xray_memlimit="$(fss_xray_gomemlimit)"
+	run_bg env "GOMEMLIMIT=${xray_memlimit}" /koolshare/bin/xray run -c $HY2_CONFIG_FILE
 	detect_running_status3 xray 23456 0 force
 }
 
@@ -8338,6 +8449,28 @@ creat_ipset() {
 		[ -n "${runtime_chnroute6}" ] && chnroute6_file="${runtime_chnroute6}"
 	fi
 
+	# 纯 DNS 动态写入的集合启用 24h timeout，避免 Cloudflare/Akamai/AWS 共享 CDN IP 长期残留导致错分流；
+	# 保留 ignlist*/chnroute*/white_static*/black_static*/white_list*/black_list* 永不过期。
+	local _dyn_set="" _dyn_hdr="" _dyn_opts=""
+	local _fss_dyn_opts_chnlist="" _fss_dyn_opts_chnlist6="" _fss_dyn_opts_gfwlist="" _fss_dyn_opts_gfwlist6="" _fss_dyn_opts_router="" _fss_dyn_opts_router6=""
+	for _dyn_set in chnlist chnlist6 gfwlist gfwlist6 router router6; do
+		_dyn_opts="timeout 86400"
+		_dyn_hdr="$(ipset list -t "${_dyn_set}" </dev/null 2>/dev/null | sed -n '/^Header:/p')"
+		if [ -n "${_dyn_hdr}" ]; then
+			case "${_dyn_hdr}" in
+			*timeout*) ;;
+			*)
+				if [ "${FSS_FAIL_CLOSED_RESTART}" = "1" ]; then
+					_dyn_opts=""
+				else
+					ipset destroy "${_dyn_set}" </dev/null >/dev/null 2>&1 || _dyn_opts=""
+				fi
+				;;
+			esac
+		fi
+		eval "_fss_dyn_opts_${_dyn_set}=\"${_dyn_opts}\""
+	done
+
 	# 使用ipset restore批量创建/原子替换网段；Fail-Closed 重启期间不清空正在被防火墙链引用的既有集合，防止 GFWList/黑名单瞬间变空导致流量直连放行
 	{
 		echo "create ignlist nethash -exist"
@@ -8359,19 +8492,19 @@ creat_ipset() {
 		echo "create black_static nethash -exist"
 		echo "create black_static6 nethash family inet6 -exist"
 
-		echo "create chnlist nethash -exist"
+		echo "create chnlist nethash${_fss_dyn_opts_chnlist:+ ${_fss_dyn_opts_chnlist}} -exist"
 		[ "${FSS_FAIL_CLOSED_RESTART}" = "1" ] || echo "flush chnlist"
-		echo "create chnlist6 nethash family inet6 -exist"
+		echo "create chnlist6 nethash family inet6${_fss_dyn_opts_chnlist6:+ ${_fss_dyn_opts_chnlist6}} -exist"
 		[ "${FSS_FAIL_CLOSED_RESTART}" = "1" ] || echo "flush chnlist6"
 
-		echo "create gfwlist nethash -exist"
+		echo "create gfwlist nethash${_fss_dyn_opts_gfwlist:+ ${_fss_dyn_opts_gfwlist}} -exist"
 		[ "${FSS_FAIL_CLOSED_RESTART}" = "1" ] || echo "flush gfwlist"
-		echo "create gfwlist6 nethash family inet6 -exist"
+		echo "create gfwlist6 nethash family inet6${_fss_dyn_opts_gfwlist6:+ ${_fss_dyn_opts_gfwlist6}} -exist"
 		[ "${FSS_FAIL_CLOSED_RESTART}" = "1" ] || echo "flush gfwlist6"
 
-		echo "create router nethash -exist"
+		echo "create router nethash${_fss_dyn_opts_router:+ ${_fss_dyn_opts_router}} -exist"
 		[ "${FSS_FAIL_CLOSED_RESTART}" = "1" ] || echo "flush router"
-		echo "create router6 nethash family inet6 -exist"
+		echo "create router6 nethash family inet6${_fss_dyn_opts_router6:+ ${_fss_dyn_opts_router6}} -exist"
 		[ "${FSS_FAIL_CLOSED_RESTART}" = "1" ] || echo "flush router6"
 
 		echo "create chnroute nethash -exist"
@@ -10674,7 +10807,7 @@ check_status() {
 disable_ss() {
 	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
 	type clear_ipv6_runtime_state >/dev/null 2>&1 && clear_ipv6_runtime_state
-	rm -f "${FIREWALL_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
+	rm -f "${FIREWALL_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_LAST_WAN_IP_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	echo_date ------------------------- 关闭【科学上网】 -----------------------------
@@ -10729,6 +10862,7 @@ record_running_status() {
 
 apply_ss() {
 	local rollback_node="${1:-}"
+	local force_xray_process_restart="${2:-0}"
 	local shunt_hot_restart="0"
 	local shunt_prev_xray_json=""
 	local FSS_FAIL_CLOSED_RESTART="0"
@@ -10772,7 +10906,7 @@ apply_ss() {
 	if [ "${ss_basic_status}" = 1 ] || [ -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ]; then
 		ss_basic_status=1
 		FSS_FAIL_CLOSED_RESTART="1"
-		if [ -z "${rollback_node}" ] && shunt_hot_restart_eligible; then
+		if [ -z "${rollback_node}" ] && [ "${force_xray_process_restart}" != "1" ] && shunt_hot_restart_eligible; then
 			shunt_prev_xray_json="/tmp/fss_shunt_prev_xray.json.$$"
 			cp -f /koolshare/ss/xray.json "${shunt_prev_xray_json}" >/dev/null 2>&1 || shunt_prev_xray_json=""
 			if [ -s "${shunt_prev_xray_json}" ]; then
@@ -10826,6 +10960,19 @@ apply_ss() {
 		add_wan_bypass_ips_to_ignlist
 	fi
 
+	# kill_process also stops DNS. Decide whether to keep Xray before
+	# bootstrapping the resolver for a domain-based node.
+	if [ "${shunt_hot_restart}" = "1" ]; then
+		if shunt_configs_equivalent "${shunt_prev_xray_json}" "/koolshare/ss/xray.json"; then
+			echo_date "[hot-reload] 检测到 xray 配置未变化，保留当前 xray 进程并复用已有运行时统计。"
+		else
+			echo_date "[hot-reload] 检测到 xray 配置已变化，回退为重启 xray 主进程。"
+			shunt_hot_restart="0"
+			FSS_SKIP_XRAY_PORT_CLEANUP=""
+			kill_process
+		fi
+	fi
+
 	local bootstrap_dns_first="0"
 	if should_bootstrap_dns_before_proxy; then
 		bootstrap_dns_first="1"
@@ -10840,14 +10987,7 @@ apply_ss() {
 
 	# 开启代理主程序
 	if [ "${ss_basic_mode}" = "7" ]; then
-		if [ "${shunt_hot_restart}" = "1" ] && shunt_configs_equivalent "${shunt_prev_xray_json}" "/koolshare/ss/xray.json"; then
-			echo_date "[hot-reload] 检测到 xray 配置未变化，保留当前 xray 进程并复用已有运行时统计。"
-		else
-			if [ "${shunt_hot_restart}" = "1" ]; then
-				echo_date "[hot-reload] 检测到 xray 配置已变化，回退为重启 xray 主进程。"
-				FSS_SKIP_XRAY_PORT_CLEANUP=""
-				kill_process
-			fi
+		if [ "${shunt_hot_restart}" != "1" ]; then
 			start_xray
 		fi
 	else
@@ -10944,6 +11084,7 @@ apply_ss() {
 		fi
 	fi
 	if [ "${state_rc}" = 0 ]; then
+		[ -n "${WAN_IPADDR:-}" ] && printf '%s\n' "${WAN_IPADDR}" > "${FSS_LAST_WAN_IP_FILE:-/var/run/fss_last_wan_ip}" 2>/dev/null || true
 		echo_date ------------------------ 【科学上网】 启动完毕 ------------------------
 	fi
 	FSS_SKIP_XRAY_PORT_CLEANUP=""
@@ -11161,6 +11302,20 @@ apply_ss_by_nat() {
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	echo_date "restart by nat!"
+	# Both IPv6 recovery and state restoration can return through apply_ss.
+	# A changed WAN must force a cold process restart on those paths too.
+	refresh_runtime_context
+	local _nat_last_wan_file="${FSS_LAST_WAN_IP_FILE:-/var/run/fss_last_wan_ip}"
+	local _nat_prev_wan_ip=""
+	[ -r "${_nat_last_wan_file}" ] && read -r _nat_prev_wan_ip < "${_nat_last_wan_file}" 2>/dev/null || _nat_prev_wan_ip=""
+	if [ -n "${_nat_prev_wan_ip}" ] && [ -n "${WAN_IPADDR:-}" ] && [ "${_nat_prev_wan_ip}" != "${WAN_IPADDR}" ]; then
+		echo_date "检测到 WAN IPv4 地址变更（${_nat_prev_wan_ip} -> ${WAN_IPADDR}），触发 Fail-Closed 完整重启以清理旧长连接与过期 DNS 缓存..."
+		# The generated Xray JSON can be byte-for-byte equivalent while the old
+		# sockets still use the previous WAN address. Do not let the hot-reload
+		# comparison retain those sockets after a WAN change.
+		apply_ss "" 1
+		return $?
+	fi
 	if type read_ipv6_runtime_state >/dev/null 2>&1 && read_ipv6_runtime_state && [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
 		local nat_v6_enable=""
 		nat_v6_enable="$(dbus get ss_basic_proxy_ipv6 2>/dev/null)"
@@ -11176,7 +11331,7 @@ apply_ss_by_nat() {
 	fi
 	fss_base_load_current_node_env || return 1
 	restore_firewall_ipv6_mode || { apply_ss; return $?; }
-	refresh_runtime_context
+	[ -n "${WAN_IPADDR:-}" ] && printf '%s\n' "${WAN_IPADDR}" > "${_nat_last_wan_file}" 2>/dev/null || true
 	init_protocol_config_paths
 	add_wan_bypass_ips_to_ignlist
 	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_type}" = "0" ] && [ "${ss_basic_ss_obfs}" = "tls" ] && [ -z "$(pidof obfs-local)" ] && [ -x "/koolshare/ss/start-obfs.sh" ]; then
