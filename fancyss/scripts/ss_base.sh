@@ -492,7 +492,7 @@ resolve_acl_mac() {
 	fi
 
 	if [ "${match_mode}" = "mac" ]; then
-		if [ -z "${acl_mac}" ] && [ -n "${acl_ip}" ] && ! acl_is_cidr_rule "${acl_ip}" && is_valid_acl_source "${acl_ip}"; then
+		if [ -z "${orig_mac}" ] && [ -n "${acl_ip}" ] && ! acl_is_cidr_rule "${acl_ip}" && is_valid_acl_source "${acl_ip}"; then
 			acl_mac="$(get_arp_mac_by_ip "${acl_ip}")"
 		fi
 		if [ -n "${acl_mac}" ]; then

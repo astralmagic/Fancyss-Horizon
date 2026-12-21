@@ -8822,6 +8822,9 @@ get_acl_source_rule4() {
 		;;
 	"")
 		if acl_is_cidr_rule "${ipaddr}"; then
+			if type is_valid_acl_source >/dev/null 2>&1; then
+				is_valid_acl_source "${ipaddr}" || return 1
+			fi
 			echo "$(factor "${ipaddr}" "-s")"
 			return 0
 		fi
@@ -8830,6 +8833,9 @@ get_acl_source_rule4() {
 			echo "-m mac --mac-source ${acl_mac}"
 		else
 			[ -n "${ipaddr}" ] || return 1
+			if type is_valid_acl_source >/dev/null 2>&1; then
+				is_valid_acl_source "${ipaddr}" || return 1
+			fi
 			echo "$(factor "${ipaddr}" "-s")"
 		fi
 		return 0
@@ -9057,9 +9063,16 @@ apply_quic_block() {
 		# 先设定访问控制内的主机
 		for acl in $acl_nu; do
 			eval "ipaddr=\${ss_acl_ip_${acl}:-}"
-			source_rule=$(get_acl_source_rule4 ${acl}) || continue
+			source_rule=""
+			acl_desc="${ipaddr}"
+			if type resolve_acl_rule_spec >/dev/null 2>&1; then
+				resolve_acl_rule_spec "${acl}" || continue
+				source_rule="${ACL_SPEC_RULE4}"
+				acl_desc="${ACL_SPEC_DESC:-${ipaddr}}"
+			else
+				source_rule=$(get_acl_source_rule4 ${acl}) || continue
+			fi
 			[ -n "${source_rule}" ] || continue
-			acl_desc="${ACL_SPEC_DESC:-${ipaddr}}"
 			proxy_mode=$(eval echo \$ss_acl_mode_$acl)
 			udp_flag=$(get_acl_udp_flag ${acl} ${proxy_mode})
 			quic_flag=$(get_acl_quic_flag ${acl} ${proxy_mode} "${udp_flag}")
@@ -9222,11 +9235,23 @@ lan_access_control() {
 	# lan access control
 	local default_mode=""
 	local default_ports=""
+	local raw_acl_nu=""
+	local raw_acl=""
+	local raw_match=""
+	if type resolve_acl_rule_spec >/dev/null 2>&1; then
+		raw_acl_nu=$(dbus list ss_acl_mode_ 2>/dev/null | cut -d "=" -f 1 | cut -d "_" -f 4 | grep -E '^[0-9]+$' | sort -n | uniq)
+		for raw_acl in ${raw_acl_nu}; do
+			if ! resolve_acl_rule_spec "${raw_acl}"; then
+				echo_date "⚠️跳过无效ACL规则 #${raw_acl}（原因：${ACL_SPEC_REASON:-invalid}），保留原配置不编译为全客户端规则。"
+			fi
+		done
+	fi
 	acl_nu=$(get_acl_rule_indexes)
 	if [ -n "$acl_nu" ]; then
 		acl_default_label="剩余主机"
 		for acl in $acl_nu; do
 			eval "ipaddr=\${ss_acl_ip_${acl}:-}"
+			eval "raw_match=\${ss_acl_match_${acl}:-}"
 			source_rule=""
 			ipaddr_hex=""
 			acl_desc="${ipaddr}"
@@ -9242,12 +9267,14 @@ lan_access_control() {
 				acl_match_label="${ACL_SPEC_MATCH:-legacy}"
 			else
 				source_rule=$(get_acl_source_rule4 ${acl}) || continue
-				[ -n "${ipaddr}" ] && ipaddr_hex=$(get_acl_ip_mark "${ipaddr}")
+				if [ -n "${ipaddr}" ] && { [ -z "${raw_match}" ] || [ "${raw_match}" = "ip" ]; }; then
+					ipaddr_hex=$(get_acl_ip_mark "${ipaddr}")
+				fi
 			fi
 			[ -n "${source_rule}" ] || continue
 			proxy_mode=$(eval echo \$ss_acl_mode_$acl)
 			ports=$(resolve_acl_ports "$(eval echo \$ss_acl_port_$acl)" "${proxy_mode}")
-			proxy_name=$(eval echo \$ss_acl_name_$acl)
+			eval "proxy_name=\${ss_acl_name_${acl}:-}"
 			udp_flag=$(get_acl_udp_flag ${acl} ${proxy_mode})
 			quic_flag=$(get_acl_quic_flag ${acl} ${proxy_mode} "${udp_flag}")
 			if [ "$ports" = "all" ]; then
@@ -10356,7 +10383,7 @@ _start_ipv6_iptables() {
 	if [ -n "${IPV6_ACL_SKIP_NOMAC}" ];then
 		echo_date "IPv6 ACL提示：以下主机未获取到MAC，继续仅用于IPv4：${IPV6_ACL_SKIP_NOMAC}"
 	fi
-	if [ "${IPV6_ACL_HAS_CUSTOM}" == "1" -a "${IPV6_ACL_ACTIVE_COUNT}" == "0" ];then
+	if [ "${IPV6_ACL_HAS_CUSTOM}" = "1" ] && [ "${IPV6_ACL_ACTIVE_COUNT}" = "0" ];then
 		echo_date "IPv6 ACL提示：当前没有可直接用于IPv6的自定义主机规则，全部IPv6流量将按默认规则处理。"
 	fi
 
@@ -10515,18 +10542,25 @@ _start_ipv6_iptables() {
 	if [ -n "${acl_nu}" ];then
 		for acl in ${acl_nu}
 		do
-			ipaddr=$(eval echo \$ss_acl_ip_${acl})
-			source_rule6=$(get_acl_source_rule6 ${acl})
+			eval "ipaddr=\${ss_acl_ip_${acl}:-}"
+			source_rule6=""
+			acl_desc="${ipaddr}"
+			if type resolve_acl_rule_spec >/dev/null 2>&1; then
+				resolve_acl_rule_spec "${acl}" || continue
+				source_rule6="${ACL_SPEC_RULE6}"
+				acl_desc="${ACL_SPEC_DESC:-${ipaddr}}"
+			else
+				source_rule6=$(get_acl_source_rule6 ${acl})
+			fi
 			if [ -z "${source_rule6}" ];then
 				continue
 			fi
-			acl_desc="${ACL_SPEC_DESC:-${ipaddr}}"
 
 			proxy_mode=$(eval echo \$ss_acl_mode_${acl})
 			ports=$(resolve_acl_ports "$(eval echo \$ss_acl_port_${acl})" "${proxy_mode}")
 			udp_flag=$(get_acl_udp_flag ${acl} ${proxy_mode})
 			quic_flag=$(get_acl_quic_flag ${acl} ${proxy_mode} "${udp_flag}")
-			if [ "${ports}" == "all" ]; then
+			if [ "${ports}" = "all" ]; then
 				ports=""
 				echo_date "加载IPv6 ACL规则：【${acl_desc}】【全部端口】模式为：$(get_mode_name ${proxy_mode})"
 			else
@@ -10549,7 +10583,7 @@ _start_ipv6_iptables() {
 		ip6tables -t nat -I PREROUTING 1 -p tcp -j SHADOWSOCKS6 >/dev/null 2>&1 || return 1
 	fi
 
-	if [ "$ss_basic_dns_hijack" == "1" ]; then
+	if [ "${ss_basic_dns_hijack}" = "1" ]; then
 		echo_date "开启IPv6 DNS劫持功能，防止IPv6 DNS污染..."
 		dns_hijack_control 6 1 || return 1
 	else
