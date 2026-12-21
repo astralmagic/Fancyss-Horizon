@@ -60,6 +60,7 @@ jobs:
           python3 tests/test_partial_reload.py -v
           python3 tests/test_webrtc_block.py -v
           python3 tests/test_game_partitions.py -v
+          python3 tests/test_longrun_tuning.py -v
           python3 tests/test_p1_regressions.py -v
           python3 tests/test_p2_regressions.py -v
           python3 tests/test_review_regressions.py -v
