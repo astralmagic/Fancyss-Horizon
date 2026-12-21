@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,7 @@ def seed_default_ipsets(state: dict[str, Any]) -> None:
 STATEFUL_NET_SHIM_PY = r'''#!/usr/bin/env python3
 import json
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -533,21 +535,23 @@ def handle_ip():
                 if tidx + 1 < len(args):
                     want_tbl = args[tidx + 1]
             for r in st[rules_key]:
-                if want_tbl and f"lookup {want_tbl}" not in r and f"table {want_tbl}" not in r:
+                if want_tbl and not re.search(rf"(?:^|\s)(?:lookup|table)\s+{re.escape(want_tbl)}(?:\s|$)", r):
                     continue
                 print(r)
             return 0
         if action == "add":
             entry = " ".join(args[2:])
             # Normalize fwmark 0x07 -> fwmark 0x7 lookup 310 (matching real ip rule show)
-            norm = entry.replace("fwmark 0x07", "fwmark 0x7").replace("table ", "lookup ")
+            norm = re.sub(r"\bfwmark\s+0x07(?=\s|/|$)", "fwmark 0x7", entry)
+            norm = re.sub(r"\btable\s+", "lookup ", norm)
             if norm not in st[rules_key]:
                 st[rules_key].append(norm)
             save_state(st)
             return 0
         if action == "del":
             entry = " ".join(args[2:])
-            norm = entry.replace("fwmark 0x07", "fwmark 0x7").replace("table ", "lookup ")
+            norm = re.sub(r"\bfwmark\s+0x07(?=\s|/|$)", "fwmark 0x7", entry)
+            norm = re.sub(r"\btable\s+", "lookup ", norm)
             st[rules_key] = [r for r in st[rules_key] if r != norm and r != entry]
             save_state(st)
             return 0
@@ -559,7 +563,7 @@ def handle_ip():
                 if tidx + 1 < len(args):
                     want_tbl = args[tidx + 1]
             for r in st[routes_key]:
-                if want_tbl and f"table {want_tbl}" not in r:
+                if want_tbl and not re.search(rf"(?:^|\s)table\s+{re.escape(want_tbl)}(?:\s|$)", r):
                     continue
                 print(r)
             return 0
@@ -790,20 +794,15 @@ def _eval_chain(tmap: dict[str, list[str]], chain: str, pkt: dict[str, Any], sta
 def _has_tproxy_policy_route(state: dict[str, Any], fam: str) -> bool:
     rules = state.get("ip_rules_v6" if fam == "v6" else "ip_rules_v4", [])
     routes = state.get("ip_routes_v6" if fam == "v6" else "ip_routes_v4", [])
-    has_rule = any(
-        ("fwmark 0x7" in r or "fwmark 0x07" in r) and ("lookup 310" in r or "table 310" in r)
-        for r in rules
-    )
+    rule_mark_re = re.compile(r"(?:^|\s)fwmark\s+0x0?7(?:/0x[fF]{8})?(?:\s|$)")
+    rule_tbl_re = re.compile(r"(?:^|\s)(?:lookup|table)\s+310(?:\s|$)")
+    has_rule = any(rule_mark_re.search(r) and rule_tbl_re.search(r) for r in rules)
+    route_tbl_re = re.compile(r"(?:^|\s)table\s+310(?:\s|$)")
     if fam == "v6":
-        has_route = any(
-            ("local ::/0 dev lo" in r or "local default dev lo" in r) and "table 310" in r
-            for r in routes
-        )
+        route_dst_re = re.compile(r"(?:^|\s)local\s+(?:::/0|default)\s+dev\s+lo(?:\s|$)")
     else:
-        has_route = any(
-            ("local 0.0.0.0/0 dev lo" in r or "local default dev lo" in r) and "table 310" in r
-            for r in routes
-        )
+        route_dst_re = re.compile(r"(?:^|\s)local\s+(?:0\.0\.0\.0/0|default)\s+dev\s+lo(?:\s|$)")
+    has_route = any(route_dst_re.search(r) and route_tbl_re.search(r) for r in routes)
     return has_rule and has_route
 
 
