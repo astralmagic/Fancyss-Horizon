@@ -194,10 +194,45 @@ exit 0
 
     def test_zig_submodule_security_fixes_present(self):
         checks = {
-            "tool/node-tool/src/main.zig": ("isValidShellIdentifier", 'writeAll("WT_NODE_ENV_FIELDS=\'")'),
-            "tool/ws-tool/src/main.zig": ("isAllowedOrigin", 'eqlIgnoreCase(name, "Proxy")'),
+            "tool/node-tool/src/main.zig": (
+                "isValidShellIdentifier",
+                'writeAll("WT_NODE_ENV_FIELDS=\'")',
+                "isSafePruneExportPath",
+                "isSafeNodeId",
+                "parseValidPort",
+                "writeSecretFileAtomic",
+                "0o600",
+            ),
+            "tool/ws-tool/src/main.zig": (
+                "isAllowedOrigin",
+                'eqlIgnoreCase(name, "Proxy")',
+                "max_concurrent_connections",
+                "tryAcquireConnectionSlot",
+                "setStreamTimeouts",
+                "c_sys.setsockopt",
+                "stream_owned",
+            ),
             "tool/sub-tool/src/main.zig": ("const sni_owned = try rawUriQueryValueAlloc",),
-            "tool/webtest-tool/src/main.zig": ("isSafeRuntimePath", "isPeerAuthorized", "0o600"),
+            "tool/webtest-tool/src/main.zig": (
+                "isSafeRuntimePath",
+                "isPeerAuthorized",
+                "0o600",
+                "jsonToU32",
+                "jsonToU16",
+                "jsonToU8",
+                "@as(usize, host_len) + 2",
+            ),
+            "tool/status-tool/src/main.zig": (
+                "v <= std.math.maxInt(u32)",
+                "parsed.host.len == 0 or parsed.host.len > 255",
+                "@as(usize, host_len) + 2",
+                "c.setsockopt",
+            ),
+            "tool/xapi-tool/src/grpc.zig": ("len > data.len - 5",),
+            "tool/xapi-tool/src/http2.zig": ("parseFrameHeader", "continuation = 0x9,\n    _,"),
+            "tool/xapi-tool/src/main.zig": ("fn writeJsonString", "+|"),
+            "tool/geotool/src/geoip.zig": ("InvalidCIDRPrefix", "if (prefix > max_prefix)", "validateNoControlChars"),
+            "tool/geotool/src/geosite.zig": ("InvalidDomainValue", "validateNoControlChars", "validateDomainHostChars"),
             "tool/anytls-zig/src/main.zig": ("insecure: bool = false,", "MissingTlsVerificationHost"),
         }
         for rel, needles in checks.items():
@@ -319,6 +354,98 @@ exit 0
         self.assertIn("verify_chinadns_ng_binaries", text)
         res = subprocess.run(["bash", "-n", str(ROOT / "build.sh")], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_ss_webtest_rss_uses_loopback_and_safe_json(self):
+        text = (ROOT / "fancyss/scripts/ss_webtest.sh").read_text(encoding="utf-8")
+        self.assertNotIn('"local_address":"0.0.0.0"', text)
+        self.assertIn('--arg local_address "127.0.0.1"', text)
+        self.assertIn("''|0*|*[!0-9]*)", text)
+        self.assertIn('chmod 600 "${json_file}"', text)
+        res = subprocess.run(["sh", "-n", str(ROOT / "fancyss/scripts/ss_webtest.sh")], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Behavioral check: leading-zero port must be rejected, quotes/backslashes escaped, mode 0600 enforced
+        fns = extract_shell_fn("fancyss/scripts/ss_webtest_gen.sh", "wt_json_escape_str")
+        rss_fn = extract_shell_fn("fancyss/scripts/ss_webtest.sh", "test_07_sr")
+        with tempfile.TemporaryDirectory(prefix="fss_sec_rss_") as td:
+            tmp = Path(td)
+            (tmp / "conf_m1").mkdir()
+            (tmp / "results").mkdir()
+            (tmp / "pids").mkdir()
+            nodes_file = tmp / "nodes.txt"
+            nodes_file.write_text("1\n2\n", encoding="utf-8")
+            script = fns + "\n" + rss_fn + f"""
+TMP2="{tmp}"
+wt_node_get() {{
+    field="$1"; nu="$2"
+    case "${{nu}}:${{field}}" in
+        1:server) echo "1.2.3.4" ;;
+        1:port) echo "0443" ;;
+        2:server) echo "5.6.7.8" ;;
+        2:port) echo "443" ;;
+        2:password) printf 'p"a\\\\ss' | base64 ;;
+        *:rss_protocol) echo "origin" ;;
+        *:rss_protocol_param) echo "" ;;
+        *:rss_obfs) echo "plain" ;;
+        *:rss_obfs_param) echo "" ;;
+        *:method) echo "aes-256-cfb" ;;
+    esac
+}}
+base64_decode() {{ base64 -d; }}
+wt_is_ipv4() {{ return 0; }}
+wt_prepare_node_env_cache() {{ return 0; }}
+wt_prepare_protocol_targets_workspace() {{ mkdir -p "$3"; : > "$1"; : > "$2"; return 0; }}
+wt_standalone_node_ready() {{ return 0; }}
+_get_server_ip() {{ echo "$1"; }}
+killall() {{ return 0; }}
+wt_get_reserved_port() {{ echo "10888"; }}
+wt_append_webtest_file() {{ :; }}
+wt_write_pid_hook_scripts() {{ return 0; }}
+wt_append_protocol_target_row() {{ printf '%s\\n' "$*" >> "{tmp}/targets.log"; return 0; }}
+wt_set_batch_state_from_file() {{ :; }}
+wt_try_webtest_tool_targets_batch() {{ return 0; }}
+WT_SSR_THREADS=1
+test_07_sr "{nodes_file}" "m1" "1"
+"""
+            run_res = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+            self.assertEqual(run_res.returncode, 0, run_res.stderr)
+            self.assertIn("1>failed", (tmp / "results/1.txt").read_text(encoding="utf-8"))
+            self.assertFalse((tmp / "conf_m1/1.json").exists())
+            conf2 = tmp / "conf_m1/2.json"
+            self.assertTrue(conf2.exists())
+            self.assertEqual(conf2.stat().st_mode & 0o777, 0o600)
+            parsed = json.loads(conf2.read_text(encoding="utf-8"))
+            self.assertEqual(parsed["local_address"], "127.0.0.1")
+            self.assertEqual(parsed["server_port"], 443)
+            self.assertEqual(parsed["password"], 'p"a\\ss')
+
+    def test_install_sh_uses_mktemp_for_async_helpers(self):
+        text = (ROOT / "fancyss/install.sh").read_text(encoding="utf-8")
+        self.assertIn("install_mktemp_file()", text)
+        self.assertNotIn('helper="/tmp/fancyss_restart_websocketd.sh"', text)
+        self.assertNotIn('helper="/tmp/fancyss_self_update_websocketd_restart.sh"', text)
+        self.assertNotIn('helper="/tmp/fancyss_restart_status_runtime.sh"', text)
+        self.assertNotIn('tmp_kv="/tmp/fancyss_kv.txt"', text)
+        res = subprocess.run(["sh", "-n", str(ROOT / "fancyss/install.sh")], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Behavioral check: install_mktemp_file works both with mktemp and in no-mktemp fallback without colliding
+        fn = extract_shell_fn("fancyss/install.sh", "install_mktemp_file")
+        script = fn + """
+f1="$(install_mktemp_file fancyss_utest)" || exit 1
+f2="$(install_mktemp_file fancyss_utest)" || exit 2
+[ "$f1" != "$f2" ] || exit 3
+rm -f "$f1" "$f2"
+type() { return 1; }
+f3="$(install_mktemp_file fancyss_utest_fb)" || exit 4
+f4="$(install_mktemp_file fancyss_utest_fb)" || exit 5
+[ "$f3" != "$f4" ] || exit 6
+printf '%s\\n%s\\n' "$f3" "$f4"
+rm -f "$f3" "$f4"
+rmdir "$(dirname "$f3")" "$(dirname "$f4")" 2>/dev/null || true
+"""
+        run_res = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        self.assertEqual(run_res.returncode, 0, run_res.stderr)
 
 
 if __name__ == "__main__":
