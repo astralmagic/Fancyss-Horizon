@@ -411,7 +411,7 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
         wt_text = WEBTEST_SH.read_text(encoding="utf-8")
         m = re.search(r'^WT_WEBTEST_CACHE_GEN_REV="([^"]+)"', wt_text, re.M)
         self.assertIsNotNone(m)
-        self.assertEqual(m.group(1), "20261220_ss_http_upgrade")
+        self.assertEqual(m.group(1), "20261221_ss_http_controls")
 
     def test_native_node_tool_ss_http_obfs_and_sockopt_parity(self) -> None:
         if platform.system() != "Linux" or platform.machine() != "x86_64":

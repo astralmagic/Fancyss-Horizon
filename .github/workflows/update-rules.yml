@@ -24,7 +24,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl gzip jq python3
+          sudo apt-get install -y curl git gzip jq python3 tar
 
       - name: Refresh rules_ng from active upstream sources
         run: |
@@ -53,19 +53,28 @@ jobs:
             cp -f "rules_ng/${f}" "fancyss/ss/rules/${f}"
           done
 
-      - name: Verify rule manifests and update script tests
+      - name: Rebuild local shunt lists, DATs, counts and package mirror
         run: |
-          python3 -m unittest tests.test_p1_regressions.AssetTests tests.test_p1_regressions.RuleUpdateTests -v
+          set -euo pipefail
+          FSS_SKIP_GEODATA_BUILD=0 ./scripts/update_geodata_assets.sh --no-fetch
+          diff -qr rules_ng2 fancyss/ss/rules_ng2
+
+      - name: Verify rule manifests, compiled categories and update scripts
+        run: |
+          python3 -m unittest -v \
+            tests.test_p1_regressions.AssetTests \
+            tests.test_p1_regressions.RuleUpdateTests \
+            tests.test_google_play_rules_and_smartdns_inherit.GooglePlayRulesAndGeodataTests.test_committed_rules_and_compiled_geosite_dat_match_policy
 
       - name: Commit and push updated rules
         run: |
           set -euo pipefail
-          if [ -z "$(git status --porcelain -- rules_ng fancyss/ss/rules)" ]; then
+          git add -- rules_ng fancyss/ss/rules rules_ng2 fancyss/ss/rules_ng2 fancyss/res/shunt_manifest.json.js
+          if git diff --cached --quiet; then
             echo "No rule changes detected."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add rules_ng fancyss/ss/rules
-          git commit -m "chore(rules): refresh rules_ng assets ($(TZ=CST-8 date +'%Y-%m-%d'))"
+          git commit -m "chore(rules): refresh rules and compiled shunt assets ($(TZ=CST-8 date +'%Y-%m-%d'))"
           git push origin HEAD:lts
