@@ -574,12 +574,16 @@ reload_fancyss_scopes "reload_iptables"
         """67-A: Verify scripts/probe_67a_firewall_baseline.sh syntax & read-only probe output."""
         res_syn = subprocess.run(["sh", "-n", str(PROBE_SCRIPT_PATH)], capture_output=True, text=True)
         self.assertEqual(res_syn.returncode, 0, res_syn.stderr)
+        self.assertNotIn("command -v", PROBE_SCRIPT_PATH.read_text(encoding="utf-8"))
 
         with tempfile.TemporaryDirectory(prefix="fss_67a_probe_") as td:
             tmp = Path(td)
             bin_dir = tmp / "bin"
             state_file = tmp / "st.json"
             sim.install_net_shims(bin_dir, state_file)
+            dbus_shim = bin_dir / "dbus"
+            dbus_shim.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            dbus_shim.chmod(0o755)
             env = os.environ.copy()
             env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
             env["FSS_SIM_STATE"] = str(state_file)
@@ -588,6 +592,8 @@ reload_fancyss_scopes "reload_iptables"
             self.assertIn("=== 67-A Router Firewall & Restore Capability Probe ===", res.stdout)
             self.assertIn("iptables_restore_noflush=yes", res.stdout)
             self.assertIn("ip6tables_restore_noflush=yes", res.stdout)
+            self.assertIn("node_count=0\n", res.stdout)
+            self.assertNotIn("node_count=0\n0\n", res.stdout)
             self.assertIn("bench_mode=skipped", res.stdout)
 
 
