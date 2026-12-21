@@ -2409,6 +2409,7 @@ kill_process() {
 	if [ "${LINUX_VER}" != "26" ]; then
 		echo 1 >/proc/sys/net/ipv4/tcp_fastopen
 	fi
+	type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 }
 
 kill_proxy_only() {
@@ -2471,6 +2472,7 @@ kill_proxy_only() {
 		echo_date "关闭obfs-local进程..."
 		killall obfs-local >/dev/null 2>&1
 	fi
+	type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 }
 
 add_current_server_ip_to_ignlist() {
@@ -3620,26 +3622,65 @@ fss_fp_chnroute_sig() {
 	} | fss_fp_hash_stdin
 }
 
+fss_fp_chnroute_members_sig() {
+	local set_name="$1"
+	local raw=""
+	if raw="$(ipset save "${set_name}" </dev/null 2>/dev/null)" && [ -n "${raw}" ]; then
+		printf '%s\n' "${raw}" | awk '$1 == "add" && NF >= 3 {print $3}' | LC_ALL=C sort | fss_fp_hash_stdin
+		return $?
+	fi
+	if raw="$(ipset list "${set_name}" </dev/null 2>/dev/null)" && [ -n "${raw}" ]; then
+		printf '%s\n' "${raw}" | awk 'in_m && $1 != "" {print $1} /^Members:/ {in_m=1}' | LC_ALL=C sort | fss_fp_hash_stdin
+		return $?
+	fi
+	return 1
+}
+
 fss_fp_chnroute_runtime_ok() {
 	local set_name="$1"
 	local family="$2"
 	local expected_entries="$3"
-	local meta="" actual_entries=""
+	local expected_members_sig="$4"
+	local meta="" actual_entries="" actual_msig=""
+	[ -n "${expected_entries}" ] && [ -n "${expected_members_sig}" ] || return 1
+	case "${expected_entries}" in
+	''|*[!0-9]*) return 1 ;;
+	esac
 	meta="$(ipset list -t "${set_name}" </dev/null 2>/dev/null)" || return 1
 	printf '%s\n' "${meta}" | grep -Eq '^Type: (hash:net|nethash)$' || return 1
-	printf '%s\n' "${meta}" | grep -Fq "family ${family}" || return 1
+	printf '%s\n' "${meta}" | grep -Eq "^Header:.*family ${family}([[:space:]]|$)" || return 1
 	actual_entries="$(printf '%s\n' "${meta}" | awk '/^Number of entries:/ {print $4; exit}')"
 	case "${actual_entries}" in
 	''|*[!0-9]*) return 1 ;;
 	esac
 	[ "${actual_entries}" -gt 0 ] || return 1
-	if [ -n "${expected_entries}" ]; then
-		case "${expected_entries}" in
-		''|*[!0-9]*) return 1 ;;
-		esac
-		[ "${actual_entries}" = "${expected_entries}" ] || return 1
-	fi
+	[ "${actual_entries}" = "${expected_entries}" ] || return 1
+	actual_msig="$(fss_fp_chnroute_members_sig "${set_name}" 2>/dev/null)" || return 1
+	fss_fp_matches "${actual_msig}" "${expected_members_sig}" || return 1
 	return 0
+}
+
+fss_fp_clear_xray() {
+	fss_fp_clear xray
+	fss_fp_clear xray_json
+	fss_fp_clear xray_proc_id
+}
+
+fss_fp_proc_identity() {
+	local pid="$1"
+	local proc_root="${FSS_PROC_ROOT:-/proc}"
+	[ -n "${pid}" ] || return 1
+	case "${pid}" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	local st_val="" cmd_sig=""
+	if [ -r "${proc_root}/${pid}/stat" ]; then
+		st_val="$(awk -F')' '{split($NF, a, " "); print a[20]}' "${proc_root}/${pid}/stat" 2>/dev/null || true)"
+	fi
+	if [ -r "${proc_root}/${pid}/cmdline" ]; then
+		cmd_sig="$(tr '\0' ' ' < "${proc_root}/${pid}/cmdline" 2>/dev/null | fss_fp_hash_stdin 2>/dev/null || true)"
+	fi
+	printf '%s:%s:%s\n' "${pid}" "${st_val}" "${cmd_sig}"
 }
 
 fss_fp_xray_input_sig() {
@@ -3688,8 +3729,14 @@ fss_fp_xray_input_sig() {
 
 fss_fp_xray_runtime_ok() {
 	local xray_json="${1:-${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}}"
-	[ -n "$(pidof xray 2>/dev/null)" ] || return 1
+	local xpids="" xpid="" cur_proc="" pub_proc=""
+	xpids="$(pidof xray 2>/dev/null || true)"
+	xpid="$(printf '%s\n' "${xpids}" | awk 'NF == 1 {print $1}')"
+	[ -n "${xpid}" ] || return 1
 	[ -s "${xray_json}" ] || return 1
+	cur_proc="$(fss_fp_proc_identity "${xpid}" 2>/dev/null)" || return 1
+	pub_proc="$(fss_fp_read xray_proc_id 2>/dev/null)" || return 1
+	fss_fp_matches "${cur_proc}" "${pub_proc}" || return 1
 	local cur_jsig="" pub_jsig=""
 	cur_jsig="$(fss_fp_file_sig "${xray_json}")" || return 1
 	pub_jsig="$(fss_fp_read xray_json)" || return 1
@@ -3751,6 +3798,9 @@ $(fss_airport_special_iter_active_tsv 2>/dev/null)
 	s_shunt_p="$(fss_fp_file_sig "${FSS_SHUNT_RUNTIME_PROXY_DOMAINS_FILE:-/tmp/fss_shunt_proxy_domains.txt}")" || return 1
 	local rt_mode="${ss_basic_mode:-2}"
 	type get_runtime_proxy_mode >/dev/null 2>&1 && rt_mode="$(get_runtime_proxy_mode 2>/dev/null || echo "${ss_basic_mode:-2}")"
+	local v6_allow_aaaa="0" v6_reject_fw="0"
+	type ipv6_proxy_allows_proxy_aaaa >/dev/null 2>&1 && ipv6_proxy_allows_proxy_aaaa && v6_allow_aaaa="1"
+	type ipv6_proxy_uses_reject_fw >/dev/null 2>&1 && ipv6_proxy_uses_reject_fw && v6_reject_fw="1"
 	{
 		printf 'v=1\n'
 		printf 'plan=%s\n' "${dns_plan_runtime}"
@@ -3759,7 +3809,7 @@ $(fss_airport_special_iter_active_tsv 2>/dev/null)
 		printf 'type=%s\n' "${ss_basic_type:-4}"
 		printf 'udp_relay=%s\n' "${udp_relay_ok}"
 		printf 'node_ipv4_only=%s\n' "${ss_basic_node_ipv4_only:-0}"
-		printf 'ipv6_rt=%s\n' "${FSS_IPV6_RUNTIME_MODE:-disabled}"
+		printf 'ipv6_rt=%s:%s:%s:%s:%s\n' "${FSS_IPV6_RUNTIME_MODE:-disabled}" "${FSS_IPV6_WAIT_STATE:-}" "${INTERNET6:-0}" "${v6_allow_aaaa}" "${v6_reject_fw}"
 		printf 'block_resov=%s\n' "${ss_basic_block_resov:-0}"
 		printf 'filter=%s:%s\n' "${FSS_SHUNT_DNS_FILTER_ACTIVE:-0}" "${s_fpol}"
 		printf 'ap_cur=%s:%s:%s\n' "${AIRPORT_DNS_CURRENT_MATCHED:-0}" "${AIRPORT_DNS_AIRPORT_IDENTITY:-}" "${AIRPORT_DNS_PREFERRED_PLAN:-}"
@@ -3853,6 +3903,9 @@ start_dns_x(){
 		type stop_dns_process >/dev/null 2>&1 && stop_dns_process
 	elif [ "${FSS_FP_DEFER_DNS_KILL:-0}" = "1" ]; then
 		type stop_dns_process >/dev/null 2>&1 && stop_dns_process
+		type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; fss_fp_clear airport_dns_upstream_port; }
+	else
+		type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear airport_dns; fss_fp_clear airport_dns_conf; fss_fp_clear airport_dns_upstream_port; }
 	fi
 	if ! { type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp_dns_relay || { ! type proxy_core_supports_udp_dns_relay >/dev/null 2>&1 && proxy_core_supports_udp; }; };then
 		local trust_udp_fallback=""
@@ -8099,6 +8152,8 @@ start_xray() {
 			echo 1 >/proc/sys/net/ipv4/tcp_fastopen
 		fi
 	fi
+	# Always invalidate any prior Xray fingerprint before launching a new process
+	type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 	# xray start
 	echo_date "开启Xray主进程..."
 	cd /koolshare/bin
@@ -8114,17 +8169,20 @@ start_xray() {
 		run_bg env "GOMEMLIMIT=${xray_memlimit}" /koolshare/bin/xray run -c /koolshare/ss/xray.json
 	fi
 	detect_running_status3 xray 23456 0 force || {
-		type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear xray; fss_fp_clear xray_json; }
+		type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 		return 1
 	}
 	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
 		local _fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
-		local _fp_x_sig="" _fp_x_jsig=""
+		local _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
 		_fp_x_sig="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
 		_fp_x_jsig="$(fss_fp_file_sig "${_fp_x_conf}" 2>/dev/null || true)"
-		if [ -n "${_fp_x_sig}" ] && [ -n "${_fp_x_jsig}" ]; then
+		_fp_x_pid="$(pidof xray 2>/dev/null | awk 'NF == 1 {print $1}')"
+		[ -n "${_fp_x_pid}" ] && _fp_x_proc="$(fss_fp_proc_identity "${_fp_x_pid}" 2>/dev/null || true)"
+		if [ -n "${_fp_x_sig}" ] && [ -n "${_fp_x_jsig}" ] && [ -n "${_fp_x_proc}" ]; then
 			fss_fp_publish xray "${_fp_x_sig}" >/dev/null 2>&1 || true
 			fss_fp_publish xray_json "${_fp_x_jsig}" >/dev/null 2>&1 || true
+			fss_fp_publish xray_proc_id "${_fp_x_proc}" >/dev/null 2>&1 || true
 		fi
 	fi
 }
@@ -9000,25 +9058,30 @@ creat_ipset() {
 	local _fp_chn6_sig=""
 	if [ "${ss_basic_fp_reuse_chnroute:-0}" = "1" ] && type fss_fp_chnroute_sig >/dev/null 2>&1; then
 		_fp_chn4_sig="$(fss_fp_chnroute_sig inet "${chnroute4_file}" 2>/dev/null || true)"
-		local _fp_chn4_prev="" _fp_chn4_cnt=""
+		local _fp_chn4_prev="" _fp_chn4_cnt="" _fp_chn4_msig=""
 		_fp_chn4_prev="$(fss_fp_read chnroute 2>/dev/null || true)"
 		_fp_chn4_cnt="$(fss_fp_read chnroute_entries 2>/dev/null || true)"
-		if fss_fp_matches "${_fp_chn4_sig}" "${_fp_chn4_prev}" && fss_fp_chnroute_runtime_ok chnroute inet "${_fp_chn4_cnt}"; then
+		_fp_chn4_msig="$(fss_fp_read chnroute_members 2>/dev/null || true)"
+		if fss_fp_matches "${_fp_chn4_sig}" "${_fp_chn4_prev}" && fss_fp_chnroute_runtime_ok chnroute inet "${_fp_chn4_cnt}" "${_fp_chn4_msig}"; then
 			_fp_skip_chn4="1"
-			echo_date "[fp-reuse] chnroute 签名命中且内核集合有效（entries=${_fp_chn4_cnt}），跳过重建。"
+			echo_date "[fp-reuse] chnroute 签名命中且内核集合内容一致（entries=${_fp_chn4_cnt}），跳过重建。"
 		else
-			echo_date "[fp-reuse] chnroute 未命中或集合需重建（原因：$([ -z "${_fp_chn4_sig}" ] && echo 无签名 || { fss_fp_matches "${_fp_chn4_sig}" "${_fp_chn4_prev}" && echo 集合异常 || echo 输入变化; })）。"
+			echo_date "[fp-reuse] chnroute 未命中或集合需重建（原因：$([ -z "${_fp_chn4_sig}" ] && echo 无签名 || { fss_fp_matches "${_fp_chn4_sig}" "${_fp_chn4_prev}" && echo 集合异常或内容漂移 || echo 输入变化; })）。"
 		fi
 		_fp_chn6_sig="$(fss_fp_chnroute_sig inet6 "${chnroute6_file}" 2>/dev/null || true)"
-		local _fp_chn6_prev="" _fp_chn6_cnt=""
+		local _fp_chn6_prev="" _fp_chn6_cnt="" _fp_chn6_msig=""
 		_fp_chn6_prev="$(fss_fp_read chnroute6 2>/dev/null || true)"
 		_fp_chn6_cnt="$(fss_fp_read chnroute6_entries 2>/dev/null || true)"
-		if fss_fp_matches "${_fp_chn6_sig}" "${_fp_chn6_prev}" && fss_fp_chnroute_runtime_ok chnroute6 inet6 "${_fp_chn6_cnt}"; then
+		_fp_chn6_msig="$(fss_fp_read chnroute6_members 2>/dev/null || true)"
+		if fss_fp_matches "${_fp_chn6_sig}" "${_fp_chn6_prev}" && fss_fp_chnroute_runtime_ok chnroute6 inet6 "${_fp_chn6_cnt}" "${_fp_chn6_msig}"; then
 			_fp_skip_chn6="1"
-			echo_date "[fp-reuse] chnroute6 签名命中且内核集合有效（entries=${_fp_chn6_cnt}），跳过重建。"
+			echo_date "[fp-reuse] chnroute6 签名命中且内核集合内容一致（entries=${_fp_chn6_cnt}），跳过重建。"
 		else
-			echo_date "[fp-reuse] chnroute6 未命中或集合需重建（原因：$([ -z "${_fp_chn6_sig}" ] && echo 无签名 || { fss_fp_matches "${_fp_chn6_sig}" "${_fp_chn6_prev}" && echo 集合异常 || echo 输入变化; })）。"
+			echo_date "[fp-reuse] chnroute6 未命中或集合需重建（原因：$([ -z "${_fp_chn6_sig}" ] && echo 无签名 || { fss_fp_matches "${_fp_chn6_sig}" "${_fp_chn6_prev}" && echo 集合异常或内容漂移 || echo 输入变化; })）。"
 		fi
+	elif type fss_fp_clear >/dev/null 2>&1; then
+		fss_fp_clear chnroute; fss_fp_clear chnroute_entries; fss_fp_clear chnroute_members
+		fss_fp_clear chnroute6; fss_fp_clear chnroute6_entries; fss_fp_clear chnroute6_members
 	fi
 
 	# 使用ipset restore批量创建/原子替换网段；Fail-Closed 重启期间不清空正在被防火墙链引用的既有集合，防止 GFWList/黑名单瞬间变空导致流量直连放行
@@ -9078,27 +9141,35 @@ creat_ipset() {
 		echo "COMMIT"
 	} | ipset -R || {
 		if type fss_fp_clear >/dev/null 2>&1; then
-			[ "${_fp_skip_chn4}" != "1" ] && { fss_fp_clear chnroute; fss_fp_clear chnroute_entries; }
-			[ "${_fp_skip_chn6}" != "1" ] && { fss_fp_clear chnroute6; fss_fp_clear chnroute6_entries; }
+			[ "${_fp_skip_chn4}" != "1" ] && { fss_fp_clear chnroute; fss_fp_clear chnroute_entries; fss_fp_clear chnroute_members; }
+			[ "${_fp_skip_chn6}" != "1" ] && { fss_fp_clear chnroute6; fss_fp_clear chnroute6_entries; fss_fp_clear chnroute6_members; }
 		fi
 		return 1
 	}
 
 	if [ "${ss_basic_fp_reuse_chnroute:-0}" = "1" ] && type fss_fp_publish >/dev/null 2>&1; then
 		if [ "${_fp_skip_chn4}" != "1" ] && [ -n "${_fp_chn4_sig}" ]; then
-			local _c4_cnt=""
+			local _c4_cnt="" _c4_msig=""
 			_c4_cnt="$(ipset list -t chnroute </dev/null 2>/dev/null | awk '/^Number of entries:/ {print $4; exit}')"
-			if fss_fp_chnroute_runtime_ok chnroute inet "${_c4_cnt}"; then
+			_c4_msig="$(fss_fp_chnroute_members_sig chnroute 2>/dev/null || true)"
+			if fss_fp_chnroute_runtime_ok chnroute inet "${_c4_cnt}" "${_c4_msig}"; then
 				fss_fp_publish chnroute "${_fp_chn4_sig}" >/dev/null 2>&1 || true
 				fss_fp_publish chnroute_entries "${_c4_cnt}" >/dev/null 2>&1 || true
+				fss_fp_publish chnroute_members "${_c4_msig}" >/dev/null 2>&1 || true
+			else
+				fss_fp_clear chnroute; fss_fp_clear chnroute_entries; fss_fp_clear chnroute_members
 			fi
 		fi
 		if [ "${_fp_skip_chn6}" != "1" ] && [ -n "${_fp_chn6_sig}" ]; then
-			local _c6_cnt=""
+			local _c6_cnt="" _c6_msig=""
 			_c6_cnt="$(ipset list -t chnroute6 </dev/null 2>/dev/null | awk '/^Number of entries:/ {print $4; exit}')"
-			if fss_fp_chnroute_runtime_ok chnroute6 inet6 "${_c6_cnt}"; then
+			_c6_msig="$(fss_fp_chnroute_members_sig chnroute6 2>/dev/null || true)"
+			if fss_fp_chnroute_runtime_ok chnroute6 inet6 "${_c6_cnt}" "${_c6_msig}"; then
 				fss_fp_publish chnroute6 "${_fp_chn6_sig}" >/dev/null 2>&1 || true
 				fss_fp_publish chnroute6_entries "${_c6_cnt}" >/dev/null 2>&1 || true
+				fss_fp_publish chnroute6_members "${_c6_msig}" >/dev/null 2>&1 || true
+			else
+				fss_fp_clear chnroute6; fss_fp_clear chnroute6_entries; fss_fp_clear chnroute6_members
 			fi
 		fi
 	fi
@@ -12233,7 +12304,12 @@ restart_dnsmasq() {
 	# Restart dnsmasq
 	echo_date "重启dnsmasq服务..."
 	service restart_dnsmasq >/dev/null 2>&1 &
-	detect_running_status dnsmasq
+	local _dm_rc=0
+	detect_running_status dnsmasq || _dm_rc=$?
+	if [ "${_dm_rc}" != "0" ]; then
+		type fss_fp_clear >/dev/null 2>&1 && { fss_fp_clear dnsmasq_main; fss_fp_clear dnsmasq_hosts; }
+		return "${_dm_rc}"
+	fi
 	if [ "${ss_basic_fp_reuse_dnsmasq:-0}" = "1" ] && type fss_fp_dnsmasq_main_sig >/dev/null 2>&1; then
 		local _dm_pub_m="" _dm_pub_h=""
 		_dm_pub_m="$(fss_fp_dnsmasq_main_sig 2>/dev/null || true)"
@@ -12245,7 +12321,11 @@ restart_dnsmasq() {
 			fss_fp_clear dnsmasq_main
 			fss_fp_clear dnsmasq_hosts
 		fi
+	elif type fss_fp_clear >/dev/null 2>&1; then
+		fss_fp_clear dnsmasq_main
+		fss_fp_clear dnsmasq_hosts
 	fi
+	return 0
 }
 
 load_module() {
@@ -12749,7 +12829,7 @@ apply_ss() {
 		add_current_server_ip_to_ignlist "${CURRENT_NODE_SERVER_RESOLVED_IP:-${ss_basic_server_ip}}"
 	fi
 	load_module
-	creat_ipset
+	creat_ipset || return 1
 	create_dnsmasq_conf
 	add_white_black || return 1
 	# 生成代理主程序配置
@@ -12826,7 +12906,9 @@ apply_ss() {
 		fi
 	fi
 	if [ "${ss_basic_mode}" = "7" ]; then
-		if [ "${shunt_hot_restart}" != "1" ] && [ "${_fp_reuse_xray_live}" != "1" ]; then
+		if [ "${shunt_hot_restart}" = "1" ]; then
+			type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
+		elif [ "${_fp_reuse_xray_live}" != "1" ]; then
 			[ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }
 			start_xray
 		fi
@@ -12838,12 +12920,12 @@ apply_ss() {
 				start_xray
 			fi
 			;;
-		1) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_ssr_redir ;;
-		5) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_trojan ;;
-		6) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_naive ;;
-		7) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_tuic ;;
-		8) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_hy2 ;;
-		9) [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_anytls ;;
+		1) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_ssr_redir ;;
+		5) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_trojan ;;
+		6) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_naive ;;
+		7) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_tuic ;;
+		8) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_hy2 ;;
+		9) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_anytls ;;
 		esac
 	fi
 
