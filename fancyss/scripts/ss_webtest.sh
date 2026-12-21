@@ -3551,21 +3551,81 @@ test_07_sr(){
 			continue
 		}
 		json_file="${TMP2}/conf_${mark}/${nu}.json"
-		cat >"${json_file}" <<-EOF
-			{
-			    "server":"${_server_ip}",
-			    "server_port":$(wt_node_get port ${nu}),
-			    "local_address":"0.0.0.0",
-			    "local_port":${socks5_port},
-			    "password":"$(wt_node_get password ${nu} | base64_decode)",
-			    "timeout":600,
-			    "protocol":"$(wt_node_get rss_protocol ${nu})",
-			    "protocol_param":"$(wt_node_get rss_protocol_param ${nu})",
-			    "obfs":"$(wt_node_get rss_obfs ${nu})",
-			    "obfs_param":"$(wt_node_get rss_obfs_param ${nu})",
-			    "method":"$(wt_node_get method ${nu})"
-			}
-		EOF
+		rss_port="$(wt_node_get port ${nu})"
+		case "${rss_port}" in
+		''|0*|*[!0-9]*)
+			echo -en "${nu}>failed\n" >>${TMP2}/results/${nu}.txt
+			wt_append_webtest_file "${TMP2}/results/${nu}.txt"
+			continue
+			;;
+		esac
+		if [ "${rss_port}" -lt 1 ] || [ "${rss_port}" -gt 65535 ]; then
+			echo -en "${nu}>failed\n" >>${TMP2}/results/${nu}.txt
+			wt_append_webtest_file "${TMP2}/results/${nu}.txt"
+			continue
+		fi
+		rss_pass="$(wt_node_get password ${nu} | base64_decode)"
+		rss_proto="$(wt_node_get rss_protocol ${nu})"
+		rss_proto_param="$(wt_node_get rss_protocol_param ${nu})"
+		rss_obfs="$(wt_node_get rss_obfs ${nu})"
+		rss_obfs_param="$(wt_node_get rss_obfs_param ${nu})"
+		rss_method="$(wt_node_get method ${nu})"
+		rm -f "${json_file}" >/dev/null 2>&1 || true
+		if type jq >/dev/null 2>&1; then
+			if ! (umask 077 && jq -n \
+				--arg server "${_server_ip}" \
+				--argjson server_port "${rss_port}" \
+				--arg local_address "127.0.0.1" \
+				--argjson local_port "${socks5_port}" \
+				--arg password "${rss_pass}" \
+				--argjson timeout 600 \
+				--arg protocol "${rss_proto}" \
+				--arg protocol_param "${rss_proto_param}" \
+				--arg obfs "${rss_obfs}" \
+				--arg obfs_param "${rss_obfs_param}" \
+				--arg method "${rss_method}" \
+				'{
+					server: $server,
+					server_port: $server_port,
+					local_address: $local_address,
+					local_port: $local_port,
+					password: $password,
+					timeout: $timeout,
+					protocol: $protocol,
+					protocol_param: $protocol_param,
+					obfs: $obfs,
+					obfs_param: $obfs_param,
+					method: $method
+				}' >"${json_file}"); then
+				rm -f "${json_file}" >/dev/null 2>&1 || true
+				echo -en "${nu}>failed\n" >>${TMP2}/results/${nu}.txt
+				wt_append_webtest_file "${TMP2}/results/${nu}.txt"
+				continue
+			fi
+		else
+			if ! (umask 077 && cat >"${json_file}" <<-EOF
+				{
+				    "server":"$(wt_json_escape_str "${_server_ip}")",
+				    "server_port":${rss_port},
+				    "local_address":"127.0.0.1",
+				    "local_port":${socks5_port},
+				    "password":"$(wt_json_escape_str "${rss_pass}")",
+				    "timeout":600,
+				    "protocol":"$(wt_json_escape_str "${rss_proto}")",
+				    "protocol_param":"$(wt_json_escape_str "${rss_proto_param}")",
+				    "obfs":"$(wt_json_escape_str "${rss_obfs}")",
+				    "obfs_param":"$(wt_json_escape_str "${rss_obfs_param}")",
+				    "method":"$(wt_json_escape_str "${rss_method}")"
+				}
+			EOF
+			); then
+				rm -f "${json_file}" >/dev/null 2>&1 || true
+				echo -en "${nu}>failed\n" >>${TMP2}/results/${nu}.txt
+				wt_append_webtest_file "${TMP2}/results/${nu}.txt"
+				continue
+			fi
+		fi
+		chmod 600 "${json_file}" >/dev/null 2>&1 || true
 		pid_file="${TMP2}/pids/rss_${nu}.pid"
 		start_script="${hooks_dir}/${nu}.start.sh"
 		stop_script="${hooks_dir}/${nu}.stop.sh"

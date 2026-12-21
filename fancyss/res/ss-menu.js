@@ -1094,6 +1094,16 @@ function openssHint(itemNum, flag) {
 		statusmenu += "5. <b>安全优先（Fail-Closed）</b>：当前置代理被删除、订阅更新失配、协议不支持或配置成环路时，插件会明确报错并拒绝启动/生效，绝不悄悄降级为直连落地节点以防暴露真实 IP。";
 		statusmenu += "</div>";
 		_caption = "说明：";
+	} else if (itemNum == 159) {
+		width = "720px";
+		statusmenu = "<div style='padding-left:16px;padding-right:16px;line-height:1.6'>";
+		statusmenu += "<b>访问控制（ACL）匹配方式说明：</b><br /><br />";
+		statusmenu += "1. <b>仅 MAC（mac）</b>：仅按源 MAC 匹配，允许不填 IP，设备 DHCP 换址后仍生效；同时用于 IPv4 与 IPv6 ACL。<br /><br />";
+		statusmenu += "2. <b>仅 IP/CIDR（ip）</b>：按单个 IPv4 或 IPv4 网段（CIDR）匹配，不自动回填或绑定 MAC，适合同 MAC 多 IP（如虚拟机/Docker/旁路由）分别分流；仅作用于 IPv4，IPv6 流量走默认规则。<br /><br />";
+		statusmenu += "3. <b>IP + MAC（ip_mac）</b>：要求同时匹配单个 IPv4 与源 MAC（不支持 CIDR），用于防止同网段 IP 变化误命中；仅作用于 IPv4，<b>不会</b>退化为共享 MAC 匹配 IPv6，避免误分流同一物理机上的其他 IPv6 流量。<br /><br />";
+		statusmenu += "4. <b>自动（兼容旧配置）</b>：未显式指定匹配方式的历史规则保持原语义（CIDR 按 IPv4，单机优先按 MAC）。";
+		statusmenu += "</div>";
+		_caption = "说明：";
 	} else if (itemNum == 160) {
 		width = "720px";
 		statusmenu = "<div style='padding-left:16px;padding-right:16px;line-height:1.6'>";
