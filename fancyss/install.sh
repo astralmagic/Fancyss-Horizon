@@ -176,8 +176,39 @@ stop_websocketd_for_install() {
 	rm -f "${WS_PIDFILE}" >/dev/null 2>&1 || true
 }
 
+install_mktemp_file() {
+	local prefix="${1:-fancyss_tmp}"
+	local out=""
+	local attempt=0
+	local pdir=""
+	if type mktemp >/dev/null 2>&1; then
+		out="$(mktemp "/tmp/${prefix}.XXXXXX" 2>/dev/null)" || out=""
+		if [ -z "${out}" ]; then
+			out="$(mktemp -p /tmp "${prefix}.XXXXXX" 2>/dev/null)" || out=""
+		fi
+	fi
+	if [ -z "${out}" ]; then
+		while [ "${attempt}" -lt 32 ]; do
+			pdir="/tmp/${prefix}_priv.$$.${attempt}"
+			if (umask 077 && mkdir "${pdir}" 2>/dev/null); then
+				out="${pdir}/${prefix}.$$.${attempt}"
+				if (umask 077 && : > "${out}"); then
+					break
+				fi
+				rmdir "${pdir}" >/dev/null 2>&1 || true
+				out=""
+			fi
+			attempt=$((attempt + 1))
+		done
+		[ -n "${out}" ] || return 1
+	fi
+	chmod 700 "${out}" >/dev/null 2>&1 || true
+	printf '%s\n' "${out}"
+}
+
 restart_websocketd_async() {
-	local helper="/tmp/fancyss_restart_websocketd.sh"
+	local helper=""
+	helper="$(install_mktemp_file fancyss_restart_websocketd)" || return 1
 	cat > "${helper}" <<-'EOF'
 		#!/bin/sh
 		WS_PIDFILE="/var/run/fancyss-websocketd.pid"
@@ -219,13 +250,14 @@ restart_websocketd_async() {
 		fi
 		rm -f /tmp/fancyss_websocketd_changed >/dev/null 2>&1 || true
 		rm -f "$0" >/dev/null 2>&1
+		rmdir "$(dirname "$0")" >/dev/null 2>&1 || true
 	EOF
-	chmod +x "${helper}" >/dev/null 2>&1
 	sh "${helper}" >/dev/null 2>&1 &
 }
 
 schedule_websocketd_after_self_update() {
-	local helper="/tmp/fancyss_self_update_websocketd_restart.sh"
+	local helper=""
+	helper="$(install_mktemp_file fancyss_self_update_ws)" || return 1
 	cat > "${helper}" <<-'EOF'
 		#!/bin/sh
 		WS_PIDFILE="/var/run/fancyss-websocketd.pid"
@@ -282,8 +314,8 @@ schedule_websocketd_after_self_update() {
 		fi
 		rm -f /tmp/fancyss_websocketd_changed >/dev/null 2>&1 || true
 		rm -f "$0" >/dev/null 2>&1
+		rmdir "$(dirname "$0")" >/dev/null 2>&1 || true
 	EOF
-	chmod +x "${helper}" >/dev/null 2>&1
 	date +%s 2>/dev/null > /tmp/fancyss_pending_websocketd_restart
 	sh "${helper}" >/dev/null 2>&1 &
 }
@@ -311,7 +343,9 @@ handle_websocketd_after_install() {
 
 defer_websocketd_binary_for_self_update() {
 	[ -f "/tmp/shadowsocks/bin/websocketd" ] || return 0
-	mkdir -p /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || return 0
+	rm -rf /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || true
+	(umask 077 && mkdir /tmp/fancyss_deferred_websocketd) >/dev/null 2>&1 || return 0
+	rm -f /tmp/fancyss_deferred_websocketd/websocketd >/dev/null 2>&1 || true
 	cp -f /tmp/shadowsocks/bin/websocketd /tmp/fancyss_deferred_websocketd/websocketd >/dev/null 2>&1 || return 0
 	chmod 755 /tmp/fancyss_deferred_websocketd/websocketd >/dev/null 2>&1 || true
 	rm -f /tmp/shadowsocks/bin/websocketd >/dev/null 2>&1 || true
@@ -319,7 +353,8 @@ defer_websocketd_binary_for_self_update() {
 }
 
 restart_status_runtime_async() {
-	local helper="/tmp/fancyss_restart_status_runtime.sh"
+	local helper=""
+	helper="$(install_mktemp_file fancyss_restart_status)" || return 1
 	cat > "${helper}" <<-'EOF'
 		#!/bin/sh
 		FSS_BASE_SKIP_SHUNT_SOURCE=1
@@ -394,8 +429,8 @@ restart_status_runtime_async() {
 			start_status_serve_direct
 		fi
 		rm -f "$0" >/dev/null 2>&1
+		rmdir "$(dirname "$0")" >/dev/null 2>&1 || true
 	EOF
-	chmod +x "${helper}" >/dev/null 2>&1
 	sh "${helper}" >/dev/null 2>&1 &
 }
 
@@ -1273,7 +1308,6 @@ append_backup_nodes_schema2(){
 full2lite(){
 	# 当从full版本切换到lite版本的时候，需要将full-only节点进行备份后，从节点列表里删除相应节点
 	# 1. 将所有不支持的节点数据储存到备份文件
-	local tmp_kv="/tmp/fancyss_kv.txt"
 	local backup_dir="/koolshare/configs/fanyss"
 	local backup_file="${backup_dir}/fancyss_kv.json"
 	if [ "$(fss_detect_storage_schema 2>/dev/null)" = "2" ];then
@@ -1380,6 +1414,9 @@ full2lite(){
 		rm -rf "${tmp_dir}"
 		return
 	fi
+	local tmp_kv=""
+	tmp_kv="$(install_mktemp_file fancyss_kv 2>/dev/null)" || tmp_kv="/tmp/fancyss_kv.$$"
+	chmod 600 "${tmp_kv}" >/dev/null 2>&1 || true
 	dbus list ssconf_basic_ | grep -E "_[0-9]+=" | sed '/^ssconf_basic_.\+_[0-9]\+=$/d' | sed 's/^ssconf_basic_//' >"${tmp_kv}"
 	NODES_INFO=$(sed -n 's/type_\([0-9]\+=[679]\)/\1/p' "${tmp_kv}" | sort -n)
 	if [ -z "${NODES_INFO}" ];then

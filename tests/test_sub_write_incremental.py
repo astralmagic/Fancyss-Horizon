@@ -906,7 +906,7 @@ def pick_native_node_tool() -> Path | None:
         p = Path(env_bin)
         if p.is_file() and os.access(p, os.X_OK):
             return p
-    default_linux = ROOT / "binaries/node-tool/node-tool-v0.1.20-linux-x86_64"
+    default_linux = ROOT / "binaries/node-tool/node-tool-v0.1.21-linux-x86_64"
     if default_linux.is_file() and os.access(default_linux, os.X_OK):
         try:
             r = subprocess.run([str(default_linux), "version"], capture_output=True, text=True, timeout=5)
@@ -921,7 +921,7 @@ class NativeNodeToolIncrementalWriteTests(unittest.TestCase):
     def setUp(self):
         self.node_tool = pick_native_node_tool()
         if not self.node_tool:
-            self.skipTest("native runnable node-tool v0.1.20 binary not available on this host")
+            self.skipTest("native runnable node-tool v0.1.21 binary not available on this host")
 
     def _run_nt(self, srv: RecordingSkipdServer, args: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
