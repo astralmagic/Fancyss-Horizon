@@ -51,7 +51,10 @@ FP_CORE_FNS = [
     "fss_fp_dnsmasq_hosts_sig",
     "fss_fp_dnsmasq_runtime_ok",
     "fss_fp_chnroute_sig",
+    "fss_fp_chnroute_members_sig",
     "fss_fp_chnroute_runtime_ok",
+    "fss_fp_clear_xray",
+    "fss_fp_proc_identity",
     "fss_fp_xray_input_sig",
     "fss_fp_xray_runtime_ok",
     "fss_fp_airport_dns_sig",
@@ -281,6 +284,15 @@ def save():
     STATE.write_text(json.dumps(sets))
 
 args = sys.argv[1:]
+if args[:1] == ["save"] and len(args) >= 2:
+    name = args[1]
+    if name not in sets:
+        sys.exit(1)
+    s = sets[name]
+    print(f"create {{name}} {{s['type']}} family {{s['family']}}")
+    for e in s["entries"]:
+        print(f"add {{name}} {{e}}")
+    sys.exit(0)
 if args[:2] == ["list", "-t"] and len(args) >= 3:
     name = args[2]
     if name not in sets:
@@ -291,6 +303,19 @@ if args[:2] == ["list", "-t"] and len(args) >= 3:
     print("Revision: 6")
     print(f"Header: family {{s['family']}} hashsize 1024 maxelem 65536")
     print(f"Number of entries: {{len(s['entries'])}}")
+    sys.exit(0)
+if args[:1] == ["list"] and len(args) >= 2:
+    name = args[1]
+    if name not in sets:
+        sys.exit(1)
+    s = sets[name]
+    print(f"Name: {{name}}")
+    print(f"Type: {{s['type']}}")
+    print(f"Header: family {{s['family']}} hashsize 1024 maxelem 65536")
+    print(f"Number of entries: {{len(s['entries'])}}")
+    print("Members:")
+    for e in s["entries"]:
+        print(e)
     sys.exit(0)
 if args[:1] == ["destroy"] and len(args) >= 2:
     sets.pop(args[1], None)
@@ -355,15 +380,27 @@ creat_ipset || exit 3
 python3 -c 'import json; from pathlib import Path; p=Path("{state_dir}/sets.json"); d=json.loads(p.read_text()); d["chnroute"]["entries"]=[]; p.write_text(json.dumps(d))'
 creat_ipset || exit 4
 
-# 5) Change rules.json.js -> invalidates both chnroute and chnroute6
-printf '{{"chnroute":{{"date":"2026-12-22"}}}}' > "{rules_json}"
+# 5) Live content drift WITH IDENTICAL ENTRY COUNT (P1-C4): swap 1.0.1.0/24 -> 203.0.113.0/24
+python3 -c 'import json; from pathlib import Path; p=Path("{state_dir}/sets.json"); d=json.loads(p.read_text()); d["chnroute"]["entries"][0]="203.0.113.0/24"; p.write_text(json.dumps(d))'
 creat_ipset || exit 5
+
+# 6) Missing proof (delete chnroute_members.fp) -> MUST rebuild even though count & set match
+rm -f "{fp_dir}/chnroute_members.fp"
+creat_ipset || exit 6
+
+# 7) Change rules.json.js -> invalidates both chnroute and chnroute6
+printf '{{"chnroute":{{"date":"2026-12-22"}}}}' > "{rules_json}"
+creat_ipset || exit 7
+
+# 8) Strict family check: inet must NEVER match inet6
+fss_fp_chnroute_runtime_ok chnroute6 inet "$(fss_fp_read chnroute6_entries)" "$(fss_fp_read chnroute6_members)" && exit 8
+exit 0
 """
             res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
             self.assertEqual(res.returncode, 0, res.stderr)
 
             blocks = [b for b in restore_log.read_text(encoding="utf-8").split("=== RESTORE ===\n") if b.strip()]
-            self.assertEqual(len(blocks), 5, f"Expected 5 restore calls, got {len(blocks)}")
+            self.assertEqual(len(blocks), 7, f"Expected 7 restore calls, got {len(blocks)}")
             # Round 1: both built
             self.assertIn("add chnroute_tmp 1.0.1.0/24", blocks[0])
             self.assertIn("add chnroute6_tmp 2400:3200::/32", blocks[0])
@@ -376,9 +413,15 @@ creat_ipset || exit 5
             # Round 4: live drift on chnroute -> v4 rebuilt, v6 skipped!
             self.assertIn("add chnroute_tmp 223.5.5.0/24", blocks[3])
             self.assertNotIn("chnroute6_tmp", blocks[3])
-            # Round 5: rules.json.js changed -> both rebuilt!
-            self.assertIn("add chnroute_tmp", blocks[4])
-            self.assertIn("add chnroute6_tmp", blocks[4])
+            # Round 5: same-count member replacement -> v4 rebuilt, v6 skipped!
+            self.assertIn("add chnroute_tmp 1.0.1.0/24", blocks[4])
+            self.assertNotIn("chnroute6_tmp", blocks[4])
+            # Round 6: missing chnroute_members proof -> v4 rebuilt, v6 skipped!
+            self.assertIn("add chnroute_tmp 1.0.1.0/24", blocks[5])
+            self.assertNotIn("chnroute6_tmp", blocks[5])
+            # Round 7: rules.json.js changed -> both rebuilt!
+            self.assertIn("add chnroute_tmp", blocks[6])
+            self.assertIn("add chnroute6_tmp", blocks[6])
 
     def test_xray_reuse_invalidation_live_drift_defer_kill_and_zero_secret_leak(self):
         """67-C Component 3: Xray signature sensitivity, live port/obfs checks, deferred kill, zero credential leak."""
@@ -449,11 +492,13 @@ detect_running_status3() {{
 
 {fn_code}
 
-# Publish baseline
+# Publish baseline (including process identity bound to PID 2222)
 sig0="$(fss_fp_xray_input_sig "${{XRAY_RUNTIME_CONF}}")" || exit 10
 jsig0="$(fss_fp_file_sig "${{XRAY_RUNTIME_CONF}}")" || exit 11
+proc0="$(fss_fp_proc_identity 2222)" || exit 11
 fss_fp_publish xray "${{sig0}}" || exit 12
 fss_fp_publish xray_json "${{jsig0}}" || exit 13
+fss_fp_publish xray_proc_id "${{proc0}}" || exit 13
 
 # 1) Runtime ok passes when all 3 ports listening
 fss_fp_xray_runtime_ok "${{XRAY_RUNTIME_CONF}}" || exit 14
@@ -655,8 +700,8 @@ start_dns_x || exit 9
             self.assertIn("START_SMARTDNS:2", section(6))
             self.assertIn("STOP_DNS", section(7))
             self.assertIn("START_SMARTDNS:2", section(7))
-            # First call in STEP8 hits reuse (same state as STEP6), second call after ss_basic_block_resov=1 rebuilds once
-            self.assertEqual(section(8).count("START_SMARTDNS:2"), 1, section(8))
+            # STEP7 ran with reuse=0 (clearing stale fp), so STEP8 call 1 rebuilds & publishes, then call 2 after ss_basic_block_resov=1 invalidates & rebuilds
+            self.assertEqual(section(8).count("START_SMARTDNS:2"), 2, section(8))
 
     def test_missing_hash_and_mktemp_degrades_safely_never_false_hits(self):
         """67-C: Missing cksum/md5sum must never treat empty signatures as a hit; missing mktemp falls back cleanly."""
@@ -793,9 +838,10 @@ detect_running_status3() {{ return 0; }}
 dbus() {{ :; }}
 {fn_code}
 
-# Seed valid Xray + airport_dns fingerprints
+# Seed valid Xray + airport_dns fingerprints (bound to live PID 9999)
 fss_fp_publish xray "$(fss_fp_xray_input_sig "${{XRAY_RUNTIME_CONF}}")"
 fss_fp_publish xray_json "$(fss_fp_file_sig "${{XRAY_RUNTIME_CONF}}")"
+fss_fp_publish xray_proc_id "$(fss_fp_proc_identity 9999)"
 fss_fp_publish airport_dns "$(fss_fp_airport_dns_sig 2)"
 fss_fp_publish airport_dns_conf "$(fss_fp_file_sig "${{FSS_SMARTDNS_CONF_FILE}}")"
 
@@ -805,8 +851,11 @@ ss_basic_fp_reuse_xray="1"
 ss_basic_fp_reuse_airport_dns="0"
 apply_ss "" "" ""
 
-# Case 2: Only airport_dns reuse ON -> skip kill_process & start_smartdns, MUST call kill_proxy_only ONCE before start_xray
+# Case 2: Only airport_dns reuse ON -> re-seed valid DNS fp (since Case 1 ran with DNS reuse OFF & cleared it);
+# skip kill_process & start_smartdns, MUST call kill_proxy_only ONCE before start_xray
 printf '=== CASE2 ===\\n' >> "${{EVENTS}}"
+fss_fp_publish airport_dns "$(fss_fp_airport_dns_sig 2)"
+fss_fp_publish airport_dns_conf "$(fss_fp_file_sig "${{FSS_SMARTDNS_CONF_FILE}}")"
 ss_basic_fp_reuse_xray="0"
 ss_basic_fp_reuse_airport_dns="1"
 apply_ss "" "" ""
@@ -950,6 +999,209 @@ apply_ss "" ""
             self.assertNotIn("KILL_PROXY_ONLY", ev2)
             self.assertLess(ev2.index("KILL_PROCESS"), ev2.index("CREAT_SS_OBFS"))
             self.assertIn("PREP:X=0:D=0", ev2)
+
+    def test_p1_p2_dnsmasq_failure_ipset_propagation_xray_aba_pid_swap_and_internet6(self):
+        """67-C review P1/P2: dnsmasq failure return, creat_ipset propagation, Xray A->B(off)->A(on) & PID swap, INTERNET6 AAAA flip."""
+        fn_code = extract_shell_functions(
+            SSCONFIG_PATH,
+            FP_CORE_FNS + ["restart_dnsmasq", "start_xray", "start_dns_x", "apply_ss"],
+        )
+        with tempfile.TemporaryDirectory(prefix="fss_67c_rev_") as td:
+            tmp = Path(td)
+            fp_dir = tmp / "fp"
+
+            # 1) P1-C1: restart_dnsmasq MUST propagate detect_running_status failure for BOTH reuse=0 and reuse=1
+            for flag in ("0", "1"):
+                with self.subTest(dnsmasq_reuse=flag):
+                    script_dm = f"""
+export FSS_FP_DIR="{fp_dir}_dm_{flag}"
+export FSS_ETC_RESOLV_CONF="{tmp}/resolv_{flag}"
+printf 'nameserver 127.0.0.1\\n' > "{tmp}/resolv_{flag}"
+ss_basic_fp_reuse_dnsmasq="{flag}"
+echo_date() {{ :; }}
+nvram() {{ echo 1; }}
+service() {{ :; }}
+detect_running_status() {{ return 1; }}
+{fn_code}
+restart_dnsmasq
+"""
+                    r = subprocess.run(["bash", "-c", script_dm], capture_output=True, text=True, timeout=15)
+                    self.assertNotEqual(r.returncode, 0, f"restart_dnsmasq must return non-zero on failure (flag={flag})")
+
+            # 2) P1-C2: apply_ss MUST fail non-zero and NOT record_running_status when creat_ipset returns 1
+            for flag in ("0", "1"):
+                with self.subTest(ipset_reuse=flag):
+                    pub_mark = tmp / f"pub_{flag}"
+                    script_ip = f"""
+export FSS_FP_DIR="{fp_dir}_ip_{flag}"
+export FSS_SHUNT_DNS_READY_FILE="{tmp}/dns_r_{flag}"
+export FSS_IPV6_RUNTIME_STATE_FILE="{tmp}/v6_s_{flag}"
+ss_basic_status="1"
+ss_basic_mode="2"
+ss_basic_type="4"
+ss_basic_fp_reuse_chnroute="{flag}"
+echo_date() {{ :; }}
+fss_base_load_current_node_env() {{ return 0; }}
+refresh_runtime_context() {{ return 0; }}
+preflight_ipv6_runtime_state() {{ return 0; }}
+stop_ipv6_delayed_recovery() {{ return 0; }}
+shunt_hot_restart_eligible() {{ return 1; }}
+ss_pre_stop() {{ return 0; }}
+stop_status() {{ return 0; }}
+kill_process() {{ return 0; }}
+remove_ss_trigger_job() {{ return 0; }}
+remove_ss_reboot_job() {{ return 0; }}
+kill_cron_job() {{ return 0; }}
+prepare_system() {{ return 0; }}
+resolv_server_ip() {{ return 0; }}
+add_current_server_ip_to_ignlist() {{ return 0; }}
+load_module() {{ return 0; }}
+creat_ipset() {{ return 1; }}
+record_running_status() {{ touch "{pub_mark}"; return 0; }}
+{fn_code}
+apply_ss "" ""
+"""
+                    r = subprocess.run(["bash", "-c", script_ip], capture_output=True, text=True, timeout=15)
+                    self.assertNotEqual(r.returncode, 0, f"apply_ss must fail when creat_ipset fails (flag={flag})")
+                    self.assertFalse(pub_mark.exists(), f"apply_ss must not publish running status on creat_ipset failure (flag={flag})")
+
+            # 3) P1-C3: Xray A (reuse=1) -> B (reuse=0) -> A (reuse=1) MUST restart Xray to A; PID swap MUST restart
+            xray_json = tmp / "xray.json"
+            running_cfg = tmp / "running_cfg.txt"
+            start_cnt = tmp / "starts.log"
+            pid_file = tmp / "xray.pid"
+            proc_root = tmp / "proc"
+            proc_root.mkdir()
+            script_aba = f"""
+export FSS_FP_DIR="{fp_dir}_aba"
+export XRAY_RUNTIME_CONF="{xray_json}"
+export FSS_PROC_ROOT="{proc_root}"
+export FSS_SHUNT_DNS_READY_FILE="{tmp}/aba_ready"
+export FSS_IPV6_RUNTIME_STATE_FILE="{tmp}/aba_v6"
+export FIREWALL_PROFILE="{tmp}/aba_fw"
+ss_basic_status="1"
+ss_basic_mode="2"
+ss_basic_type="4"
+ss_basic_proxy_ipv6="0"
+FSS_IPV6_RUNTIME_MODE="disabled"
+NEXT_PID="1000"
+echo_date() {{ :; }}
+fss_base_load_current_node_env() {{ return 0; }}
+refresh_runtime_context() {{ return 0; }}
+preflight_ipv6_runtime_state() {{ return 0; }}
+stop_ipv6_delayed_recovery() {{ return 0; }}
+shunt_hot_restart_eligible() {{ return 1; }}
+ss_pre_stop() {{ return 0; }}
+stop_status() {{ return 0; }}
+kill_process() {{ rm -f "{pid_file}"; fss_fp_clear_xray; }}
+kill_proxy_only() {{ rm -f "{pid_file}"; fss_fp_clear_xray; }}
+remove_ss_trigger_job() {{ return 0; }}
+remove_ss_reboot_job() {{ return 0; }}
+kill_cron_job() {{ return 0; }}
+prepare_system() {{ return 0; }}
+resolv_server_ip() {{ return 0; }}
+add_current_server_ip_to_ignlist() {{ return 0; }}
+load_module() {{ return 0; }}
+creat_ipset() {{ return 0; }}
+create_dnsmasq_conf() {{ return 0; }}
+add_white_black() {{ return 0; }}
+creat_vless_json() {{ printf '{{"node":"%s"}}\\n' "${{ssconf_basic_node}}" > "${{XRAY_RUNTIME_CONF}}"; }}
+should_bootstrap_dns_before_proxy() {{ return 1; }}
+restart_dnsmasq() {{ return 0; }}
+start_dns_x() {{ return 0; }}
+get_proxy_server_ip() {{ return 0; }}
+install_fail_closed_guard() {{ return 0; }}
+reconcile_fail_closed_ipsets() {{ return 0; }}
+flush_iptables() {{ return 0; }}
+load_iptables() {{ return 0; }}
+verify_proxy_ingress_rules() {{ return 0; }}
+remove_fail_closed_guard() {{ return 0; }}
+record_running_status() {{ return 0; }}
+publish_ipv6_runtime_state() {{ return 0; }}
+write_cron_job() {{ return 0; }}
+start_status() {{ return 0; }}
+ss_post_start() {{ return 0; }}
+fss_xray_gomemlimit() {{ echo "96MiB"; }}
+get_runtime_proxy_mode() {{ echo "2"; }}
+dbus() {{ :; }}
+pidof() {{ [ "$1" = "xray" ] && [ -s "{pid_file}" ] && cat "{pid_file}"; }}
+detect_running_status3() {{ [ -s "{pid_file}" ]; }}
+run_bg() {{
+    NEXT_PID=$((NEXT_PID + 1))
+    printf '%s\\n' "${{NEXT_PID}}" > "{pid_file}"
+    mkdir -p "{proc_root}/${{NEXT_PID}}"
+    printf '%s (xray) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\\n' "${{NEXT_PID}}" "${{NEXT_PID}}" > "{proc_root}/${{NEXT_PID}}/stat"
+    printf 'xray -c %s' "${{XRAY_RUNTIME_CONF}}" > "{proc_root}/${{NEXT_PID}}/cmdline"
+    cp -f "${{XRAY_RUNTIME_CONF}}" "{running_cfg}"
+    printf 'START:%s:%s\\n' "${{NEXT_PID}}" "$(cat "${{XRAY_RUNTIME_CONF}}")" >> "{start_cnt}"
+}}
+{fn_code}
+
+# Round 1: Node A with reuse ON -> starts Xray with node A
+ssconf_basic_node="nodeA"
+ss_basic_fp_reuse_xray="1"
+apply_ss "" "" || exit 10
+
+# Round 2: Node B with reuse OFF -> starts Xray with node B and invalidates old fingerprint
+ssconf_basic_node="nodeB"
+ss_basic_fp_reuse_xray="0"
+apply_ss "" "" || exit 11
+grep -Fq '"node":"nodeB"' "{running_cfg}" || exit 12
+
+# Round 3: Back to Node A with reuse ON -> MUST NOT reuse node B process; MUST restart to node A!
+ssconf_basic_node="nodeA"
+ss_basic_fp_reuse_xray="1"
+apply_ss "" "" || exit 13
+grep -Fq '"node":"nodeA"' "{running_cfg}" || exit 14
+
+# Round 4: Identical Node A with same PID -> hits reuse (no new start)
+apply_ss "" "" || exit 15
+
+# Round 5: External process replaces Xray on same port with new PID 7777 -> MUST detect PID drift & restart!
+printf '7777\\n' > "{pid_file}"
+mkdir -p "{proc_root}/7777"
+printf '7777 (xray) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7777 0 0\\n' > "{proc_root}/7777/stat"
+apply_ss "" "" || exit 16
+"""
+            r_aba = subprocess.run(["bash", "-c", script_aba], capture_output=True, text=True, timeout=20)
+            self.assertEqual(r_aba.returncode, 0, f"rc={r_aba.returncode} stderr={r_aba.stderr}")
+            starts = start_cnt.read_text(encoding="utf-8").splitlines()
+            # Rounds 1, 2, 3, 5 must start (4 total); Round 4 reused!
+            self.assertEqual(len(starts), 4, f"Expected 4 Xray starts (R1,R2,R3,R5), got:\n{starts}")
+            self.assertIn('"node":"nodeA"', starts[0])
+            self.assertIn('"node":"nodeB"', starts[1])
+            self.assertIn('"node":"nodeA"', starts[2])
+            self.assertIn('"node":"nodeA"', starts[3])
+
+            # 4) P2-C5: INTERNET6 0 <-> 1 flip changes airport_dns signature even when proxy_ipv6=0 & mode=off
+            script_v6 = f"""
+export FSS_FP_DIR="{fp_dir}_v6"
+export FSS_NODE_DOMAINS_FILE="{tmp}/nd_v6"
+export FSS_SMARTDNS_NOIPSET_FILE="{tmp}/noip_v6"
+export FSS_ETC_HOSTS="{tmp}/h_v6"
+export FSS_ETC_HOSTS_DNSMASQ="{tmp}/hd_v6"
+export FSS_TMP_CHNLIST_FILE="{tmp}/chn_v6"
+export FSS_TMP_GFWLIST_FILE="{tmp}/gfw_v6"
+export FSS_TMP_WHITELIST_FILE="{tmp}/wl_v6"
+export FSS_TMP_BLACKLIST_FILE="{tmp}/bl_v6"
+export FSS_SHUNT_DNS_IPV6_FILE="{tmp}/sv6"
+export FSS_DNS_RULES_DIR="{tmp}"
+export FSS_SHUNT_RUNTIME_PROXY_DOMAINS_FILE="{tmp}/sp_v6"
+ss_basic_proxy_ipv6="0"
+FSS_IPV6_RUNTIME_MODE="off"
+{fn_code}
+INTERNET6="0"
+s0="$(fss_fp_airport_dns_sig 1)" || exit 20
+INTERNET6="1"
+s1="$(fss_fp_airport_dns_sig 1)" || exit 21
+INTERNET6="0"
+s2="$(fss_fp_airport_dns_sig 1)" || exit 22
+[ -n "${{s0}}" ] && [ -n "${{s1}}" ] || exit 23
+[ "${{s0}}" != "${{s1}}" ] || exit 24
+[ "${{s0}}" = "${{s2}}" ] || exit 25
+"""
+            r_v6 = subprocess.run(["bash", "-c", script_v6], capture_output=True, text=True, timeout=15)
+            self.assertEqual(r_v6.returncode, 0, f"rc={r_v6.returncode} stderr={r_v6.stderr}")
 
 
 if __name__ == "__main__":
