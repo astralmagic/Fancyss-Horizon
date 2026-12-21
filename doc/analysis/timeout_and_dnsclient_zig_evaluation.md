@@ -2,7 +2,7 @@
 
 > **评估基线**：`fancyss_hnd_LTS` `lts`（`925fd5c`） vs 上游 `hq450/fancyss` @ `a0663a6376de056dcc9dbf86ba0e07d781a19c97`（`3.6.7`）  
 > **关联 Issue**：`#68`（`68-C`）  
-> **结论摘要**：**两者本轮均暂缓替换/内置默认二进制（Defer，不阻塞本轮统一发版）**。其中 `timeout-zig` 列为**条件采用候选**（待独立 PR 补齐子模块、CI 白名单与真机验证后可选引入），`dnsclient-zig` 因存在现有调用点格式不兼容及源码安全细节待加固，继续沿用现有 `dnsclient`。
+> **结论摘要**：**两者本轮均暂缓替换/内置默认二进制（Defer，不阻塞本轮统一发版）**。其中 `timeout-zig` 列为**条件采用候选**（待独立 PR 补齐子模块、CI 白名单与真机验证后可选引入），`dnsclient-zig` 因存在协议安全/健壮性回归（缺失响应来源地址、QNAME 与 TC 截断校验等）且体积净增，继续沿用现有 `dnsclient`。
 
 ---
 
@@ -12,8 +12,8 @@
 
 | 架构 | 现有 `dnsclient` | 上游 `dnsclient-zig` | `dnsclient` 净增 | 上游 `timeout-zig` | 合计净增 |
 |---|---:|---:|---:|---:|---:|
-| **HND (`armv7hf`)** | 9,944 B | 14,956 B | +5,012 B | 10,904 B | **+15,916 B (~15.5 KB)** |
-| **HND v8 (`aarch64`)** | 9,944 B | 14,512 B | +4,568 B | 9,664 B | **+14,232 B (~13.9 KB)** |
+| **HND (`armv7hf`)** | 9,944 B（32 位 ARM 动态链接） | 14,956 B（静态） | +5,012 B | 10,904 B | **+15,916 B (~15.5 KB)** |
+| **HND v8 (`aarch64`)** | 9,944 B（与 `bin-hnd` 相同的 32 位 ARM 动态链接二进制） | 14,512 B（原生 `aarch64` 静态） | +4,568 B | 9,664 B | **+14,232 B (~13.9 KB)** |
 
 - **对 `#65-D` 空间预检的影响**：合计净增约 14–16 KB（UPX 压缩后在 JFFS2 进一步压缩空间影响更小），不会单独触及 `/jffs` 临界线；但若后续正式引入，仍需纳入 `65-D` 包体与升级峰值实测矩阵。
 
@@ -55,30 +55,27 @@
 ## 三、`dnsclient-zig`（`v0.1.0`）单项评估
 
 ### 1. 来源与实现概览
-- **来源**：`hq450/fancyss/tool/dnsclient-zig`（`VERSION=0.1.0`，`src/main.zig` 共 822 行，无 libc 依赖）。
-- **对照组**：本仓现有 `fancyss/bin-hnd/dnsclient` 与 `fancyss/bin-hnd_v8/dnsclient`（9,944 B）。
+- **来源**：`hq450/fancyss/tool/dnsclient-zig`（`VERSION=0.1.0`，`src/main.zig` 共 822 行，无 libc 依赖，原生编译为各架构静态二进制）。
+- **对照组**：本仓现有 `fancyss/bin-hnd/dnsclient` 与 `fancyss/bin-hnd_v8/dnsclient`（两者为同一份 9,944 B 的 32 位 ARM EABI5 glibc 动态链接二进制，依赖 `/lib/ld-linux.so.3`）。
 
-### 2. 现有调用点兼容性核对（发现阻断性不兼容）
+### 2. 现有调用点核对
 梳理本仓全部 `dnsclient` 调用点：
 
-| 调用位置 | 实际调用命令 | 上游 `dnsclient-zig` 兼容性 |
+| 调用位置 | 实际调用命令 | 与上游 `dnsclient-zig` 行为对比 |
 |---|---|---|
-| `fancyss/ss/ssconfig.sh:548` | `dnsclient -4 -q -p 53 -t 1 -i 1 @${dns_ip} ${host} \| head -n1` | 兼容（纯 IP 输出） |
-| `fancyss/ss/ssconfig.sh:2193`（含 `68-B`） | `dnsclient -46` / `-4 -p 53 -t 1 -i 1 @127.0.0.1 ${host} \| head -n1` | 兼容（支持 `-4`/`-46` 优先顺序与空答案退出码 `1`） |
+| `fancyss/ss/ssconfig.sh:548` | `dnsclient -4 -q -p 53 -t 1 -i 1 @${dns_ip} ${host} \| head -n1` | 兼容（均输出裸 IP） |
+| `fancyss/ss/ssconfig.sh:2193`（含 `68-B`） | `dnsclient -46` / `-4 -p 53 -t 1 -i 1 @127.0.0.1 ${host} \| head -n1` | 兼容（均支持 `-4`/`-46` 优先顺序与空答案退出码 `1`） |
 | `fancyss/ss/ssconfig.sh:5377`（含 `68-B`） | `dnsclient -46` / `-4 -p 53 -t 1 -i 1 @127.0.0.1 ${host} \| head -n1` | 兼容 |
+| `fancyss/scripts/ss_shunt_hot_reload.sh:162`（`68-B`） | `dnsclient -4 -p 53 -t 1 -i 1 @127.0.0.1 "${addr}"` | 兼容（热重载额外叠加 `nslookup` 补全多 A 记录） |
 | `fancyss/ss/ssconfig.sh:10839-10841` | `dnsclient -46 -t 5 -i 2 @127.0.0.1 <domain>` | 兼容 |
 | `fancyss/scripts/ss_dns_test.sh:83` | `dnsclient -46 -p 53 -t 3 -i 1 @127.0.0.1 "${line}" \| head -n1` | 兼容 |
-| **`fancyss/scripts/ss_node_subscribe.sh:8360`** | **`dnsclient -p 53 -t 2 -i 1 @223.5.5.5 ${DOMAIN} \| grep -E "^IP" \| awk '{print $2}'`** | **❌ 不兼容（直接破坏）** |
+| `fancyss/scripts/ss_node_subscribe.sh:8360` | `dnsclient -p 53 -t 2 -i 1 @223.5.5.5 ${DOMAIN} \| grep -E "^IP" \| awk '{print $2}'`（用于写入代理 `router` ipset） | **历史遗留不匹配**（实测反汇编确认，现有 `9,944 B` `bin-hnd/dnsclient` 同样将 `-q`/`--ip-only` 视为空操作且仅输出单条裸 IP，此管道在替换前即已为空，并非 `dnsclient-zig` 新引入回归；若后续修复该管道，需改用多记录输出） |
 
-**不兼容根因**：
-1. 上游 `dnsclient-zig`（L707–708）将 `-q` / `--ip-only` 视为空操作，**始终只输出裸 IP**，**从不输出旧版带 `IP` 前缀的文本行**；导致 `ss_node_subscribe.sh:8360` 的 `grep -E "^IP"` 匹配为空，破坏订阅域名预解析白名单。
-2. 上游 `dnsclient-zig`（L621–626）默认仅打印 **1 条**记录（需显式加 `--all` 才返回全部 A 记录），与旧版返回全部记录的行为不同。
-
-### 3. 源码安全与协议边界审查
+### 3. 源码安全与协议边界审查（构成当前暂缓替换的核心依据）
 - **系统调用审计**：仅使用 `socket`、`sendto`、`poll`、`recvfrom`、`clock_gettime`、`getpid`、`write`、`close`，**Linux 4.1 ABI 兼容**。
-- **源码安全与健壮性缺陷（替换前必须修复）**：
-  1. **未校验响应来源地址**（L582）：使用未 `connect()` 的 UDP Socket 且 `recvfrom(fd, &rbuf, rbuf.len, 0, null, null)` 忽略对端源 IP 与端口，未过滤非目标 `@server:port` 伪造回包。
-  2. **未核对响应 Question 段与 TC 截断位**（L428–453）：仅校验 `txid`、`QR` 和 `rcode`，未验证响应中的 `QNAME`/`QTYPE` 与请求一致，也不支持 `TC=1` 截断回退 TCP。
+- **相对现有 `dnsclient` 的协议校验回归与加固缺口（替换前必须修复）**：
+  1. **缺失 TC 截断位与响应 Question(QNAME) 校验（功能/安全回归）**（L428–453）：实测反汇编确认，现有 `bin-hnd/dnsclient` 会校验 `TC` 截断标志（`"response was truncated"`）及响应域名与请求一致（`"the response domain does not match the request"`）；而 `dnsclient-zig` 仅校验 `txid`、`QR` 和 `rcode`，未验证响应中的 `QNAME`/`QTYPE`，也不处理 `TC=1` 截断。
+  2. **未校验响应来源地址**（L582）：使用未 `connect()` 的 UDP Socket 且 `recvfrom(fd, &rbuf, rbuf.len, 0, null, null)` 忽略对端源 IP 与端口，未过滤非目标 `@server:port` 伪造回包。
   3. **超时解析整数溢出**（L125、L130）：`parseTimeoutMs` 中 `sec * 1000` 未使用溢出检查乘法，超大数值输入会在 Debug/ReleaseSafe 下触发溢出。
   4. **事务 ID 随机性偏弱**（L94–108）：`genTxId` 基于单调时钟 + PID + 栈地址做 SplitMix64 混淆，未调用 `getrandom`（对 `@127.0.0.1` 影响较小，对公网 `@223.5.5.5` 抗猜测能力弱于内核随机源）。
 
@@ -86,7 +83,7 @@
 - **回退方案**：不替换现有 `fancyss/bin-*/dnsclient`，零变更、零回退成本。
 - **最终决策**：
 > **结论：暂缓替换默认 `dnsclient`（Defer）。**  
-> **理由**：现有 `9,944 B` `dnsclient` 体积比 `dnsclient-zig` 更小（省 4.5–5.0 KB），已完整支持 `-4`/`-6`/`-46`/`-64`/`-q`/自定义端口及 `68-B` 所需的纯 IPv4 查询，且完全兼容 `ss_node_subscribe.sh:8360`。上游 `dnsclient-zig` 存在调用格式破坏与上述 4 项源码加固缺口，当前净收益为负。若未来因跨架构源码可控性需要迁移，须先完成：(1) 迁移 `ss_node_subscribe.sh:8360` 为 `-4 -q --all`；(2) 为 `dnsclient-zig` 补齐 `connect()` 对端绑定、`QNAME` 核验、溢出安全超时解析与 `getrandom` TxID；(3) 补齐 `build-zig-tools.yml` 五架构构建、`seccomp` 校验及真机验证。
+> **理由**：虽然 `dnsclient-zig` 带来源码可控性与 `hnd_v8` 原生 64 位静态链接（免依赖 32 位 ARM glibc）的潜在优势，但现有 `9,944 B` `dnsclient` 体积更小（省 4.5–5.0 KB）、已支持 `-4`/`-6`/`-46`/`-64` 与 `68-B` 所需的纯 IPv4 查询，且已具备 `TC` 截断和响应 `QNAME` 校验。上游 `dnsclient-zig` 在上述 4 项协议/安全校验上存在明显缺口，当前直接替换净收益为负。若未来因去 32 位兼容库或源码可控性需要迁移，须先完成：(1) 为 `dnsclient-zig` 补齐 `connect()` 对端绑定、`QNAME`/`TC` 核验、溢出安全超时解析与 `getrandom` TxID；(2) 视需要同步清理 `ss_node_subscribe.sh:8360` 历史 `grep -E "^IP"` 管道；(3) 补齐 `build-zig-tools.yml` 五架构构建、`seccomp` 校验及真机验证。
 
 ---
 
