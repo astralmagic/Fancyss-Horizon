@@ -3553,7 +3553,7 @@ test_07_sr(){
 		json_file="${TMP2}/conf_${mark}/${nu}.json"
 		rss_port="$(wt_node_get port ${nu})"
 		case "${rss_port}" in
-		''|*[!0-9]*)
+		''|0*|*[!0-9]*)
 			echo -en "${nu}>failed\n" >>${TMP2}/results/${nu}.txt
 			wt_append_webtest_file "${TMP2}/results/${nu}.txt"
 			continue
@@ -3570,8 +3570,9 @@ test_07_sr(){
 		rss_obfs="$(wt_node_get rss_obfs ${nu})"
 		rss_obfs_param="$(wt_node_get rss_obfs_param ${nu})"
 		rss_method="$(wt_node_get method ${nu})"
+		rm -f "${json_file}" >/dev/null 2>&1 || true
 		if type jq >/dev/null 2>&1; then
-			jq -n \
+			if ! (umask 077 && jq -n \
 				--arg server "${_server_ip}" \
 				--argjson server_port "${rss_port}" \
 				--arg local_address "127.0.0.1" \
@@ -3595,9 +3596,14 @@ test_07_sr(){
 					obfs: $obfs,
 					obfs_param: $obfs_param,
 					method: $method
-				}' >"${json_file}"
+				}' >"${json_file}"); then
+				rm -f "${json_file}" >/dev/null 2>&1 || true
+				echo -en "${nu}>failed\n" >>${TMP2}/results/${nu}.txt
+				wt_append_webtest_file "${TMP2}/results/${nu}.txt"
+				continue
+			fi
 		else
-			cat >"${json_file}" <<-EOF
+			if ! (umask 077 && cat >"${json_file}" <<-EOF
 				{
 				    "server":"$(wt_json_escape_str "${_server_ip}")",
 				    "server_port":${rss_port},
@@ -3612,6 +3618,12 @@ test_07_sr(){
 				    "method":"$(wt_json_escape_str "${rss_method}")"
 				}
 			EOF
+			); then
+				rm -f "${json_file}" >/dev/null 2>&1 || true
+				echo -en "${nu}>failed\n" >>${TMP2}/results/${nu}.txt
+				wt_append_webtest_file "${TMP2}/results/${nu}.txt"
+				continue
+			fi
 		fi
 		chmod 600 "${json_file}" >/dev/null 2>&1 || true
 		pid_file="${TMP2}/pids/rss_${nu}.pid"
