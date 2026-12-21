@@ -116,15 +116,15 @@ jobs:
           if [ -z "${raw_targets}" ]; then
             diff_range=""
             if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA}" ]; then
-              git fetch --no-tags --depth=1 origin "${PR_BASE_SHA}" >/dev/null 2>&1 || true
-              diff_range="${PR_BASE_SHA}...HEAD"
+              git fetch --no-tags --depth=1 origin "${PR_BASE_SHA}"
+              diff_range="${PR_BASE_SHA}..HEAD"
             elif [ "${EVENT_NAME}" = "push" ] && [ -n "${PUSH_BEFORE_SHA}" ] && [ "${PUSH_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-              git fetch --no-tags --depth=1 origin "${PUSH_BEFORE_SHA}" >/dev/null 2>&1 || true
+              git fetch --no-tags --depth=1 origin "${PUSH_BEFORE_SHA}"
               diff_range="${PUSH_BEFORE_SHA}..HEAD"
             fi
             detected=()
             if [ -n "${diff_range}" ]; then
-              changed_files="$(git diff --name-only "${diff_range}" 2>/dev/null || true)"
+              changed_files="$(git diff --name-only "${diff_range}")"
               for pair in \
                 "tool/sub-tool:update_sub_tool" \
                 "tool/node-tool:update_node_tool" \
