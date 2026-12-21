@@ -46,7 +46,7 @@ probe_now_ms() {
 
 probe_cmd_ver() {
 	local cmd="$1"
-	if command -v "${cmd}" >/dev/null 2>&1; then
+	if type "${cmd}" >/dev/null 2>&1; then
 		"${cmd}" --version 2>&1 | head -n1
 	else
 		echo "missing"
@@ -56,7 +56,7 @@ probe_cmd_ver() {
 probe_flag_support() {
 	local cmd="$1"
 	local flag="$2"
-	if ! command -v "${cmd}" >/dev/null 2>&1; then
+	if ! type "${cmd}" >/dev/null 2>&1; then
 		echo "missing"
 		return 0
 	fi
@@ -71,7 +71,7 @@ echo "=== 67-A Router Firewall & Restore Capability Probe ==="
 echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)"
 echo "arch=$(uname -m 2>/dev/null || echo unknown)"
 echo "kernel=$(uname -r 2>/dev/null || echo unknown)"
-if command -v nvram >/dev/null 2>&1; then
+if type nvram >/dev/null 2>&1; then
 	echo "model=$(nvram get productid 2>/dev/null || nvram get odmpid 2>/dev/null || echo unknown)"
 	echo "firmware=$(nvram get buildno 2>/dev/null || echo unknown)_$(nvram get extendno 2>/dev/null || echo unknown)"
 else
@@ -92,10 +92,10 @@ echo "iptables_restore_wait=$(probe_flag_support iptables-restore --wait)"
 echo "ip6tables_restore_noflush=$(probe_flag_support ip6tables-restore --noflush)"
 echo "ip6tables_restore_wait=$(probe_flag_support ip6tables-restore --wait)"
 echo "ipset=$(probe_cmd_ver ipset)"
-echo "flock=$(command -v flock >/dev/null 2>&1 && echo yes || echo no)"
-echo "cksum=$(command -v cksum >/dev/null 2>&1 && echo yes || echo no)"
-echo "md5sum=$(command -v md5sum >/dev/null 2>&1 && echo yes || echo no)"
-echo "mktemp=$(command -v mktemp >/dev/null 2>&1 && echo yes || echo no)"
+echo "flock=$(type flock >/dev/null 2>&1 && echo yes || echo no)"
+echo "cksum=$(type cksum >/dev/null 2>&1 && echo yes || echo no)"
+echo "md5sum=$(type md5sum >/dev/null 2>&1 && echo yes || echo no)"
+echo "mktemp=$(type mktemp >/dev/null 2>&1 && echo yes || echo no)"
 
 if [ -r /proc/net/ip_tables_matches ]; then
 	echo "v4_matches=$(tr '\n' ' ' < /proc/net/ip_tables_matches 2>/dev/null)"
@@ -110,13 +110,13 @@ if [ -r /proc/net/ip6_tables_targets ]; then
 	echo "v6_targets=$(tr '\n' ' ' < /proc/net/ip6_tables_targets 2>/dev/null)"
 fi
 
-if command -v dbus >/dev/null 2>&1; then
+if type dbus >/dev/null 2>&1; then
 	echo "ss_basic_mode=$(dbus get ss_basic_mode 2>/dev/null || echo unset)"
 	echo "ss_basic_proxy_ipv6=$(dbus get ss_basic_proxy_ipv6 2>/dev/null || echo unset)"
 	echo "ss_basic_node_ipv4_only=$(dbus get ss_basic_node_ipv4_only 2>/dev/null || echo unset)"
 	echo "ss_basic_fw_batch_restore=$(dbus get ss_basic_fw_batch_restore 2>/dev/null || echo unset)"
 	echo "acl_count=$(dbus list ss_acl_mode_ 2>/dev/null | wc -l | tr -d ' ')"
-	echo "node_count=$(dbus list fss_node_ 2>/dev/null | grep -Ec '^fss_node_[0-9]+=' || echo 0)"
+	echo "node_count=$(dbus list fss_node_ 2>/dev/null | grep -E '^fss_node_[0-9]+=' | wc -l | tr -d ' ')"
 fi
 
 if [ "${RUN_BENCH}" != "1" ]; then
