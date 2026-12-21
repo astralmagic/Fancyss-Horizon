@@ -56,6 +56,7 @@ FP_CORE_FNS = [
     "fss_fp_clear_xray",
     "fss_fp_proc_identity",
     "fss_fp_xray_input_sig",
+    "fss_fp_xray_ports_ok",
     "fss_fp_xray_runtime_ok",
     "fss_fp_airport_dns_sig",
     "fss_fp_airport_dns_runtime_ok",
@@ -1202,6 +1203,258 @@ s2="$(fss_fp_airport_dns_sig 1)" || exit 22
 """
             r_v6 = subprocess.run(["bash", "-c", script_v6], capture_output=True, text=True, timeout=15)
             self.assertEqual(r_v6.returncode, 0, f"rc={r_v6.returncode} stderr={r_v6.stderr}")
+
+    def test_round3_review_regressions_ipset_stage_dnsmasq_svc_shunt_port_and_blocklist(self):
+        """67-C Round-3: staged ipset input check, dnsmasq service/listener errors, mode-7 shunt port check, block_list.txt sig."""
+        fn_code = extract_shell_functions(
+            SSCONFIG_PATH,
+            FP_CORE_FNS + ["creat_ipset", "restart_dnsmasq", "shunt_hot_restart_eligible", "shunt_configs_equivalent", "apply_ss"],
+        )
+        with tempfile.TemporaryDirectory(prefix="fss_67c_r3_") as td:
+            tmp = Path(td)
+
+            # 1) P1-3: creat_ipset stages input before ipset -R; partial sed failure or missing file MUST fail & preserve live set
+            ipset_script = f"""
+export FSS_FP_DIR="{tmp}/fp_ipset"
+export FSS_RULES_JSON_FILE="{tmp}/rules.json.js"
+export FSS_CHNROUTE4_FILE="{tmp}/chn4.txt"
+export FSS_CHNROUTE6_FILE="{tmp}/chn6.txt"
+printf '{{}}\\n' > "${{FSS_RULES_JSON_FILE}}"
+printf '1.0.1.0/24\\n114.0.0.0/8\\n' > "${{FSS_CHNROUTE4_FILE}}"
+printf '2400:3200::/32\\n' > "${{FSS_CHNROUTE6_FILE}}"
+IPSET_CALLS=0
+SETS_DIR="{tmp}/sets"
+mkdir -p "${{SETS_DIR}}"
+echo_date() {{ :; }}
+ipset() {{
+    if [ "$1" = "-R" ]; then
+        IPSET_CALLS=$((IPSET_CALLS + 1))
+        local line="" cur=""
+        while IFS= read -r line; do
+            case "${{line}}" in
+            create\\ chnroute_tmp*) : > "${{SETS_DIR}}/chnroute_tmp" ;;
+            create\\ chnroute6_tmp*) : > "${{SETS_DIR}}/chnroute6_tmp" ;;
+            flush\\ chnroute_tmp) : > "${{SETS_DIR}}/chnroute_tmp" ;;
+            flush\\ chnroute6_tmp) : > "${{SETS_DIR}}/chnroute6_tmp" ;;
+            add\\ chnroute_tmp\\ *) printf '%s\\n' "${{line#add chnroute_tmp }}" >> "${{SETS_DIR}}/chnroute_tmp" ;;
+            add\\ chnroute6_tmp\\ *) printf '%s\\n' "${{line#add chnroute6_tmp }}" >> "${{SETS_DIR}}/chnroute6_tmp" ;;
+            swap\\ chnroute\\ chnroute_tmp) mv -f "${{SETS_DIR}}/chnroute_tmp" "${{SETS_DIR}}/chnroute" ;;
+            swap\\ chnroute6\\ chnroute6_tmp) mv -f "${{SETS_DIR}}/chnroute6_tmp" "${{SETS_DIR}}/chnroute6" ;;
+            esac
+        done
+        return 0
+    fi
+    if [ "$1" = "list" ] && [ "$2" = "-t" ]; then
+        local s="$3" fam="inet"
+        [ "$s" = "chnroute6" ] && fam="inet6"
+        [ -f "${{SETS_DIR}}/$s" ] || return 1
+        local n="$(wc -l < "${{SETS_DIR}}/$s" | tr -d ' ')"
+        printf 'Name: %s\\nType: hash:net\\nHeader: family %s\\nNumber of entries: %s\\n' "$s" "$fam" "$n"
+        return 0
+    fi
+    if [ "$1" = "save" ]; then
+        local s="$2"
+        [ -f "${{SETS_DIR}}/$s" ] || return 1
+        awk -v s="$s" '{{print "add", s, $0}}' "${{SETS_DIR}}/$s"
+        return 0
+    fi
+    return 0
+}}
+{fn_code}
+ss_basic_mode=2
+ss_basic_fp_reuse_chnroute=1
+creat_ipset || exit 10
+[ "$(wc -l < "${{SETS_DIR}}/chnroute" | tr -d ' ')" = "2" ] || exit 11
+
+# Modify chn4 and inject partial sed failure -> MUST return 1, keep 2 entries intact, and NOT publish new fingerprint
+printf '223.5.5.0/24\\n' >> "${{FSS_CHNROUTE4_FILE}}"
+sed() {{
+    if [ "$3" = "${{FSS_CHNROUTE4_FILE}}" ]; then
+        head -n 1 "$3" | /usr/bin/sed "$1" "$2"
+        return 1
+    fi
+    /usr/bin/sed "$@"
+}}
+creat_ipset && exit 12
+unset -f sed
+[ "$(wc -l < "${{SETS_DIR}}/chnroute" | tr -d ' ')" = "2" ] || exit 13
+[ -z "$(fss_fp_read chnroute 2>/dev/null)" ] || exit 14
+
+# Retry with healthy sed -> MUST rebuild all 3 entries and publish
+creat_ipset || exit 15
+[ "$(wc -l < "${{SETS_DIR}}/chnroute" | tr -d ' ')" = "3" ] || exit 16
+
+# Missing input with reuse=0 -> MUST fail and preserve existing 3 entries (no empty swap)
+FSS_CHNROUTE4_FILE="{tmp}/absent.txt"
+ss_basic_fp_reuse_chnroute=0
+creat_ipset && exit 17
+[ "$(wc -l < "${{SETS_DIR}}/chnroute" | tr -d ' ')" = "3" ] || exit 18
+"""
+            r1 = subprocess.run(["bash", "-c", ipset_script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(r1.returncode, 0, f"ipset stage test failed rc={r1.returncode} stderr={r1.stderr}")
+
+            # 2) P1-4: restart_dnsmasq MUST fail & clear fp on service failure OR dead UDP 53 listener
+            dm_script = f"""
+export FSS_FP_DIR="{tmp}/fp_dm"
+export FSS_ETC_RESOLV_CONF="{tmp}/resolv.conf"
+export FSS_DNSMASQ_POSTCONF_LINK="{tmp}/dnsmasq.postconf"
+export FSS_DNSMASQ_CONF_DIR="{tmp}/dnsmasq.d"
+export FSS_DNSMASQ_CUSTOM_CONF="{tmp}/custom.conf"
+export FSS_ETC_HOSTS="{tmp}/hosts"
+export FSS_ETC_HOSTS_DNSMASQ="{tmp}/hosts.dm"
+mkdir -p "${{FSS_DNSMASQ_CONF_DIR}}"
+printf 'nameserver 127.0.0.1\\n' > "${{FSS_ETC_RESOLV_CONF}}"
+printf '#!/bin/sh\\n' > "${{FSS_DNSMASQ_POSTCONF_LINK}}"
+printf 'address=/a.test/1.2.3.4\\n' > "${{FSS_DNSMASQ_CUSTOM_CONF}}"
+: > "${{FSS_ETC_HOSTS}}"
+: > "${{FSS_ETC_HOSTS_DNSMASQ}}"
+ss_basic_fp_reuse_dnsmasq=1
+ss_basic_dns_serverx=0
+DM_PORT53=1
+FAIL_SVC=0
+echo_date() {{ :; }}
+nvram() {{ echo 1; }}
+pidof() {{ [ "$1" = "dnsmasq" ] && echo 1234; }}
+detect_running_status() {{ return 0; }}
+detect_running_status3() {{ [ "$1" = "dnsmasq" ] && [ "$2" = "53" ] && [ "${{DM_PORT53}}" = "1" ]; }}
+service() {{
+    [ "${{FAIL_SVC}}" = "1" ] && return 1
+    cp "${{FSS_DNSMASQ_CUSTOM_CONF}}" "${{FSS_DNSMASQ_CUSTOM_CONF}}.live"
+}}
+{fn_code}
+# Phase A: healthy -> succeeds & publishes
+restart_dnsmasq || exit 20
+[ -n "$(fss_fp_read dnsmasq_main)" ] || exit 21
+# Phase B: config changes & service fails -> MUST fail & clear fp (NOT publish new sig!)
+FAIL_SVC=1
+printf 'address=/b.test/5.6.7.8\\n' > "${{FSS_DNSMASQ_CUSTOM_CONF}}"
+restart_dnsmasq && exit 22
+[ -z "$(fss_fp_read dnsmasq_main 2>/dev/null)" ] || exit 23
+grep -Fq 'a.test' "${{FSS_DNSMASQ_CUSTOM_CONF}}.live" || exit 24
+# Phase C: retry healthy -> rebuilds & syncs live
+FAIL_SVC=0
+restart_dnsmasq || exit 25
+grep -Fq 'b.test' "${{FSS_DNSMASQ_CUSTOM_CONF}}.live" || exit 26
+# Phase D: UDP 53 listener dead after restart -> MUST fail & clear fp
+DM_PORT53=0
+restart_dnsmasq && exit 27
+[ -z "$(fss_fp_read dnsmasq_main 2>/dev/null)" ] || exit 28
+"""
+            r2 = subprocess.run(["bash", "-c", dm_script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(r2.returncode, 0, f"dnsmasq fail test failed rc={r2.returncode} stderr={r2.stderr}")
+
+            # 3) P1-5: Mode 7 shunt_hot_reload=1 with dead port 3333 MUST fall back & actually call start_xray
+            shunt_fn = extract_shell_functions(
+                SSCONFIG_PATH,
+                FP_CORE_FNS + ["shunt_hot_restart_eligible", "shunt_configs_equivalent", "apply_ss"],
+            ).replace("/koolshare/ss/xray.json", "${XRAY_RUNTIME_CONF}").replace(
+                "/koolshare/scripts/ss_shunt_hot_reload.sh", "${FSS_HOT_SH}"
+            ).replace("/tmp/fss_shunt_prev_xray.json.", "${FSS_FP_DIR}/prev_xray.")
+            shunt_script = f"""
+export FSS_FP_DIR="{tmp}/fp_shunt"
+export XRAY_RUNTIME_CONF="{tmp}/xray.json"
+export FSS_HOT_SH="{tmp}/hot.sh"
+export FSS_PROC_ROOT="{tmp}/proc"
+export FSS_IPV6_RUNTIME_STATE_FILE="{tmp}/v6state"
+export FSS_SHUNT_DNS_READY_FILE="{tmp}/dnsready"
+export FSS_LAST_WAN_IP_FILE="{tmp}/wanip"
+mkdir -p "${{FSS_FP_DIR}}" "${{FSS_PROC_ROOT}}/9999"
+printf '{{"inbounds":[]}}\\n' > "${{XRAY_RUNTIME_CONF}}"
+printf '#!/bin/sh\\nexit 0\\n' > "${{FSS_HOT_SH}}"
+chmod 700 "${{FSS_HOT_SH}}"
+printf '9999 (xray) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 11111 0 0\\n' > "${{FSS_PROC_ROOT}}/9999/stat"
+printf 'xray run -c conf' > "${{FSS_PROC_ROOT}}/9999/cmdline"
+EVENTS="{tmp}/shunt_events.log"
+ss_basic_mode=7
+ss_basic_status=1
+ss_basic_shunt_hot_reload=1
+ss_basic_fp_reuse_xray=1
+ss_basic_fp_reuse_airport_dns=0
+ss_basic_proxy_ipv6=0
+ssconf_basic_node=1
+XRAY_3333_OK=0
+echo_date() {{ :; }}
+dbus() {{ :; }}
+pidof() {{ [ "$1" = "xray" ] && echo 9999; }}
+detect_running_status3() {{ [ "$2" != "3333" ] || [ "${{XRAY_3333_OK}}" = "1" ]; }}
+fss_base_load_current_node_env() {{ :; }}
+refresh_runtime_context() {{ :; }}
+preflight_ipv6_runtime_state() {{ return 0; }}
+ipv6_rule_policy_requires_restart() {{ return 1; }}
+read_ipv6_runtime_state() {{ FSS_IPV6_STATE_NODE_IPV4_ONLY=0; }}
+ss_pre_stop() {{ :; }}
+stop_status() {{ :; }}
+kill_process() {{ printf 'KILL_PROCESS\\n' >> "${{EVENTS}}"; }}
+kill_proxy_only() {{ printf 'KILL_PROXY\\n' >> "${{EVENTS}}"; }}
+remove_ss_trigger_job() {{ :; }}
+remove_ss_reboot_job() {{ :; }}
+kill_cron_job() {{ :; }}
+prepare_system() {{ :; }}
+resolv_server_ip() {{ :; }}
+add_current_server_ip_to_ignlist() {{ :; }}
+load_module() {{ :; }}
+creat_ipset() {{ :; }}
+create_dnsmasq_conf() {{ :; }}
+add_white_black() {{ :; }}
+creat_shunt_json() {{ :; }}
+prepare_shunt_ipv6_ingress() {{ return 0; }}
+should_bootstrap_dns_before_proxy() {{ return 1; }}
+restart_dnsmasq() {{ :; }}
+start_dns_x() {{ :; }}
+start_xray() {{ printf 'START_XRAY\\n' >> "${{EVENTS}}"; XRAY_3333_OK=1; }}
+get_proxy_server_ip() {{ :; }}
+install_fail_closed_guard() {{ return 0; }}
+reconcile_fail_closed_ipsets() {{ return 0; }}
+flush_iptables() {{ :; }}
+load_iptables() {{ return 0; }}
+verify_proxy_ingress_rules() {{ return 0; }}
+remove_fail_closed_guard() {{ return 0; }}
+record_running_status() {{ return 0; }}
+publish_ipv6_runtime_state() {{ return 0; }}
+auto_start() {{ :; }}
+write_cron_job() {{ :; }}
+set_ss_reboot_job() {{ :; }}
+write_numbers() {{ :; }}
+finish_start() {{ :; }}
+ss_post_start() {{ :; }}
+check_status() {{ :; }}
+close_in_five() {{ exit 1; }}
+{shunt_fn}
+fss_fp_publish xray "$(fss_fp_xray_input_sig "${{XRAY_RUNTIME_CONF}}")"
+fss_fp_publish xray_json "$(fss_fp_file_sig "${{XRAY_RUNTIME_CONF}}")"
+fss_fp_publish xray_proc_id "$(fss_fp_proc_identity 9999)"
+apply_ss || exit 30
+grep -Fxq 'START_XRAY' "${{EVENTS}}" || exit 31
+"""
+            r3 = subprocess.run(["bash", "-c", shunt_script], capture_output=True, text=True, timeout=20)
+            self.assertEqual(r3.returncode, 0, f"shunt port check test failed rc={r3.returncode} stderr={r3.stderr}")
+
+            # 4) P2-10: block_list.txt change invalidates fss_fp_airport_dns_sig
+            blk_script = f"""
+export FSS_FP_DIR="{tmp}/fp_blk"
+export FSS_NODE_DOMAINS_FILE="{tmp}/nd_blk"
+export FSS_SMARTDNS_NOIPSET_FILE="{tmp}/noip_blk"
+export FSS_ETC_HOSTS="{tmp}/h_blk"
+export FSS_ETC_HOSTS_DNSMASQ="{tmp}/hd_blk"
+export FSS_TMP_CHNLIST_FILE="{tmp}/chn_blk"
+export FSS_TMP_GFWLIST_FILE="{tmp}/gfw_blk"
+export FSS_TMP_WHITELIST_FILE="{tmp}/wl_blk"
+export FSS_TMP_BLACKLIST_FILE="{tmp}/bl_blk"
+export FSS_SHUNT_DNS_IPV6_FILE="{tmp}/sv6_blk"
+export FSS_DNS_RULES_DIR="{tmp}"
+export FSS_SHUNT_RUNTIME_PROXY_DOMAINS_FILE="{tmp}/sp_blk"
+export FSS_TMP_BLOCKLIST_FILE="{tmp}/block_list.txt"
+export FSS_TMP_WHITELIST_IP_FILE="{tmp}/whitelist_ip.txt"
+ss_basic_block_resov=1
+{fn_code}
+printf 'a.test\\n' > "${{FSS_TMP_BLOCKLIST_FILE}}"
+s1="$(fss_fp_airport_dns_sig 1)" || exit 40
+printf 'b.test\\n' > "${{FSS_TMP_BLOCKLIST_FILE}}"
+s2="$(fss_fp_airport_dns_sig 1)" || exit 41
+[ -n "${{s1}}" ] && [ -n "${{s2}}" ] && [ "${{s1}}" != "${{s2}}" ] || exit 42
+"""
+            r4 = subprocess.run(["bash", "-c", blk_script], capture_output=True, text=True, timeout=15)
+            self.assertEqual(r4.returncode, 0, f"block_list sig test failed rc={r4.returncode} stderr={r4.stderr}")
 
 
 if __name__ == "__main__":
