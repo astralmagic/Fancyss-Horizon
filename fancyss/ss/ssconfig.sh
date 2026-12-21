@@ -1615,6 +1615,7 @@ prepare_system() {
 	set_default "ss_basic_block_webrtc_ports" "common"
 	set_default "ss_basic_block_webrtc_ipv6" "1"
 	set_default "ss_basic_node_ipv4_only" "0"
+	set_default "ss_basic_fw_batch_restore" "0"
 	normalize_server_resolv_mode
 	
 	# 0. set skin, 不管是否能启动成功，都检测下皮肤是否正确，如果不对，则设置下皮肤
@@ -9589,63 +9590,25 @@ flush_ip6tables() {
 	fi
 	remove_anytls_merlinbox_compat_one ip6tables MERLINKBOX_PROXY_V6 FSS_ANYTLS_MB6
 
-	local NAT6_RULES=$(ip6tables -t nat -S 2>/dev/null | grep -E "SHADOWSOCKS6|3333|3334" | sort)
-	if [ -n "${NAT6_RULES}" ];then
-		echo_date "清除ip6tables nat规则..."
-		echo "${NAT6_RULES}" | while read line
-		do
-			local TYPE=$(echo "$line" | awk '{print $1}' | sed 's/^-//g')
-			if [ "${TYPE}" == "A" ];then
-				local CMD1=$(echo "$line" | sed 's/^-A/ip6tables -t nat -D/g')
-				run_bg $CMD1
-			elif [ "${TYPE}" == "N" ];then
-				local CMD2=$(echo "$line" | sed 's/^-N/ip6tables -t nat -F/g')
-				run_bg $CMD2
-				local CMD3=$(echo "$line" | sed 's/^-N/ip6tables -t nat -X/g')
-				run_bg $CMD3
-			fi
-		done
-	fi
+	local restore_v6="/tmp/fancyss_flush_ip6tables_$$.restore"
+	local has_v6=0
+	rm -f "${restore_v6}" >/dev/null 2>&1 || true
 
-	local MANGLE6_RULES=$(ip6tables -t mangle -S 2>/dev/null | grep -E "SHADOWSOCKS6|3333|3334|0x7" | sort)
-	if [ -n "${MANGLE6_RULES}" ];then
-		echo_date "清除ip6tables mangle规则..."
-		echo "${MANGLE6_RULES}" | while read line
-		do
-			local TYPE=$(echo "$line" | awk '{print $1}' | sed 's/^-//g')
-			if [ "${TYPE}" == "A" ];then
-				local CMD1=$(echo "$line" | sed 's/^-A/ip6tables -t mangle -D/g')
-				run_bg $CMD1
-			elif [ "${TYPE}" == "N" ];then
-				local CMD2=$(echo "$line" | sed 's/^-N/ip6tables -t mangle -F/g')
-				run_bg $CMD2
-				local CMD3=$(echo "$line" | sed 's/^-N/ip6tables -t mangle -X/g')
-				run_bg $CMD3
-			fi
-		done
-	fi
+	flush_iptables_restore_append ip6tables nat "SHADOWSOCKS6|3333|3334" "清除ip6tables nat规则..." "${restore_v6}" && has_v6=1
+	flush_iptables_restore_append ip6tables mangle "SHADOWSOCKS6|3333|3334|0x7" "清除ip6tables mangle规则..." "${restore_v6}" && has_v6=1
+	flush_iptables_restore_append ip6tables filter "SHADOWSOCKS6" "清除ip6tables filter规则..." "${restore_v6}" && has_v6=1
 
-	local FILTER6_RULES=$(ip6tables -t filter -S 2>/dev/null | grep -E "SHADOWSOCKS6" | sort)
-	if [ -n "${FILTER6_RULES}" ];then
-		echo_date "清除ip6tables filter规则..."
-		echo "${FILTER6_RULES}" | while read line
-		do
-			local TYPE=$(echo "$line" | awk '{print $1}' | sed 's/^-//g')
-			if [ "${TYPE}" == "A" ];then
-				local CMD1=$(echo "$line" | sed 's/^-A/ip6tables -t filter -D/g')
-				run_bg $CMD1
-			elif [ "${TYPE}" == "N" ];then
-				local CMD2=$(echo "$line" | sed 's/^-N/ip6tables -t filter -F/g')
-				run_bg $CMD2
-				local CMD3=$(echo "$line" | sed 's/^-N/ip6tables -t filter -X/g')
-				run_bg $CMD3
-			fi
-		done
+	if [ "${has_v6}" = "1" ] && ! ip6tables-restore -n < "${restore_v6}" >/dev/null 2>&1; then
+		echo_date "⚠️ip6tables-restore 批量清理失败，回退逐条清理..."
+		flush_iptables_legacy_table ip6tables nat "SHADOWSOCKS6|3333|3334" "回退清除ip6tables nat规则..."
+		flush_iptables_legacy_table ip6tables mangle "SHADOWSOCKS6|3333|3334|0x7" "回退清除ip6tables mangle规则..."
+		flush_iptables_legacy_table ip6tables filter "SHADOWSOCKS6" "回退清除ip6tables filter规则..."
 	fi
+	rm -f "${restore_v6}" >/dev/null 2>&1 || true
 
 	local ip6_rule_exist=$(ip -6 rule show 2>/dev/null | grep "lookup 310" | grep -c 310)
 	if [ -n "${ip6_rule_exist}" ]; then
-		until [ "${ip6_rule_exist}" == "0" ]; do
+		until [ "${ip6_rule_exist}" = "0" ]; do
 			IP6_ARG=$(ip -6 rule show 2>/dev/null | grep "lookup 310" | head -n 1 | cut -d " " -f3,4,5,6)
 			ip -6 rule del $IP6_ARG >/dev/null 2>&1
 			ip6_rule_exist=$(expr $ip6_rule_exist - 1)
@@ -9687,6 +9650,592 @@ fallback_ipv6_proxy_to_ipv4() {
 	stop_dns_process
 	start_dns_x || close_in_five flag
 	echo_date "✅ 已临时回退至IPv4代理+IPv6防泄漏模式，IPv4透明代理规则继续生效。"
+}
+
+fss_fw_batch_restore_enabled() {
+	[ "${ss_basic_fw_batch_restore:-0}" = "1" ]
+}
+
+fss_fw_batch_mktemp_dir() {
+	local out=""
+	local attempt=0
+	if type fss_mktemp_dir >/dev/null 2>&1; then
+		out="$(fss_mktemp_dir fss_fw_batch 2>/dev/null)" || out=""
+	fi
+	if [ -z "${out}" ] && type mktemp >/dev/null 2>&1; then
+		out="$(mktemp -d /tmp/fss_fw_batch.XXXXXX 2>/dev/null)" || out=""
+	fi
+	if [ -z "${out}" ]; then
+		while [ "${attempt}" -lt 32 ]; do
+			out="/tmp/fss_fw_batch.$$.${attempt}"
+			if (umask 077 && mkdir "${out}" 2>/dev/null); then
+				break
+			fi
+			out=""
+			attempt=$((attempt + 1))
+		done
+	fi
+	[ -n "${out}" ] && [ -d "${out}" ] || return 1
+	printf '%s\n' "${out}"
+}
+
+fss_fw_batch_capabilities_ready() {
+	type iptables-restore >/dev/null 2>&1 || return 1
+	if ! iptables-restore --help 2>&1 | grep -Eq -- '--noflush|\[?-n'; then
+		return 1
+	fi
+	local need_v6="0"
+	if type ipv6_proxy_uses_tproxy >/dev/null 2>&1 && { ipv6_proxy_uses_tproxy || ipv6_proxy_uses_reject_fw; }; then
+		need_v6="1"
+	elif [ "${ss_basic_proxy_ipv6:-0}" = "1" ]; then
+		need_v6="1"
+	fi
+	if [ "${need_v6}" = "1" ]; then
+		type ip6tables-restore >/dev/null 2>&1 || return 1
+		if ! ip6tables-restore --help 2>&1 | grep -Eq -- '--noflush|\[?-n'; then
+			return 1
+		fi
+	fi
+	return 0
+}
+
+fss_fw_batch_match_pattern() {
+	local fam="$1"
+	local tbl="$2"
+	case "${fam}:${tbl}" in
+	v4:nat) echo "SHADOWSOCKS|3333" ;;
+	v4:mangle) echo "SHADOWSOCKS|3333|0x7|FSS_ANYTLS_MB4" ;;
+	v4:filter) echo "SHADOWSOCKS" ;;
+	v6:nat) echo "SHADOWSOCKS6|3333|3334" ;;
+	v6:mangle) echo "SHADOWSOCKS6|3333|3334|0x7|FSS_ANYTLS_MB6" ;;
+	v6:filter) echo "SHADOWSOCKS6" ;;
+	*) return 1 ;;
+	esac
+}
+
+fss_fw_batch_snapshot_table() {
+	local fam="$1"
+	local tbl="$2"
+	local snap_dir="$3"
+	local real_cmd="iptables"
+	[ "${fam}" = "v6" ] && real_cmd="ip6tables"
+	local match=""
+	match="$(fss_fw_batch_match_pattern "${fam}" "${tbl}")" || return 1
+
+	local live_s=""
+	live_s="$(command "${real_cmd}" -t "${tbl}" -S 2>/dev/null)" || live_s=""
+	printf '%s\n' "${live_s}" > "${snap_dir}/${fam}_${tbl}.live"
+
+	local matched=""
+	matched="$(printf '%s\n' "${live_s}" | grep -E "${match}" | grep -Fv "FSS_FC_GUARD" || true)"
+	printf '%s\n' "${matched}" > "${snap_dir}/${fam}_${tbl}.matched"
+	return 0
+}
+
+fss_fw_batch_build_cleanup_lines() {
+	local matched_file="$1"
+	local line=""
+	local chain=""
+	[ -s "${matched_file}" ] || return 0
+	while IFS= read -r line; do
+		case "${line}" in
+		-A\ *)
+			printf -- '-D %s\n' "${line#-A }"
+			;;
+		esac
+	done < "${matched_file}"
+	while IFS= read -r line; do
+		case "${line}" in
+		-N\ *)
+			chain="${line#-N }"
+			printf -- '-F %s\n-X %s\n' "${chain}" "${chain}"
+			;;
+		esac
+	done < "${matched_file}"
+}
+
+fss_fw_batch_build_rollback_restore() {
+	local fam="$1"
+	local tbl="$2"
+	local snap_dir="$3"
+	local out_file="${snap_dir}/${fam}_${tbl}.rollback"
+	local real_cmd="iptables"
+	[ "${fam}" = "v6" ] && real_cmd="ip6tables"
+	local match=""
+	match="$(fss_fw_batch_match_pattern "${fam}" "${tbl}")" || return 1
+
+	# Capture CURRENT partial state so rollback removes partial rules/chains first, then re-applies pre-commit matched rules
+	local cur_matched_file="${snap_dir}/${fam}_${tbl}.cur_matched"
+	command "${real_cmd}" -t "${tbl}" -S 2>/dev/null | grep -E "${match}" | grep -Fv "FSS_FC_GUARD" > "${cur_matched_file}" || true
+	local prev_matched_file="${snap_dir}/${fam}_${tbl}.matched"
+
+	if [ ! -s "${cur_matched_file}" ] && [ ! -s "${prev_matched_file}" ]; then
+		return 0
+	fi
+	{
+		printf '*%s\n' "${tbl}"
+		fss_fw_batch_build_cleanup_lines "${cur_matched_file}"
+		if [ -s "${prev_matched_file}" ]; then
+			local line=""
+			while IFS= read -r line; do
+				case "${line}" in
+				-N\ *) printf '%s\n' "${line}" ;;
+				esac
+			done < "${prev_matched_file}"
+			while IFS= read -r line; do
+				case "${line}" in
+				-A\ *) printf '%s\n' "${line}" ;;
+				esac
+			done < "${prev_matched_file}"
+		fi
+		echo "COMMIT"
+	} > "${out_file}"
+	return 0
+}
+
+fss_fw_batch_is_plugin_chain() {
+	case "$1" in
+	SHADOWSOCKS*|FSS_ANYTLS_MB*) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+fss_fw_batch_capture_cmd() {
+	local fam="$1"
+	local real_cmd="$2"
+	shift 2
+	local tbl="filter"
+	local op=""
+	local chain=""
+	local has_line_numbers="0"
+	local arg=""
+	local rest=""
+	local prev_was_t="0"
+	local prev_was_w="0"
+	local pos_args=""
+
+	# Safety invariant: candidate rules MUST NEVER reference Fail-Closed Guard chains
+	for arg in "$@"; do
+		case "${arg}" in
+		*FSS_FC_GUARD*)
+			echo_date "错误：批量防火墙候选规则违规引用保护链（${arg}），中止生成。"
+			return 1
+			;;
+		esac
+	done
+
+	# Parse -t <table> and strip -w / -n / -v
+	while [ "$#" -gt 0 ]; do
+		arg="$1"
+		shift
+		if [ "${arg}" = "-t" ] && [ "$#" -gt 0 ]; then
+			tbl="$1"
+			shift
+			continue
+		fi
+		if [ "${arg}" = "-w" ]; then
+			if [ "$#" -gt 0 ]; then
+				case "$1" in
+				''|*[!0-9]*) ;;
+				*) shift ;;
+				esac
+			fi
+			continue
+		fi
+		if [ "${arg}" = "--wait" ]; then
+			continue
+		fi
+		if [ "${arg}" = "--line-numbers" ]; then
+			has_line_numbers="1"
+			continue
+		fi
+		if [ -z "${op}" ]; then
+			case "${arg}" in
+			-n|-v) continue ;;
+			-N|-F|-X|-A|-I|-D|-C|-L|-nvL|-nL|-vL|-S)
+				op="${arg}"
+				continue
+				;;
+			esac
+		fi
+		if [ -z "${chain}" ]; then
+			case "${arg}" in
+			-n|-v) continue ;;
+			*)
+				chain="${arg}"
+				continue
+				;;
+			esac
+		fi
+		rest="${rest}${rest:+ }${arg}"
+	done
+
+	local chains_file="${FSS_BATCH_DIR}/${fam}_${tbl}.chains"
+	local rules_file="${FSS_BATCH_DIR}/${fam}_${tbl}.rules"
+	local ops_file="${FSS_BATCH_DIR}/${fam}_${tbl}.ops"
+	touch "${chains_file}" "${rules_file}" "${ops_file}"
+
+	case "${op}" in
+	-L|-nvL|-nL|-vL)
+		if [ -n "${chain}" ] && fss_fw_batch_is_plugin_chain "${chain}"; then
+			grep -Fxq "${chain}" "${chains_file}" 2>/dev/null
+			return $?
+		fi
+		if [ "${tbl}" = "nat" ] && [ "${chain}" = "PREROUTING" ]; then
+			command "${real_cmd}" -t "${tbl}" -S PREROUTING 2>/dev/null \
+				| grep -E '^-A PREROUTING ' \
+				| grep -Ev 'SHADOWSOCKS|3333|3334|FSS_ANYTLS_MB' \
+				| awk 'BEGIN { print "Chain PREROUTING (policy ACCEPT)"; print "num   pkts bytes target" } { printf "%d 0 0 %s\n", NR, $0 }'
+			return 0
+		fi
+		if [ -n "${chain}" ]; then
+			command "${real_cmd}" -t "${tbl}" -L "${chain}" >/dev/null 2>&1
+		else
+			command "${real_cmd}" -t "${tbl}" -L >/dev/null 2>&1
+		fi
+		return $?
+		;;
+	-S)
+		if [ -n "${chain}" ]; then
+			command "${real_cmd}" -t "${tbl}" -S "${chain}" 2>/dev/null
+		else
+			command "${real_cmd}" -t "${tbl}" -S 2>/dev/null
+		fi
+		return $?
+		;;
+	-C)
+		local cand_line="${chain} ${rest}"
+		grep -Fxq -- "${cand_line}" "${rules_file}" 2>/dev/null
+		return $?
+		;;
+	-N)
+		[ -n "${chain}" ] || return 1
+		if grep -Fxq "${chain}" "${chains_file}" 2>/dev/null; then
+			return 1
+		fi
+		printf '%s\n' "${chain}" >> "${chains_file}"
+		printf -- '-N %s\n' "${chain}" >> "${ops_file}"
+		return 0
+		;;
+	-F)
+		[ -n "${chain}" ] || return 0
+		if grep -Fxq "${chain}" "${chains_file}" 2>/dev/null; then
+			printf -- '-F %s\n' "${chain}" >> "${ops_file}"
+			grep -Fv -- "${chain} " "${rules_file}" > "${rules_file}.tmp" 2>/dev/null || true
+			mv -f "${rules_file}.tmp" "${rules_file}"
+		fi
+		return 0
+		;;
+	-X)
+		[ -n "${chain}" ] || return 0
+		if grep -Fxq "${chain}" "${chains_file}" 2>/dev/null; then
+			printf -- '-X %s\n' "${chain}" >> "${ops_file}"
+			grep -Fxv -- "${chain}" "${chains_file}" > "${chains_file}.tmp" 2>/dev/null || true
+			mv -f "${chains_file}.tmp" "${chains_file}"
+		fi
+		return 0
+		;;
+	-A)
+		[ -n "${chain}" ] || return 1
+		printf -- '-A %s %s\n' "${chain}" "${rest}" >> "${ops_file}"
+		printf '%s %s\n' "${chain}" "${rest}" >> "${rules_file}"
+		return 0
+		;;
+	-I)
+		[ -n "${chain}" ] || return 1
+		# Strip optional numeric index when recording into candidate rules_file for -C dedup
+		local first_tok="${rest%% *}"
+		local rule_body="${rest}"
+		case "${first_tok}" in
+		''|*[!0-9]*) ;;
+		*)
+			if [ "${rest}" != "${first_tok}" ]; then
+				rule_body="${rest#* }"
+			fi
+			;;
+		esac
+		printf -- '-I %s %s\n' "${chain}" "${rest}" >> "${ops_file}"
+		printf '%s %s\n' "${chain}" "${rule_body}" >> "${rules_file}"
+		return 0
+		;;
+	-D)
+		[ -n "${chain}" ] || return 1
+		local cand_line="${chain} ${rest}"
+		if grep -Fxq -- "${cand_line}" "${rules_file}" 2>/dev/null; then
+			printf -- '-D %s %s\n' "${chain}" "${rest}" >> "${ops_file}"
+			grep -Fxv -- "${cand_line}" "${rules_file}" > "${rules_file}.tmp" 2>/dev/null || true
+			mv -f "${rules_file}.tmp" "${rules_file}"
+			return 0
+		fi
+		return 1
+		;;
+	*)
+		return 0
+		;;
+	esac
+}
+
+fss_fw_batch_capture_ip() {
+	local ip_ops="${FSS_BATCH_DIR}/ip_ops.txt"
+	case " $* " in
+	*" rule add "*|*" rule del "*|*" route add "*|*" route del "*|*" route replace "*)
+		printf '%s\n' "$*" >> "${ip_ops}"
+		return 0
+		;;
+	*)
+		command ip "$@"
+		return $?
+		;;
+	esac
+}
+
+fss_fw_batch_prepare_candidates() {
+	local batch_dir="$1"
+	local fam="" tbl=""
+
+	for fam in v4 v6; do
+		for tbl in nat mangle filter; do
+			fss_fw_batch_snapshot_table "${fam}" "${tbl}" "${batch_dir}" || return 1
+		done
+	done
+
+	# Generate candidate ops in an isolated subshell shadowing iptables/ip6tables/ip
+	(
+		FSS_BATCH_DIR="${batch_dir}"
+		iptables() { fss_fw_batch_capture_cmd v4 iptables "$@"; }
+		ip6tables() { fss_fw_batch_capture_cmd v6 ip6tables "$@"; }
+		ip() { fss_fw_batch_capture_ip "$@"; }
+		_start_iptables
+	) || return 1
+
+	# Assemble per-family, per-table atomic restore scripts
+	for fam in v4 v6; do
+		for tbl in nat mangle filter; do
+			local matched_f="${batch_dir}/${fam}_${tbl}.matched"
+			local ops_f="${batch_dir}/${fam}_${tbl}.ops"
+			local restore_f="${batch_dir}/${fam}_${tbl}.restore"
+			if [ ! -s "${matched_f}" ] && [ ! -s "${ops_f}" ]; then
+				continue
+			fi
+			{
+				printf '*%s\n' "${tbl}"
+				fss_fw_batch_build_cleanup_lines "${matched_f}"
+				[ -s "${ops_f}" ] && cat "${ops_f}"
+				echo "COMMIT"
+			} > "${restore_f}"
+		done
+	done
+	return 0
+}
+
+fss_fw_batch_validate_candidates() {
+	local batch_dir="$1"
+	local fam="" tbl="" rf="" last_line=""
+	local v4_nat_rf="${batch_dir}/v4_nat.restore"
+
+	[ -s "${v4_nat_rf}" ] || return 1
+	grep -Fq -- "-j SHADOWSOCKS" "${v4_nat_rf}" || return 1
+
+	for fam in v4 v6; do
+		for tbl in nat mangle filter; do
+			rf="${batch_dir}/${fam}_${tbl}.restore"
+			[ -f "${rf}" ] || continue
+			# Never touch Fail-Closed Guard chains
+			if grep -Fq "FSS_FC_GUARD" "${rf}"; then
+				echo_date "错误：候选批量规则 ${fam}/${tbl} 含保护链引用，拒绝提交。"
+				return 1
+			fi
+			# Never flush or rewrite built-in chain policies
+			if grep -Eq '^:(PREROUTING|INPUT|FORWARD|OUTPUT|POSTROUTING)[[:space:]]' "${rf}"; then
+				echo_date "错误：候选批量规则 ${fam}/${tbl} 含内建表策略覆盖，拒绝提交。"
+				return 1
+			fi
+			last_line="$(tail -n 1 "${rf}" 2>/dev/null)"
+			if [ "${last_line}" != "COMMIT" ]; then
+				echo_date "错误：候选批量规则 ${fam}/${tbl} 缺少 COMMIT 结束标记，拒绝提交。"
+				return 1
+			fi
+		done
+	done
+
+	local v6_tproxy="0"
+	local v6_reject="0"
+	if type ipv6_proxy_uses_tproxy >/dev/null 2>&1; then
+		ipv6_proxy_uses_tproxy && v6_tproxy="1"
+		ipv6_proxy_uses_reject_fw && v6_reject="1"
+	elif [ "${ss_basic_proxy_ipv6:-0}" = "1" ]; then
+		v6_tproxy="1"
+	fi
+	if [ "${v6_tproxy}" = "1" ]; then
+		[ -s "${batch_dir}/v6_nat.restore" ] && grep -Fq -- "-j SHADOWSOCKS6" "${batch_dir}/v6_nat.restore" || return 1
+	fi
+	if [ "${v6_reject}" = "1" ]; then
+		[ -s "${batch_dir}/v6_filter.restore" ] && grep -Fq -- "-j SHADOWSOCKS6_BLOCK" "${batch_dir}/v6_filter.restore" || return 1
+	fi
+	return 0
+}
+
+verify_firewall_batch_postchecks() {
+	verify_proxy_ingress_rules || return 1
+	if [ "${mangle:-0}" = "1" ]; then
+		iptables -t mangle -C PREROUTING -p udp -j SHADOWSOCKS >/dev/null 2>&1 || return 1
+	fi
+	iptables -t filter -C FORWARD -p udp --dport 443 -j SHADOWSOCKS >/dev/null 2>&1 || return 1
+	if [ "${ss_basic_block_webrtc:-0}" = "1" ]; then
+		if [ "$(get_webrtc_block_action 2>/dev/null || echo reject)" = "proxy" ] && [ "${mangle:-0}" = "1" ] && proxy_core_supports_udp; then
+			iptables -t mangle -C PREROUTING -i br+ -p udp -j SHADOWSOCKS_WEBRTC >/dev/null 2>&1 || return 1
+		else
+			iptables -t filter -C FORWARD -i br+ -p udp -j SHADOWSOCKS_WEBRTC >/dev/null 2>&1 || return 1
+		fi
+	fi
+	if [ "${ss_basic_dns_hijack:-0}" = "1" ]; then
+		iptables -t nat -S PREROUTING 2>/dev/null | grep -Fq -- "SHADOWSOCKS_DNS_" || return 1
+	fi
+	if type ipset >/dev/null 2>&1; then
+		ipset list ignlist >/dev/null 2>&1 || return 1
+	fi
+	return 0
+}
+
+fss_fw_batch_rollback_committed() {
+	local batch_dir="$1"
+	local committed="$2"
+	local item="" fam="" tbl="" restore_cmd="" rb_file=""
+	local rc=0
+
+	for item in ${committed}; do
+		fam="${item%%:*}"
+		tbl="${item#*:}"
+		restore_cmd="iptables-restore"
+		[ "${fam}" = "v6" ] && restore_cmd="ip6tables-restore"
+		fss_fw_batch_build_rollback_restore "${fam}" "${tbl}" "${batch_dir}" || { rc=1; continue; }
+		rb_file="${batch_dir}/${fam}_${tbl}.rollback"
+		if [ -s "${rb_file}" ]; then
+			if ! "${restore_cmd}" -n < "${rb_file}" >/dev/null 2>&1; then
+				echo_date "错误：回滚 ${fam}/${tbl} 上次有效防火墙规则失败！"
+				rc=1
+			fi
+		fi
+	done
+	return "${rc}"
+}
+
+fss_fw_batch_apply() {
+	local batch_dir=""
+	local committed=""
+	local fam="" tbl="" rf="" restore_cmd=""
+	local ip_line=""
+
+	if ! fss_fw_batch_capabilities_ready; then
+		echo_date "⚠️当前系统缺少批量 restore -n 能力，改用受保护的现有逐条装载路径。"
+		return 2
+	fi
+
+	batch_dir="$(fss_fw_batch_mktemp_dir)" || {
+		echo_date "⚠️无法创建批量防火墙暂存目录，改用受保护的现有逐条装载路径。"
+		return 2
+	}
+
+	if ! fss_fw_batch_prepare_candidates "${batch_dir}"; then
+		rm -rf "${batch_dir}" >/dev/null 2>&1 || true
+		echo_date "⚠️生成批量防火墙候选规则失败（尚未改动现网表），改用受保护的现有逐条装载路径。"
+		return 2
+	fi
+
+	if ! fss_fw_batch_validate_candidates "${batch_dir}"; then
+		rm -rf "${batch_dir}" >/dev/null 2>&1 || true
+		echo_date "⚠️候选批量规则预检未通过（尚未改动现网表），改用受保护的现有逐条装载路径。"
+		return 2
+	fi
+
+	# Stage 3: Commit policy routes first (if any)
+	if [ -s "${batch_dir}/ip_ops.txt" ]; then
+		while IFS= read -r ip_line; do
+			[ -n "${ip_line}" ] || continue
+			# shellcheck disable=SC2086
+			if ! ip ${ip_line} >/dev/null 2>&1; then
+				echo_date "错误：批量提交策略路由失败（ip ${ip_line}），中止提交并保留保护链。"
+				rm -rf "${batch_dir}" >/dev/null 2>&1 || true
+				return 1
+			fi
+		done < "${batch_dir}/ip_ops.txt"
+	fi
+
+	# Commit each family/table atomically; record progress to forbid blind legacy append on partial commit
+	for fam in v4 v6; do
+		restore_cmd="iptables-restore"
+		[ "${fam}" = "v6" ] && restore_cmd="ip6tables-restore"
+		for tbl in nat mangle filter; do
+			rf="${batch_dir}/${fam}_${tbl}.restore"
+			[ -s "${rf}" ] || continue
+			if ! "${restore_cmd}" -n < "${rf}" >/dev/null 2>&1; then
+				echo_date "错误：批量提交 ${fam}/${tbl} 失败（已提交表：${committed:-无}），禁止追加旧路径，开始受保护恢复..."
+				if [ -n "${committed}" ]; then
+					fss_fw_batch_rollback_committed "${batch_dir}" "${committed}" || true
+				fi
+				rm -rf "${batch_dir}" >/dev/null 2>&1 || true
+				return 1
+			fi
+			committed="${committed}${committed:+ }${fam}:${tbl}"
+		done
+	done
+
+	if ! verify_firewall_batch_postchecks; then
+		echo_date "错误：批量提交后入口与规则核验失败，开始受保护恢复..."
+		if [ -n "${committed}" ]; then
+			fss_fw_batch_rollback_committed "${batch_dir}" "${committed}" || true
+		fi
+		rm -rf "${batch_dir}" >/dev/null 2>&1 || true
+		return 1
+	fi
+
+	rm -rf "${batch_dir}" >/dev/null 2>&1 || true
+	return 0
+}
+
+fss_apply_guarded_firewall_reload() {
+	local caller_label="${1:-firewall_reload}"
+	local FSS_FAIL_CLOSED_RESTART=1
+	local batch_rc=2
+
+	if ! install_fail_closed_guard; then
+		echo_date "错误：[${caller_label}] 安装 Fail-Closed 保护链失败，中止防火墙重载以保留既有状态。"
+		return 1
+	fi
+
+	if fss_fw_batch_restore_enabled; then
+		fss_fw_batch_apply
+		batch_rc=$?
+		if [ "${batch_rc}" = "0" ]; then
+			firewall_profile > "${FIREWALL_PROFILE}" 2>/dev/null || true
+			if ! remove_fail_closed_guard; then
+				echo_date "警告：[${caller_label}] 批量提交成功但卸载临时保护链失败！"
+				return 1
+			fi
+			return 0
+		fi
+		if [ "${batch_rc}" = "1" ]; then
+			# Partial commit failed: Guard stays active until explicitly verified or user/caller recovers
+			echo_date "错误：[${caller_label}] 批量提交异常，已保留 Fail-Closed 保护链（FSS_FC_GUARD/FSS_FC_GUARD6）防止直连泄漏；请执行 /koolshare/ss/ssconfig.sh restart 或关闭插件恢复。"
+			return 1
+		fi
+		# batch_rc == 2: capability/pre-commit validation fallback (ZERO live tables touched) -> safe to run guarded legacy path
+	fi
+
+	flush_iptables
+	if ! load_iptables; then
+		echo_date "错误：[${caller_label}] 防火墙规则装载失败，保留 Fail-Closed 保护链（FSS_FC_GUARD/FSS_FC_GUARD6）；请执行 /koolshare/ss/ssconfig.sh restart 或关闭插件恢复。"
+		return 1
+	fi
+	if ! verify_proxy_ingress_rules; then
+		echo_date "错误：[${caller_label}] 透明代理入口核验失败，保留 Fail-Closed 保护链不予卸载！"
+		return 1
+	fi
+	if ! remove_fail_closed_guard; then
+		echo_date "警告：[${caller_label}] 卸载临时 Fail-Closed 保护链失败！"
+		return 1
+	fi
+	return 0
 }
 
 load_iptables() {
@@ -11267,13 +11816,35 @@ apply_ss() {
 			echo_date "错误：原子重建 ignlist 失败，保留 Fail-Closed 保护链并中止规则替换。"
 			close_in_five flag
 		fi
-		flush_iptables
+		if [ "${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-}" = "1" ] && ! commit_shunt_ipv6_ingress; then
+			echo_date "错误：无法启用分流 IPv6 引流规则。"
+			close_in_five flag
+		fi
+		local _apply_batch_done="0"
+		if type fss_fw_batch_restore_enabled >/dev/null 2>&1 && fss_fw_batch_restore_enabled; then
+			local _apply_batch_rc=2
+			fss_fw_batch_apply
+			_apply_batch_rc=$?
+			if [ "${_apply_batch_rc}" = "0" ]; then
+				firewall_profile > "${FIREWALL_PROFILE}" 2>/dev/null || true
+				_apply_batch_done="1"
+			elif [ "${_apply_batch_rc}" = "1" ]; then
+				echo_date "错误：批量提交防火墙失败，保留 Fail-Closed 保护链（FSS_FC_GUARD/FSS_FC_GUARD6）；请执行 /koolshare/ss/ssconfig.sh restart 或关闭插件恢复。"
+				close_in_five flag
+				return 1
+			fi
+		fi
+		if [ "${_apply_batch_done}" != "1" ]; then
+			flush_iptables
+			load_iptables || return 1
+		fi
+	else
+		if [ "${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-}" = "1" ] && ! commit_shunt_ipv6_ingress; then
+			echo_date "错误：无法启用分流 IPv6 引流规则。"
+			close_in_five flag
+		fi
+		load_iptables || return 1
 	fi
-	if [ "${FSS_SHUNT_IPV6_INGRESS_ACTIVE:-}" = "1" ] && ! commit_shunt_ipv6_ingress; then
-		echo_date "错误：无法启用分流 IPv6 引流规则。"
-		close_in_five flag
-	fi
-	load_iptables || return 1
 	if [ "${FSS_FAIL_CLOSED_RESTART}" = "1" ]; then
 		if [ -n "${rollback_node}" ] && { [ "${ssconf_basic_node}" != "${rollback_node}" ] ||
 			[ -z "$(fss_socks5_open_bin 2>/dev/null)" ]; }; then
@@ -11537,6 +12108,10 @@ recover_ipv6() {
 }
 
 reload_waiting_ipv6_firewall() {
+	if type fss_apply_guarded_firewall_reload >/dev/null 2>&1; then
+		fss_apply_guarded_firewall_reload "reload_waiting_ipv6_firewall"
+		return $?
+	fi
 	local FSS_FAIL_CLOSED_RESTART=1
 	install_fail_closed_guard || return 1
 	flush_iptables
@@ -11595,8 +12170,13 @@ apply_ss_by_nat() {
 			schedule_ipv6_delayed_recovery || return 1
 		fi
 	else
-		flush_iptables
-		load_iptables || return 1
+		if type fss_apply_guarded_firewall_reload >/dev/null 2>&1; then
+			fss_apply_guarded_firewall_reload "apply_ss_by_nat" || return 1
+		else
+			local FSS_FAIL_CLOSED_RESTART=1
+			flush_iptables
+			load_iptables || return 1
+		fi
 		if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
 			publish_ipv6_runtime_state || return 1
 		fi
@@ -11652,6 +12232,7 @@ reload_iptables_only() {
 	set_default "ss_basic_block_webrtc_ports" "common"
 	set_default "ss_basic_block_webrtc_ipv6" "1"
 	set_default "ss_basic_node_ipv4_only" "0"
+	set_default "ss_basic_fw_batch_restore" "0"
 	if [ "${ss_basic_udpoff}" != "1" -a "${ss_basic_udpall}" != "1" ]; then
 		ss_basic_udpoff=1
 		ss_basic_udpall=0
@@ -11683,11 +12264,19 @@ reload_iptables_only() {
 		reload_waiting_ipv6_firewall
 		return $?
 	fi
-	flush_iptables
-	load_iptables || {
-		echo_date "[partial-reload] 防火墙规则加载失败，回退完整重启。"
-		return 1
-	}
+	if type fss_apply_guarded_firewall_reload >/dev/null 2>&1; then
+		fss_apply_guarded_firewall_reload "reload_iptables_only" || {
+			echo_date "[partial-reload] 防火墙规则加载失败，保留保护状态并回退完整重启。"
+			return 1
+		}
+	else
+		local FSS_FAIL_CLOSED_RESTART=1
+		flush_iptables
+		load_iptables || {
+			echo_date "[partial-reload] 防火墙规则加载失败，回退完整重启。"
+			return 1
+		}
+	fi
 	if [ "${FSS_IPV6_WAIT_STATE:-ready}" = "waiting" ]; then
 		publish_ipv6_runtime_state || return 1
 	fi
