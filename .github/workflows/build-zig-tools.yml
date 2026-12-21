@@ -11,6 +11,16 @@ on:
       - 'tool/node-tool/**'
       - 'tool/anytls-zig'
       - 'tool/anytls-zig/**'
+      - 'tool/geotool'
+      - 'tool/geotool/**'
+      - 'tool/xapi-tool'
+      - 'tool/xapi-tool/**'
+      - 'tool/status-tool'
+      - 'tool/status-tool/**'
+      - 'tool/webtest-tool'
+      - 'tool/webtest-tool/**'
+      - 'tool/ws-tool'
+      - 'tool/ws-tool/**'
       - 'binaries/zig-linux-compat.sh'
       - 'binaries/Makefile'
       - '.github/workflows/build-zig-tools.yml'
@@ -24,6 +34,16 @@ on:
       - 'tool/node-tool/**'
       - 'tool/anytls-zig'
       - 'tool/anytls-zig/**'
+      - 'tool/geotool'
+      - 'tool/geotool/**'
+      - 'tool/xapi-tool'
+      - 'tool/xapi-tool/**'
+      - 'tool/status-tool'
+      - 'tool/status-tool/**'
+      - 'tool/webtest-tool'
+      - 'tool/webtest-tool/**'
+      - 'tool/ws-tool'
+      - 'tool/ws-tool/**'
       - 'binaries/zig-linux-compat.sh'
       - 'binaries/Makefile'
       - '.github/workflows/build-zig-tools.yml'
@@ -87,9 +107,47 @@ jobs:
       - name: Validate requested build targets
         env:
           TOOLS_INPUT: ${{ inputs.tools }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          raw_targets="${TOOLS_INPUT:-update_sub_tool update_node_tool update_anytls_zig}"
+          raw_targets="${TOOLS_INPUT:-}"
+          if [ -z "${raw_targets}" ]; then
+            diff_range=""
+            if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA}" ]; then
+              git fetch --no-tags --depth=1 origin "${PR_BASE_SHA}" >/dev/null 2>&1 || true
+              diff_range="${PR_BASE_SHA}...HEAD"
+            elif [ "${EVENT_NAME}" = "push" ] && [ -n "${PUSH_BEFORE_SHA}" ] && [ "${PUSH_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+              git fetch --no-tags --depth=1 origin "${PUSH_BEFORE_SHA}" >/dev/null 2>&1 || true
+              diff_range="${PUSH_BEFORE_SHA}..HEAD"
+            fi
+            detected=()
+            if [ -n "${diff_range}" ]; then
+              changed_files="$(git diff --name-only "${diff_range}" 2>/dev/null || true)"
+              for pair in \
+                "tool/sub-tool:update_sub_tool" \
+                "tool/node-tool:update_node_tool" \
+                "tool/anytls-zig:update_anytls_zig" \
+                "tool/geotool:update_geotool" \
+                "tool/xapi-tool:update_xapi_tool" \
+                "tool/status-tool:update_status_tool" \
+                "tool/webtest-tool:update_webtest_tool" \
+                "tool/ws-tool:update_websocketd"
+              do
+                prefix="${pair%%:*}"
+                target="${pair#*:}"
+                if printf '%s\n' "${changed_files}" | grep -Eq "^${prefix}(/|$)"; then
+                  detected+=("${target}")
+                fi
+              done
+            fi
+            if [ "${#detected[@]}" -gt 0 ]; then
+              raw_targets="${detected[*]}"
+            else
+              raw_targets="update_sub_tool update_node_tool update_anytls_zig"
+            fi
+          fi
           validated=()
           for tok in ${raw_targets}; do
             case "${tok}" in
@@ -122,6 +180,20 @@ jobs:
             *" update_geotool "*)
               if grep -q '"test"' tool/geotool/build.zig; then
                 (cd tool/geotool && /opt/zig-0.15.2/zig build test)
+              fi
+              ;;
+          esac
+          case " ${targets} " in
+            *" update_xapi_tool "*)
+              if grep -q '"test"' tool/xapi-tool/build.zig; then
+                (cd tool/xapi-tool && /opt/zig-0.15.2/zig build test)
+              fi
+              ;;
+          esac
+          case " ${targets} " in
+            *" update_websocketd "*)
+              if grep -q '"test"' tool/ws-tool/build.zig; then
+                (cd tool/ws-tool && /opt/zig-0.15.2/zig build test)
               fi
               ;;
           esac
