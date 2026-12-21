@@ -8290,10 +8290,11 @@ function save() {
 	}
 	var post_dbus = compfilter(get_compare_store(), dbus);
 	if (typeof db_acl !== "undefined" && db_acl) {
-		var aclClearRegex = /^ss_acl_(?:ip|mac|match|name)_(\d+)$/;
+		// 增删行会立即写库并刷新 db_acl。复用行号时，页面初始值可能已过期。
+		var aclRowRegex = /^ss_acl_(name|mode|port|udp|quic|ip|mac|match)_\d+$/;
 		for (var aclKey in dbus) {
-			if (aclClearRegex.test(aclKey) && dbus[aclKey] === "" && db_acl[aclKey]) {
-				post_dbus[aclKey] = "";
+			if (aclRowRegex.test(aclKey) && dbus[aclKey] !== (db_acl[aclKey] || "")) {
+				post_dbus[aclKey] = dbus[aclKey];
 			}
 		}
 	}
@@ -16957,7 +16958,7 @@ function render_acl_source_cell(rowid, ip, mac, matchMode) {
 	var code = '';
 	code += '<td width="16%">';
 	code += '<div id="ss_acl_src_span_' + rowid + '" style="display:flex;flex-direction:column;gap:2px;cursor:help;" data-acl-ip="' + escape_acl_attr(ip) + '" data-acl-mac="' + escape_acl_attr(macLower) + '" data-acl-match="' + escape_acl_attr(matchMode || "") + '" data-acl-tip="' + escape_acl_attr(title) + '" onmouseenter="show_acl_source_tip(event, this)" onmousemove="move_acl_source_tip(event)" onmouseleave="hide_acl_source_tip()">';
-	code += '<input type="text" maxlength="18" id="ss_acl_ip_' + rowid + '" class="input_option_2" value="' + escape_acl_attr(ip) + '" placeholder="IP/CIDR(可空)" style="width:94%;margin:0 auto;height:22px;line-height:22px;text-align:center;box-sizing:border-box;" oninput="handle_acl_match_change(\'ss_acl_match_' + rowid + '\')" />';
+	code += '<input type="text" maxlength="18" id="ss_acl_ip_' + rowid + '" class="input_option_2" value="' + escape_acl_attr(ip) + '" placeholder="IP/CIDR(可空)" style="width:94%;margin:0 auto;height:22px;line-height:22px;text-align:center;box-sizing:border-box;" oninput="handle_acl_ip_input(\'_' + rowid + '\')" />';
 	code += '<input type="text" maxlength="17" id="ss_acl_mac_' + rowid + '" class="input_option_2" value="' + escape_acl_attr(macLower) + '" placeholder="MAC(可选)" style="width:94%;margin:0 auto;height:20px;line-height:20px;font-size:11px;text-align:center;box-sizing:border-box;" oninput="handle_acl_match_change(\'ss_acl_match_' + rowid + '\')" />';
 	code += '</div>';
 	code += '</td>';
@@ -16986,8 +16987,12 @@ function set_acl_input_mac(mac) {
 	update_acl_input_source_title();
 }
 
-function clear_acl_input_mac() {
-	set_acl_input_mac("");
+function handle_acl_ip_input(suffix) {
+	var matchId = "ss_acl_match" + suffix;
+	if (E(matchId).value === "") {
+		E("ss_acl_mac" + suffix).value = "";
+	}
+	handle_acl_match_change(matchId);
 }
 
 function capture_node_form_defaults() {
@@ -17494,7 +17499,7 @@ function refresh_acl_html() {
 	// ip & mac addr
 	code += '<td width="16%">'
 	code += '<div style="display:flex;align-items:center;gap:0;padding:0 4px;box-sizing:border-box;">'
-	code += '<input type="text" maxlength="18" class="input_ss_table" id="ss_acl_ip" align="left" placeholder="IP/CIDR" style="flex:1;min-width:0;width:auto;height:22px;line-height:22px;margin-left:0;text-align:center;box-sizing:border-box;" autocomplete="off" oninput="update_acl_input_source_title();" onClick="hideClients_Block();" autocorrect="off" autocapitalize="off">'
+	code += '<input type="text" maxlength="18" class="input_ss_table" id="ss_acl_ip" align="left" placeholder="IP/CIDR" style="flex:1;min-width:0;width:auto;height:22px;line-height:22px;margin-left:0;text-align:center;box-sizing:border-box;" autocomplete="off" oninput="handle_acl_ip_input(\'\');" onClick="hideClients_Block();" autocorrect="off" autocapitalize="off">'
 	code += '<img id="pull_arrow" height="14px;" src="/res/arrow-down.gif" style="flex:none;cursor:pointer;" onclick="pullLANIPList(this);" title="<#select_IP#>">'
 	code += '</div>'
 	code += '<div style="padding:2px 4px 0 4px;box-sizing:border-box;">'

@@ -612,7 +612,6 @@ apply_quic_block
             shutil.rmtree(tmpdir, ignore_errors=True)
 
         asp = ASP_PATH.read_text(encoding="utf-8")
-        self.assertIn("var aclClearRegex = /^ss_acl_(?:ip|mac|match|name)_(\\d+)$/;", asp)
         self.assertIn("无效的匹配方式", asp)
 
 
