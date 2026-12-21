@@ -5032,11 +5032,11 @@ start_chinadns_ng(){
 			chng_drop_proxy="1"
 		fi
 		local chng_no_ipv6_tags=""
-		if [ "${chng_drop_direc}" == "0" -a "${chng_drop_proxy}" == "1" ];then
+		if [ "${chng_drop_direc}" = "0" ] && [ "${chng_drop_proxy}" = "1" ];then
 			chng_no_ipv6_tags="tag:gfw,tag:router,tag:black,tag:none@ip:non_china"
-		elif [ "${chng_drop_direc}" == "1" -a "${chng_drop_proxy}" == "1" ];then
+		elif [ "${chng_drop_direc}" = "1" ] && [ "${chng_drop_proxy}" = "1" ];then
 			chng_no_ipv6_tags="tag:chn,tag:white,tag:gfw,tag:router,tag:black,tag:none@ip:china,tag:none@ip:non_china"
-		elif [ "${chng_drop_direc}" == "1" -a "${chng_drop_proxy}" == "0" ];then
+		elif [ "${chng_drop_direc}" = "1" ] && [ "${chng_drop_proxy}" = "0" ];then
 			chng_no_ipv6_tags="tag:chn,tag:white,tag:none@ip:china"
 		fi
 		if node_domain_ipv4_only_enabled && [ -s /tmp/ss_node_domains.txt ]; then
