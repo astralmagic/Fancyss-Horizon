@@ -14,8 +14,8 @@
   },
   "chnroute": {
     "name": "chnroute.txt",
-    "date": "2026-12-21 06:09",
-    "md5": "c2c9111ad7a274458dfa2f7ac931d6c7",
+    "date": "2026-12-22 09:12",
+    "md5": "6f32ab26d9cbf02ed00ca75df022d94c",
     "count": "5728",
     "count_ip": "346271726",
     "source": "merged"
