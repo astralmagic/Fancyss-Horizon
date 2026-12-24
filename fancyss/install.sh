@@ -750,12 +750,12 @@ platform_test(){
 				if [ "${ROT_ARCH}" == "armv7l" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_full或者fancyss_hnd_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				elif [ "${ROT_ARCH}" == "aarch64" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_v8_full或者fancyss_hnd_v8_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				else
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该架构！退出！"
@@ -811,7 +811,7 @@ platform_test(){
 					echo_date "----------------------------------------------------------------------"
 					echo_date "你的机型是${ROT_ARCH}架构，当前使用的是32位版本的fancyss！"
 					echo_date "建议使用64位的fancyss，如fancyss_hnd_v8_full或者fancyss_hnd_v8_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					echo_date "----------------------------------------------------------------------"
 					echo_date
 					echo_date "继续安装32位的fancyss_${PKG_ARCH}_${PKG_TYPE}！"
@@ -871,7 +871,7 @@ platform_test(){
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该架构！"
 					echo_date "原因：无法在32位的路由器上使用64位程序的fancyss_${PKG_ARCH}_${PKG_TYPE}！"
 					echo_date "建议使用fancyss_hnd_full或者fancyss_hnd_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					echo_date "退出安装！"
 					exit_install 1
 				elif [ "${ROT_ARCH}" = "aarch64" ]; then
@@ -940,12 +940,12 @@ platform_test(){
 				if [ "${ROT_ARCH}" = "armv7l" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_full或者fancyss_hnd_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				elif [ "${ROT_ARCH}" = "aarch64" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_v8_full或者fancyss_hnd_v8_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				else
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该架构！退出！"
@@ -1017,12 +1017,12 @@ platform_test(){
 				if [ "${ROT_ARCH}" == "armv7l" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_full或者fancyss_hnd_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				elif [ "${ROT_ARCH}" == "aarch64" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_v8_full或者fancyss_hnd_v8_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				else
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该架构！退出！"
@@ -1076,12 +1076,12 @@ platform_test(){
 				if [ "${ROT_ARCH}" = "armv7l" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_full或者fancyss_hnd_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				elif [ "${ROT_ARCH}" = "aarch64" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_v8_full或者fancyss_hnd_v8_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				else
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该架构！退出！"
@@ -1135,12 +1135,12 @@ platform_test(){
 				if [ "${ROT_ARCH}" = "armv7l" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_full或者fancyss_hnd_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				elif [ "${ROT_ARCH}" = "aarch64" ]; then
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该内核版本！"
 					echo_date "建议使用fancyss_hnd_v8_full或者fancyss_hnd_v8_lite！"
-					echo_date "下载地址：https://github.com/astralmagic/fancyss_hnd_LTS/releases"
+					echo_date "下载地址：https://github.com/astralmagic/Fancyss-Horizon/releases"
 					exit_install 1
 				else
 					echo_date "内核：${KEL_VERS}，架构：${ROT_ARCH}，fancyss_${PKG_ARCH}_${PKG_TYPE}不适用于该架构！退出！"
@@ -1198,7 +1198,7 @@ exit_install(){
 				rm -rf /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || true
 			fi
 			rm -f /tmp/fancyss_websocketd_changed >/dev/null 2>&1 || true
-			echo_date "fancyss HND LTS 项目地址：https://github.com/astralmagic/fancyss_hnd_LTS"
+			echo_date "Fancyss Horizon 项目地址：https://github.com/astralmagic/Fancyss-Horizon"
 			echo_date "退出安装！"
 			exit 1
 			;;
