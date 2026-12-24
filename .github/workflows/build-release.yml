@@ -68,6 +68,8 @@ jobs:
           dash -n fancyss/scripts/ss_fss4_dns.sh
           sh -n fancyss/scripts/ss_fss4_update.sh
           dash -n fancyss/scripts/ss_fss4_update.sh
+          sh -n fancyss/scripts/ss_fss4_health.sh
+          dash -n fancyss/scripts/ss_fss4_health.sh
           sh -n fancyss/ss/ssconfig.sh
           sh -n fancyss/install.sh
           sh -n fancyss/uninstall.sh
@@ -151,6 +153,12 @@ jobs:
           node tests/fss4_update.js
           FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_UPDATE_JS_BUSYBOX=1 node tests/fss4_update.js
           FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_UPDATE_JS_BUSYBOX=1 node tests/fss4_update.js
+          python3 tests/test_fss4_health.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_health.py -v
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_health.py -v
+          node tests/fss4_health.js
+          FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_HEALTH_JS_BUSYBOX=1 node tests/fss4_health.js
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_HEALTH_JS_BUSYBOX=1 node tests/fss4_health.js
 
       - name: Check lazy node environment derivation
         run: |
