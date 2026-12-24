@@ -127,6 +127,7 @@ rm -rf /koolshare/res/arrow-up.gif
 rm -rf /koolshare/res/ss-menu.js
 rm -rf /koolshare/res/qrcode.js
 rm -rf /koolshare/res/tablednd.js
+rm -rf /koolshare/res/fss4-*.js
 
 # some file may exist in /data
 rm -rf /data/xray >/dev/null 2>&1
