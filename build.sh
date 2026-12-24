@@ -474,6 +474,9 @@ gen_folder(){
 	# ssLinks dedicated API is not ready yet; keep the UI/helper code in source,
 	# but do not ship the login backend in release packages for now.
 	rm -rf ./shadowsocks/scripts/sslinks_login.sh
+	# Phase 0 4.0 mock-only scripts and JS modules are not wired into runtime/UI yet;
+	# keep them in source and CI, but do not ship them in release packages until Phase 1/2 wiring.
+	rm -rf ./shadowsocks/scripts/ss_fss4_*.sh ./shadowsocks/res/fss4-*.js
 
 	# different platform	
 	if [ "${platform}" == "hnd" ];then
