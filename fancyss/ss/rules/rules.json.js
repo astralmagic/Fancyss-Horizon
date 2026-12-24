@@ -7,17 +7,17 @@
   },
   "chnlist": {
     "name": "chnlist.gz",
-    "date": "2026-12-23 07:40",
-    "md5": "e38aded5f148fe80f418ab0c10e81d18",
-    "count": "107941",
+    "date": "2026-12-25 07:21",
+    "md5": "788ec6ff774c3b637883f733363050df",
+    "count": "107879",
     "note": "merged from dnsmasq-china-list"
   },
   "chnroute": {
     "name": "chnroute.txt",
-    "date": "2026-12-23 07:40",
-    "md5": "5b36ab0126682a986b6479402386b148",
-    "count": "5735",
-    "count_ip": "346274286",
+    "date": "2026-12-25 07:21",
+    "md5": "56f621310f7bfad1c21af1cc122dd6ee",
+    "count": "5736",
+    "count_ip": "346274542",
     "source": "merged"
   },
   "chnroute6": {
