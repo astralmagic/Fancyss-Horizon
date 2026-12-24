@@ -50,6 +50,10 @@ jobs:
           dash -n fancyss/scripts/ss_fss4_snapshot.sh
           sh -n fancyss/scripts/ss_fss4_refs.sh
           dash -n fancyss/scripts/ss_fss4_refs.sh
+          sh -n fancyss/scripts/ss_fss4_acl.sh
+          dash -n fancyss/scripts/ss_fss4_acl.sh
+          sh -n fancyss/scripts/ss_fss4_routes.sh
+          dash -n fancyss/scripts/ss_fss4_routes.sh
           sh -n fancyss/scripts/ss_fss4_change.sh
           dash -n fancyss/scripts/ss_fss4_change.sh
           sh -n fancyss/scripts/ss_fss4_txn.sh
@@ -102,6 +106,21 @@ jobs:
           node tests/fss4_refs.js
           FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_REFS_JS_BUSYBOX=1 node tests/fss4_refs.js
           FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_REFS_JS_BUSYBOX=1 node tests/fss4_refs.js
+          python3 tests/test_acl_three_match_modes.py -v
+          python3 tests/test_dualstack_game_dns_hijack.py -v
+          python3 tests/test_shunt_probe.py -v
+          python3 tests/test_fss4_acl.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_acl.py -v
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_acl.py -v
+          node tests/fss4_acl.js
+          FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ACL_JS_BUSYBOX=1 node tests/fss4_acl.js
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ACL_JS_BUSYBOX=1 node tests/fss4_acl.js
+          python3 tests/test_fss4_routes.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_routes.py -v
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_routes.py -v
+          node tests/fss4_routes.js
+          FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROUTES_JS_BUSYBOX=1 node tests/fss4_routes.js
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROUTES_JS_BUSYBOX=1 node tests/fss4_routes.js
           python3 tests/test_fss4_change_preview.py -v
           FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_change_preview.py -v
           FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_change_preview.py -v
