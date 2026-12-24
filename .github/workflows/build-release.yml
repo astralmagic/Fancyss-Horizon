@@ -4,11 +4,13 @@ on:
   push:
     branches:
       - lts
+      - next/4.0
     tags:
       - 'v*'
   pull_request:
     branches:
       - lts
+      - next/4.0
   workflow_dispatch:
 
 permissions:
@@ -139,7 +141,7 @@ jobs:
               assert "gist.githubusercontent.com/hq450" not in text, path
           update = Path("fancyss/scripts/ss_update.sh").read_text()
           assert '"$(versioncmp ${ss_basic_version_local} ${fancyss_version_online})" == "1"' in update
-          assert 'astralmagic/fancyss_hnd_LTS/lts/packages' in update
+          assert 'astralmagic/Fancyss-Horizon/lts/packages' in update
           xray = Path("fancyss/scripts/ss_xray.sh").read_text()
           newer_branch = xray.split('elif [ "${COMP}" == "-1" ]', 1)[1].split("else", 1)[0]
           assert "update_now" not in newer_branch
@@ -383,7 +385,7 @@ jobs:
           set -euo pipefail
           tag="${GITHUB_REF#refs/tags/}"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --title "fancyss HND LTS $tag" --generate-notes
+            gh release create "$tag" --title "Fancyss Horizon $tag" --generate-notes
           fi
           gh release upload "$tag" \
             packages/fancyss_hnd_full.tar.gz \

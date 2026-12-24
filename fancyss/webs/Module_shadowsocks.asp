@@ -15207,7 +15207,7 @@ function version_show() {
 	if(!db_ss["ss_basic_version_local"]) db_ss["ss_basic_version_local"] = "0.0.0"
 	$("#ss_version_show").html("<a class='hintstyle' href='javascript:void(0);'><i>当前版本：" + db_ss['ss_basic_version_local'] + "</i></a>");
 	$.ajax({
-		url: 'https://raw.githubusercontent.com/astralmagic/fancyss_hnd_LTS/lts/packages/version.json.js',
+		url: 'https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/packages/version.json.js',
 		type: 'GET',
 		dataType: 'json',
 		success: function(res) {
@@ -16034,7 +16034,7 @@ function dns_test(s) {
 		$("#log_dig").show();
 		$("#log_resv").hide();
 		dns_log["ss_basic_logname"] = "dns_gfwlist";
-		var note1 = '1. gfwlist的域名清单来自：<a href="https://github.com/astralmagic/fancyss_hnd_LTS/blob/lts/rules_ng/gfwlist.gz" target="_blank"><em><u>https://github.com/astralmagic/fancyss_hnd_LTS/blob/lts/rules_ng/gfwlist.gz</u></em></a>，收录了常见的被gfw屏蔽的域名。';
+		var note1 = '1. gfwlist的域名清单来自：<a href="https://github.com/astralmagic/Fancyss-Horizon/blob/lts/rules_ng/gfwlist.gz" target="_blank"><em><u>https://github.com/astralmagic/Fancyss-Horizon/blob/lts/rules_ng/gfwlist.gz</u></em></a>，收录了常见的被gfw屏蔽的域名。';
 		var note2 = '2. 由于gfwlist清单较长，将每次随机选取100个域名进行测试！理想情况下，解析结果应该全部是海外IP地址，没有大陆IP地址！';
 		var note3 = '3. 解析结果和速度可能受节点、DNS方案、上游DNS缓存等因素影响，本测试也无法判断解析结果正确性！所以测试结果仅供参考！';
 	}
@@ -17838,7 +17838,7 @@ function save_online_nodes(action) {
 function xray_binary_update(){
 	var dbus_post = {};
 	db_ss["ss_basic_action"] = "15";
-	note = "<li style='line-height:32px'>xray二进制来自于fancyss项目编译压缩：<a style='color:#22ab39;' href='https://github.com/astralmagic/fancyss_hnd_LTS/tree/lts/binaries/xray' target='_blank'>https://github.com/astralmagic/fancyss_hnd_LTS/tree/lts/binaries/xray</a></li>";
+	note = "<li style='line-height:32px'>xray二进制来自于fancyss项目编译压缩：<a style='color:#22ab39;' href='https://github.com/astralmagic/Fancyss-Horizon/tree/lts/binaries/xray' target='_blank'>https://github.com/astralmagic/Fancyss-Horizon/tree/lts/binaries/xray</a></li>";
 	note += "<li style='line-height:32px'>你也可以自行下载Xray-core官方<a style='color:#22ab39;' href='https://github.com/XTLS/Xray-core/releases' target='_blank'>release</a>的二进制文件，替换路由器内/koolshare/bin/xray文件</li>";
 	note += "<li style='line-height:32px'>因二进制更新/升级导致代理无法工作的，请检查你的配置是否兼容新版本程序！</li>";
 	layer.open({
@@ -18161,7 +18161,7 @@ function toggleKeyMask(o, show){
 																<a><i>当前版本：</i></a>
 															</div>
 															<div style="display:table-cell;float: left;margin-left:270px;position: absolute;padding: 5.5px 0px;">
-																<a type="button" class="ss_btn" target="_blank" href="https://github.com/astralmagic/fancyss_hnd_LTS/blob/lts/Changelog.txt">更新日志</a>
+																<a type="button" class="ss_btn" target="_blank" href="https://github.com/astralmagic/Fancyss-Horizon/blob/lts/Changelog.txt">更新日志</a>
 															</div>
 															<div style="display:table-cell;float: left;margin-left:350px;position: absolute;padding: 5.5px 0px;">
 																<a type="button" class="ss_btn" href="javascript:void(0);" onclick="pop_help()">插件帮助</a>
@@ -19032,17 +19032,17 @@ function toggleKeyMask(o, show){
 														$('#table_rules').forms([
 															{ title: 'gfwlist 域名数量（被墙域名）', multi: [
 																{ suffix: '<em>'+ gfwl +'</em>&nbsp;条，版本：' },
-																{ suffix: '<a href="https://github.com/astralmagic/fancyss_hnd_LTS/blob/lts/rules_ng/gfwlist.gz" target="_blank">' },
+																{ suffix: '<a href="https://github.com/astralmagic/Fancyss-Horizon/blob/lts/rules_ng/gfwlist.gz" target="_blank">' },
 																{ suffix: '<i><% nvram_get("update_gfwlist"); %></i></a>' },
 															]},
 															{ title: 'chnlist 域名数量（大陆域名）', multi: [
 																{ suffix: '<em>'+ cdnn +'</em>&nbsp;条，版本：' },
-																{ suffix: '<a href="https://github.com/astralmagic/fancyss_hnd_LTS/blob/lts/rules_ng/chnlist.gz" target="_blank">' },
+																{ suffix: '<a href="https://github.com/astralmagic/Fancyss-Horizon/blob/lts/rules_ng/chnlist.gz" target="_blank">' },
 																{ suffix: '<i><% nvram_get("update_chnlist"); %></i></a>' },
 															]},
 															{ title: 'chnroute 大陆白名单IP段数量', multi: [
 																{ suffix: '<em>'+ chnl +'</em>&nbsp;行，包含 <em>' + chnn + '</em>&nbsp;个ip地址，版本：' },
-																{ suffix: '<a href="https://github.com/astralmagic/fancyss_hnd_LTS/blob/lts/rules_ng/chnroute.txt" target="_blank">' },
+																{ suffix: '<a href="https://github.com/astralmagic/Fancyss-Horizon/blob/lts/rules_ng/chnroute.txt" target="_blank">' },
 																{ suffix: '<i><% nvram_get("update_chnroute"); %></i></a>' },
 															]},
 															{ title: '规则定时更新任务', hint:'44', multi: [
