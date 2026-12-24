@@ -5,7 +5,7 @@
 source /koolshare/scripts/ss_base.sh
 mkdir -p /tmp/upload
 alias echo_date='echo 【$(TZ=UTC-8 date -R +%Y%m%d\ %X)】:'
-main_url="https://raw.githubusercontent.com/astralmagic/fancyss_hnd_LTS/lts/packages"
+main_url="https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/packages"
 
 # --------------------------------------
 # 6.x.4708			2.6.36.4		arm

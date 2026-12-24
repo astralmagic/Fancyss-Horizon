@@ -10,7 +10,7 @@ RULE_SAVE_DIR="${FSS_RULE_SAVE_DIR:-/koolshare/ss/rules}"
 RULE_LOG_FILE="${FSS_RULE_LOG_FILE:-/tmp/upload/ss_log.txt}"
 RULE_LOCK_DIR="${FSS_RULE_LOCK_DIR:-/tmp/fancyss_rule_update.lock}"
 RULE_TMP_ROOT="${FSS_RULE_TMP_ROOT:-/tmp}"
-URL_MAIN="${FSS_RULE_URL_MAIN:-https://raw.githubusercontent.com/astralmagic/fancyss_hnd_LTS/lts/rules_ng}"
+URL_MAIN="${FSS_RULE_URL_MAIN:-https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/rules_ng}"
 FSS_RULE_ACTIVE_TMPDIR=""
 FSS_RULE_LOCK_OWNED=0
 
