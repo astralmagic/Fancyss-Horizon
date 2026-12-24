@@ -1,4 +1,4 @@
-# fancyss HND LTS
+# Fancyss Horizon
 
 基于 [hq450/fancyss](https://github.com/hq450/fancyss) `3.0` 分支的个人维护版本，面向 Asuswrt/Merlin 及带软件中心（≥384）的兼容固件。
 
@@ -111,8 +111,8 @@ fancyss 3.0 当前同时区分“平台包”和“包型”两个维度，选�
 
 | 平台 | full | lite | 上游历史包 |
 | --- | --- | --- | --- |
-| hnd | [fancyss_hnd_full](https://raw.githubusercontent.com/astralmagic/fancyss_hnd_LTS/lts/packages/fancyss_hnd_full.tar.gz) | [fancyss_hnd_lite](https://raw.githubusercontent.com/astralmagic/fancyss_hnd_LTS/lts/packages/fancyss_hnd_lite.tar.gz) | [fancyss_hnd](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_hnd) |
-| hnd_v8 | [fancyss_hnd_v8_full](https://raw.githubusercontent.com/astralmagic/fancyss_hnd_LTS/lts/packages/fancyss_hnd_v8_full.tar.gz) | [fancyss_hnd_v8_lite](https://raw.githubusercontent.com/astralmagic/fancyss_hnd_LTS/lts/packages/fancyss_hnd_v8_lite.tar.gz) | [fancyss_hnd_v8](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_hnd_v8) |
+| hnd | [fancyss_hnd_full](https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/packages/fancyss_hnd_full.tar.gz) | [fancyss_hnd_lite](https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/packages/fancyss_hnd_lite.tar.gz) | [fancyss_hnd](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_hnd) |
+| hnd_v8 | [fancyss_hnd_v8_full](https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/packages/fancyss_hnd_v8_full.tar.gz) | [fancyss_hnd_v8_lite](https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/packages/fancyss_hnd_v8_lite.tar.gz) | [fancyss_hnd_v8](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_hnd_v8) |
 
 其他平台保留源码构建能力，但本分支不提供预编译发布或实机稳定性承诺。
 
@@ -176,8 +176,8 @@ tx：华硕天选青色皮肤
 1. 使用 Linux 环境准备仓库，并带上 submodule 一起拉取
 
    ```bash
-   git clone --recurse-submodules https://github.com/astralmagic/fancyss_hnd_LTS.git
-   cd fancyss_hnd_LTS
+   git clone --recurse-submodules https://github.com/astralmagic/Fancyss-Horizon.git
+   cd Fancyss-Horizon
    ```
 
 2. 日常维护使用默认 `lts` 分支；候选修复先在独立 issue 分支验证，再合入 `lts`。
@@ -204,7 +204,7 @@ tx：华硕天选青色皮肤
 
 ## 相关链接
 
-- **本分支更新日志**：https://github.com/astralmagic/fancyss_hnd_LTS/blob/lts/Changelog.txt
+- **本分支更新日志**：https://github.com/astralmagic/Fancyss-Horizon/blob/lts/Changelog.txt
 - **上游项目**：https://github.com/hq450/fancyss
 - **上游历史离线包**：https://github.com/hq450/fancyss_history_package
 - **geotool**：https://github.com/hq450/geotool

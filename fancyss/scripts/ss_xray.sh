@@ -13,7 +13,7 @@ run_bg(){
 	env -i PATH=${PATH} "$@" >/dev/null 2>&1 &
 }
 XRAY_CONFIG_FILE="/koolshare/ss/xray.json"
-url_main="https://raw.githubusercontent.com/astralmagic/fancyss_hnd_LTS/lts/binaries/xray"
+url_main="https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/binaries/xray"
 
 # arm hnd hnd_v8 qca mtk
 pkg_arch=$(dbus get ss_basic_pkg_arch)
