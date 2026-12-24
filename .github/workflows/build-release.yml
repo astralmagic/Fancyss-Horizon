@@ -50,6 +50,20 @@ jobs:
           dash -n fancyss/scripts/ss_fss4_snapshot.sh
           sh -n fancyss/scripts/ss_fss4_refs.sh
           dash -n fancyss/scripts/ss_fss4_refs.sh
+          sh -n fancyss/scripts/ss_fss4_change.sh
+          dash -n fancyss/scripts/ss_fss4_change.sh
+          sh -n fancyss/scripts/ss_fss4_txn.sh
+          dash -n fancyss/scripts/ss_fss4_txn.sh
+          sh -n fancyss/scripts/ss_fss4_exec.sh
+          dash -n fancyss/scripts/ss_fss4_exec.sh
+          sh -n fancyss/scripts/ss_fss4_backup.sh
+          dash -n fancyss/scripts/ss_fss4_backup.sh
+          sh -n fancyss/scripts/ss_fss4_shunt.sh
+          dash -n fancyss/scripts/ss_fss4_shunt.sh
+          sh -n fancyss/scripts/ss_fss4_dns.sh
+          dash -n fancyss/scripts/ss_fss4_dns.sh
+          sh -n fancyss/scripts/ss_fss4_update.sh
+          dash -n fancyss/scripts/ss_fss4_update.sh
           sh -n fancyss/ss/ssconfig.sh
           sh -n fancyss/install.sh
           sh -n fancyss/uninstall.sh
@@ -88,6 +102,36 @@ jobs:
           node tests/fss4_refs.js
           FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_REFS_JS_BUSYBOX=1 node tests/fss4_refs.js
           FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_REFS_JS_BUSYBOX=1 node tests/fss4_refs.js
+          python3 tests/test_fss4_change_preview.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_change_preview.py -v
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_change_preview.py -v
+          node tests/fss4_change.js
+          FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_change.js
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_change.js
+          python3 tests/test_fss4_txn.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_txn.py -v
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_txn.py -v
+          node tests/fss4_txn.js
+          FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_txn.js
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_txn.js
+          python3 tests/test_fss4_backup.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_backup.py -v
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_backup.py -v
+          node tests/fss4_backup.js
+          FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_BACKUP_JS_BUSYBOX=1 node tests/fss4_backup.js
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_BACKUP_JS_BUSYBOX=1 node tests/fss4_backup.js
+          python3 tests/test_fss4_shunt.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_shunt.py -v
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_shunt.py -v
+          python3 tests/test_fss4_dns.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
+          python3 tests/test_fss4_update.py -v
+          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_update.py -v
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_update.py -v
+          node tests/fss4_update.js
+          FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_UPDATE_JS_BUSYBOX=1 node tests/fss4_update.js
+          FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_UPDATE_JS_BUSYBOX=1 node tests/fss4_update.js
 
       - name: Check lazy node environment derivation
         run: |
