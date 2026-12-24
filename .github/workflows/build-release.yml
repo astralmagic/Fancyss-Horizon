@@ -44,8 +44,11 @@ jobs:
           sh -n fancyss/scripts/ss_update.sh
           sh -n fancyss/scripts/ss_xray.sh
           sh -n fancyss/scripts/ss_rule_update.sh
+          sh -n fancyss/scripts/ss_fss4_common.sh
+          dash -n fancyss/scripts/ss_fss4_common.sh
           sh -n fancyss/ss/ssconfig.sh
           sh -n fancyss/install.sh
+          sh -n fancyss/uninstall.sh
           bash -n binaries/zig-linux-compat.sh
           bash -n binaries/tuic-client/get_latest.sh
           bash -n binaries/smartdns/get_smartdns.sh
