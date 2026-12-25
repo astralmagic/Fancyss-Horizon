@@ -50,6 +50,8 @@ jobs:
           dash -n fancyss/scripts/ss_fss4_snapshot.sh
           sh -n fancyss/scripts/ss_fss4_refs.sh
           dash -n fancyss/scripts/ss_fss4_refs.sh
+          sh -n fancyss/scripts/ss_fss4_roles.sh
+          dash -n fancyss/scripts/ss_fss4_roles.sh
           sh -n fancyss/scripts/ss_fss4_acl.sh
           dash -n fancyss/scripts/ss_fss4_acl.sh
           sh -n fancyss/scripts/ss_fss4_routes.sh
@@ -251,6 +253,39 @@ jobs:
       - name: Build HND packages
         run: bash build.sh
 
+      - name: Verify Phase 1 packaged fss4 assets in all four packages
+        run: |
+          python3 - <<'PY'
+          import tarfile
+          from pathlib import Path
+
+          keep = {
+              "shadowsocks/res/fss4-nav.js",
+              "shadowsocks/res/fss4-nav.css",
+              "shadowsocks/res/fss4-roles.js",
+              "shadowsocks/scripts/ss_fss4_common.sh",
+              "shadowsocks/scripts/ss_fss4_snapshot.sh",
+              "shadowsocks/scripts/ss_fss4_refs.sh",
+              "shadowsocks/scripts/ss_fss4_roles.sh",
+          }
+          forbidden = {
+              "shadowsocks/scripts/ss_fss4_change.sh",
+              "shadowsocks/scripts/ss_fss4_txn.sh",
+              "shadowsocks/scripts/ss_fss4_exec.sh",
+          }
+          for plat in ("hnd", "hnd_v8"):
+              for kind in ("full", "lite"):
+                  pkg = Path(f"packages/fancyss_{plat}_{kind}.tar.gz")
+                  with tarfile.open(pkg, "r:gz") as tf:
+                      names = set(tf.getnames())
+                      assert not (keep - names), (pkg, sorted(keep - names))
+                      assert not (forbidden & names), (pkg, sorted(forbidden & names))
+                      asp = tf.extractfile("shadowsocks/webs/Module_shadowsocks.asp").read().decode("utf-8-sig")
+                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-roles.js"):
+                          assert tag in asp, (pkg, tag)
+          print("Phase 1 packaged fss4 assets verified in all four packages")
+          PY
+
       - name: Verify package manifest
         run: |
           python3 - <<'PY'
@@ -398,6 +433,7 @@ jobs:
           - update-busybox
           - update-applets
           - nav-frontend
+          - roles
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -512,6 +548,17 @@ jobs:
                 FSS4_BROWSER_STRICT=1 \
                 FSS4_NAV_EVIDENCE_DIR="$RUNNER_TEMP/fss4-nav-evidence" \
                 node tests/fss4_nav_browser.js
+              ;;
+            roles)
+              python3 tests/test_fss4_roles.py -v
+              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_roles.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_roles.py -v
+              node tests/fss4_roles.js
+              FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROLES_JS_BUSYBOX=1 node tests/fss4_roles.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROLES_JS_BUSYBOX=1 node tests/fss4_roles.js
+              node tests/fss4_page_roles.js
+              FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROLES_JS_BUSYBOX=1 node tests/fss4_page_roles.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROLES_JS_BUSYBOX=1 node tests/fss4_page_roles.js
               ;;
             *)
               echo "Unknown fss4 suite: ${{ matrix.suite }}" >&2

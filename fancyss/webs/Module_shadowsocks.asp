@@ -693,6 +693,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/js/table/table.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/ss-menu.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-nav.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-roles.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -821,6 +822,7 @@ var shuntFallbackNodeId = "";
 var shuntFallbackDialerId = "";
 var shuntFallbackDialerIdentity = "";
 var SHUNT_DIRECT_TARGET = "DIRECT";
+var SHUNT_FOLLOW_TARGET = "FOLLOW";
 var SHUNT_REJECT_TARGET = "REJECT";
 var SHUNT_DIALER_NONE = "NONE";
 var SHUNT_DIALER_UNRESOLVED = "UNRESOLVED";
@@ -1530,6 +1532,17 @@ function set_node_table_field_value(node, field) {
 	if (node && typeof node[field] != "undefined" && node[field] !== null) {
 		value = String(node[field]);
 	}
+	if (field == "mode") {
+		// AC 2 (#81): editing an existing node uses independent edit defaults; never silently backfill "2" or keep polluted "7".
+		if (typeof Fss4Roles != "undefined" && Fss4Roles.nodeEditDefaults) {
+			var edDef = Fss4Roles.nodeEditDefaults(node || {});
+			value = edDef.mode || "";
+		} else if (value == "7") {
+			value = "";
+		}
+		el.value = value;
+		return;
+	}
 	value = normalize_node_empty_default(node ? node["type"] : "", field, value);
 	el.value = value;
 	if (el.tagName && el.tagName.toLowerCase() == "select" && el.value !== value) {
@@ -2208,6 +2221,8 @@ function normalize_shunt_rule(rule, idx) {
 		obj.target_node_id = SHUNT_DIRECT_TARGET;
 	} else if (is_shunt_reject_target(obj.target_node_id)) {
 		obj.target_node_id = SHUNT_REJECT_TARGET;
+	} else if (String(obj.target_node_id || "").toUpperCase() == "FOLLOW") {
+		obj.target_node_id = "FOLLOW";
 	} else {
 		obj.target_node_id = resolve_node_id(obj.target_node_id || "", true);
 	}
@@ -2224,25 +2239,28 @@ function normalize_shunt_rule(rule, idx) {
 			obj.dialer_node_identity = String((rule && rule.dialer_node_identity) || "");
 		}
 	}
-	obj.ipv6_mode = ["node", "reject"].indexOf(obj.ipv6_mode) >= 0 ? obj.ipv6_mode : "inherit";
+	obj.ipv6_mode = ["node", "reject", "direct"].indexOf(obj.ipv6_mode) >= 0 ? obj.ipv6_mode : "inherit";
 	obj.ipv6_node_id = "";
 	obj.ipv6_node_identity = "";
-	obj.ipv6_dialer_node_id = "";
-	obj.ipv6_dialer_node_identity = "";
+	obj.ipv6_dialer_node_id = String((rule && rule.ipv6_dialer_node_id) || "");
+	obj.ipv6_dialer_node_identity = String((rule && rule.ipv6_dialer_node_identity) || "");
 	if (obj.ipv6_mode == "node") {
 		var storedId = String(rule.ipv6_node_id || "");
 		obj.ipv6_node_identity = String(rule.ipv6_node_identity || "");
-		obj.ipv6_node_id = resolve_node_id(storedId, true);
-		if (obj.ipv6_node_identity && (!obj.ipv6_node_id || get_node_identity(obj.ipv6_node_id) != obj.ipv6_node_identity)) {
-			obj.ipv6_node_id = resolve_node_id_by_identity(obj.ipv6_node_identity, true);
+		if (String(storedId).toUpperCase() == "FOLLOW") {
+			obj.ipv6_node_id = "FOLLOW";
+		} else {
+			obj.ipv6_node_id = resolve_node_id(storedId, true);
+			if (obj.ipv6_node_identity && (!obj.ipv6_node_id || get_node_identity(obj.ipv6_node_id) != obj.ipv6_node_identity)) {
+				obj.ipv6_node_id = resolve_node_id_by_identity(obj.ipv6_node_identity, true) || storedId;
+			} else if (!obj.ipv6_node_id && storedId) {
+				obj.ipv6_node_id = storedId;
+			}
 		}
 		if (typeof normalize_shunt_dialer_fields == "function") {
 			var ipv6DialerNorm = normalize_shunt_dialer_fields(rule ? rule.ipv6_dialer_node_id : "", rule ? rule.ipv6_dialer_node_identity : "");
 			obj.ipv6_dialer_node_id = ipv6DialerNorm.id;
 			obj.ipv6_dialer_node_identity = ipv6DialerNorm.identity;
-		} else {
-			obj.ipv6_dialer_node_id = String((rule && rule.ipv6_dialer_node_id) || "");
-			obj.ipv6_dialer_node_identity = String((rule && rule.ipv6_dialer_node_identity) || "");
 		}
 	}
 	obj.remark = String(obj.remark || "");
@@ -2275,13 +2293,27 @@ function sync_shunt_state_from_dbus() {
 function is_shunt_direct_target(nodeId) {
 	return String(nodeId || "").toUpperCase() == SHUNT_DIRECT_TARGET;
 }
+function is_shunt_follow_target(nodeId) {
+	return String(nodeId || "").toUpperCase() == SHUNT_FOLLOW_TARGET;
+}
 function is_shunt_reject_target(nodeId) {
 	return String(nodeId || "").toUpperCase() == SHUNT_REJECT_TARGET;
+}
+function count_active_shunt_rules(rules) {
+	var list = rules || shuntRulesState || [];
+	var n = 0;
+	for (var i = 0; i < list.length; i++) {
+		if (String(list[i] && list[i].enabled !== undefined ? list[i].enabled : "1") != "0") n++;
+	}
+	return n;
 }
 function get_saved_shunt_default_node_id() {
 	var value = $.trim(db_ss["ss_basic_shunt_default_node"] || "");
 	if (is_shunt_direct_target(value)) {
 		return SHUNT_DIRECT_TARGET;
+	}
+	if (is_shunt_follow_target(value)) {
+		return SHUNT_FOLLOW_TARGET;
 	}
 	return resolve_node_id(value, true);
 }
@@ -2289,7 +2321,7 @@ function get_saved_shunt_default_node_identity() {
 	return $.trim(db_ss["ss_basic_shunt_default_node_identity"] || "");
 }
 function get_shunt_runtime_node_id() {
-	var explicitId = is_shunt_direct_target(shuntFallbackNodeId) ? "" : resolve_node_id(shuntFallbackNodeId || "", true);
+	var explicitId = (is_shunt_direct_target(shuntFallbackNodeId) || is_shunt_follow_target(shuntFallbackNodeId)) ? "" : resolve_node_id(shuntFallbackNodeId || "", true);
 	if (explicitId && is_shunt_supported_node(explicitId)) {
 		return explicitId;
 	}
@@ -2309,7 +2341,10 @@ function get_shunt_runtime_node_id() {
 function get_shunt_default_node_id() {
 	var explicitValue = shuntFallbackNodeId || "";
 	if (is_shunt_direct_target(explicitValue)) {
-		return shuntRulesState.length ? SHUNT_DIRECT_TARGET : get_shunt_runtime_node_id();
+		return count_active_shunt_rules(shuntRulesState) ? SHUNT_DIRECT_TARGET : get_shunt_runtime_node_id();
+	}
+	if (is_shunt_follow_target(explicitValue)) {
+		return SHUNT_FOLLOW_TARGET;
 	}
 	var explicitId = resolve_node_id(explicitValue, true);
 	if (explicitId && is_shunt_supported_node(explicitId)) {
@@ -3115,8 +3150,12 @@ function update_shunt_default_target(nodeId) {
 		shuntFallbackNodeId = SHUNT_DIRECT_TARGET;
 		shuntFallbackDialerId = "";
 		shuntFallbackDialerIdentity = "";
+	} else if (is_shunt_follow_target(nodeId)) {
+		// 4.0 role separation (#81): explicit FOLLOW does not mutate #ssconf_basic_node.
+		shuntFallbackNodeId = SHUNT_FOLLOW_TARGET;
 	} else {
-		shuntFallbackNodeId = sync_shunt_current_node_selection(nodeId || "");
+		// 4.0 role separation (#81): changing fallback target never mutates the system proxy selector.
+		shuntFallbackNodeId = resolve_node_id(nodeId || "", true);
 		if (shuntFallbackDialerId && String(shuntFallbackDialerId) == String(shuntFallbackNodeId)) {
 			shuntFallbackDialerId = "";
 			shuntFallbackDialerIdentity = "";
@@ -3158,9 +3197,15 @@ function render_shunt_target_select(selectedId, includeEmpty, elementId, extraAt
 	var html = includeEmpty ? '<option value="">请选择出站节点</option>' : "";
 	var selectedValue = String(selectedId || "");
 	var hasSelected = false;
+	if (options.allowFollow) {
+		var isFollowSel = is_shunt_follow_target(selectedValue);
+		if (isFollowSel) hasSelected = true;
+		var curSysLabel = get_current_node_id() ? ("，当前 " + get_shunt_target_node_label(get_current_node_id())) : "";
+		html += '<option value="' + SHUNT_FOLLOW_TARGET + '"' + (isFollowSel ? ' selected' : '') + '>' + htmlEscape('跟随系统代理' + curSysLabel) + '</option>';
+	}
 	if (options.allowDirect) {
-		hasSelected = is_shunt_direct_target(selectedValue);
-		html += '<option value="' + SHUNT_DIRECT_TARGET + '"' + (hasSelected ? ' selected' : '') + '>DIRECT（直连）</option>';
+		hasSelected = hasSelected || is_shunt_direct_target(selectedValue);
+		html += '<option value="' + SHUNT_DIRECT_TARGET + '"' + (is_shunt_direct_target(selectedValue) ? ' selected' : '') + '>DIRECT（直连）</option>';
 	}
 	for (var i = 0; i < nodes.length; i++) {
 		if (String(nodes[i].id) == selectedValue) {
@@ -3168,7 +3213,7 @@ function render_shunt_target_select(selectedId, includeEmpty, elementId, extraAt
 		}
 		html += '<option value="' + nodes[i].id + '"' + (String(nodes[i].id) == selectedValue ? ' selected' : '') + '>' + htmlEscape(nodes[i].label) + '</option>';
 	}
-	if (selectedValue && !hasSelected && !is_shunt_direct_target(selectedValue) && !is_shunt_reject_target(selectedValue)) {
+	if (selectedValue && !hasSelected && !is_shunt_direct_target(selectedValue) && !is_shunt_follow_target(selectedValue) && !is_shunt_reject_target(selectedValue)) {
 		html = '<option value="' + htmlEscape(selectedValue) + '" selected>' + htmlEscape(get_shunt_target_node_label(selectedValue)) + '（不可用）</option>' + html;
 	}
 	if (elementId) {
@@ -3973,7 +4018,7 @@ function render_shunt_fallback_card(fallbackId) {
 	html += '<div class="shunt-panel-head">';
 	html += '<div class="shunt-panel-heading"><span class="shunt-panel-caption">兜底出站</span>' + render_shunt_hint_trigger(hintText) + '</div>';
 	html += '</div>';
-	html += '<div class="shunt-fallback-target">' + render_shunt_target_select(fallbackId, false, "shunt_default_target", 'onchange="update_shunt_default_target(this.value)"', {allowDirect: shuntRulesState.length >= 1}) + '</div>';
+	html += '<div class="shunt-fallback-target">' + render_shunt_target_select(fallbackId, false, "shunt_default_target", 'onchange="update_shunt_default_target(this.value)"', {allowDirect: count_active_shunt_rules(shuntRulesState) >= 1, allowFollow: true}) + '</div>';
 	var fallbackDialerDisplay = (typeof get_shunt_branch_dialer_display == "function")
 		? get_shunt_branch_dialer_display(fallbackId, shuntFallbackDialerId, shuntFallbackDialerIdentity)
 		: { hasInfo: false, broken: false, label: "", text: "", warning: "" };
@@ -4007,6 +4052,7 @@ function render_shunt_rule_list() {
 	close_shunt_hint();
 	if (!current_mode_is_shunt()) {
 		html += '<div style="padding:10px 0;color:#A0A0A0;">切换到 xray分流模式 后，此处显示节点分流规则。</div>';
+		if (typeof fss4_role_preview_entry_html === "function") html += fss4_role_preview_entry_html();
 		$("#shunt_panel").html(html);
 		return;
 	}
@@ -4052,6 +4098,7 @@ function render_shunt_rule_list() {
 	}
 	html += render_shunt_fallback_card(fallbackId);
 	html += '</div>';
+	if (typeof fss4_role_preview_entry_html === "function") html += fss4_role_preview_entry_html();
 	$("#shunt_panel").html(html);
 	apply_shunt_stats_to_cards();
 	start_shunt_uptime_tick();
@@ -4098,10 +4145,14 @@ function delete_shunt_rule(ruleId, event) {
 	}
 	for (var i = 0; i < shuntRulesState.length; i++) {
 		if (String(shuntRulesState[i].id) == String(ruleId)) {
-			shuntRulesState.splice(i, 1);
-			if (!shuntRulesState.length && is_shunt_direct_target(shuntFallbackNodeId)) {
-				shuntFallbackNodeId = "";
+			if (is_shunt_direct_target(shuntFallbackNodeId)) {
+				var remaining = shuntRulesState.slice(0, i).concat(shuntRulesState.slice(i + 1));
+				if (count_active_shunt_rules(remaining) === 0) {
+					alert("兜底出站为 DIRECT（直连）时，不能删除最后一条有效分流规则（#88 保护）。请先新增规则或切换兜底出站。");
+					return false;
+				}
 			}
+			shuntRulesState.splice(i, 1);
 			render_shunt_rule_list();
 			show_shunt_rule_restart_notice();
 			return false;
@@ -4464,9 +4515,11 @@ function open_shunt_rule_editor(ruleId, overrides) {
 function get_saved_current_node_id() {
 	if (get_node_storage_schema() == 2) {
 		var resolvedCurrent = resolve_node_id_with_identity(db_fss["fss_node_current"] || "", db_fss["fss_node_current_identity"] || db_fss["fss_current_node_identity"] || "", false);
-		db_fss["fss_node_current"] = resolvedCurrent;
-		if (resolvedCurrent && !db_fss["fss_node_current_identity"]) {
-			db_fss["fss_node_current_identity"] = get_node_identity(resolvedCurrent) || "";
+		if (!(typeof is_fss4_nav_enabled == "function" && is_fss4_nav_enabled())) {
+			db_fss["fss_node_current"] = resolvedCurrent;
+			if (resolvedCurrent && !db_fss["fss_node_current_identity"]) {
+				db_fss["fss_node_current_identity"] = get_node_identity(resolvedCurrent) || "";
+			}
 		}
 		return resolvedCurrent;
 	}
@@ -4529,9 +4582,11 @@ function should_save_main_panel_node(nodeId) {
 function get_failover_node_id() {
 	if (get_node_storage_schema() == 2) {
 		var resolvedFailover = resolve_node_id_with_identity(db_fss["fss_node_failover_backup"] || "", db_fss["fss_node_failover_identity"] || db_fss["fss_failover_node_identity"] || "", true);
-		db_fss["fss_node_failover_backup"] = resolvedFailover;
-		if (resolvedFailover && !db_fss["fss_node_failover_identity"]) {
-			db_fss["fss_node_failover_identity"] = get_node_identity(resolvedFailover) || "";
+		if (!(typeof is_fss4_nav_enabled == "function" && is_fss4_nav_enabled())) {
+			db_fss["fss_node_failover_backup"] = resolvedFailover;
+			if (resolvedFailover && !db_fss["fss_node_failover_identity"]) {
+				db_fss["fss_node_failover_identity"] = get_node_identity(resolvedFailover) || "";
+			}
 		}
 		return resolvedFailover;
 	}
@@ -4699,7 +4754,12 @@ function build_schema2_node_payload(fieldBag, nodeId, source, preserveExisting, 
 	if (payload["type"] == "4" && !payload["xray_prot"]) {
 		payload["xray_prot"] = "vless";
 	}
-	return prune_schema2_node_payload(payload);
+	var prunedPayload = prune_schema2_node_payload(payload);
+	if (prunedPayload["mode"] == "7" || prunedPayload["mode"] === 7) {
+		if (raw && raw["mode"] && String(raw["mode"]) != "7") prunedPayload["mode"] = String(raw["mode"]);
+		else delete prunedPayload["mode"];
+	}
+	return prunedPayload;
 }
 function encode_schema2_node_payload(payload) {
 	return base64_encode_utf8(JSON.stringify(payload));
@@ -7485,7 +7545,8 @@ function init_global_form_options(obj) {
 }
 function ssconf_node2obj(node_sel) {
 	var obj_node = {};
-	var forceShuntMode = (E("ss_basic_mode") && String(E("ss_basic_mode").value || "") == "7") || String(db_ss["ss_basic_mode"] || "") == "7";
+	var uiMode = (E("ss_basic_mode") && String(E("ss_basic_mode").value || "")) || "";
+	var forceShuntMode = uiMode ? (uiMode == "7") : (String(db_ss["ss_basic_mode"] || "") == "7");
 	var schema2 = get_node_storage_schema() == 2;
 	var conf = confs[node_sel] || {};
 	for (var i = 0; i < NODE_FIELD_REWRITE_LIST.length; i++) {
@@ -7496,8 +7557,13 @@ function ssconf_node2obj(node_sel) {
 		var value = schema2 ? conf[field] : db_ss["ssconf_basic_" + field + "_" + node_sel];
 		obj_node["ss_basic_" + field] = value || (is_node_bool_field(field) ? "0" : "");
 	}
+	// 4.0 role separation (#81 AC 4): browsing a node never jumps 7->2 back to 7 or overwrites the active plan mode.
 	if (forceShuntMode) {
 		obj_node["ss_basic_mode"] = "7";
+	} else if (uiMode) {
+		obj_node["ss_basic_mode"] = uiMode;
+	} else if (obj_node["ss_basic_mode"] == "7") {
+		obj_node["ss_basic_mode"] = "";
 	}
 	obj_node["ssconf_basic_node"] = node_sel;
 	return obj_node;
@@ -7520,9 +7586,7 @@ function ss_node_sel() {
 	verifyFields();
 	refresh_basic_method_width();
 	refresh_basic_input_width();
-	if (current_mode_is_shunt() && prevMainPanelNodeId && String(prevMainPanelNodeId) != String(node_sel)) {
-		sync_shunt_fallback_with_current_node(node_sel);
-	}
+	// 4.0 role separation (#81): browsing/selecting the main-panel node only moves UI focus/panel; it never rewrites fallback.
 	refresh_shunt_ui();
 	if (current_mode_is_shunt() && !is_shunt_supported_node(node_sel)) {
 		show_shunt_node_block_layer(node_sel);
@@ -7721,6 +7785,274 @@ function validate_static_ip_cidr_textarea(rawText, label) {
 	return { ok: true };
 }
 
+function fss4_node_preference_for_save(nodeId, globalMode, opts) {
+	var raw = "";
+	if (nodeId && confs[nodeId] && typeof confs[nodeId]["mode"] != "undefined" && confs[nodeId]["mode"] !== null) {
+		raw = String(confs[nodeId]["mode"] || "");
+	} else if (nodeId && typeof db_ss["ssconf_basic_mode_" + nodeId] != "undefined" && db_ss["ssconf_basic_mode_" + nodeId] !== null) {
+		raw = String(db_ss["ssconf_basic_mode_" + nodeId] || "");
+	}
+	var legacyDefault = get_node_persistent_mode(nodeId);
+	if (typeof Fss4Roles != "undefined" && Fss4Roles.nodePreferenceSaveMode) {
+		if (opts) return Fss4Roles.nodePreferenceSaveMode(raw, String(globalMode || ""), legacyDefault, opts);
+		return Fss4Roles.nodePreferenceSaveMode(raw, String(globalMode || ""), legacyDefault);
+	}
+	if (raw && raw != "7") return raw;
+	return (legacyDefault && legacyDefault != "7") ? String(legacyDefault) : "2";
+}
+function fss4_apply_fallback_fields_for_save(dbus, shuntDefaultNodeId, shuntRuntimeNodeId, isShuntMode) {
+	var keys = [
+		"ss_basic_shunt_default_node", "ss_basic_shunt_default_node_identity",
+		"ss_basic_shunt_default_dialer_node", "ss_basic_shunt_default_dialer_node_identity"
+	];
+	var saved = {
+		target: typeof db_ss["ss_basic_shunt_default_node"] != "undefined" ? String(db_ss["ss_basic_shunt_default_node"] || "") : "",
+		identity: typeof db_ss["ss_basic_shunt_default_node_identity"] != "undefined" ? String(db_ss["ss_basic_shunt_default_node_identity"] || "") : "",
+		dialer: typeof db_ss["ss_basic_shunt_default_dialer_node"] != "undefined" ? String(db_ss["ss_basic_shunt_default_dialer_node"] || "") : "",
+		dialerIdent: typeof db_ss["ss_basic_shunt_default_dialer_node_identity"] != "undefined" ? String(db_ss["ss_basic_shunt_default_dialer_node_identity"] || "") : ""
+	};
+	if (!isShuntMode) {
+		// 模式 7 切出保存只切换方案模式：保留兜底目标、身份和前置，不清空也不回填为当前浏览节点。
+		for (var i = 0; i < keys.length; i++) {
+			var k = keys[i];
+			if (typeof db_ss[k] != "undefined") dbus[k] = String(db_ss[k] == null ? "" : db_ss[k]);
+			else if (Object.prototype.hasOwnProperty.call(dbus, k)) delete dbus[k];
+		}
+		return {ok: true, mode: "preserved_non7"};
+	}
+	var fbDialerId = typeof shuntFallbackDialerId != "undefined" ? String(shuntFallbackDialerId || "") : saved.dialer;
+	var fbDialerIdent = typeof shuntFallbackDialerIdentity != "undefined" ? String(shuntFallbackDialerIdentity || "") : saved.dialerIdent;
+	if (typeof validate_shunt_branch_dialer == "function" && typeof normalize_shunt_rule == "function" && typeof shuntRulesState != "undefined") {
+		for (var rIdx = 0; rIdx < shuntRulesState.length; rIdx++) {
+			var rObj = normalize_shunt_rule(shuntRulesState[rIdx], rIdx + 1);
+			if (String(rObj.enabled || "1") == "0") continue;
+			var rChk = validate_shunt_branch_dialer(rObj.target_node_id, rObj.dialer_node_id, rObj.dialer_node_identity);
+			if (!rChk.ok) { alert("分流规则【" + (rObj.remark || rObj.preset || rObj.id) + "】：" + rChk.reason); return {ok: false}; }
+			if (dbus["ss_basic_proxy_ipv6"] == "1" && rObj.ipv6_mode == "node" && rObj.ipv6_node_id) {
+				var r6Chk = validate_shunt_branch_dialer(rObj.ipv6_node_id, rObj.ipv6_dialer_node_id, rObj.ipv6_dialer_node_identity);
+				if (!r6Chk.ok) { alert("分流规则【" + (rObj.remark || rObj.preset || rObj.id) + "】IPv6：" + r6Chk.reason); return {ok: false}; }
+			}
+		}
+	}
+	var uiFallbackId = typeof shuntFallbackNodeId != "undefined" && shuntFallbackNodeId !== null ? String(shuntFallbackNodeId) : String(shuntDefaultNodeId || "");
+	if (uiFallbackId && uiFallbackId.toUpperCase() != "DIRECT" && uiFallbackId.toUpperCase() != "FOLLOW") {
+		if (typeof validate_shunt_branch_dialer == "function") {
+			var defChk = validate_shunt_branch_dialer(uiFallbackId, fbDialerId, fbDialerIdent);
+			if (!defChk.ok) { alert("分流兜底出站：" + defChk.reason); return {ok: false}; }
+		}
+	}
+	var targetIdent = (uiFallbackId && uiFallbackId.toUpperCase() != "DIRECT" && uiFallbackId.toUpperCase() != "FOLLOW")
+		? (get_node_identity(uiFallbackId) || (uiFallbackId == saved.target ? saved.identity : "")) : "";
+	var dialerIdentResolved = (fbDialerId && fbDialerId.toUpperCase() != "NONE" && fbDialerId.toUpperCase() != "DIRECT")
+		? (get_node_identity(fbDialerId) || (fbDialerId == saved.dialer ? saved.dialerIdent : "")) : "";
+	var fields;
+	if (typeof Fss4Roles != "undefined" && Fss4Roles.legacyFallbackSaveFields) {
+		fields = Fss4Roles.legacyFallbackSaveFields({
+			globalMode: "7", savedRaw: saved.target, savedIdentity: saved.identity,
+			savedDialer: saved.dialer, savedDialerIdentity: saved.dialerIdent,
+			uiFallbackId: uiFallbackId, uiDialerId: fbDialerId,
+			uiTargetIdentity: targetIdent, uiDialerIdentity: dialerIdentResolved,
+			savedFollowConfirmed: uiFallbackId.toUpperCase() == "FOLLOW"
+		});
+	} else {
+		if (uiFallbackId.toUpperCase() == "DIRECT") fields = {target: "DIRECT", identity: "", dialer: "", dialerIdentity: ""};
+		else if (uiFallbackId.toUpperCase() == "FOLLOW") fields = {target: "FOLLOW", identity: "", dialer: fbDialerId.toUpperCase() == "NONE" ? "NONE" : fbDialerId, dialerIdentity: fbDialerId.toUpperCase() == "NONE" ? "" : dialerIdentResolved};
+		else if (uiFallbackId === "") fields = {target: "", identity: "", dialer: saved.dialer, dialerIdentity: saved.dialerIdent};
+		else fields = {target: uiFallbackId, identity: targetIdent, dialer: fbDialerId.toUpperCase() == "NONE" ? "NONE" : fbDialerId, dialerIdentity: fbDialerId.toUpperCase() == "NONE" ? "" : dialerIdentResolved};
+	}
+	dbus["ss_basic_shunt_default_node"] = fields.target;
+	dbus["ss_basic_shunt_default_node_identity"] = fields.identity;
+	dbus["ss_basic_shunt_default_dialer_node"] = fields.dialer;
+	dbus["ss_basic_shunt_default_dialer_node_identity"] = fields.dialerIdentity;
+	return {ok: true, mode: "shunt", fields: fields};
+}
+function fss4_html_escape_safe(v) {
+	var s = v === null || typeof v == "undefined" ? "" : String(v);
+	return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function fss4_detect_pkg_edition() {
+	var t = (typeof PKG_TYPE != "undefined" && PKG_TYPE) ? String(PKG_TYPE) : String((typeof db_ss != "undefined" && db_ss && db_ss["ss_basic_pkg_type"]) || "");
+	return t.toLowerCase() == "lite" ? "lite" : "full";
+}
+function fss4_role_preview_store() {
+	var rootObj = (typeof window != "undefined" && window) ? window : (typeof globalThis != "undefined" ? globalThis : this);
+	if (!rootObj.__fss4RolePreviewState) rootObj.__fss4RolePreviewState = {stateText: "closed", model: null, preview: null, session: null, lastConfirm: null, lastCompatExport: null};
+	return rootObj.__fss4RolePreviewState;
+}
+function fss4_page_kv_snapshot() {
+	var kv = {};
+	var src1 = (typeof db_ss != "undefined" && db_ss) ? db_ss : {};
+	var src2 = (typeof db_fss != "undefined" && db_fss) ? db_fss : {};
+	for (var k1 in src1) {
+		if (!Object.prototype.hasOwnProperty.call(src1, k1) || !/^[A-Za-z0-9_]+$/.test(k1)) continue;
+		var v1 = src1[k1];
+		if (v1 === null || typeof v1 == "object" || typeof v1 == "function") continue;
+		kv[k1] = String(v1);
+	}
+	for (var k2 in src2) {
+		if (!Object.prototype.hasOwnProperty.call(src2, k2) || !/^[A-Za-z0-9_]+$/.test(k2)) continue;
+		var v2 = src2[k2];
+		if (v2 === null || typeof v2 == "object" || typeof v2 == "function") continue;
+		kv[k2] = String(v2);
+	}
+	return kv;
+}
+function fss4_role_binding_label(binding) {
+	var map = {fixed: "固定", follow: "跟随系统代理", direct: "直连", reject: "拒绝", legacy: "旧配置待确认", none: "未设置/禁用", inherit: "继承"};
+	return map[binding] || String(binding || "");
+}
+function fss4_role_front_label(mode) {
+	if (mode == "inherit") return "前置继承";
+	if (mode == "none") return "前置禁用(NONE)";
+	if (mode == "fixed") return "前置固定";
+	return "前置未确认";
+}
+function fss4_role_format_target_with_alias(model, locator, binding) {
+	var effLoc = locator;
+	if (binding == "follow" && model && model.system && model.system.locator !== null && model.system.locator !== undefined) {
+		effLoc = model.system.locator;
+	}
+	if (effLoc === null || effLoc === undefined || effLoc === "") return "";
+	var alias = "";
+	if (model && model.nodes) {
+		for (var i = 0; i < model.nodes.length; i++) {
+			if (String(model.nodes[i].locator) == String(effLoc) && model.nodes[i].name) {
+				alias = model.nodes[i].name;
+				break;
+			}
+		}
+	}
+	return alias ? (alias + " (#" + effLoc + ")") : ("#" + effLoc);
+}
+function fss4_render_role_preview_html() {
+	var st = fss4_role_preview_store();
+	if (!st.model || !st.preview) return "";
+	var m = st.model, pv = st.preview;
+	var sysDisp = fss4_role_binding_label(m.system.binding) + (m.system.locator !== null ? (" " + fss4_role_format_target_with_alias(m, m.system.locator, m.system.binding)) : "");
+	var fbTargetDisp = fss4_role_format_target_with_alias(m, m.fallback.locator, m.fallback.binding);
+	var fbDisp = fss4_role_binding_label(m.fallback.binding) + (fbTargetDisp ? (m.fallback.binding == "follow" ? ("，当前 " + fbTargetDisp) : (" " + fbTargetDisp)) : "");
+	var html = '<div style="margin:10px 0;padding:10px;border:1px solid #d5dde8;background:#f8fafc;color:#333;text-align:left;">';
+	html += '<div style="font-weight:bold;margin-bottom:6px;">出口角色与 3.x 迁移只读预览（打开/稍后/取消不写入配置 · 版本 ' + fss4_html_escape_safe(m.edition || fss4_detect_pkg_edition()) + '）</div>';
+	html += '<div>系统代理：' + fss4_html_escape_safe(sysDisp) + '</div>';
+	html += '<div>未命中出口：' + fss4_html_escape_safe(fbDisp) + ' · ' + fss4_html_escape_safe(fss4_role_front_label(m.fallback.front.mode)) + '</div>';
+	html += '<div>当前方案模式：' + fss4_html_escape_safe(m.mode.planMode || "未确认") + ' · 单节点模式偏好：' + fss4_html_escape_safe(m.singleNodePreference.mode || "需重选") + '</div>';
+	html += '<div>迁移状态：' + fss4_html_escape_safe(pv.migrationState) + ' · 待确认阻塞项：' + pv.confirmBlockers.length + '</div>';
+	html += '<div style="max-height:200px;overflow:auto;margin-top:6px;"><table style="width:100%;font-size:12px;"><tr><th>位置</th><th>旧值</th><th>当前解释</th><th>拟保存关系</th><th>影响范围</th><th>状态</th></tr>';
+	var rows = pv.rows.slice(0, 24);
+	for (var i = 0; i < rows.length; i++) {
+		var r = rows[i];
+		var oldVal = (r.legacyValue && typeof r.legacyValue == "object") ? JSON.stringify(r.legacyValue) : (r.legacyValue !== null && r.legacyValue !== undefined && r.legacyValue !== "" ? String(r.legacyValue) : "-");
+		var cur = r.currentInterpretation.binding || r.currentInterpretation.mode || r.currentInterpretation.front || (r.currentInterpretation.planMode !== null && r.currentInterpretation.planMode !== undefined ? r.currentInterpretation.planMode : "-");
+		var prop = r.proposedRelation ? (r.proposedRelation.binding || r.proposedRelation.mode || r.proposedRelation.front || r.proposedRelation.planMode || r.proposedRelation.entryMode || r.proposedRelation.singleMode || "-") : "待明确选择";
+		var imp = Array.isArray(r.impactScope) && r.impactScope.length ? r.impactScope.join(", ") : "-";
+		html += '<tr><td>' + fss4_html_escape_safe(r.slot) + '</td><td>' + fss4_html_escape_safe(oldVal) + '</td><td>' + fss4_html_escape_safe(cur) + '</td><td>' + fss4_html_escape_safe(prop) + '</td><td>' + fss4_html_escape_safe(imp) + '</td><td>' + (r.requiresChoice ? "需用户选择" : "关系明确") + '</td></tr>';
+	}
+	html += '</table></div>';
+	html += '<div style="margin-top:8px;">';
+	html += '<button type="button" class="btn" onclick="fss4_later_role_preview();return false;">稍后处理</button> ';
+	html += '<button type="button" class="btn" onclick="fss4_download_legacy_compat();return false;">旧版兼容下载</button> ';
+	html += '<button type="button" class="btn" onclick="fss4_cancel_role_preview();return false;">取消</button> ';
+	html += '<button type="button" class="btn" onclick="fss4_confirm_role_preview();return false;">确认新关系</button>';
+	html += '<div style="margin-top:5px;color:#8a5a00;">角色关系确认需等待 #82 统一事务范围接入；当前确认不会写入任何配置。</div>';
+	if (st.lastConfirm && !st.lastConfirm.ok) {
+		html += '<div style="margin-top:5px;color:#b33;">确认未执行：' + fss4_html_escape_safe(st.lastConfirm.message || st.lastConfirm.code) + '</div>';
+	} else if (st.lastCompatExport && st.lastCompatExport.ok) {
+		html += '<div style="margin-top:5px;color:#1d4ed8;">已生成旧版兼容脱敏预览摘要（不写入配置，共 ' + st.lastCompatExport.keyCount + ' 键）。</div>';
+	} else if (st.stateText == "later") {
+		html += '<div style="margin-top:5px;color:#555;">已稍后处理，未写入任何配置。</div>';
+	} else if (st.stateText == "cancelled") {
+		html += '<div style="margin-top:5px;color:#555;">已取消，未写入任何配置。</div>';
+	}
+	html += '</div></div>';
+	return html;
+}
+function fss4_paint_role_preview_panel(visible) {
+	if (typeof E != "function") return;
+	var box = E("fss4_role_preview_box");
+	if (!box) return;
+	box.innerHTML = visible ? fss4_render_role_preview_html() : "";
+	if (box.style) box.style.display = visible ? "block" : "none";
+}
+function fss4_role_preview_entry_html() {
+	return '<div style="margin-top:8px;"><button type="button" class="btn btn-sm" onclick="fss4_open_role_preview();return false;">角色与迁移只读预览</button>' +
+		'<div id="fss4_role_preview_box" style="display:none;"></div></div>';
+}
+function fss4_open_role_preview(opts) {
+	opts = opts || {};
+	if (typeof Fss4Roles == "undefined" || !Fss4Roles.projectRoles || !Fss4Roles.createRoleSession) {
+		return {ok: false, code: "ROLE_MODEL_UNAVAILABLE", writes: 0, businessWrites: 0};
+	}
+	var kv = fss4_page_kv_snapshot();
+	var schema = (typeof get_node_storage_schema == "function" && get_node_storage_schema() == 2) ? 2 : 1;
+	var focusLoc = opts.focusLocator !== undefined ? opts.focusLocator : null;
+	if (focusLoc === null && typeof mainPanelNodeId != "undefined" && mainPanelNodeId !== "") focusLoc = parseInt(mainPanelNodeId, 10);
+	if (focusLoc === null && typeof E == "function" && E("ssconf_basic_node")) focusLoc = parseInt(E("ssconf_basic_node").value, 10);
+	if (!focusLoc || focusLoc < 1) focusLoc = null;
+	var model = Fss4Roles.projectRoles({
+		kv: kv, metaRaw: opts.metaRaw || {}, metaPresent: opts.metaPresent === true,
+		focusLocator: focusLoc, schema: schema, edition: opts.edition || fss4_detect_pkg_edition(), view: "saved",
+		snapshotId: "PAGE", epoch: {savedRevision: Fss4Roles.savedRevisionOf(kv)}
+	});
+	var session = Fss4Roles.createRoleSession({model: model, kv: kv, focusLocator: focusLoc, recovery: null});
+	var preview = session.openMigrationPreview();
+	var st = fss4_role_preview_store();
+	st.stateText = "preview"; st.model = model; st.preview = preview; st.session = session; st.lastConfirm = null; st.lastCompatExport = null;
+	fss4_paint_role_preview_panel(true);
+	return {ok: true, state: "preview", model: model, preview: preview, writes: 0, businessWrites: 0};
+}
+function fss4_open_migration_preview(opts) {
+	return fss4_open_role_preview(opts);
+}
+function fss4_later_role_preview() {
+	var st = fss4_role_preview_store();
+	if (!st.session) return {ok: false, code: "NO_PREVIEW", writes: 0};
+	var r = st.session.laterMigration();
+	st.stateText = "later"; st.lastConfirm = null;
+	fss4_paint_role_preview_panel(true);
+	return {ok: true, state: "later", writes: 0, businessWrites: 0, result: r};
+}
+function fss4_download_legacy_compat() {
+	var st = fss4_role_preview_store();
+	if (!st.model) return {ok: false, code: "NO_PREVIEW", writes: 0, businessWrites: 0};
+	var kv = fss4_page_kv_snapshot();
+	var payload = {
+		format: "fancyss-3.6-compat-readonly-summary",
+		edition: st.model.edition || fss4_detect_pkg_edition(),
+		schema: st.model.schema || 1,
+		planMode: st.model.mode ? st.model.mode.planMode : null,
+		keyCount: Object.keys(kv).length,
+		writes: 0
+	};
+	st.lastCompatExport = {ok: true, keyCount: payload.keyCount, payload: payload, writes: 0, businessWrites: 0};
+	fss4_paint_role_preview_panel(true);
+	return st.lastCompatExport;
+}
+function fss4_cancel_role_preview() {
+	var st = fss4_role_preview_store();
+	if (!st.session) return {ok: false, code: "NO_PREVIEW", writes: 0};
+	var r = st.session.cancelMigration();
+	st.stateText = "cancelled"; st.lastConfirm = null;
+	fss4_paint_role_preview_panel(false);
+	return {ok: true, state: "cancelled", writes: 0, businessWrites: 0, result: r};
+}
+function fss4_role_txn_scope_enabled() {
+	if (typeof window == "undefined" || !window) return false;
+	return window.FSS4_ROLE_TXN_SCOPE_ENABLED === true && typeof window.FSS4_ROLE_TXN_SUBMIT == "function";
+}
+function fss4_confirm_role_preview(opts) {
+	opts = opts || {};
+	var st = fss4_role_preview_store();
+	if (!st.session || !st.preview) return {ok: false, confirmed: false, persisted: false, code: "NO_PREVIEW", writes: 0};
+	var gate = {
+		ok: false, confirmed: false, persisted: false, code: "SCOPE_DENIED",
+		reason: "TXN_SCOPE_NOT_READY", issue: "#82", scope: "roles.plan",
+		message: "角色关系确认属于 #82 后续开放范围，本次未写入任何配置。",
+		writes: 0, businessWrites: 0
+	};
+	st.lastConfirm = gate;
+	fss4_paint_role_preview_panel(true);
+	return gate;
+}
 function save() {
 	var dbus = {};
 	var node_sel = resolve_node_id(E("ssconf_basic_node").value);
@@ -7739,13 +8071,11 @@ function save() {
 			return false;
 		}
 		node_sel = sync_shunt_current_node_selection(node_sel) || node_sel;
-		if (String(node_sel) != String(get_saved_current_node_id() || "")) {
-			sync_shunt_fallback_with_current_node(node_sel);
-		}
+		// Fallback relationship is owned by fallback selector/model; changing system node does not overwrite fixed fallback.
 		shuntDefaultNodeId = get_shunt_default_node_id();
 		shuntRuntimeNodeId = get_shunt_runtime_node_id();
-		if (is_shunt_direct_target(shuntDefaultNodeId) && !shuntRulesState.length) {
-			alert("至少需要一条分流规则后，兜底规则才能选择 DIRECT。");
+		if (is_shunt_direct_target(shuntDefaultNodeId) && !(typeof count_active_shunt_rules === "function" ? count_active_shunt_rules(shuntRulesState) : shuntRulesState.length)) {
+			alert("至少需要一条启用的分流规则后，兜底规则才能选择 DIRECT。");
 			return false;
 		}
 		if (!shuntRuntimeNodeId || !is_shunt_supported_node(shuntRuntimeNodeId)) {
@@ -7758,6 +8088,11 @@ function save() {
 		dbus["fss_node_current_identity"] = get_node_identity(node_sel) || "";
 	} else {
 		dbus["ssconf_basic_node"] = node_sel;
+		// Schema 1 fixed system change syncs legacy identity mirror so stale identity cannot linger.
+		dbus["fss_current_node_identity"] = get_node_identity(node_sel) || "";
+		if (typeof db_ss["fss_node_current_identity"] != "undefined") {
+			dbus["fss_node_current_identity"] = dbus["fss_current_node_identity"];
+		}
 	}
 	set_ss_status_waiting("Waiting....");
 	// key define
@@ -7966,53 +8301,39 @@ function save() {
 	if (ipv6NodeId != (db_ss["ss_basic_proxy_ipv6_node"] || "") || !db_ss["ss_basic_proxy_ipv6_node_identity"]) {
 		dbus["ss_basic_proxy_ipv6_node_identity"] = get_node_identity(ipv6NodeId) || "";
 	}
-	dbus["ss_basic_shunt_default_node"] = "";
-	dbus["ss_basic_shunt_default_node_identity"] = "";
-	dbus["ss_basic_shunt_default_dialer_node"] = "";
-	dbus["ss_basic_shunt_default_dialer_node_identity"] = "";
-	if (E("ss_basic_mode") && E("ss_basic_mode").value == "7") {
-		if (typeof validate_shunt_branch_dialer == "function" && typeof normalize_shunt_rule == "function") {
-			for (var rIdx = 0; rIdx < shuntRulesState.length; rIdx++) {
-				var rObj = normalize_shunt_rule(shuntRulesState[rIdx], rIdx + 1);
-				if (String(rObj.enabled || "1") == "0") continue;
-				var rChk = validate_shunt_branch_dialer(rObj.target_node_id, rObj.dialer_node_id, rObj.dialer_node_identity);
-				if (!rChk.ok) {
-					alert("分流规则【" + (rObj.remark || rObj.preset || rObj.id) + "】：" + rChk.reason);
+	var isShuntModeSave = !!(E("ss_basic_mode") && E("ss_basic_mode").value == "7");
+	if (isShuntModeSave && typeof validate_shunt_branch_dialer == "function" && typeof normalize_shunt_rule == "function") {
+		for (var rIdx = 0; rIdx < shuntRulesState.length; rIdx++) {
+			var rObj = normalize_shunt_rule(shuntRulesState[rIdx], rIdx + 1);
+			if (String(rObj.enabled || "1") == "0") continue;
+			var rChk = validate_shunt_branch_dialer(rObj.target_node_id, rObj.dialer_node_id, rObj.dialer_node_identity);
+			if (!rChk.ok) {
+				alert("分流规则【" + (rObj.remark || rObj.preset || rObj.id) + "】：" + rChk.reason);
+				return false;
+			}
+			if (dbus["ss_basic_proxy_ipv6"] == "1" && rObj.ipv6_mode == "node" && rObj.ipv6_node_id) {
+				var r6Chk = validate_shunt_branch_dialer(rObj.ipv6_node_id, rObj.ipv6_dialer_node_id, rObj.ipv6_dialer_node_identity);
+				if (!r6Chk.ok) {
+					alert("分流规则【" + (rObj.remark || rObj.preset || rObj.id) + "】IPv6：" + r6Chk.reason);
 					return false;
 				}
-				if (dbus["ss_basic_proxy_ipv6"] == "1" && rObj.ipv6_mode == "node" && rObj.ipv6_node_id) {
-					var r6Chk = validate_shunt_branch_dialer(rObj.ipv6_node_id, rObj.ipv6_dialer_node_id, rObj.ipv6_dialer_node_identity);
-					if (!r6Chk.ok) {
-						alert("分流规则【" + (rObj.remark || rObj.preset || rObj.id) + "】IPv6：" + r6Chk.reason);
-						return false;
-					}
-				}
-			}
-		}
-		if (is_shunt_direct_target(shuntDefaultNodeId)) {
-			dbus["ss_basic_shunt_default_node"] = SHUNT_DIRECT_TARGET;
-		} else if (shuntDefaultNodeId) {
-			var fbDialerId = (typeof shuntFallbackDialerId != "undefined") ? String(shuntFallbackDialerId || "") : "";
-			var fbDialerIdentity = (typeof shuntFallbackDialerIdentity != "undefined") ? String(shuntFallbackDialerIdentity || "") : "";
-			if (typeof validate_shunt_branch_dialer == "function") {
-				var defDialerChk = validate_shunt_branch_dialer(shuntDefaultNodeId, fbDialerId, fbDialerIdentity);
-				if (!defDialerChk.ok) {
-					alert("分流兜底出站：" + defDialerChk.reason);
-					return false;
-				}
-			}
-			dbus["ss_basic_shunt_default_node"] = shuntDefaultNodeId;
-			dbus["ss_basic_shunt_default_node_identity"] = get_node_identity(shuntDefaultNodeId);
-			if (typeof is_shunt_dialer_none == "function" && is_shunt_dialer_none(fbDialerId)) {
-				dbus["ss_basic_shunt_default_dialer_node"] = SHUNT_DIALER_NONE;
-				dbus["ss_basic_shunt_default_dialer_node_identity"] = "";
-			} else if (fbDialerId) {
-				dbus["ss_basic_shunt_default_dialer_node"] = fbDialerId;
-				dbus["ss_basic_shunt_default_dialer_node_identity"] = get_node_identity(fbDialerId) || fbDialerIdentity || "";
 			}
 		}
 	}
-	dbus["ss_basic_shunt_rules"] = base64_encode_utf8(JSON.stringify(shuntRulesState));
+	if (typeof fss4_apply_fallback_fields_for_save === "function") {
+		var fss4FbSave = fss4_apply_fallback_fields_for_save(dbus, shuntDefaultNodeId, shuntRuntimeNodeId, isShuntModeSave);
+		if (fss4FbSave && fss4FbSave.ok === false) return false;
+	} else {
+		dbus["ss_basic_shunt_default_node"] = "";
+		dbus["ss_basic_shunt_default_node_identity"] = "";
+		dbus["ss_basic_shunt_default_dialer_node"] = "";
+		dbus["ss_basic_shunt_default_dialer_node_identity"] = "";
+	}
+	if (!isShuntModeSave && typeof db_ss["ss_basic_shunt_rules"] != "undefined") {
+		dbus["ss_basic_shunt_rules"] = db_ss["ss_basic_shunt_rules"];
+	} else {
+		dbus["ss_basic_shunt_rules"] = base64_encode_utf8(JSON.stringify(shuntRulesState));
+	}
 	var shuntCustomPresetsPayload = encode_shunt_custom_presets_payload(shuntCustomPresetsState);
 	if (shuntCustomPresetsPayload.length > SHUNT_CUSTOM_PRESETS_FIELD_MAX) {
 		alert("定制规则编码后总长度为 " + shuntCustomPresetsPayload.length + " bytes，超过软件中心单字段上限 " + SHUNT_CUSTOM_PRESETS_FIELD_MAX + " bytes，请减少定制规则内容。");
@@ -8057,10 +8378,10 @@ function save() {
 	}
 	// node data: write node data under using from the main pannel incase of data change
 	if (saveMainPanelNode) {
-	dbus["ssconf_basic_mode_" + node_sel] = E("ss_basic_mode").value == "7" ? get_node_persistent_mode(node_sel) : E("ss_basic_mode").value;
-	// ss
+	dbus["ssconf_basic_mode_" + node_sel] = (typeof fss4_node_preference_for_save === "function") ? fss4_node_preference_for_save(node_sel, E("ss_basic_mode").value) : (E("ss_basic_mode").value == "7" ? get_node_persistent_mode(node_sel) : E("ss_basic_mode").value);
+	// ss (4.0 #81: node mode preference is owned above; protocol loops never overwrite ssconf_basic_mode_<id> with global mode)
 	if (node_type == "0" ){
-		var params_ssi_1 = ["mode", "server", "port", "method", "ss_obfs_host"];
+		var params_ssi_1 = ["server", "port", "method", "ss_obfs_host"];
 		var params_ssi_2 = ["ss_obfs"];
 		dbus["ssconf_basic_password_" + node_sel] = Base64.encode(E("ss_basic_password").value);
 		for (var i = 0; i < params_ssi_1.length; i++) {
@@ -8078,7 +8399,7 @@ function save() {
 	}
 	// ssr
 	if (node_type == "1" ){
-		var params_sri_1 = ["mode", "server", "port", "method", "rss_obfs", "rss_protocol", "rss_obfs_param", "rss_protocol_param"];
+		var params_sri_1 = ["server", "port", "method", "rss_obfs", "rss_protocol", "rss_obfs_param", "rss_protocol_param"];
 		dbus["ssconf_basic_password_" + node_sel] = Base64.encode(E("ss_basic_password").value);
 		for (var i = 0; i < params_sri_1.length; i++) {
 			dbus["ssconf_basic_" + params_sri_1[i] + "_" + node_sel] = E("ss_basic_" + params_sri_1[i]).value;
@@ -8251,7 +8572,7 @@ function save() {
 	}
 	// trojan
 	if (node_type == "5" ){
-		var params_tj_1 = ["mode", "server", "port", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn"];
+		var params_tj_1 = ["server", "port", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn"];
 		dbus["ssconf_basic_trojan_ai_" + node_sel] = E("ss_basic_trojan_ai").checked ? '1' : '';
 		dbus["ssconf_basic_trojan_tfo_" + node_sel] = E("ss_basic_trojan_tfo").checked ? '1' : '';
 		for (var i = 0; i < params_tj_1.length; i++) {
@@ -8262,7 +8583,7 @@ function save() {
 	// naive
 	if (node_type == "6" ){
 		dbus["ssconf_basic_naive_pass_" + node_sel] = Base64.encode(E("ss_basic_naive_pass").value);
-		var params_naive_1 = ["mode", "naive_prot", "naive_server", "naive_port", "naive_user"];
+		var params_naive_1 = ["naive_prot", "naive_server", "naive_port", "naive_user"];
 		for (var i = 0; i < params_naive_1.length; i++) {
 			dbus["ssconf_basic_" + params_naive_1[i] + "_" + node_sel] = E("ss_basic_" + params_naive_1[i]).value;
 		}
@@ -8270,10 +8591,6 @@ function save() {
 	// tuic
 	if (node_type == "7" ){
 		dbus["ssconf_basic_naive_pass_" + node_sel] = Base64.encode(E("ss_basic_naive_pass").value);
-		var params_tuic_1 = ["mode"];
-		for (var i = 0; i < params_tuic_1.length; i++) {
-			dbus["ssconf_basic_" + params_tuic_1[i] + "_" + node_sel] = E("ss_basic_" + params_tuic_1[i]).value;
-		}
 		if(isJSON(E('ss_basic_tuic_json').value)){
 			if(get_tuic_relay_server(E('ss_basic_tuic_json').value)){
 				dbus["ssconf_basic_tuic_json_" + node_sel] = Base64.encode(pack_js(E('ss_basic_tuic_json').value));
@@ -8295,7 +8612,7 @@ function save() {
 				return false;
 			}
 			E("ss_basic_hy2_port").value = norm_hy2_port;
-			var params_hy2_1 = ["mode", "hy2_server", "hy2_port", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_cg"];
+			var params_hy2_1 = ["hy2_server", "hy2_port", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_cg"];
 			for (var i = 0; i < params_hy2_1.length; i++) {
 				dbus["ssconf_basic_" + params_hy2_1[i] + "_" + node_sel] = E("ss_basic_" + params_hy2_1[i]).value;
 			}
@@ -8307,7 +8624,7 @@ function save() {
 		}
 		// fancyss_anytls_1
 		if (node_type == "9" ){
-			var params_anytls_1 = ["mode", "anytls_server", "anytls_port", "anytls_sni"];
+			var params_anytls_1 = ["anytls_server", "anytls_port", "anytls_sni"];
 			for (var i = 0; i < params_anytls_1.length; i++) {
 				dbus["ssconf_basic_" + params_anytls_1[i] + "_" + node_sel] = E("ss_basic_" + params_anytls_1[i]).value;
 			}
