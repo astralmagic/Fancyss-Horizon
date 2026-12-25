@@ -598,7 +598,10 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
     def test_08_build_allowlist_full_lite_four_packages_and_tarballs(self) -> None:
         build_src = BUILD_SH.read_text(encoding="utf-8")
         self.assertIn("fss4-maintenance.js", build_src)
-        self.assertIn("fss4-nav.js|fss4-change.js|fss4-txn.js|fss4-roles.js|fss4-drafts.js|fss4-refs.js|fss4-routes.js|fss4-reference.js|fss4-maintenance.js", build_src)
+        self.assertIn("fss4-transport.js", build_src)
+        self.assertIn("ss_fss4_bridge.sh", build_src)
+        self.assertIn("fss4-nav.js|fss4-change.js|fss4-txn.js|fss4-roles.js|fss4-drafts.js|fss4-refs.js|fss4-routes.js|fss4-reference.js|fss4-maintenance.js|fss4-transport.js", build_src)
+        self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
 
         expected_fss4_js = sorted([
             "shadowsocks/res/fss4-nav.js",
@@ -610,6 +613,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-routes.js",
             "shadowsocks/res/fss4-reference.js",
             "shadowsocks/res/fss4-maintenance.js",
+            "shadowsocks/res/fss4-transport.js",
         ])
         expected_ro_sh = sorted([
             "shadowsocks/scripts/ss_fss4_common.sh",
@@ -619,6 +623,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/scripts/ss_fss4_routes.sh",
             "shadowsocks/scripts/ss_fss4_roles.sh",
             "shadowsocks/scripts/ss_fss4_ref_lifecycle.sh",
+            "shadowsocks/scripts/ss_fss4_bridge.sh",
         ])
         forbidden_sh = {
             "shadowsocks/scripts/ss_fss4_change.sh",

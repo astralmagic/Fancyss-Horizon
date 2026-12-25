@@ -714,6 +714,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-routes.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-reference.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-maintenance.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-transport.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -8178,6 +8179,10 @@ function fss4_draft_get_session(opts) {
 	var merged = {};
 	var globalOpts = r.FSS4_UNIFIED_SESSION_OPTS || {};
 	for (var k0 in globalOpts) if (Object.prototype.hasOwnProperty.call(globalOpts, k0)) merged[k0] = globalOpts[k0];
+	if (ui.realDnsTransport && typeof ui.realDnsTransport.createDraftSessionOpts == "function") {
+		var liveBridgeOpts = ui.realDnsTransport.createDraftSessionOpts({});
+		for (var kb in liveBridgeOpts) if (Object.prototype.hasOwnProperty.call(liveBridgeOpts, kb)) merged[kb] = liveBridgeOpts[kb];
+	}
 	for (var k1 in opts) if (Object.prototype.hasOwnProperty.call(opts, k1)) merged[k1] = opts[k1];
 	var kv = merged.kv || fss4_page_kv_snapshot();
 	var schema = merged.schema || ((typeof get_node_storage_schema == "function" && get_node_storage_schema() == 2) ? 2 : 1);
@@ -8214,6 +8219,18 @@ function fss4_draft_sync_from_dbus() {
 	ui.syncedFromDbus = true;
 	if (!fss4_draft_is_active()) return false;
 	if (ui.session && ui.session.getDraftCount() > 0) return false;
+	if (ui.realDnsTransport && typeof ui.realDnsTransport.probe == "function") {
+		ui.realDnsTransport.probe().then(function(probeRes) {
+			if (!probeRes || !probeRes.ok) return;
+			if (ui.session && ui.session.getDraftCount() > 0) return;
+			var pageKv = typeof fss4_page_kv_snapshot == "function" ? fss4_page_kv_snapshot() : {};
+			var schema = (typeof get_node_storage_schema == "function" && get_node_storage_schema() == 2) ? 2 : 1;
+			var freshOpts = ui.realDnsTransport.createDraftSessionOpts({kv: pageKv, schema: schema});
+			fss4_draft_reset_session(freshOpts);
+			fss4_draft_paint_bar();
+		}).catch(function() {});
+		return true;
+	}
 	fss4_draft_reset_session({});
 	fss4_draft_paint_bar();
 	return true;
@@ -8384,7 +8401,8 @@ function fss4_draft_render_modal_html() {
 			html += '<div>组件回读：' + fss4_html_escape_safe(cl.join("、")) + '</div>';
 		}
 		if (cv.runtimeEvidence && cv.runtimeEvidence.allVerified) {
-			html += '<div>DNS 模拟执行器回读证据：UDP verified / TCP verified / 实际查询 verified</div>';
+			var evSrcLabel = (cv.runtimeEvidence.diskEvidence && cv.runtimeEvidence.diskEvidence.source === "real_dns_executor") ? "真实 DNS 执行器回读证据" : "DNS 模拟执行器回读证据";
+			html += '<div>' + evSrcLabel + '：UDP verified / TCP verified / 实际查询 verified</div>';
 		}
 		if (rv.failure) html += '<div style="color:#b91c1c;">失败/降级原因：' + fss4_html_escape_safe(rv.failure.code) + '（' + fss4_html_escape_safe(rv.failure.path) + '）</div>';
 		html += '<div>下一步：' + fss4_html_escape_safe(rv.nextAction) + ' · 草稿保留：' + (rv.draftKept ? '是' : '否') + '</div>';
@@ -8789,7 +8807,57 @@ function fss4_draft_boot() {
 		});
 	}
 }
+function fss4_transport_probe(opts) {
+	if (typeof Fss4Transport == "undefined" || !Fss4Transport.probeRouterTransport) {
+		return Promise.resolve({ok: false, code: "TRANSPORT_UNAVAILABLE", writes: 0});
+	}
+	return Fss4Transport.probeRouterTransport(opts || {});
+}
+function fss4_draft_enable_real_dns_bridge(opts) {
+	opts = opts || {};
+	if (typeof Fss4Transport == "undefined" || !Fss4Transport.createRouterTransport) {
+		return Promise.resolve({ok: false, code: "TRANSPORT_UNAVAILABLE", writes: 0});
+	}
+	var r = fss4_draft_root();
+	var ui = fss4_draft_ui_store();
+	if (ui.realDnsTransport && typeof ui.realDnsTransport.close == "function") {
+		try { ui.realDnsTransport.close(); } catch (eClose) {}
+	}
+	var transport = Fss4Transport.createRouterTransport(opts);
+	ui.realDnsTransport = transport;
+	return transport.probe().then(function(probeRes) {
+		if (!probeRes || !probeRes.ok) {
+			return {
+				ok: false,
+				code: (probeRes && probeRes.code) || "TRANSPORT_UNAVAILABLE",
+				probe: probeRes || null,
+				transport: transport,
+				writes: 0
+			};
+		}
+		var pageKv = typeof fss4_page_kv_snapshot == "function" ? fss4_page_kv_snapshot() : {};
+		var schema = (typeof get_node_storage_schema == "function" && get_node_storage_schema() == 2) ? 2 : 1;
+		var sessionOpts = transport.createDraftSessionOpts(Object.assign({}, opts.sessionOpts || {}, {
+			kv: pageKv,
+			schema: schema
+		}));
+		r.FSS4_UNIFIED_DRAFTS_ENABLED = true;
+		var session = fss4_draft_reset_session(sessionOpts);
+		fss4_draft_paint_bar();
+		return {
+			ok: true,
+			code: null,
+			probe: probeRes,
+			transport: transport,
+			session: session,
+			writes: 0
+		};
+	});
+}
 if (typeof Fss4Drafts != "undefined") fss4_draft_boot();
+if (typeof Fss4Drafts != "undefined" && typeof Fss4Transport != "undefined" && fss4_draft_root().FSS4_REAL_DNS_TRANSPORT_ENABLED === true) {
+	fss4_draft_enable_real_dns_bridge(fss4_draft_root().FSS4_REAL_DNS_TRANSPORT_OPTS || {}).catch(function() {});
+}
 function save() {
 	if (typeof fss4_draft_legacy_save_gate == "function") {
 		var fss4UnifiedGateResult = fss4_draft_legacy_save_gate();

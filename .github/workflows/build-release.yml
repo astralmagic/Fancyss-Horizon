@@ -74,6 +74,10 @@ jobs:
           dash -n fancyss/scripts/ss_fss4_update.sh
           sh -n fancyss/scripts/ss_fss4_health.sh
           dash -n fancyss/scripts/ss_fss4_health.sh
+          sh -n fancyss/scripts/ss_fss4_bridge.sh
+          dash -n fancyss/scripts/ss_fss4_bridge.sh
+          sh -n fancyss/ss/websocket
+          dash -n fancyss/ss/websocket
           sh -n fancyss/ss/ssconfig.sh
           sh -n fancyss/install.sh
           sh -n fancyss/uninstall.sh
@@ -272,6 +276,7 @@ jobs:
               "shadowsocks/res/fss4-routes.js",
               "shadowsocks/res/fss4-reference.js",
               "shadowsocks/res/fss4-maintenance.js",
+              "shadowsocks/res/fss4-transport.js",
               "shadowsocks/scripts/ss_fss4_common.sh",
               "shadowsocks/scripts/ss_fss4_snapshot.sh",
               "shadowsocks/scripts/ss_fss4_refs.sh",
@@ -279,11 +284,17 @@ jobs:
               "shadowsocks/scripts/ss_fss4_routes.sh",
               "shadowsocks/scripts/ss_fss4_roles.sh",
               "shadowsocks/scripts/ss_fss4_ref_lifecycle.sh",
+              "shadowsocks/scripts/ss_fss4_bridge.sh",
           }
           forbidden = {
               "shadowsocks/scripts/ss_fss4_change.sh",
               "shadowsocks/scripts/ss_fss4_txn.sh",
               "shadowsocks/scripts/ss_fss4_exec.sh",
+              "shadowsocks/scripts/ss_fss4_shunt.sh",
+              "shadowsocks/scripts/ss_fss4_dns.sh",
+              "shadowsocks/scripts/ss_fss4_update.sh",
+              "shadowsocks/scripts/ss_fss4_backup.sh",
+              "shadowsocks/scripts/ss_fss4_health.sh",
           }
           for plat in ("hnd", "hnd_v8"):
               for kind in ("full", "lite"):
@@ -293,7 +304,7 @@ jobs:
                       assert not (keep - names), (pkg, sorted(keep - names))
                       assert not (forbidden & names), (pkg, sorted(forbidden & names))
                       asp = tf.extractfile("shadowsocks/webs/Module_shadowsocks.asp").read().decode("utf-8-sig")
-                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js", "/res/fss4-refs.js", "/res/fss4-routes.js", "/res/fss4-reference.js", "/res/fss4-maintenance.js"):
+                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js", "/res/fss4-refs.js", "/res/fss4-routes.js", "/res/fss4-reference.js", "/res/fss4-maintenance.js", "/res/fss4-transport.js"):
                           assert tag in asp, (pkg, tag)
           print("Phase 1 packaged fss4 assets verified in all four packages")
           PY
@@ -514,6 +525,10 @@ jobs:
               node tests/fss4_page_drafts.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_PAGE_DRAFTS_BUSYBOX=1 node tests/fss4_page_drafts.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_PAGE_DRAFTS_BUSYBOX=1 node tests/fss4_page_drafts.js
+              node tests/fss4_transport.js
+              python3 tests/test_fss4_dns_real_transport.py -v
+              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns_real_transport.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns_real_transport.py -v
               ;;
             backup)
               python3 tests/test_fss4_backup.py -v
