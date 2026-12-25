@@ -697,6 +697,9 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-txn.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-roles.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-drafts.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-refs.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-routes.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-reference.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -6711,6 +6714,9 @@ function save_subscription_profile_from_editor(syncAfter) {
 		originalProfile = null;
 	}
 	shouldRefreshNodePanel = !!originalProfile && subscription_profile_is_enabled(originalProfile) !== !!payload.enabled;
+	if (!!originalProfile && subscription_profile_is_enabled(originalProfile) && !payload.enabled) {
+		if (typeof fss4_ref_gate_guard_legacy === "function" && fss4_ref_gate_guard_legacy("profileDisable", {profileId: payload.id})) return false;
+	}
 	set_subscription_profile_editor_saving(true);
 	call_subscription_profile_api("save", {"ss_subscribe_profile_payload": base64_encode_utf8(JSON.stringify(payload))}, function(ok) {
 		if (!ok) {
@@ -6726,6 +6732,7 @@ function delete_subscription_profile(profileId) {
 	if (!profileId) {
 		return false;
 	}
+	if (typeof fss4_ref_gate_guard_legacy === "function" && fss4_ref_gate_guard_legacy("profileRemove", {profileId: profileId})) return false;
 	layer.confirm("确定删除这个订阅配置吗？<br><br>删除此订阅会同时删除对应节点！", {
 		shade: 0.8
 	}, function(index) {
@@ -6751,6 +6758,7 @@ function delete_subscription_profile(profileId) {
 	return false;
 }
 function sync_subscription_profiles(profileId) {
+	if (typeof fss4_ref_gate_guard_legacy === "function" && fss4_ref_gate_guard_legacy("sync", {profileId: profileId})) return false;
 	if (profileId && !subscription_profile_can_sync(subscribeProfileMap[profileId])) {
 		layer.msg("请先启用配置并填写 http(s) 订阅链接。");
 		return false;
@@ -11668,7 +11676,624 @@ function add_ss_node_conf(flag) {
 		}
 	});
 }
+function fss4_ref_gate_root() {
+	if (typeof window === "object" && window !== null) return window;
+	if (typeof globalThis === "object" && globalThis !== null) return globalThis;
+	return {};
+}
+function fss4_ref_gate_store() {
+	var r = fss4_ref_gate_root();
+	if (!r.__fss4RefGateStore || typeof r.__fss4RefGateStore !== "object") {
+		r.__fss4RefGateStore = {
+			gate: null, kind: null, payload: null, input: null, modalVisible: false, eventsBound: false,
+			draftRefs: [], rowCandidates: {}, lastDecision: null, lastConfirmResult: null, lastCancelResult: null,
+			lastPendingDiff: null, focusRefPath: "", lastRestoreSnapshot: null, lastHtml: "", lastViewModel: null,
+			openCount: 0, computeCalls: 0, legacyInterceptCount: {}
+		};
+	}
+	return r.__fss4RefGateStore;
+}
+function fss4_ref_gate_reset_store() {
+	var r = fss4_ref_gate_root();
+	r.__fss4RefGateStore = null;
+	return fss4_ref_gate_store();
+}
+function fss4_ref_gate_escape(v) {
+	if (typeof fss4_html_escape_safe === "function") return fss4_html_escape_safe(v);
+	return String(v === null || v === undefined ? "" : v)
+		.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function fss4_ref_gate_disabled() {
+	var r = fss4_ref_gate_root();
+	if (r.FSS4_REFERENCE_GATE_DISABLED === true) return true;
+	// Opt-in gating before real CGI/WS precheck transport is wired on routers (preserves 3.6.10 baseline).
+	var enabled = r.FSS4_REFERENCE_GATE_ENABLED === true ||
+		typeof r.FSS4_REFERENCE_PRECHECK === "function" ||
+		typeof r.FSS4_REFERENCE_TRANSPORT === "function" ||
+		typeof r.FSS4_REFERENCE_VIEWS_PACK_BUILDER === "function";
+	return !enabled;
+}
+function fss4_ref_gate_clone(v) {
+	if (typeof Fss4Reference !== "undefined" && Fss4Reference.deepClone) return Fss4Reference.deepClone(v);
+	return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+}
+function fss4_ref_gate_el(id) {
+	if (typeof E === "function") {
+		try { var el = E(id); if (el) return el; } catch (e) {}
+	}
+	if (typeof document !== "undefined" && document.getElementById) return document.getElementById(id);
+	return null;
+}
+function fss4_ref_gate_locator_of(o) {
+	var id = "";
+	try {
+		if (typeof $ === "function" && $) {
+			var $o = $(o);
+			if ($o && $o.attr) id = $o.attr("id") || "";
+		}
+	} catch (e0) {}
+	if (!id && o) id = o.id || (o.getAttribute ? o.getAttribute("id") : "") || "";
+	var parts = String(id || "").split("_");
+	return parts.length ? parts[parts.length - 1] : "";
+}
+function fss4_ref_gate_saved_kv() {
+	if (typeof fss4_page_kv_snapshot === "function") return fss4_page_kv_snapshot();
+	var out = {};
+	if (typeof db_ss === "object" && db_ss) {
+		for (var k in db_ss) {
+			if (Object.prototype.hasOwnProperty.call(db_ss, k) && db_ss[k] !== null && db_ss[k] !== undefined && typeof db_ss[k] !== "object") out[k] = String(db_ss[k]);
+		}
+	}
+	if (typeof db_fss === "object" && db_fss) {
+		for (var j in db_fss) {
+			if (Object.prototype.hasOwnProperty.call(db_fss, j) && db_fss[j] !== null && db_fss[j] !== undefined && typeof db_fss[j] !== "object") out[j] = String(db_fss[j]);
+		}
+	}
+	return out;
+}
+function fss4_ref_gate_runtime_ctx() {
+	var r = fss4_ref_gate_root();
+	return (r.FSS4_REFERENCE_RUNTIME_CONTEXT && typeof r.FSS4_REFERENCE_RUNTIME_CONTEXT === "object") ? r.FSS4_REFERENCE_RUNTIME_CONTEXT : {};
+}
+function fss4_ref_gate_read_draft() {
+	var store = fss4_ref_gate_store();
+	var controls = {};
+	if (typeof fss4_draft_read_all_tracked_controls === "function") {
+		try {
+			var t = fss4_draft_read_all_tracked_controls();
+			if (t && typeof t === "object") controls = fss4_ref_gate_clone(t);
+		} catch (e) {}
+	}
+	var ids = ["ssconf_basic_node", "ss_basic_shunt_default_node", "ss_basic_proxy_ipv6_node", "ss_basic_block_webrtc_node"];
+	for (var i = 0; i < ids.length; i++) {
+		if (Object.prototype.hasOwnProperty.call(controls, ids[i])) continue;
+		var el = fss4_ref_gate_el(ids[i]);
+		if (el) {
+			var isCb = el.type === "checkbox" || (el.getAttribute && el.getAttribute("type") === "checkbox");
+			controls[ids[i]] = isCb ? (el.checked ? "1" : "0") : String(el.value === undefined ? "" : el.value);
+		}
+	}
+	return {controls: controls, draftRefs: fss4_ref_gate_clone(store.draftRefs || [])};
+}
+function fss4_ref_gate_restore_draft(snap) {
+	snap = snap || {};
+	var store = fss4_ref_gate_store();
+	var controls = snap.controls || {};
+	Object.keys(controls).forEach(function(id) {
+		var val = controls[id];
+		if (typeof fss4_draft_set_control_value === "function") {
+			try { fss4_draft_set_control_value(id, val); return; } catch (e) {}
+		}
+		var el = fss4_ref_gate_el(id);
+		if (el) {
+			var isCb = el.type === "checkbox" || (el.getAttribute && el.getAttribute("type") === "checkbox");
+			if (isCb) el.checked = (String(val) === "1" || val === true); else el.value = String(val);
+		}
+	});
+	store.draftRefs = fss4_ref_gate_clone(snap.draftRefs || []);
+	store.lastRestoreSnapshot = fss4_ref_gate_clone(snap);
+}
+function fss4_ref_gate_live_draft_kv() {
+	var out = {};
+	var ui = (typeof fss4_draft_ui_store === "function") ? fss4_draft_ui_store() : null;
+	if (ui && ui.session && typeof ui.session.listDrafts === "function") {
+		try {
+			var list = ui.session.listDrafts();
+			for (var i = 0; i < list.length; i++) {
+				if (list[i] && list[i].field && list[i].after !== undefined && list[i].after !== null) {
+					out[list[i].field] = String(list[i].after);
+				}
+			}
+		} catch (eD) {}
+	}
+	return out;
+}
+function fss4_ref_gate_build_views_pack(input) {
+	var root = fss4_ref_gate_root();
+	var store = fss4_ref_gate_store();
+	var vp = null;
+	if (typeof root.FSS4_REFERENCE_VIEWS_PACK_BUILDER === "function") {
+		try {
+			var vb = root.FSS4_REFERENCE_VIEWS_PACK_BUILDER(input, {method: "reference.viewsPack", readOnly: true, prewrite: false});
+			if (vb && vb.kind === "response") vb = vb.data;
+			if (vb && typeof vb === "object" && vb.savedView) vp = vb;
+		} catch (eB) { vp = null; }
+	}
+	if (!vp && typeof root.FSS4_REFERENCE_TRANSPORT === "function") {
+		try {
+			var reply = root.FSS4_REFERENCE_TRANSPORT(JSON.stringify({v: 1, method: "reference.viewsPack", kind: "request", data: fss4_ref_gate_clone(input)}), {readOnly: true, prewrite: false, method: "reference.viewsPack"});
+			var parsed = (typeof reply === "string") ? JSON.parse(reply) : reply;
+			var vd = (parsed && parsed.kind === "response") ? parsed.data : parsed;
+			if (vd && typeof vd === "object" && vd.savedView) vp = vd;
+		} catch (eT) { vp = null; }
+	}
+	if (!vp) {
+		var pre = root.FSS4_REFERENCE_VIEWS_PACK;
+		if (pre && pre.savedView && pre.req && JSON.stringify(pre.req.savedKv || {}) === JSON.stringify(input.savedKv || {})) vp = pre;
+	}
+	if (vp && typeof vp === "object") {
+		store.viewsPack = fss4_ref_gate_clone(vp);
+		root.FSS4_REFERENCE_VIEWS_PACK = store.viewsPack;
+		return store.viewsPack;
+	}
+	store.viewsPack = null;
+	return null;
+}
+function fss4_ref_gate_compute(data, meta) {
+	var root = fss4_ref_gate_root();
+	var store = fss4_ref_gate_store();
+	store.computeCalls += 1;
+	if (typeof root.FSS4_REFERENCE_PRECHECK === "function") return root.FSS4_REFERENCE_PRECHECK(fss4_ref_gate_clone(data), meta);
+	if (typeof Fss4Reference !== "undefined" && Fss4Reference.buildLifecycleStage1 && Fss4Reference.computePrecheckFromStage1 &&
+		typeof Fss4Refs !== "undefined" && Fss4Refs && typeof Fss4Routes !== "undefined" && Fss4Routes) {
+		var vpLocal = store.viewsPack || fss4_ref_gate_build_views_pack(data);
+		if (vpLocal) {
+			var vpUse = Object.assign({}, fss4_ref_gate_clone(vpLocal), {req: fss4_ref_gate_clone(data)});
+			return Fss4Reference.computePrecheckFromStage1(Fss4Reference.buildLifecycleStage1(vpUse));
+		}
+	}
+	if (typeof root.FSS4_REFERENCE_TRANSPORT === "function") {
+		var reply = root.FSS4_REFERENCE_TRANSPORT(JSON.stringify({v: 1, method: "reference.precheck", kind: "request", data: fss4_ref_gate_clone(data)}), {readOnly: true, prewrite: false});
+		if (typeof reply === "string") {
+			try { return JSON.parse(reply); } catch (e) { return {v: 1, method: "reference.precheck", kind: "error", data: {code: "INVALID_RESPONSE", path: "transport", retry: "preview", writes: 0, requestId: null, expected: null, observed: null}}; }
+		}
+		return reply;
+	}
+	return {v: 1, method: "reference.precheck", kind: "error", data: {code: "PRECHECK_TRANSPORT_UNAVAILABLE", path: "transport", retry: "preview", writes: 0, requestId: null, expected: null, observed: null}};
+}
+function fss4_ref_gate_build_input(kind, payload) {
+	var store = fss4_ref_gate_store();
+	payload = payload || {};
+	var rt = fss4_ref_gate_runtime_ctx();
+	function pick(key) { return payload[key] !== undefined ? payload[key] : rt[key]; }
+
+	var savedKv = pick("savedKv");
+	if (!savedKv) savedKv = fss4_ref_gate_saved_kv();
+	var loadedKv = pick("loadedKv");
+	var fields = Fss4Reference.buildLegacyPrecheckFields(kind, Object.assign({}, payload, {savedKv: savedKv, refreshResult: payload.refreshResult !== undefined ? payload.refreshResult : rt.refreshResult}));
+	store.lastMappedFields = fss4_ref_gate_clone(fields);
+
+	if (kind === "batchAll") {
+		var allLocs = Array.isArray(payload.locators) ? payload.locators : Fss4Reference.nodeLocatorsFromKv(savedKv);
+		if (!allLocs.length && typeof ss_nodes !== "undefined" && Object.prototype.toString.call(ss_nodes) === "[object Array]") allLocs = ss_nodes.slice();
+		fields = Object.assign({}, fields, {op: "batch.delete", subjects: allLocs.map(function(x) { return "loc:" + String(x); })});
+	} else if (kind === "batchSub") {
+		var subLocs = Array.isArray(payload.locators) ? payload.locators : (Array.isArray(payload.subscriptionLocators) ? payload.subscriptionLocators : Fss4Reference.subscriptionLocatorsFromKv(savedKv));
+		fields = Object.assign({}, fields, {op: "batch.delete", subjects: subLocs.map(function(x) { return "loc:" + String(x); })});
+	}
+
+	var epoch = pick("epoch");
+	if (!epoch) {
+		var savedRev = pick("savedRevision") !== undefined ? pick("savedRevision") : 1;
+		var loadedRev = pick("loadedRevision") !== undefined ? pick("loadedRevision") : savedRev;
+		var ui = (typeof fss4_draft_ui_store === "function") ? fss4_draft_ui_store() : null;
+		if (ui && ui.session && typeof ui.session.getVersions === "function") {
+			try {
+				var vs = ui.session.getVersions();
+				savedRev = vs.savedRevision;
+				loadedRev = vs.loadedRevision;
+			} catch (eVs) {}
+		}
+		epoch = {bootId: "B1", wanEpoch: 1, runEpoch: 1, savedRevision: savedRev, loadedRevision: loadedKv ? loadedRev : null, resourceDigest: "page-r", capabilityDigest: "page-c"};
+	} else {
+		epoch = Object.assign({}, epoch);
+		if (loadedKv === null || loadedKv === undefined) epoch.loadedRevision = null;
+	}
+
+	var draftRefs = payload.draftRefs !== undefined ? payload.draftRefs : (store.draftRefs && store.draftRefs.length ? store.draftRefs : (rt.draftRefs || []));
+	if (!store.modalVisible || !store.input) store.draftRefs = fss4_ref_gate_clone(draftRefs || []);
+
+	var meta = pick("metadata");
+	if (meta === undefined) meta = null;
+	var metaPresent = pick("metadataPresent");
+	if (metaPresent === undefined) metaPresent = meta !== null;
+
+	var liveDraftKv = fss4_ref_gate_live_draft_kv();
+	var mergedDraftKv = Object.assign({}, liveDraftKv, pick("draftKv") || {});
+	var mergedSim = Object.assign({}, pick("sim") || {}, fields.sim || {});
+
+	return Fss4Reference.makePrecheckData(Object.assign({}, fields, {
+		snapshotId: pick("snapshotId") || "PAGE_SNAP",
+		epoch: epoch,
+		savedKv: savedKv,
+		loadedKv: loadedKv === undefined ? null : loadedKv,
+		loadedEvidence: pick("loadedEvidence") === undefined ? null : pick("loadedEvidence"),
+		draftRefs: fss4_ref_gate_clone(draftRefs || []),
+		draftKv: mergedDraftKv,
+		metadata: meta,
+		metadataPresent: metaPresent,
+		sim: mergedSim,
+		repairs: payload.repairs || [],
+		candidateId: payload.candidateId !== undefined ? payload.candidateId : (pick("candidateId") || null),
+		nextEdition: fields.nextEdition || null,
+		routeSnapshot: pick("routeSnapshot") || null,
+		routeOptions: pick("routeOptions") || null,
+		disabledSources: payload.disabledSources || pick("disabledSources") || [],
+		localCopyEdits: payload.localCopyEdits || pick("localCopyEdits") || [],
+		confirmLocalMigration: payload.confirmLocalMigration === undefined ? false : payload.confirmLocalMigration
+	}));
+}
+function fss4_ref_gate_title(kind) {
+	var titles = {
+		remove: "节点删除影响预览", batchAll: "删除全部节点影响预览", batchSub: "删除订阅节点影响预览",
+		profileRemove: "删除订阅档案预检（默认解绑转本地）", profilePurge: "清除订阅节点影响预览",
+		profileDisable: "停用订阅档案影响预览（不删除节点）", sync: "订阅同步影响预览",
+		restore: "恢复配置影响预览", editionLite: "Full 降 Lite 引用预检", editionFull: "Lite 升 Full 恢复预检",
+		clearAll: "清空配置影响预览（只读预检）", localCopyEdit: "订阅节点参数编辑预检（先存本地副本）"
+	};
+	return titles[kind] || ("引用变更影响预览 (" + kind + ")");
+}
+function fss4_ref_gate_render_html() {
+	var store = fss4_ref_gate_store();
+	var d = store.lastDecision || {};
+	var r = (store.gate && store.gate.getState().lastResult) || null;
+	var h = [];
+	h.push('<div class="fss4-ref-gate-box" id="fss4_ref_gate_box" data-mode="read_only_precheck" data-phase="' + fss4_ref_gate_escape(d.phase || "unknown") + '" data-can-confirm="' + (d.confirmAllowed ? "1" : "0") + '" data-loaded-unknown="' + (r && r.gate.loadedUnknown ? "1" : "0") + '" style="font-size:12px;line-height:1.55;">');
+	h.push('<div style="font-size:15px;font-weight:bold;margin-bottom:8px;">' + fss4_ref_gate_escape(fss4_ref_gate_title(store.kind)) + '</div>');
+
+	if (store.kind === "clearAll" && store.lastMappedFields && store.lastMappedFields.scopeNote) {
+		var scopes = Array.isArray(store.lastMappedFields.affectedScopes) ? store.lastMappedFields.affectedScopes.join(", ") : "nodes, rules, acl, dns, profiles, settings";
+		h.push('<div id="fss4_ref_gate_clear_scope" data-scope="clear_config" style="padding:6px;margin-bottom:8px;background:#fef3c7;border:1px solid #f59e0b;">清空配置范围（' + fss4_ref_gate_escape(scopes) + '）：' + fss4_ref_gate_escape(store.lastMappedFields.scopeNote) + '</div>');
+	}
+
+	if (r && r.summary) {
+		var vm = Fss4Reference.buildPreviewViewModel(r, d.phase, d.confirmAllowed);
+		store.lastViewModel = vm;
+		h.push('<div id="fss4_ref_gate_summary" style="margin-bottom:8px;">');
+		for (var i = 0; i < vm.summaryCards.length; i++) {
+			h.push('<span style="display:inline-block;margin-right:10px;padding:3px 8px;background:#f1f5f9;border:1px solid #cbd5e1;" data-sum-key="' + fss4_ref_gate_escape(vm.summaryCards[i].key) + '">' + fss4_ref_gate_escape(vm.summaryCards[i].label) + ' <b>' + vm.summaryCards[i].value + '</b></span>');
+		}
+		h.push('</div>');
+		if (r.summary.bySource && Object.keys(r.summary.bySource).length) {
+			h.push('<div id="fss4_ref_gate_by_source" style="margin-bottom:8px;"><b>按来源摘要：</b>');
+			var sks = Object.keys(r.summary.bySource).sort();
+			for (var si = 0; si < sks.length; si++) {
+				var bs = r.summary.bySource[sks[si]] || {};
+				h.push('<span style="display:inline-block;margin-right:10px;padding:2px 6px;background:#f8fafc;border:1px solid #cbd5e1;" data-source-key="' + fss4_ref_gate_escape(sks[si]) + '">' +
+					fss4_ref_gate_escape(sks[si]) + '：新增 ' + (bs.added || 0) + ' / 更新 ' + (bs.updated || 0) + ' / 保留 ' + (bs.kept || 0) + ' / 删除 ' + (bs.removed || 0) + ' / 失效 ' + (bs.invalid || 0) + ' / 待修 ' + (bs.pendingRepair || 0) + '</span>');
+			}
+			h.push('</div>');
+		}
+		h.push('<div id="fss4_ref_gate_causes" style="margin-bottom:8px;">按原因：');
+		for (var c = 0; c < vm.causes.length; c++) h.push(' <span style="margin-right:8px;">' + fss4_ref_gate_escape(vm.causes[c].label) + ' ' + vm.causes[c].count + '</span>');
+		h.push('</div>');
+
+		if (vm.syncMessage) {
+			h.push('<div id="fss4_ref_gate_sync_msg" data-keep-old="' + (vm.syncDisposition.keepOldGroup ? "1" : "0") + '" style="padding:6px;margin-bottom:8px;background:#fef3c7;border:1px solid #f59e0b;">' + fss4_ref_gate_escape(vm.syncMessage) + '</div>');
+		}
+		if (vm.loadedUnknown) {
+			h.push('<div id="fss4_ref_gate_loaded_warn" style="padding:6px;margin-bottom:8px;background:#fee2e2;border:1px solid #ef4444;">已加载状态未知（loaded unknown），已阻断确认与后台清理；请先对账运行证据。</div>');
+		} else if (d.loadedInUse) {
+			h.push('<div id="fss4_ref_gate_loaded_use" style="padding:6px;margin-bottom:8px;background:#fee2e2;border:1px solid #ef4444;">已加载运行仍引用待变更对象，已阻断；请先在预览中完成替换或切换。</div>');
+		}
+		if (vm.localCopies.length) {
+			h.push('<div id="fss4_ref_gate_local_copies" style="margin-bottom:8px;">本地副本方案（重同步不覆盖，原引用仅确认后迁移）：');
+			for (var lc = 0; lc < vm.localCopies.length; lc++) {
+				var cp = vm.localCopies[lc];
+				h.push('<div data-copy-uid="' + fss4_ref_gate_escape(cp.copyUid) + '">' + fss4_ref_gate_escape(cp.fromUid) + ' → 本地副本 ' + fss4_ref_gate_escape(cp.copyUid) + '（#' + cp.locator + '，字段 ' + fss4_ref_gate_escape(cp.changedFields.join(",") || "连接参数") + '；引用迁移 ' + fss4_ref_gate_escape(cp.refMigration) + '）</div>');
+			}
+			h.push('</div>');
+		}
+		if (vm.consumerSummary.length) {
+			h.push('<div id="fss4_ref_gate_consumers" style="margin-bottom:8px;"><b>被删节点全部引用方/受影响服务：</b>');
+			for (var cs = 0; cs < vm.consumerSummary.length; cs++) {
+				var item = vm.consumerSummary[cs];
+				h.push('<div data-cons-key="' + fss4_ref_gate_escape(item.key) + '">' + fss4_ref_gate_escape(item.key) + '：' + item.consumerCount + ' 处引用' + (item.shared ? '（共享前置/共享节点）' : '') + '，受影响服务：' + fss4_ref_gate_escape(item.affectedServices.join(", ") || "无") + '</div>');
+			}
+			h.push('</div>');
+		}
+		if (vm.affectedServices.length) {
+			h.push('<div id="fss4_ref_gate_affected_services" style="margin-bottom:8px;">受影响服务汇总：' + fss4_ref_gate_escape(vm.affectedServices.join(", ")) + '</div>');
+		}
+
+		if (store.kind === "profileRemove" || store.kind === "profilePurge") {
+			h.push('<div style="margin-bottom:8px;">档案删除语义选择（互不影响）: ' +
+				'<button type="button" data-fss4-ref-profile-mode="profileRemove">默认解绑转本地（保留节点）</button> ' +
+				'<button type="button" data-fss4-ref-profile-mode="profilePurge">清理删除该来源节点（需处理引用）</button></div>');
+		}
+
+		h.push('<div style="margin-bottom:8px;">批量安全候选 UID：<input type="text" id="fss4_ref_gate_batch_cand" value="' + fss4_ref_gate_escape(store.batchCandidate || "") + '" style="width:180px;" /> ' +
+			'<button type="button" data-fss4-ref-batch="1">批量替换预览</button>（已过滤自身、失效、不兼容、成环与超深候选）</div>');
+
+		var detailCandMap = {};
+		for (var di = 0; r.details && di < r.details.length; di++) {
+			var det = r.details[di];
+			if (det && det.slotKey && Array.isArray(det.candidates)) detailCandMap[det.slotKey] = det.candidates;
+		}
+		var viewLabels = {saved: "已保存 saved", loaded: "已加载 loaded", draft: "草稿 draft"};
+		for (var vi = 0; vi < vm.views.length; vi++) {
+			var vw = vm.views[vi];
+			h.push('<div class="fss4-ref-view" data-ref-view="' + fss4_ref_gate_escape(vw.view) + '" style="margin-bottom:8px;"><div style="font-weight:bold;">' + viewLabels[vw.view] + '（' + vw.rows.length + ' 项）</div>');
+			if (vw.rows.length) {
+				h.push('<table style="width:100%;border-collapse:collapse;font-size:11px;" border="1"><tr><th>用途</th><th>来源</th><th>旧路径</th><th>拟变更</th><th>风险</th><th>逐项候选/动作</th><th>修复定位</th></tr>');
+				for (var ri = 0; ri < vw.rows.length; ri++) {
+					var row = vw.rows[ri];
+					var sk = row.owner + "|" + row.role + "|" + row.family;
+					var cands = detailCandMap[sk] || [];
+					var rowPicked = (store.rowCandidates && store.rowCandidates[sk]) || (cands.length ? cands[0] : "");
+					var focused = store.focusRefPath && store.focusRefPath === row.refPath;
+					var candSelect = '';
+					if (cands.length) {
+						candSelect = '<select class="fss4-ref-cand-select" data-fss4-ref-slot="' + fss4_ref_gate_escape(sk) + '" style="max-width:120px;margin-right:4px;">';
+						for (var ci = 0; ci < cands.length; ci++) {
+							candSelect += '<option value="' + fss4_ref_gate_escape(cands[ci]) + '"' + (cands[ci] === rowPicked ? ' selected="selected"' : '') + '>' + fss4_ref_gate_escape(cands[ci]) + '</option>';
+						}
+						candSelect += '</select>';
+					}
+					var dataAttrs = ' data-fss4-ref-owner="' + fss4_ref_gate_escape(row.owner) + '" data-fss4-ref-role="' + fss4_ref_gate_escape(row.role) + '" data-fss4-ref-family="' + fss4_ref_gate_escape(row.family) + '"';
+					h.push('<tr data-ref-key="' + fss4_ref_gate_escape(row.key) + '" style="' + (focused ? "background:#dbeafe;" : "") + '">' +
+						'<td>' + fss4_ref_gate_escape(row.kindLabel + (row.tags.length ? " / " + row.tags.join(",") : "")) + '</td>' +
+						'<td>' + fss4_ref_gate_escape(row.source) + '</td>' +
+						'<td>' + fss4_ref_gate_escape(row.oldPathText || "-") + '</td>' +
+						'<td>' + fss4_ref_gate_escape(row.newPathText || "-") + '<br/>(' + fss4_ref_gate_escape(row.status + ":" + row.reason) + '；候选 ' + row.candidateCount + ')</td>' +
+						'<td>' + fss4_ref_gate_escape(row.riskLabel) + '</td>' +
+						'<td>' + candSelect +
+						'<button type="button"' + dataAttrs + ' data-fss4-ref-action="retain">保留</button>' +
+						'<button type="button"' + dataAttrs + ' data-fss4-ref-action="replace">替换</button>' +
+						'<button type="button"' + dataAttrs + ' data-fss4-ref-action="local">转本地</button>' +
+						'<button type="button"' + dataAttrs + ' data-fss4-ref-action="pause">暂停</button>' +
+						'</td>' +
+						'<td><a href="javascript:void(0);" data-fss4-ref-path="' + fss4_ref_gate_escape(row.refPath) + '">' + fss4_ref_gate_escape(row.refPath) + '</a></td></tr>');
+				}
+				h.push('</table>');
+			} else {
+				h.push('<div style="color:#64748b;">当前无受影响引用项</div>');
+			}
+			h.push('</div>');
+		}
+
+		if (store.lastConfirmResult) {
+			var cr = store.lastConfirmResult;
+			if (cr.ok) {
+				h.push('<div id="fss4_ref_gate_confirm_ok" style="padding:6px;margin-bottom:8px;background:#dcfce7;border:1px solid #16a34a;">只读预检完成，已生成待执行差异预览 <b>' + fss4_ref_gate_escape(cr.planId) + '</b>（未落盘、未执行、未刷新缓存）。</div>');
+			} else {
+				h.push('<div id="fss4_ref_gate_confirm_block" style="padding:6px;margin-bottom:8px;background:#fee2e2;border:1px solid #ef4444;">已阻断确认（' + fss4_ref_gate_escape(cr.code) + '），未发生任何写入。</div>');
+			}
+		}
+		h.push('<div id="fss4_ref_gate_notice" style="color:#475569;margin-bottom:8px;">只读预检（未执行）：' + fss4_ref_gate_escape(vm.notice) + '</div>');
+	} else {
+		var errText = (d.gateError && d.gateError.code === "PRECHECK_TRANSPORT_UNAVAILABLE") ? "只读预检（生产预检通道未连接）：当前仅显示只读状态，未执行任何操作。" : "只读预检（预检通道不可用或返回异常）：已阻断操作（写入次数 0），未执行任何操作。";
+		h.push('<div id="fss4_ref_gate_error" style="padding:6px;background:#fee2e2;">' + fss4_ref_gate_escape(errText) + '</div>');
+		h.push('<div style="color:#475569;margin-bottom:8px;">打开预览本身不写业务键、不发服务调用、不刷新运行缓存。请取消或稍后重试。</div>');
+	}
+
+	h.push('<div style="margin-top:10px;text-align:right;">');
+	h.push('<button type="button" class="btn btn-primary" id="fss4_ref_gate_btn_confirm" onclick="fss4_ref_gate_confirm();return false;"' + (!d.confirmAllowed ? " disabled=\"disabled\"" : "") + '>生成待执行差异预览</button> ');
+	h.push('<button type="button" class="btn" id="fss4_ref_gate_btn_cancel" onclick="fss4_ref_gate_cancel();return false;">取消并恢复进入前草稿</button>');
+	h.push('</div></div>');
+	return h.join("");
+}
+function fss4_ref_gate_bind_events() {
+	var store = fss4_ref_gate_store();
+	if (store.eventsBound) return;
+	store.eventsBound = true;
+	if (typeof window !== "undefined" && window && window.Fss4Nav && window.Fss4Nav.registerExternalDialog) {
+		try { window.Fss4Nav.registerExternalDialog("fss4_ref_gate_modal", fss4_ref_gate_cancel); } catch (eReg) {}
+	}
+	if (typeof document === "undefined" || !document.addEventListener) return;
+	document.addEventListener("change", function(ev) {
+		var t = ev && ev.target ? ev.target : null;
+		if (!t || typeof t.getAttribute !== "function") return;
+		var slot = t.getAttribute("data-fss4-ref-slot");
+		if (slot) {
+			var st = fss4_ref_gate_store();
+			if (!st.rowCandidates) st.rowCandidates = {};
+			st.rowCandidates[slot] = String(t.value || "");
+		}
+	});
+	document.addEventListener("click", function(ev) {
+		var t = ev && ev.target ? ev.target : null;
+		if (!t || typeof t.getAttribute !== "function") return;
+		var act = t.getAttribute("data-fss4-ref-action");
+		if (act) {
+			if (ev.preventDefault) ev.preventDefault();
+			var own = t.getAttribute("data-fss4-ref-owner") || "";
+			var role = t.getAttribute("data-fss4-ref-role") || "";
+			var fam = t.getAttribute("data-fss4-ref-family") || "";
+			var sk = own + "|" + role + "|" + fam;
+			var st = fss4_ref_gate_store();
+			var cid = act === "replace" ? ((st.rowCandidates && st.rowCandidates[sk]) || undefined) : undefined;
+			fss4_ref_gate_select_action(own, role, fam, act, cid);
+			return;
+		}
+		var rp = t.getAttribute("data-fss4-ref-path");
+		if (rp) {
+			if (ev.preventDefault) ev.preventDefault();
+			fss4_ref_gate_repair_location(rp);
+			return;
+		}
+		var pm = t.getAttribute("data-fss4-ref-profile-mode");
+		if (pm) {
+			if (ev.preventDefault) ev.preventDefault();
+			fss4_ref_gate_switch_profile_mode(pm);
+			return;
+		}
+		if (t.getAttribute("data-fss4-ref-batch")) {
+			if (ev.preventDefault) ev.preventDefault();
+			fss4_ref_gate_batch_replace();
+		}
+	});
+}
+function fss4_ref_gate_paint_modal() {
+	var store = fss4_ref_gate_store();
+	store.lastHtml = fss4_ref_gate_render_html();
+	var box = fss4_ref_gate_el("fss4_ref_gate_modal");
+	if (box) {
+		box.innerHTML = store.lastHtml;
+		if (box.style) box.style.display = store.modalVisible ? "block" : "none";
+		if (store.modalVisible && typeof window !== "undefined" && window.Fss4Nav && window.Fss4Nav.notifyDialogOpened) {
+			try { window.Fss4Nav.notifyDialogOpened(box); } catch (eN) {}
+		}
+	}
+	return store.lastHtml;
+}
+function fss4_ref_gate_open(kind, payload) {
+	var store = fss4_ref_gate_store();
+	fss4_ref_gate_bind_events();
+	store.openCount = (store.openCount || 0) + 1;
+	if (typeof Fss4Reference === "undefined" || !Fss4Reference.createReferenceGate) {
+		store.modalVisible = true;
+		store.lastDecision = {phase: "blocked", confirmAllowed: false, loadedUnknown: true};
+		store.lastHtml = '<div id="fss4_ref_gate_error">Fss4Reference 未加载，已阻断写入。</div>';
+		var errBox = fss4_ref_gate_el("fss4_ref_gate_modal");
+		if (errBox) {
+			errBox.innerHTML = store.lastHtml;
+			if (errBox.style) errBox.style.display = "block";
+		}
+		return store.lastDecision;
+	}
+	store.kind = kind;
+	store.payload = fss4_ref_gate_clone(payload || {});
+	store.modalVisible = true;
+	store.lastConfirmResult = null;
+	store.lastPendingDiff = null;
+	store.rowCandidates = {};
+	store.focusRefPath = "";
+	var input = fss4_ref_gate_build_input(kind, payload || {});
+	store.input = fss4_ref_gate_clone(input);
+	store.draftRefs = fss4_ref_gate_clone(input.draftRefs || []);
+	var root = fss4_ref_gate_root();
+	if (typeof root.FSS4_REFERENCE_VIEWS_PACK_BUILDER === "function" ||
+		typeof root.FSS4_REFERENCE_TRANSPORT === "function" ||
+		(typeof Fss4Refs !== "undefined" && Fss4Refs && typeof Fss4Routes !== "undefined" && Fss4Routes)) {
+		fss4_ref_gate_build_views_pack(input);
+	}
+	store.gate = Fss4Reference.createReferenceGate({
+		compute: fss4_ref_gate_compute,
+		captureDraft: fss4_ref_gate_read_draft,
+		restoreDraft: fss4_ref_gate_restore_draft
+	});
+	store.lastDecision = store.gate.begin(kind, input);
+	store.lastViewModel = store.gate.getState().lastResult;
+	fss4_ref_gate_paint_modal();
+	return store.lastDecision;
+}
+function fss4_ref_gate_guard_legacy(kind, payload) {
+	if (fss4_ref_gate_disabled()) return false;
+	var store = fss4_ref_gate_store();
+	store.legacyInterceptCount[kind] = (store.legacyInterceptCount[kind] || 0) + 1;
+	store.legacyBlockedCount = (store.legacyBlockedCount || 0) + 1;
+	fss4_ref_gate_open(kind, payload || {});
+	return true;
+}
+function fss4_ref_gate_select_action(owner, role, family, action, candidateId) {
+	var store = fss4_ref_gate_store();
+	if (!store.gate) return null;
+	var sk = owner + "|" + role + "|" + family;
+	var cid = candidateId;
+	if (action === "replace" && (cid === undefined || cid === null || cid === "")) {
+		if (store.rowCandidates && store.rowCandidates[sk]) cid = store.rowCandidates[sk];
+		else if (store.gate.getState().lastResult) {
+			var res = store.gate.getState().lastResult;
+			for (var i = 0; i < res.details.length; i++) {
+				if (res.details[i].slotKey === sk && res.details[i].candidates && res.details[i].candidates.length) { cid = res.details[i].candidates[0]; break; }
+			}
+		}
+		if (!cid) {
+			var inp = fss4_ref_gate_el("fss4_ref_gate_batch_cand");
+			if (inp && inp.value) cid = inp.value;
+			else cid = store.batchCandidate || null;
+		}
+	}
+	if (action === "replace" && cid) {
+		if (!store.rowCandidates) store.rowCandidates = {};
+		store.rowCandidates[sk] = cid;
+	}
+	store.lastDecision = store.gate.setRepair(owner, role, family, action, cid || null);
+	store.draftRefs = fss4_ref_gate_clone(store.gate.getState().draftRefs);
+	store.lastConfirmResult = null;
+	fss4_ref_gate_paint_modal();
+	return store.lastDecision;
+}
+function fss4_ref_gate_batch_replace(candidateId) {
+	var store = fss4_ref_gate_store();
+	if (!store.gate) return null;
+	var cid = candidateId;
+	if (cid === undefined || cid === null || cid === "") {
+		var inp = fss4_ref_gate_el("fss4_ref_gate_batch_cand");
+		cid = inp && inp.value ? inp.value : (store.batchCandidate || null);
+	}
+	store.batchCandidate = cid || "";
+	store.lastDecision = store.gate.batchReplace(cid || null);
+	store.draftRefs = fss4_ref_gate_clone(store.gate.getState().draftRefs);
+	store.lastConfirmResult = null;
+	fss4_ref_gate_paint_modal();
+	return store.lastDecision;
+}
+function fss4_ref_gate_switch_profile_mode(kind) {
+	var store = fss4_ref_gate_store();
+	if (!store.gate || (kind !== "profileRemove" && kind !== "profilePurge")) return null;
+	var pid = store.payload && store.payload.profileId;
+	store.kind = kind;
+	store.lastDecision = store.gate.updateInput({op: kind === "profilePurge" ? "profile.purge" : "profile.remove", subjects: [String(pid)], repairs: [], candidateId: null});
+	store.lastConfirmResult = null;
+	fss4_ref_gate_paint_modal();
+	return store.lastDecision;
+}
+function fss4_ref_gate_repair_location(refPath) {
+	var store = fss4_ref_gate_store();
+	store.focusRefPath = String(refPath || "");
+	var r = store.gate ? store.gate.getState().lastResult : null;
+	var matches = [];
+	if (r && r.details) {
+		matches = r.details.filter(function(x) { return x.repairLocation.refPath === store.focusRefPath; }).map(function(x) {
+			return {view: x.view, owner: x.owner, role: x.role, family: x.family, refPath: x.repairLocation.refPath, targetUid: x.repairLocation.targetUid, targetLocator: x.repairLocation.targetLocator};
+		});
+	}
+	fss4_ref_gate_paint_modal();
+	return {refPath: store.focusRefPath, matches: matches, count: matches.length};
+}
+function fss4_ref_gate_cancel() {
+	var store = fss4_ref_gate_store();
+	var res = store.gate ? store.gate.cancel() : {ok: true, phase: "cancelled", businessWrites: 0, persisted: false, cacheRefreshed: false};
+	store.lastCancelResult = res;
+	store.modalVisible = false;
+	store.lastConfirmResult = null;
+	fss4_ref_gate_paint_modal();
+	return res;
+}
+function fss4_ref_gate_confirm() {
+	var store = fss4_ref_gate_store();
+	if (store.gate) {
+		var ui = (typeof fss4_draft_ui_store === "function") ? fss4_draft_ui_store() : null;
+		if (ui && ui.session && typeof ui.session.getVersions === "function") {
+			try {
+				var liveRev = ui.session.getVersions().savedRevision;
+				var baseRev = store.input && store.input.epoch ? store.input.epoch.savedRevision : liveRev;
+				if (liveRev !== undefined && baseRev !== undefined && liveRev !== baseRev) {
+					store.lastDecision = store.gate.recompute({savedRevision: liveRev});
+				}
+			} catch (eRev) {}
+		}
+	}
+	var res = store.gate ? store.gate.confirmPreview() : {ok: false, code: "GATE_BLOCKED", businessWrites: 0, persisted: false};
+	store.lastConfirmResult = res;
+	store.lastPendingDiff = res.pendingDiff ? fss4_ref_gate_clone(res.pendingDiff) : null;
+	fss4_ref_gate_paint_modal();
+	return res;
+}
 function remove_conf_table(o) {
+	if (typeof fss4_ref_gate_guard_legacy === "function" && fss4_ref_gate_guard_legacy("remove", {locator: fss4_ref_gate_locator_of(o)})) return false;
 	var id = $(o).attr("id");
 	var ids = id.split("_");
 	var p = "ssconf_basic";
@@ -12240,6 +12865,10 @@ function edit_conf_table(o) {
 	$('#add_fancyss_node_title').html("修改节点");
 }
 function edit_ss_node_conf(flag) {
+	var editingNode = (typeof confs === "object" && confs && typeof edit_id !== "undefined") ? confs[edit_id] : null;
+	if (editingNode && (editingNode._source === "subscribe" || editingNode._profile_id || editingNode.group)) {
+		if (typeof fss4_ref_gate_guard_legacy === "function" && fss4_ref_gate_guard_legacy("localCopyEdit", {locator: String(edit_id), localCopyEdits: [{locator: parseInt(edit_id, 10) || edit_id, edits: {flag: flag}}]})) return false;
+	}
 	var ns = {};
 	var p = "ssconf_basic";
 	if (flag == 'shadowsocks') {
@@ -16325,6 +16954,7 @@ function upload_ss_backup() {
 	});
 }
 function restore_ss_conf() {
+	if (typeof fss4_ref_gate_guard_legacy === "function" && fss4_ref_gate_guard_legacy("restore", {})) return false;
 	if(is_ws_available()){
 		push_data_ws("ss_conf.sh", "4", {});
 		return;
@@ -16332,6 +16962,7 @@ function restore_ss_conf() {
 	push_data("ss_conf.sh", "4", "");
 }
 function remove_SS_node() {
+	if (typeof fss4_ref_gate_guard_legacy === "function" && fss4_ref_gate_guard_legacy("clearAll", {})) return false;
 	db_ss["ss_basic_action"] = "10";
 	push_data("ss_conf.sh", "3",  "");
 }
@@ -19009,6 +19640,9 @@ function write_proc_status(reset, session) {
 	});
 }
 function get_online_nodes(action) {
+	if (action == 0 || action == 1 || action == 3) {
+		if (typeof fss4_ref_gate_guard_legacy === "function" && fss4_ref_gate_guard_legacy(action == 0 ? "batchAll" : (action == 1 ? "batchSub" : "sync"), {action: action})) return false;
+	}
 	if (action == 0 || action == 1) {
 		layer.confirm('你确定要删除吗？', {
 			shade: 0.8,
@@ -20482,6 +21116,7 @@ function toggleKeyMask(o, show){
 	</table>
 	<div id="fss4_draft_bar" style="display:none;position:fixed;left:0;right:0;bottom:0;z-index:190;padding:8px 14px;background:#16283f;color:#f5f7fa;border-top:1px solid #3b82f6;text-align:left;font-size:12px;"><div class="fss4-draft-ro-status" data-readonly="1">当前无未保存差异（只读） · 正在初始化变更状态…</div></div>
 	<div id="fss4_draft_modal" style="display:none;position:fixed;top:8%;left:8%;width:84%;max-height:84%;overflow:auto;z-index:350;background:#fff;color:#222;padding:14px;border:1px solid #64748b;box-shadow:0 4px 24px rgba(0,0,0,.35);"></div>
+	<div id="fss4_ref_gate_modal" style="display:none;position:fixed;top:4%;left:5%;width:90%;max-height:90%;overflow:auto;z-index:400;background:#fff;color:#222;padding:16px;border:1px solid #475569;box-shadow:0 4px 24px rgba(0,0,0,.35);"></div>
 	<div id="footer"></div>
 </body>
 </html>

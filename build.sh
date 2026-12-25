@@ -474,12 +474,12 @@ gen_folder(){
 	# ssLinks dedicated API is not ready yet; keep the UI/helper code in source,
 	# but do not ship the login backend in release packages for now.
 	rm -rf ./shadowsocks/scripts/sslinks_login.sh
-	# Keep wired Phase 1 navigation + role preview assets and their read-only shell helpers;
+	# Keep wired Phase 1 navigation, role, draft, and read-only reference lifecycle assets & their shell dependencies;
 	# mock write shell executors (change/txn/exec/shunt/dns/update/health/backup) stay out of packages.
 	for fss4_sh in ./shadowsocks/scripts/ss_fss4_*.sh; do
 		[ -e "$fss4_sh" ] || continue
 		case "${fss4_sh##*/}" in
-			ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_roles.sh)
+			ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh)
 				continue
 				;;
 		esac
@@ -488,7 +488,7 @@ gen_folder(){
 	for fss4_js in ./shadowsocks/res/fss4-*.js; do
 		[ -e "$fss4_js" ] || continue
 		case "${fss4_js##*/}" in
-			fss4-nav.js|fss4-change.js|fss4-txn.js|fss4-roles.js|fss4-drafts.js)
+			fss4-nav.js|fss4-change.js|fss4-txn.js|fss4-roles.js|fss4-drafts.js|fss4-refs.js|fss4-routes.js|fss4-reference.js)
 				continue
 				;;
 		esac
