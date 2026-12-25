@@ -430,22 +430,17 @@ jobs:
       fail-fast: false
       matrix:
         suite:
-          - snapshot
-          - refs
+          - snapshot-refs
           - acl-health
-          - routes
-          - change-txn
+          - routes-dns
+          - change-txn-drafts
           - backup
-          - shunt-default
+          - shunt-default-applets
           - shunt-busybox
-          - shunt-applets
-          - dns
-          - update-default
+          - update-default-applets
           - update-busybox
-          - update-applets
           - nav-frontend
           - roles
-          - drafts
           - ref-lifecycle
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -459,12 +454,10 @@ jobs:
         run: |
           set -euo pipefail
           case "${{ matrix.suite }}" in
-            snapshot)
+            snapshot-refs)
               python3 tests/test_fss4_snapshot.py -v
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_snapshot.py -v
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_snapshot.py -v
-              ;;
-            refs)
               python3 tests/test_fss4_refs.py -v
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_refs.py -v
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_refs.py -v
@@ -486,15 +479,18 @@ jobs:
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_HEALTH_JS_BUSYBOX=1 node tests/fss4_health.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_HEALTH_JS_BUSYBOX=1 node tests/fss4_health.js
               ;;
-            routes)
+            routes-dns)
               python3 tests/test_fss4_routes.py -v
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_routes.py -v
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_routes.py -v
               node tests/fss4_routes.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROUTES_JS_BUSYBOX=1 node tests/fss4_routes.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROUTES_JS_BUSYBOX=1 node tests/fss4_routes.js
+              python3 tests/test_fss4_dns.py -v
+              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
               ;;
-            change-txn)
+            change-txn-drafts)
               python3 tests/test_fss4_change_preview.py -v
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_change_preview.py -v
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_change_preview.py -v
@@ -507,6 +503,15 @@ jobs:
               node tests/fss4_txn.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_txn.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_txn.js
+              python3 tests/test_fss4_drafts_txn.py -v
+              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_drafts_txn.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_drafts_txn.py -v
+              node tests/fss4_drafts.js
+              FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DRAFTS_JS_BUSYBOX=1 node tests/fss4_drafts.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DRAFTS_JS_BUSYBOX=1 node tests/fss4_drafts.js
+              node tests/fss4_page_drafts.js
+              FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_PAGE_DRAFTS_BUSYBOX=1 node tests/fss4_page_drafts.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_PAGE_DRAFTS_BUSYBOX=1 node tests/fss4_page_drafts.js
               ;;
             backup)
               python3 tests/test_fss4_backup.py -v
@@ -516,31 +521,22 @@ jobs:
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_BACKUP_JS_BUSYBOX=1 node tests/fss4_backup.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_BACKUP_JS_BUSYBOX=1 node tests/fss4_backup.js
               ;;
-            shunt-default)
+            shunt-default-applets)
               python3 tests/test_fss4_shunt.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_shunt.py -v
               ;;
             shunt-busybox)
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_shunt.py -v
               ;;
-            shunt-applets)
-              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_shunt.py -v
-              ;;
-            dns)
-              python3 tests/test_fss4_dns.py -v
-              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
-              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
-              ;;
-            update-default)
+            update-default-applets)
               python3 tests/test_fss4_update.py -v
               node tests/fss4_update.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_update.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_UPDATE_JS_BUSYBOX=1 node tests/fss4_update.js
               ;;
             update-busybox)
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_update.py -v
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_UPDATE_JS_BUSYBOX=1 node tests/fss4_update.js
-              ;;
-            update-applets)
-              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_update.py -v
-              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_UPDATE_JS_BUSYBOX=1 node tests/fss4_update.js
               ;;
             nav-frontend)
               node tests/fss4_nav.js
@@ -572,17 +568,6 @@ jobs:
               node tests/fss4_page_roles.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROLES_JS_BUSYBOX=1 node tests/fss4_page_roles.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROLES_JS_BUSYBOX=1 node tests/fss4_page_roles.js
-              ;;
-            drafts)
-              python3 tests/test_fss4_drafts_txn.py -v
-              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_drafts_txn.py -v
-              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_drafts_txn.py -v
-              node tests/fss4_drafts.js
-              FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DRAFTS_JS_BUSYBOX=1 node tests/fss4_drafts.js
-              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DRAFTS_JS_BUSYBOX=1 node tests/fss4_drafts.js
-              node tests/fss4_page_drafts.js
-              FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_PAGE_DRAFTS_BUSYBOX=1 node tests/fss4_page_drafts.js
-              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_PAGE_DRAFTS_BUSYBOX=1 node tests/fss4_page_drafts.js
               ;;
             ref-lifecycle)
               python3 tests/test_fss4_ref_lifecycle.py -v
