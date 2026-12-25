@@ -1552,5 +1552,22 @@
 			var g = makeGraph(view, {}, alt(anytlsUdp, '0'), alt(edition, 'full'), false);
 			return evaluateCandidate(g, r, candId, removeLocs || []);
 		},
+		// Pure helpers re-exported for #89 lifecycle precheck parity; implementations unchanged.
+		makeGraph: makeGraph,
+		keyOfLoc: keyOfLoc,
+		expandRefChain: expandRefChain,
+		walkNodeFronts: walkNodeFronts,
+		frontCapAt: frontCapAt,
+		parseDialer: parseDialer,
+		normType: normType,
+		normOverrides: normOverrides,
+		applyOverrides: applyOverrides,
+		mergeUniqueLocs: mergeUniqueLocs,
+		normLoaded: normLoaded,
+		refreshContext: refreshContext,
+		refreshIdentMatch: refreshIdentMatch,
+		refreshPlan: refreshPlan,
+		normQuarantineList: normQuarantineList,
+		isRuleRef: isRuleRef,
 	};
 }));
