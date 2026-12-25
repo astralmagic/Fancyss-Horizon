@@ -271,6 +271,7 @@ jobs:
               "shadowsocks/res/fss4-refs.js",
               "shadowsocks/res/fss4-routes.js",
               "shadowsocks/res/fss4-reference.js",
+              "shadowsocks/res/fss4-maintenance.js",
               "shadowsocks/scripts/ss_fss4_common.sh",
               "shadowsocks/scripts/ss_fss4_snapshot.sh",
               "shadowsocks/scripts/ss_fss4_refs.sh",
@@ -292,7 +293,7 @@ jobs:
                       assert not (keep - names), (pkg, sorted(keep - names))
                       assert not (forbidden & names), (pkg, sorted(forbidden & names))
                       asp = tf.extractfile("shadowsocks/webs/Module_shadowsocks.asp").read().decode("utf-8-sig")
-                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js", "/res/fss4-refs.js", "/res/fss4-routes.js", "/res/fss4-reference.js"):
+                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js", "/res/fss4-refs.js", "/res/fss4-routes.js", "/res/fss4-reference.js", "/res/fss4-maintenance.js"):
                           assert tag in asp, (pkg, tag)
           print("Phase 1 packaged fss4 assets verified in all four packages")
           PY
@@ -442,6 +443,7 @@ jobs:
           - nav-frontend
           - roles
           - ref-lifecycle
+          - maintenance
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -584,6 +586,13 @@ jobs:
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_ref_incremental.py -v
               python3 tests/test_sub_write_incremental.py -v
               python3 tests/test_review_regressions.py LocalImportTests -v
+              ;;
+            maintenance)
+              node tests/fss4_maintenance.js
+              node tests/fss4_page_maintenance.js
+              python3 tests/test_fss4_maintenance.py -v
+              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_maintenance.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_maintenance.py -v
               ;;
             *)
               echo "Unknown fss4 suite: ${{ matrix.suite }}" >&2
