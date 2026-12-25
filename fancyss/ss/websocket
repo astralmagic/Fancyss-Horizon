@@ -1,10 +1,13 @@
 #!/bin/sh
-source /koolshare/scripts/base.sh
+[ -f /koolshare/scripts/base.sh ] && . /koolshare/scripts/base.sh
 NEW_PATH=$(echo $PATH|tr ':' '\n'|sed '/opt/d;/mmc/d'|awk '!a[$0]++'|tr '\n' ':'|sed '$ s/:$//')
 export PATH=${NEW_PATH}
-LOGFILE=/koolshare/logs/remote_access_record.txt
+LOGFILE="/koolshare/logs/remote_access_record.txt"
+if [ "${FSS4_TEST_MODE:-0}" = "1" ] && [ -n "${FSS4_WS_LOGFILE:-}" ]; then
+	LOGFILE="${FSS4_WS_LOGFILE}"
+fi
 
-mkdir -p /koolshare/logs
+mkdir -p "${LOGFILE%/*}" 2>/dev/null || true
 
 clean_log() {
 	[ -f "${LOGFILE}" ] || return
@@ -14,17 +17,28 @@ clean_log() {
 	unset logdata
 }
 
+is_sensitive_ws_msg() {
+	case "${1:-}" in
+	fss4_rpc*|*sessionToken*|*\\u*|*\"envelope\"*|*ss_fss4_*) return 0 ;;
+	esac
+	printf '%s' "${1:-}" | grep -Eq 'S[0-9a-fA-F]{64}' && return 0
+	return 1
+}
+
 is_lan_remote_addr() {
 	local remote="${1:-}"
 	local ip_cidr="" lan_ip="" lan_prefix=""
-	[ -n "${remote}" ] || return 0
+	if [ -z "${remote}" ]; then
+		[ "${FSS4_TEST_MODE:-0}" = "1" ] && [ "${FSS4_ALLOW_EMPTY_REMOTE:-0}" = "1" ] && return 0
+		return 1
+	fi
 	case "${remote}" in
 	127.0.0.1|::1|::ffff:127.0.0.1) return 0 ;;
 	::ffff:*) remote="${remote#::ffff:}" ;;
 	esac
 	ip_cidr=$(ip addr show br0 2>/dev/null | grep -E "inet " | awk 'NR==1{print $2}')
 	lan_ip="${ip_cidr%/*}"
-	[ -n "${lan_ip}" ] || return 0
+	[ -n "${lan_ip}" ] || return 1
 	lan_prefix="${lan_ip%.*}."
 	case "${remote}" in
 	"${lan_prefix}"*) return 0 ;;
@@ -32,9 +46,76 @@ is_lan_remote_addr() {
 	return 1
 }
 
+extract_origin_host() {
+	local raw="${1:-}" rest="" host=""
+	case "${raw}" in
+	http://*|https://*) rest="${raw#*://}" ;;
+	*) return 1 ;;
+	esac
+	rest="${rest%%/*}"
+	[ -n "${rest}" ] || return 1
+	case "${rest}" in
+	*[!A-Za-z0-9._:\[\]-]*) return 1 ;;
+	\[*\]*)
+		host="${rest#\[}"
+		host="${host%%\]*}"
+		;;
+	*)
+		host="${rest%%:*}"
+		;;
+	esac
+	[ -n "${host}" ] || return 1
+	printf '%s\n' "${host}" | tr 'A-Z' 'a-z'
+}
+
+strip_host_port() {
+	local raw="${1:-}" host=""
+	[ -n "${raw}" ] || return 1
+	case "${raw}" in
+	\[*\]*)
+		host="${raw#\[}"
+		host="${host%%\]*}"
+		;;
+	*)
+		host="${raw%%:*}"
+		;;
+	esac
+	[ -n "${host}" ] || return 1
+	printf '%s\n' "${host}" | tr 'A-Z' 'a-z'
+}
+
+is_allowed_fss4_origin() {
+	local orig="${HTTP_ORIGIN:-}" orig_host="" cand="" ip_cidr="" lan_ip=""
+	[ -n "${orig}" ] || return 0
+	orig_host="$(extract_origin_host "${orig}")" || return 1
+	case "${orig_host}" in
+	127.0.0.1|localhost|::1) return 0 ;;
+	esac
+	if [ -n "${HTTP_HOST:-}" ]; then
+		cand="$(strip_host_port "${HTTP_HOST}")" || cand=""
+		[ -n "${cand}" ] && [ "${orig_host}" = "${cand}" ] && return 0
+	fi
+	if [ -n "${SERVER_NAME:-}" ]; then
+		cand="$(strip_host_port "${SERVER_NAME}")" || cand=""
+		[ -n "${cand}" ] && [ "${orig_host}" = "${cand}" ] && return 0
+	fi
+	ip_cidr=$(ip addr show br0 2>/dev/null | grep -E "inet " | awk 'NR==1{print $2}')
+	lan_ip="${ip_cidr%/*}"
+	if [ -n "${lan_ip}" ] && [ "${orig_host}" = "${lan_ip}" ]; then
+		return 0
+	fi
+	return 1
+}
+
 run_allowed_script() {
 	local script_name="$1"
 	shift
+	case "${script_name}" in
+	ss_fss4_*.sh)
+		echo "不允许命令：fss4_rpc [redacted]"
+		return 127
+		;;
+	esac
 	local script_path="/koolshare/scripts/${script_name}"
 	if ! [ -f "${script_path}" ]; then
 		case "${script_name}" in
@@ -60,7 +141,12 @@ do
 
 	if ! is_lan_remote_addr "${REMOTE_ADDR}"; then
 		if ! printf '%s' "${MSG}" | grep -Eq 'ws_ok|ss_status|statusctl'; then
-			echo "[$(date -R +%Y年%m月%d日\ %X)] ${REMOTE_ADDR}:${REMOTE_PORT} → ${MSG}" >>"${LOGFILE}"
+			_log_msg="${MSG}"
+			if is_sensitive_ws_msg "${MSG}"; then
+				_log_msg="fss4_rpc [redacted]"
+			fi
+			echo "[$(date -R +%Y年%m月%d日\ %X)] ${REMOTE_ADDR}:${REMOTE_PORT} → ${_log_msg}" >>"${LOGFILE}"
+			unset _log_msg
 			clean_log
 		fi
 		echo "拒绝非局域网来源访问：${REMOTE_ADDR}"
@@ -158,6 +244,35 @@ do
 	"sh /koolshare/scripts/ss_webtest.sh follow_webtest_ws")
 		run_allowed_script "ss_webtest.sh" "follow_webtest_ws"
 		;;
+	"fss4_rpc change.preview"|"fss4_rpc change.confirm"|"fss4_rpc change.query")
+		_fss4_method="${MSG#fss4_rpc }"
+		if ! is_allowed_fss4_origin; then
+			printf '__FSS4_RPC_BEGIN__{"v":1,"method":"%s","kind":"error","data":{"code":"UNAUTHORIZED","path":"origin","retry":"repair","writes":0,"requestId":null,"expected":null,"observed":null}}__FSS4_RPC_END__\n' "${_fss4_method}"
+			exit 1
+		fi
+		_fss4_bridge="/koolshare/scripts/ss_fss4_bridge.sh"
+		if [ "${FSS4_TEST_MODE:-0}" = "1" ] && [ -n "${FSS4_BRIDGE_SCRIPT:-}" ]; then
+			_fss4_bridge="${FSS4_BRIDGE_SCRIPT}"
+		fi
+		_fss4_payload=""
+		if ! IFS= read -r _fss4_payload; then
+			_fss4_payload=""
+		fi
+		_fss4_payload=$(printf '%s' "${_fss4_payload}" | tr -d '\r')
+		_fss4_len=$(printf '%s' "${_fss4_payload}" | LC_ALL=C wc -c | tr -dc '0-9')
+		[ -n "${_fss4_len}" ] || _fss4_len=0
+		if [ "${_fss4_len}" -le 0 ] || [ "${_fss4_len}" -gt 65536 ]; then
+			unset _fss4_payload
+			printf '__FSS4_RPC_BEGIN__{"v":1,"method":"%s","kind":"error","data":{"code":"INVALID_REQUEST","path":"payload","retry":"repair","writes":0,"requestId":null,"expected":null,"observed":null}}__FSS4_RPC_END__\n' "${_fss4_method}"
+		elif [ -L "${_fss4_bridge}" ] || [ ! -f "${_fss4_bridge}" ]; then
+			unset _fss4_payload
+			printf '__FSS4_RPC_BEGIN__{"v":1,"method":"%s","kind":"error","data":{"code":"TRANSPORT_UNAVAILABLE","path":"bridge","retry":"repair","writes":0,"requestId":null,"expected":null,"observed":null}}__FSS4_RPC_END__\n' "${_fss4_method}"
+		else
+			printf '%s\n' "${_fss4_payload}" | sh "${_fss4_bridge}" rpc "${_fss4_method}" 2>/dev/null
+			unset _fss4_payload
+		fi
+		unset _fss4_method _fss4_bridge _fss4_len
+		;;
 	*)
 		if printf '%s' "${MSG}" | grep -Eq '^sh /koolshare/scripts/ss_webtest\.sh (follow_webtest_single_ws|ws_single_test) [0-9]+$'; then
 			set -- ${MSG}
@@ -175,10 +290,20 @@ do
 				shift
 			fi
 			_script="$1"
+			case "${_script}" in
+			ss_fss4_*.sh)
+				echo "不允许命令：fss4_rpc [redacted]"
+				exit 1
+				;;
+			esac
 			shift
 			run_allowed_script "${_script}" "$@"
 		else
-			echo "不允许命令：${MSG}"
+			if is_sensitive_ws_msg "${MSG}"; then
+				echo "不允许命令：fss4_rpc [redacted]"
+			else
+				echo "不允许命令：${MSG}"
+			fi
 			exit 1
 		fi
 		;;
