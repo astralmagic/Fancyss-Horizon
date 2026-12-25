@@ -1,5 +1,5 @@
 {
-  "generated_at": 1798154533,
+  "generated_at": 1798240834,
   "source": "geotool",
   "site": {
     "ai": {
@@ -54,7 +54,7 @@
       "total": 49
     },
     "gfw": {
-      "total": 6635
+      "total": 6636
     },
     "github": {
       "total": 60
@@ -133,8 +133,8 @@
       "ipv6": 79
     },
     "cn": {
-      "total": 7752,
-      "ipv4": 5736,
+      "total": 7755,
+      "ipv4": 5739,
       "ipv6": 2016
     },
     "discord": {
@@ -516,8 +516,8 @@
         "private"
       ],
       "site_count": 107865,
-      "ip_count": 7780,
-      "total": 115645
+      "ip_count": 7783,
+      "total": 115648
     },
     "proxy": {
       "site_assets": [
@@ -533,9 +533,9 @@
         "gfw"
       ],
       "ip_assets": [],
-      "site_count": 6635,
+      "site_count": 6636,
       "ip_count": 0,
-      "total": 6635
+      "total": 6636
     }
   }
 }
