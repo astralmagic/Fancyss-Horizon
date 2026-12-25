@@ -474,12 +474,24 @@ gen_folder(){
 	# ssLinks dedicated API is not ready yet; keep the UI/helper code in source,
 	# but do not ship the login backend in release packages for now.
 	rm -rf ./shadowsocks/scripts/sslinks_login.sh
-	# Phase 0 4.0 mock-only scripts and JS/CSS modules stay out of packages;
-	# fss4-nav.js and fss4-nav.css are the Phase 1 navigation shell wired into Module_shadowsocks.asp and ship.
-	rm -rf ./shadowsocks/scripts/ss_fss4_*.sh
+	# Keep wired Phase 1 navigation + role preview assets and their read-only shell helpers;
+	# mock write shell executors (change/txn/exec/shunt/dns/update/health/backup) stay out of packages.
+	for fss4_sh in ./shadowsocks/scripts/ss_fss4_*.sh; do
+		[ -e "$fss4_sh" ] || continue
+		case "${fss4_sh##*/}" in
+			ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_roles.sh)
+				continue
+				;;
+		esac
+		rm -f "$fss4_sh"
+	done
 	for fss4_js in ./shadowsocks/res/fss4-*.js; do
 		[ -e "$fss4_js" ] || continue
-		[ "${fss4_js##*/}" = "fss4-nav.js" ] && continue
+		case "${fss4_js##*/}" in
+			fss4-nav.js|fss4-roles.js)
+				continue
+				;;
+		esac
 		rm -f "$fss4_js"
 	done
 	for fss4_css in ./shadowsocks/res/fss4-*.css; do

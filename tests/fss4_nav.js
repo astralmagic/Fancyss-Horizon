@@ -993,19 +993,22 @@ suite('build.sh gen_folder real line pruning keeps fss4-nav only and produces cl
             assert.ok(tarList.some(l => l.endsWith('shadowsocks/res/fss4-nav.css')), key + ' tar contains fss4-nav.css');
             assert.ok(tarList.some(l => l.endsWith('shadowsocks/webs/Module_shadowsocks.asp')), key + ' tar contains ASP');
             assert.ok(!tarList.some(l => /icon-shadowsocks_debug\.png$/.test(l)), key + ' release icon cleanup');
-            assert.ok(!tarList.some(l => /scripts\/ss_fss4_/.test(l)), key + ' no phase0 fss4 scripts in package');
-            const resFss4 = fs.readdirSync(path.join(stageDir, 'res')).filter(f => f.indexOf('fss4-') === 0 && f.endsWith('.js'));
-            assert.deepEqual(resFss4, ['fss4-nav.js'], key + ' only fss4-nav.js remains in res');
+            for (const excl of ['ss_fss4_change.sh', 'ss_fss4_txn.sh', 'ss_fss4_exec.sh', 'ss_fss4_shunt.sh', 'ss_fss4_dns.sh', 'ss_fss4_update.sh', 'ss_fss4_health.sh', 'ss_fss4_backup.sh']) {
+                assert.ok(!tarList.some(l => l.endsWith('scripts/' + excl)), key + ' mock executor excluded: ' + excl);
+            }
+            const stagedAsp = fs.readFileSync(path.join(stageDir, 'webs', 'Module_shadowsocks.asp'), 'utf8');
+            const aspFss4Js = Array.from(new Set(Array.from(stagedAsp.matchAll(/src="\/res\/(fss4-[^"]+\.js)"/g), m => m[1]))).sort();
+            const resFss4 = fs.readdirSync(path.join(stageDir, 'res')).filter(f => f.indexOf('fss4-') === 0 && f.endsWith('.js')).sort();
+            assert.deepEqual(resFss4, aspFss4Js, key + ' packaged res/fss4-*.js matches ASP script tags');
+            assert.ok(resFss4.includes('fss4-nav.js'), key + ' fss4-nav.js remains in res');
             const resFss4Css = fs.readdirSync(path.join(stageDir, 'res')).filter(f => f.indexOf('fss4-') === 0 && f.endsWith('.css'));
             assert.deepEqual(resFss4Css, ['fss4-nav.css'], key + ' only fss4-nav.css remains in res');
-            assert.ok(!fs.existsSync(path.join(stageDir, 'res', 'fss4-change.js')));
 
             // fss4-nav.js is not mangled by lite seds (protocol metadata preserved for Lite limit hints).
             const navSrc = fs.readFileSync(path.join(stageDir, 'res', 'fss4-nav.js'), 'utf8');
             assert.equal(navSrc, fs.readFileSync(path.join(ROOT, 'fancyss', 'res', 'fss4-nav.js'), 'utf8'));
             assert.ok(!/fss4-review|FSS4_SIM|data-fss4-sim|模拟场景|版本模拟/.test(navSrc));
 
-            const stagedAsp = fs.readFileSync(path.join(stageDir, 'webs', 'Module_shadowsocks.asp'), 'utf8');
             assert.ok(stagedAsp.includes('var PKG_TYPE="' + typ + '"'), key + ' PKG_TYPE injected');
             assert.ok(stagedAsp.includes('var PKG_ARCH="' + plat + '"'), key + ' PKG_ARCH injected');
             assert.ok(stagedAsp.includes('src="/res/fss4-nav.js"') && stagedAsp.includes('href="/res/fss4-nav.css"'), key + ' resources referenced');
