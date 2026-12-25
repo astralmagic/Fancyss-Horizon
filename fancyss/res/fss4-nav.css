@@ -1,0 +1,731 @@
+body.fss4-nav-on #FormTitle {
+	width: 100% !important;
+	max-width: 760px !important;
+	box-sizing: border-box;
+}
+body.fss4-nav-on #ss_switch_table {
+	margin-top: 8px !important;
+}
+body.fss4-nav-on #head_illustrate {
+	clear: both;
+	display: block;
+	min-height: 30px;
+	padding-bottom: 4px;
+}
+body.fss4-nav-on #ss_switch_table td > div {
+	position: static !important;
+	float: none !important;
+	display: inline-block !important;
+	width: auto !important;
+	max-width: 100%;
+	margin: 4px 8px 4px 0 !important;
+	vertical-align: middle;
+}
+body.fss4-nav-on #ss_switch_table a.ss_btn {
+	white-space: nowrap;
+}
+body.fss4-nav-on #ss_switch_table #ss_state_tip {
+	display: inline-block;
+	word-break: break-word;
+}
+.fss4-nav-shell,
+.fss4-nav-shell * {
+	box-sizing: border-box;
+}
+.fss4-nav-shell {
+	width: 100%;
+	max-width: 100%;
+	margin: 8px 0 4px 0;
+	color: #e8eef6;
+	font-size: 13px;
+	line-height: 1.5;
+}
+.fss4-nav-shell a,
+.fss4-nav-shell button {
+	max-width: 100%;
+}
+.fss4-primary-nav {
+	display: grid;
+	grid-template-columns: repeat(6, minmax(0, 1fr));
+	gap: 6px;
+	margin: 0 0 8px 0;
+}
+.fss4-primary-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 38px;
+	padding: 6px 8px;
+	border: 1px solid rgba(120, 160, 205, 0.45);
+	border-radius: 6px;
+	background: rgba(28, 40, 56, 0.92);
+	color: #e8f1ff !important;
+	font-size: 13px;
+	font-weight: 700;
+	line-height: 1.3;
+	text-align: center;
+	text-decoration: none !important;
+	cursor: pointer;
+	white-space: normal;
+	overflow-wrap: break-word;
+}
+.fss4-primary-btn:hover {
+	border-color: #7ab8ff;
+	background: rgba(38, 62, 92, 0.98);
+}
+body.fss4-nav-on #fss4-root .fss4-primary-btn.active,
+body.fss4-nav-on #fss4-root .fss4-primary-btn[aria-current="page"] {
+	background: linear-gradient(135deg, #1d5fd6, #2f8de4);
+	border-color: #8fc7ff;
+	color: #fff !important;
+	box-shadow: 0 0 0 2px rgba(90, 169, 255, 0.28);
+}
+.fss4-history-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 10px;
+	margin-bottom: 8px;
+	border: 1px solid rgba(120, 150, 185, 0.3);
+	border-radius: 6px;
+	background: rgba(18, 26, 38, 0.86);
+}
+.fss4-history-bar .fss4-crumb {
+	flex: 1 1 220px;
+	min-width: 0;
+	font-weight: 700;
+	color: #dcecff;
+	overflow-wrap: anywhere;
+}
+.fss4-subnav {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 8px;
+	margin-bottom: 10px;
+	border: 1px solid rgba(120, 150, 185, 0.26);
+	border-radius: 6px;
+	background: rgba(20, 29, 42, 0.9);
+}
+.fss4-sub-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 32px;
+	padding: 5px 11px;
+	border: 1px solid rgba(130, 165, 205, 0.32);
+	border-radius: 16px;
+	background: rgba(35, 48, 66, 0.85);
+	color: #d7e6f8 !important;
+	font-size: 12px;
+	line-height: 1.3;
+	text-decoration: none !important;
+	white-space: normal;
+	overflow-wrap: break-word;
+}
+body.fss4-nav-on #fss4-root .fss4-sub-link.active,
+body.fss4-nav-on #fss4-root .fss4-sub-link[aria-current="page"] {
+	background: #2563eb;
+	border-color: #93c5fd;
+	color: #fff !important;
+	font-weight: 700;
+}
+.fss4-sub-link.is-inactive {
+	border-style: dashed;
+}
+.fss4-pages {
+	position: relative;
+	width: 100%;
+	max-width: 100%;
+}
+.fss4-page {
+	display: block;
+	width: 100%;
+	max-width: 100%;
+	min-width: 0;
+}
+.fss4-page[hidden] {
+	display: none !important;
+}
+.fss4-page-card {
+	width: 100%;
+	max-width: 100%;
+	padding: 12px 14px;
+	margin-bottom: 10px;
+	border: 1px solid rgba(110, 150, 195, 0.32);
+	border-radius: 8px;
+	background: linear-gradient(180deg, rgba(24, 35, 50, 0.97), rgba(17, 25, 36, 0.97));
+	overflow-wrap: anywhere;
+}
+.fss4-page-head {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.fss4-page-title {
+	margin: 0;
+	color: #f4f8ff;
+	font-size: 19px;
+	line-height: 1.35;
+	font-weight: 700;
+	outline: none;
+}
+.fss4-page-desc {
+	margin: 0;
+	color: #c4d4e8;
+	font-size: 12px;
+	line-height: 1.65;
+}
+.fss4-page-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: center;
+	color: #b8c9dd;
+	font-size: 12px;
+}
+.fss4-tag {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border: 1px solid rgba(150, 190, 235, 0.4);
+	border-radius: 4px;
+	background: rgba(60, 90, 130, 0.22);
+	color: #e2eeff;
+	font-size: 11px;
+	font-weight: 700;
+	line-height: 1.45;
+}
+.fss4-tag-warn {
+	border-color: #f3b562;
+	background: rgba(120, 72, 16, 0.35);
+	color: #ffe1ad;
+}
+.fss4-tag-muted {
+	border-color: rgba(170, 185, 205, 0.38);
+	background: rgba(70, 80, 95, 0.32);
+	color: #d4dde8;
+}
+.fss4-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+}
+.fss4-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 34px;
+	max-width: 100%;
+	padding: 6px 13px;
+	border: 1px solid rgba(140, 180, 230, 0.45);
+	border-radius: 6px;
+	background: rgba(42, 64, 92, 0.95);
+	color: #f1f6ff !important;
+	font-size: 12px;
+	font-weight: 700;
+	line-height: 1.35;
+	text-decoration: none !important;
+	text-align: center;
+	white-space: normal;
+	overflow-wrap: break-word;
+	cursor: pointer;
+}
+.fss4-btn:hover {
+	border-color: #8fc7ff;
+	background: rgba(54, 88, 128, 0.98);
+}
+.fss4-btn-primary {
+	background: linear-gradient(135deg, #1d6ae5, #2d94e8);
+	border-color: #7cc0ff;
+	color: #fff !important;
+}
+.fss4-btn[disabled],
+.fss4-btn.is-disabled {
+	opacity: 0.72;
+	cursor: not-allowed;
+}
+.fss4-btn:focus,
+.fss4-btn:focus-visible,
+.fss4-primary-btn:focus,
+.fss4-primary-btn:focus-visible,
+.fss4-sub-link:focus,
+.fss4-sub-link:focus-visible,
+.fss4-nav-shell a:focus,
+.fss4-nav-shell a:focus-visible,
+.fss4-nav-shell button:focus,
+.fss4-nav-shell button:focus-visible,
+.fss4-nav-shell input:focus,
+.fss4-nav-shell input:focus-visible,
+.fss4-nav-shell select:focus,
+.fss4-nav-shell select:focus-visible,
+.fss4-nav-shell textarea:focus,
+.fss4-nav-shell textarea:focus-visible,
+body.fss4-nav-on #ss_switch_table a:focus,
+body.fss4-nav-on #ss_switch_table a:focus-visible,
+body.fss4-nav-on #ss_switch_table input:focus,
+body.fss4-nav-on #ss_switch_table input:focus-visible,
+body.fss4-nav-on #add_fancyss_node a:focus,
+body.fss4-nav-on #add_fancyss_node a:focus-visible,
+body.fss4-nav-on #add_fancyss_node button:focus,
+body.fss4-nav-on #add_fancyss_node button:focus-visible,
+body.fss4-nav-on #add_fancyss_node input:focus,
+body.fss4-nav-on #add_fancyss_node input:focus-visible,
+body.fss4-nav-on #add_fancyss_node select:focus,
+body.fss4-nav-on #add_fancyss_node select:focus-visible,
+body.fss4-nav-on #add_fancyss_node textarea:focus,
+body.fss4-nav-on #add_fancyss_node textarea:focus-visible,
+body.fss4-nav-on #latency_test_settings a:focus,
+body.fss4-nav-on #latency_test_settings a:focus-visible,
+body.fss4-nav-on #latency_test_settings button:focus,
+body.fss4-nav-on #latency_test_settings button:focus-visible,
+body.fss4-nav-on #latency_test_settings input:focus,
+body.fss4-nav-on #latency_test_settings input:focus-visible,
+body.fss4-nav-on #latency_test_settings select:focus,
+body.fss4-nav-on #latency_test_settings select:focus-visible,
+body.fss4-nav-on #latency_test_settings textarea:focus,
+body.fss4-nav-on #latency_test_settings textarea:focus-visible,
+body.fss4-nav-on #qrcode_show a:focus,
+body.fss4-nav-on #qrcode_show a:focus-visible,
+body.fss4-nav-on #qrcode_show button:focus,
+body.fss4-nav-on #qrcode_show button:focus-visible,
+body.fss4-nav-on #qrcode_show input:focus,
+body.fss4-nav-on #qrcode_show input:focus-visible,
+body.fss4-nav-on #qrcode_show select:focus,
+body.fss4-nav-on #qrcode_show select:focus-visible,
+body.fss4-nav-on #qrcode_show textarea:focus,
+body.fss4-nav-on #qrcode_show textarea:focus-visible,
+body.fss4-nav-on #detail_status a:focus,
+body.fss4-nav-on #detail_status a:focus-visible,
+body.fss4-nav-on #detail_status button:focus,
+body.fss4-nav-on #detail_status button:focus-visible,
+body.fss4-nav-on #detail_status input:focus,
+body.fss4-nav-on #detail_status input:focus-visible,
+body.fss4-nav-on #detail_status select:focus,
+body.fss4-nav-on #detail_status select:focus-visible,
+body.fss4-nav-on #detail_status textarea:focus,
+body.fss4-nav-on #detail_status textarea:focus-visible,
+body.fss4-nav-on #dns_status_div a:focus,
+body.fss4-nav-on #dns_status_div a:focus-visible,
+body.fss4-nav-on #dns_status_div button:focus,
+body.fss4-nav-on #dns_status_div button:focus-visible,
+body.fss4-nav-on #dns_status_div input:focus,
+body.fss4-nav-on #dns_status_div input:focus-visible,
+body.fss4-nav-on #dns_status_div select:focus,
+body.fss4-nav-on #dns_status_div select:focus-visible,
+body.fss4-nav-on #dns_status_div textarea:focus,
+body.fss4-nav-on #dns_status_div textarea:focus-visible,
+body.fss4-nav-on #ssf_status_div a:focus,
+body.fss4-nav-on #ssf_status_div a:focus-visible,
+body.fss4-nav-on #ssf_status_div button:focus,
+body.fss4-nav-on #ssf_status_div button:focus-visible,
+body.fss4-nav-on #ssf_status_div input:focus,
+body.fss4-nav-on #ssf_status_div input:focus-visible,
+body.fss4-nav-on #ssf_status_div select:focus,
+body.fss4-nav-on #ssf_status_div select:focus-visible,
+body.fss4-nav-on #ssf_status_div textarea:focus,
+body.fss4-nav-on #ssf_status_div textarea:focus-visible,
+body.fss4-nav-on #ssc_status_div a:focus,
+body.fss4-nav-on #ssc_status_div a:focus-visible,
+body.fss4-nav-on #ssc_status_div button:focus,
+body.fss4-nav-on #ssc_status_div button:focus-visible,
+body.fss4-nav-on #ssc_status_div input:focus,
+body.fss4-nav-on #ssc_status_div input:focus-visible,
+body.fss4-nav-on #ssc_status_div select:focus,
+body.fss4-nav-on #ssc_status_div select:focus-visible,
+body.fss4-nav-on #ssc_status_div textarea:focus,
+body.fss4-nav-on #ssc_status_div textarea:focus-visible,
+body.fss4-nav-on #overDiv a:focus,
+body.fss4-nav-on #overDiv a:focus-visible,
+body.fss4-nav-on #overDiv button:focus,
+body.fss4-nav-on #overDiv button:focus-visible,
+body.fss4-nav-on #overDiv input:focus,
+body.fss4-nav-on #overDiv input:focus-visible,
+body.fss4-nav-on #overDiv select:focus,
+body.fss4-nav-on #overDiv select:focus-visible,
+body.fss4-nav-on #overDiv textarea:focus,
+body.fss4-nav-on #overDiv textarea:focus-visible,
+body.fss4-nav-on .layui-layer a:focus,
+body.fss4-nav-on .layui-layer a:focus-visible,
+body.fss4-nav-on .layui-layer button:focus,
+body.fss4-nav-on .layui-layer button:focus-visible,
+body.fss4-nav-on .layui-layer input:focus,
+body.fss4-nav-on .layui-layer input:focus-visible,
+body.fss4-nav-on .layui-layer select:focus,
+body.fss4-nav-on .layui-layer select:focus-visible,
+body.fss4-nav-on .layui-layer textarea:focus,
+body.fss4-nav-on .layui-layer textarea:focus-visible,
+body.fss4-nav-on #fss4-modal-mask a:focus,
+body.fss4-nav-on #fss4-modal-mask a:focus-visible,
+body.fss4-nav-on #fss4-modal-mask button:focus,
+body.fss4-nav-on #fss4-modal-mask button:focus-visible,
+body.fss4-nav-on #fss4-modal-mask input:focus,
+body.fss4-nav-on #fss4-modal-mask input:focus-visible,
+body.fss4-nav-on #fss4_draft_modal a:focus,
+body.fss4-nav-on #fss4_draft_modal button:focus,
+body.fss4-nav-on #fss4_draft_modal input:focus,
+body.fss4-nav-on #fss4_draft_modal select:focus,
+body.fss4-nav-on #fss4_draft_modal textarea:focus,
+body.fss4-nav-on #fss4_ref_gate_modal a:focus,
+body.fss4-nav-on #fss4_ref_gate_modal button:focus,
+body.fss4-nav-on #fss4_ref_gate_modal input:focus,
+body.fss4-nav-on #fss4_ref_gate_modal select:focus,
+body.fss4-nav-on #fss4_ref_gate_modal textarea:focus {
+	outline: 3px solid #7cc4ff !important;
+	outline-offset: 2px;
+}
+.fss4-notice {
+	padding: 9px 12px;
+	margin: 8px 0;
+	border: 1px solid rgba(125, 165, 210, 0.4);
+	border-left: 4px solid #58a6ff;
+	border-radius: 6px;
+	background: rgba(25, 45, 70, 0.75);
+	color: #e6f1ff;
+	font-size: 12px;
+	line-height: 1.65;
+	word-break: break-word;
+}
+.fss4-notice-warn {
+	border-color: rgba(243, 181, 98, 0.6);
+	border-left-color: #f3b562;
+	background: rgba(74, 48, 18, 0.62);
+	color: #ffedc9;
+}
+.fss4-notice strong {
+	color: inherit;
+}
+.fss4-notice:focus {
+	outline: 3px solid #ffd58a !important;
+	outline-offset: 2px;
+}
+.fss4-summary-slot {
+	margin-top: 8px;
+}
+.fss4-info-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+	margin: 8px 0;
+}
+.fss4-info-card {
+	min-width: 0;
+	padding: 9px 11px;
+	border: 1px solid rgba(120, 160, 205, 0.28);
+	border-radius: 6px;
+	background: rgba(255, 255, 255, 0.04);
+}
+.fss4-info-label {
+	display: block;
+	color: #b6c9e0;
+	font-size: 11px;
+	margin-bottom: 4px;
+}
+.fss4-info-value {
+	display: block;
+	color: #f4f8ff;
+	font-size: 14px;
+	font-weight: 700;
+	word-break: break-word;
+}
+.fss4-table-wrap {
+	width: 100%;
+	max-width: 100%;
+	overflow-x: auto;
+	margin: 8px 0;
+}
+.fss4-data-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 12px;
+	color: #e6eef9;
+}
+.fss4-data-table th,
+.fss4-data-table td {
+	padding: 7px 8px;
+	border: 1px solid rgba(130, 165, 205, 0.25);
+	text-align: left;
+	vertical-align: top;
+	word-break: break-word;
+	overflow-wrap: anywhere;
+}
+.fss4-data-table th {
+	background: rgba(45, 70, 105, 0.55);
+	color: #f2f7ff;
+}
+.fss4-legacy-slot {
+	width: 100%;
+	max-width: 100%;
+	margin-top: 10px;
+}
+.fss4-legacy-slot > table.FormTable,
+.fss4-legacy-table {
+	width: 100% !important;
+	max-width: 100% !important;
+	table-layout: auto;
+	border-collapse: collapse;
+}
+.fss4-legacy-slot input[type="text"],
+.fss4-legacy-slot input[type="password"],
+.fss4-legacy-slot select,
+.fss4-legacy-slot textarea {
+	max-width: 100% !important;
+	box-sizing: border-box;
+}
+.fss4-legacy-slot input.ss_btn,
+.fss4-legacy-slot a.ss_btn {
+	width: auto !important;
+	max-width: 100% !important;
+	box-sizing: border-box;
+	margin: 2px 4px 2px 0;
+}
+.fss4-legacy-slot th,
+.fss4-legacy-slot td {
+	word-break: break-word;
+	overflow-wrap: anywhere;
+}
+.fss4-legacy-slot .fss4-field-highlight {
+	outline: 3px solid #ffd166 !important;
+	outline-offset: 1px;
+}
+body.fss4-nav-on #fss4-legacy-acl,
+body.fss4-nav-on #ss_acl_table {
+	width: 100% !important;
+	max-width: 100% !important;
+	overflow-x: auto !important;
+	box-sizing: border-box;
+}
+body.fss4-nav-on #log_content,
+body.fss4-nav-on #log_content_fov {
+	width: 100% !important;
+	max-width: 100% !important;
+	box-sizing: border-box;
+}
+body.fss4-nav-on #log_content1,
+body.fss4-nav-on #log_content_f,
+body.fss4-nav-on #log_content_c {
+	width: 100% !important;
+	max-width: 100% !important;
+	padding-right: 10px !important;
+	box-sizing: border-box;
+}
+body.fss4-nav-on #FormTitle .nodeTable,
+body.fss4-nav-on #FormTitle .node-card-shell {
+	width: 100% !important;
+	max-width: 100% !important;
+	box-sizing: border-box;
+}
+body.fss4-nav-on #FormTitle .nodeTable {
+	overflow-x: auto !important;
+}
+body.fss4-nav-on #FormTitle .nodeTable > table,
+body.fss4-nav-on #ss_node_list_table {
+	width: 100% !important;
+	max-width: 100% !important;
+	box-sizing: border-box;
+	table-layout: fixed;
+}
+body.fss4-nav-on #ss_node_list_table_main {
+	width: 100% !important;
+	max-width: 100% !important;
+	padding-right: 0 !important;
+	box-sizing: border-box;
+	overflow-x: auto !important;
+	overflow-y: auto !important;
+}
+body.fss4-nav-on #ss_node_list_table td:last-child {
+	overflow: visible !important;
+}
+body.fss4-nav-on #overDiv {
+	max-width: calc(100vw - 24px) !important;
+	box-sizing: border-box;
+	overflow-wrap: break-word;
+	z-index: 350 !important;
+}
+body.fss4-nav-on #overDiv table {
+	width: auto !important;
+	max-width: 100% !important;
+	box-sizing: border-box;
+}
+body.fss4-nav-on #node_button {
+	padding: 8px 4px;
+	height: auto !important;
+	overflow: visible !important;
+}
+body.fss4-nav-on #node_button input.button_gen {
+	margin: 4px 4px 4px 0 !important;
+}
+body.fss4-nav-on .shunt-summary-grid {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+body.fss4-nav-on #FormTitle .apply_gen {
+	max-width: 100%;
+	padding: 10px 8px;
+	text-align: center;
+}
+body.fss4-nav-on #fss4-apply-dock {
+	width: 100%;
+	max-width: 100%;
+	margin-top: 10px;
+}
+body.fss4-nav-on #fss4-apply-dock .apply_gen {
+	border: 1px solid rgba(110, 160, 215, 0.35);
+	border-radius: 8px;
+	background: rgba(18, 30, 45, 0.95);
+}
+body.fss4-nav-on #fss4-apply-dock .button_gen {
+	max-width: 100%;
+	margin: 4px 6px !important;
+	white-space: normal;
+}
+.fss4-help-bar {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	margin: 8px 0;
+}
+.fss4-help-bar input[type="text"] {
+	flex: 1 1 260px;
+	min-width: 0;
+	max-width: 100%;
+	height: 36px;
+	padding: 5px 10px;
+	border: 1px solid rgba(130, 175, 230, 0.5);
+	border-radius: 6px;
+	background: rgba(8, 14, 22, 0.7);
+	color: #fff;
+}
+.fss4-help-item {
+	padding: 9px 11px;
+	margin: 6px 0;
+	border: 1px solid rgba(120, 160, 205, 0.3);
+	border-radius: 6px;
+	background: rgba(255, 255, 255, 0.035);
+}
+.fss4-help-item-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.fss4-help-item code {
+	color: #ffe08a;
+	background: rgba(0, 0, 0, 0.32);
+	padding: 1px 5px;
+	border-radius: 4px;
+	word-break: break-all;
+}
+.fss4-help-item p {
+	margin: 4px 0;
+	color: #cbd9eb;
+	font-size: 12px;
+}
+body.fss4-nav-on #add_fancyss_node.contentM_qis,
+body.fss4-nav-on #latency_test_settings.fancyss_qis {
+	position: fixed !important;
+	top: 12px !important;
+	left: 50% !important;
+	right: auto !important;
+	transform: translateX(-50%);
+	margin: 0 !important;
+	width: min(750px, calc(100vw - 24px)) !important;
+	max-width: calc(100vw - 24px) !important;
+	max-height: calc(100vh - 24px) !important;
+	overflow: auto !important;
+	z-index: 320 !important;
+}
+body.fss4-nav-on #add_fancyss_node input.button_gen {
+	margin-left: 8px !important;
+	margin-right: 4px !important;
+	margin-bottom: 6px;
+}
+body.fss4-nav-on .content_status,
+body.fss4-nav-on .content_status_ext {
+	position: fixed !important;
+	top: 4vh !important;
+	left: 50% !important;
+	right: auto !important;
+	transform: translateX(-50%);
+	margin: 0 !important;
+	width: min(748px, calc(100vw - 24px)) !important;
+	max-width: calc(100vw - 24px) !important;
+	max-height: 92vh !important;
+	overflow: auto !important;
+	z-index: 310 !important;
+}
+body.fss4-nav-on #detail_status textarea,
+body.fss4-nav-on #dns_status_div textarea,
+body.fss4-nav-on .content_status_ext textarea {
+	max-height: 50vh !important;
+	box-sizing: border-box;
+}
+body.fss4-nav-on #qrcode_show {
+	width: min(356px, calc(100vw - 32px)) !important;
+}
+body.fss4-nav-on #qrcode_show input.button_gen {
+	margin: 0 4px;
+}
+body.fss4-nav-on #ss_log_dialog_note {
+	color: #cbd9eb;
+}
+@media (max-width: 900px) {
+	.fss4-primary-nav {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+}
+@media (max-width: 640px) {
+	.fss4-info-grid {
+		grid-template-columns: 1fr;
+	}
+	.fss4-primary-btn {
+		padding: 6px 4px;
+		font-size: 12px;
+	}
+}
+
+.fss4-modal-mask {
+	position: fixed !important;
+	top: 0 !important;
+	left: 0 !important;
+	width: 100% !important;
+	height: 100% !important;
+	z-index: 1000 !important;
+	background: rgba(0, 0, 0, 0.72) !important;
+}
+.fss4-modal-mask[hidden] {
+	display: none !important;
+}
+.fss4-modal {
+	position: relative;
+	width: min(640px, calc(100vw - 32px));
+	max-width: calc(100vw - 32px);
+	max-height: 84vh;
+	overflow: auto;
+	margin: 10vh auto 0;
+	padding: 18px 20px;
+	border: 1px solid #6aa6e8;
+	border-radius: 10px;
+	background: #182433;
+	color: #edf4ff;
+	box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+	font-size: 13px;
+	line-height: 1.7;
+}
+.fss4-modal-title {
+	font-size: 17px;
+	font-weight: 700;
+	color: #f4f8ff;
+	margin-bottom: 10px;
+}
+.fss4-modal-body p {
+	margin: 6px 0;
+}
+.fss4-modal-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	margin-top: 16px;
+}

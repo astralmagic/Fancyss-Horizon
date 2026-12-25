@@ -397,6 +397,7 @@ jobs:
           - update-default
           - update-busybox
           - update-applets
+          - nav-frontend
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -492,11 +493,40 @@ jobs:
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_update.py -v
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_UPDATE_JS_BUSYBOX=1 node tests/fss4_update.js
               ;;
+            nav-frontend)
+              node tests/fss4_nav.js
+              node tests/proxy_form_save.js
+              node tests/node_edit_save.js
+              # puppeteer-core is installed ephemerally outside the repo to drive real headless Chrome
+              # for 760px layout, computed styles, focus-ring, and DOM/XHR lifecycle checks that
+              # lightweight Node DOM harnesses cannot measure (AGENTS.md §2).
+              browser_bin="$(command -v google-chrome || command -v google-chrome-stable || true)"
+              if [ -z "$browser_bin" ]; then
+                echo "Missing real Chrome binary (google-chrome / google-chrome-stable); refusing Ubuntu 24.04 snap chromium fallback." >&2
+                exit 1
+              fi
+              if ! command -v npm >/dev/null 2>&1; then sudo apt-get install -y npm; fi
+              npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/fss4-nav-e2e" puppeteer-core@24.40.0
+              FSS_PUPPETEER_CORE="$RUNNER_TEMP/fss4-nav-e2e/node_modules/puppeteer-core" \
+                FSS_BROWSER="$browser_bin" \
+                FSS4_BROWSER_STRICT=1 \
+                FSS4_NAV_EVIDENCE_DIR="$RUNNER_TEMP/fss4-nav-evidence" \
+                node tests/fss4_nav_browser.js
+              ;;
             *)
               echo "Unknown fss4 suite: ${{ matrix.suite }}" >&2
               exit 1
               ;;
           esac
+
+      - name: Upload fss4 navigation browser evidence
+        if: ${{ !cancelled() && matrix.suite == 'nav-frontend' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fss4-nav-browser-evidence
+          path: ${{ runner.temp }}/fss4-nav-evidence
+          if-no-files-found: warn
+          retention-days: 7
 
   ss-obfs-protocol:
     # Ubuntu 24.04's archive still provides the real simple-obfs package.

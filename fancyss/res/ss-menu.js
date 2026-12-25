@@ -250,7 +250,12 @@ function pop_node_add() {
 		btn2: function(index) {
 			return open_subscription_manager_from_node_tip(index);
 		},
-		btn3: function() {
+		btn3: function(index) {
+			if (window.Fss4Nav && window.Fss4Nav.isEnabled()) {
+				layer.close(index);
+				window.Fss4Nav.navigateHash('#backup');
+				return false;
+			}
 			$("#show_btn9").trigger("click");
 		},
 		success: function(layero, index){
@@ -292,7 +297,12 @@ function pop_node_add_ads() {
 		btn2: function(index) {
 			return open_subscription_manager_from_node_tip(index);
 		},
-		btn3: function() {
+		btn3: function(index) {
+			if (window.Fss4Nav && window.Fss4Nav.isEnabled()) {
+				layer.close(index);
+				window.Fss4Nav.navigateHash('#backup');
+				return false;
+			}
 			$("#show_btn9").trigger("click");
 		},
 		btn4: function() {

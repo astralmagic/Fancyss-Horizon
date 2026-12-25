@@ -1710,7 +1710,7 @@ install_reclaimable_jffs_kb() {
 			total=$((total + sz))
 		fi
 	done
-	for p in "${ks}/res/fss4-"*.js; do
+	for p in "${ks}/res/fss4-"*.js "${ks}/res/fss4-"*.css; do
 		if [ -f "${p}" ] && [ ! -L "${p}" ]; then
 			sz="$(install_path_size_kb "${p}")"
 			total=$((total + sz))
@@ -2064,6 +2064,7 @@ install_now(){
 	rm -rf /koolshare/res/shadowsocks.css
 	rm -rf /koolshare/res/fancyss.css
 	rm -rf /koolshare/res/fss4-*.js
+	rm -rf /koolshare/res/fss4-*.css
 	find /koolshare/init.d/ -name "*shadowsocks.sh" | xargs rm -rf
 	find /koolshare/init.d/ -name "*socks5.sh" | xargs rm -rf
 	# optional file maybe exist should be removed, but no need remove on install/upgrade
