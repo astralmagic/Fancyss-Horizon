@@ -262,8 +262,34 @@ print("110.242.68.66")
         )
         self.dnsclient_bin.chmod(0o755)
 
-        # Mock nslookup (used when dnsclient is removed)
-        nslookup_bin = self.bin / "nslookup"
+        # Mock dig (used when dnsclient is removed; avoids leaking host /usr/bin/dig on Ubuntu CI runners)
+        self.dig_bin = self.bin / "dig"
+        self.dig_bin.write_text(
+            f"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+dns_p = Path({str(self.dns_state)!r})
+st = json.loads(dns_p.read_text(encoding="utf-8"))
+port = str(st.get("port", 7913))
+if "-p" in sys.argv:
+    idx = sys.argv.index("-p")
+    if idx + 1 >= len(sys.argv) or sys.argv[idx + 1] != port:
+        sys.exit(1)
+if not st.get("query_ok", True):
+    bogus = os.environ.get("FSS4_TEST_QUERY_BOGUS_LOOPBACK", "")
+    if bogus:
+        print("127.0.0.2" if bogus == "1" else bogus)
+        sys.exit(0)
+    sys.exit(1)
+print("110.242.68.66")
+""",
+            encoding="utf-8",
+        )
+        self.dig_bin.chmod(0o755)
+
+        # Mock nslookup (used when both dnsclient and dig are absent)
+        self.nslookup_bin = self.bin / "nslookup"
+        nslookup_bin = self.nslookup_bin
         nslookup_bin.write_text(
             f"""#!/usr/bin/env python3
 import json, sys
@@ -347,6 +373,35 @@ printf '%s\\n%s\\n%s\\n' "${{ACTION:-}}" "${{ID:-}}" "$1" > "{self.http_resp_fil
             "FSS4_WS_AVAILABLE": "1",
             "FSS4_TEST_MODE": "1",
         }
+
+    def hide_host_command(self, name: str) -> None:
+        """Remove any host copy of `name` (e.g. /usr/bin/dig on Ubuntu CI) from sandbox PATH."""
+        filtered_dirs: list[str] = []
+        for idx, part in enumerate(self.env["PATH"].split(":")):
+            if not part or not os.path.isdir(part):
+                continue
+            cand = Path(part) / name
+            if part == str(self.bin):
+                if cand.exists() or cand.is_symlink():
+                    cand.unlink()
+                filtered_dirs.append(part)
+                continue
+            if not (cand.exists() or cand.is_symlink()):
+                filtered_dirs.append(part)
+                continue
+            shadow = self.bin.parent / f"path_no_{name}_{idx}"
+            shadow.mkdir(mode=0o700, exist_ok=True)
+            for entry in os.scandir(part):
+                if entry.name == name:
+                    continue
+                dst = shadow / entry.name
+                if not (dst.exists() or dst.is_symlink()):
+                    try:
+                        dst.symlink_to(entry.path)
+                    except OSError:
+                        pass
+            filtered_dirs.append(str(shadow))
+        self.env["PATH"] = ":".join(filtered_dirs)
 
     def shell_prefix(self) -> list[str]:
         if self.busybox:
@@ -846,12 +901,13 @@ class Fss4DnsRealTransportTests(unittest.TestCase):
         self.assertEqual(rt["lastRequestId"], "U_REAL_APPLY_2")
         self.assertEqual(stat.S_IMODE((sb.txn / "dns-runtime.json").stat().st_mode), 0o600)
 
-        # 3) Port 53 (ss_basic_dns_serverx=1) + nslookup fallback (no dnsclient) + immediate second confirm
+        # 3) Port 53 (ss_basic_dns_serverx=1) + dig & nslookup fallbacks (no dnsclient) + immediate second confirm
         #    proves background sleeper did NOT inherit fd 9 writer lock!
         st = sb.read_dbus()
         st["ss_basic_dns_serverx"] = "1"
         sb.write_dbus(st)
         sb.dnsclient_bin.unlink()
+        sb.hide_host_command("dig")
         _, pr3 = sb.http_probe("403")
         tok3 = pr3["data"]["sessionToken"]
         pv3 = sb.ws_rpc("change.preview", tok3, make_preview_env(pr3["data"], "apply", [
