@@ -593,6 +593,7 @@ jobs:
               python3 tests/test_fss4_maintenance.py -v
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_maintenance.py -v
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_maintenance.py -v
+              python3 tests/test_fss4_acceptance_baseline.py -v
               ;;
             *)
               echo "Unknown fss4 suite: ${{ matrix.suite }}" >&2
