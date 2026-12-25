@@ -262,7 +262,10 @@ jobs:
           keep = {
               "shadowsocks/res/fss4-nav.js",
               "shadowsocks/res/fss4-nav.css",
+              "shadowsocks/res/fss4-change.js",
+              "shadowsocks/res/fss4-txn.js",
               "shadowsocks/res/fss4-roles.js",
+              "shadowsocks/res/fss4-drafts.js",
               "shadowsocks/scripts/ss_fss4_common.sh",
               "shadowsocks/scripts/ss_fss4_snapshot.sh",
               "shadowsocks/scripts/ss_fss4_refs.sh",
@@ -281,7 +284,7 @@ jobs:
                       assert not (keep - names), (pkg, sorted(keep - names))
                       assert not (forbidden & names), (pkg, sorted(forbidden & names))
                       asp = tf.extractfile("shadowsocks/webs/Module_shadowsocks.asp").read().decode("utf-8-sig")
-                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-roles.js"):
+                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js"):
                           assert tag in asp, (pkg, tag)
           print("Phase 1 packaged fss4 assets verified in all four packages")
           PY
@@ -434,6 +437,7 @@ jobs:
           - update-applets
           - nav-frontend
           - roles
+          - drafts
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -559,6 +563,17 @@ jobs:
               node tests/fss4_page_roles.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROLES_JS_BUSYBOX=1 node tests/fss4_page_roles.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ROLES_JS_BUSYBOX=1 node tests/fss4_page_roles.js
+              ;;
+            drafts)
+              python3 tests/test_fss4_drafts_txn.py -v
+              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_drafts_txn.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_drafts_txn.py -v
+              node tests/fss4_drafts.js
+              FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DRAFTS_JS_BUSYBOX=1 node tests/fss4_drafts.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DRAFTS_JS_BUSYBOX=1 node tests/fss4_drafts.js
+              node tests/fss4_page_drafts.js
+              FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_PAGE_DRAFTS_BUSYBOX=1 node tests/fss4_page_drafts.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_PAGE_DRAFTS_BUSYBOX=1 node tests/fss4_page_drafts.js
               ;;
             *)
               echo "Unknown fss4 suite: ${{ matrix.suite }}" >&2

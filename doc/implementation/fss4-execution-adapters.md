@@ -20,7 +20,7 @@
 
 | Scope | 归属与状态 | 插件脚本 | 注册方式 | 函数（preview / precheck / exec） |
 | --- | --- | --- | --- | --- |
-| `dns.plan` | #107 PR 2 原生内建（不经插件分发，不可被插件覆盖注册） | `ss_fss4_txn.sh` / `ss_fss4_change.sh` | 内建 | 原生 `fss4_change_preview` + PR2 内联路径 |
+| `dns.plan` | #107 PR 2 原生内建（不经插件分发，不可被插件覆盖注册） | `ss_fss4_txn.sh` / `ss_fss4_change.sh` | 内建 | 原生 `fss4_change_preview` + PR2 内联路径（#82 PR1 起附加 `dns-runtime.json` 模拟 DNS 运行证据） |
 | `backup.restore` | #104 内建（已实现） | `ss_fss4_backup.sh` | 内建自动解析 | `fss4_backup_preview` / `fss4_backup_precheck` / `fss4_backup_execute` |
 | `backup.clear` | #104 内建（已实现） | `ss_fss4_backup.sh` | 内建自动解析 | 同上（按 `plan.scope[0]` 区分） |
 | `shunt.apply` | #124（插件已创建） | `ss_fss4_shunt.sh` | `fss4_shunt_register` 或 `fss4_exec_register` | `fss4_shunt_preview` / `fss4_shunt_precheck` / `fss4_shunt_exec` |
@@ -30,6 +30,14 @@
 | `update.registrationRepair` | #126（插件已创建，面向 `REGISTRATION_UNRECOVERED` 保护态定向元数据修复） | `ss_fss4_update.sh` | `fss4_exec_register` | `fss4_update_repair_preview` / `fss4_update_repair_precheck` / `fss4_update_repair_exec` |
 
 补充约定：
+- `dns.plan` 模拟运行证据与写-验-推进顺序（#82 PR1 / #107）：`change.preview` 与仅保存（`op=save`）均不创建、不播种任何 `dns-runtime.json` 运行证据。明确 apply 执行顺序为：**先写保存态（`savedRevision`、`kv.ss_basic_dns_plan`，保持原 `loadedRevision`/`loadedKv`/`runEpoch` 不变）→ 执行模拟 DNS 重载及 UDP/TCP/实际查询验证并落盘回读 `dns-runtime.json`（0600，`source:"mock_dns_executor"`）→ 全部验证与回读通过后，才推进 `store.json` 中的 `loadedRevision`、`loadedKv` 与 `runEpoch` 并再次核对全量 `storeDigest` 与 `dns-runtime.json` 后发 `loaded`**（`components` 为 `{dns:"verified", udp:"verified", tcp:"verified", query:"verified"}`）。若任一验证失败或运行证据丢失（`dns_udp_fail`/`dns_tcp_fail`/`dns_query_fail`/`verify_fail`/`dns_runtime_lost`/`readback_timeout`），`store.json` 绝不提前推进 `loadedRevision`/`loadedKv`/`runEpoch`，保持上一已验证值：
+  - `dns_udp_fail` → `state:"protected"`, `loadedRevision:null`, `guardState:"active"`, `components:{dns:"failed", udp:"failed", tcp:"skipped", query:"skipped"}`；
+  - `dns_tcp_fail` → `state:"protected"`, `loadedRevision:null`, `guardState:"active"`, `components:{dns:"failed", udp:"verified", tcp:"failed", query:"skipped"}`；
+  - `dns_query_fail` → `state:"protected"`, `loadedRevision:null`, `guardState:"active"`, `components:{dns:"failed", udp:"verified", tcp:"verified", query:"failed"}`；
+  - `verify_fail` → `state:"protected"`, `loadedRevision:null`, `guardState:"active"`, `components:{dns:"unknown", udp:"unknown", tcp:"unknown", query:"unknown"}`；
+  - `hot_reload_fallback` → `state:"old_running"`, `loadedRevision` 保持旧运行版, `guardState:"unchanged"`, `rollback:"restored"`, `components:{dns:"restored", udp:"verified", tcp:"verified", query:"verified"}`, `failure:{code:"HOT_RELOAD_FALLBACK", path:"reload"}`；
+  - `dns_runtime_lost` / `readback_timeout` → `state:"unknown"`, `loadedRevision:null`, `nextAction:"reconcile"`。
+  所有原生 `dns.plan` 的 `loaded` 任务在 `change.query` 时均复用 `fss4_txn_verify_dns_runtime` 强制核验 `dns-runtime.json`（含 `lastRequestId == task.requestId`），缺失或不一致只读返回 `unknown + reconcile`、`loadedRevision:null`。上述测试故障仅在 `FSS4_TEST_MODE=1` 生效；若 `change.preview` 绑定了经 `input.stage` 暂存的 `F<64hex>` 句柄，锁内确认同样复核暂存文件摘要并在篡改时零写返回 `INPUT_CHANGED`。`dns-runtime.json` 不含 KV 副本或敏感值；`roles.plan` 仍未注册（`SCOPE_DENIED`）。
 - `shunt.apply` 故障切换模式（供 #109 `health.handoff`）：当 `changes` 包含 `{field:"shunt.runner", after:"failover"}` 且提供合法非空 `grantId`（缺失返 `GRANT_REQUIRED`）时，允许写入并原子回滚 6 个切换键：`fss_node_current`、`fss_node_failover_backup`、`fss_node_current_identity`、`fss_node_failover_identity`、`ssconf_basic_node`、`ss_failover_s4_3`；非 `failover` 模式下出现上述 6 键一律返回 `SCOPE_DENIED`。
 - `update.package` / `update.core` / `update.registrationRepair` 严格遵循 #107 v1 7 键 `change.preview` 契约，扩展字段通过 `changes[]`（精确 `{field, before, after}`，如 `update.mode`、`update.taskId`、`update.repairForRequestId` / `update.originalRequestId`）传递，拒绝未知顶层键。文件已替换且服务已停后若触发 `REGISTRATION_UNRECOVERED`，落 `guard.json` 与 `state="protected"`（`loadedRevision:null`, `retainSnapshot:true`, `nextAction:"reconcile"`）阻断其他冲突写，仅放行针对该任务号的 `update.registrationRepair`（成功后置 `state="saved_only"`、`guardState="restored"` 并清除该保护阻断）。
 

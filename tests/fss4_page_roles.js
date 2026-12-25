@@ -15,8 +15,9 @@ const scriptTag = '<script language="JavaScript" type="text/javascript" src="/re
 assert.ok(page.includes(scriptTag), 'ASP loads /res/fss4-roles.js');
 assert.ok(page.indexOf(scriptTag) < page.indexOf('function save()'), 'roles module script tag loads before main page script');
 const buildSh = fs.readFileSync(path.join(ROOT, 'build.sh'), 'utf8');
-assert.ok(buildSh.includes('ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_roles.sh'), 'build.sh retains role read-only scripts');
-assert.ok(buildSh.includes('fss4-nav.js|fss4-roles.js'), 'build.sh retains fss4-nav.js and fss4-roles.js');
+for (const f of ['ss_fss4_common.sh', 'ss_fss4_snapshot.sh', 'ss_fss4_refs.sh', 'ss_fss4_roles.sh', 'fss4-nav.js', 'fss4-roles.js']) {
+    assert.ok(buildSh.includes(f), 'build.sh retains ' + f);
+}
 
 // Clean browser-like VM load of fss4-roles.js without CommonJS module/require or Fss4Change present.
 const browserBox = {atob: s => atob(s), btoa: s => btoa(s), TextDecoder, TextEncoder, Uint8Array};
