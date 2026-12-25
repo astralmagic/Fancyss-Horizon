@@ -90,6 +90,22 @@ jobs:
           cd tool/anytls-go
           go build -o dist/anytls-zig-native .
           cd ../..
-          python3 -m unittest discover -s tests -v
+          # Exclude 4.0 fss4 test suites (covered by parallel fss4-tests matrix in build-release.yml
+          # and requiring full repo checkout outside this workflow's sparse-checkout paths).
+          python3 - <<'PY'
+          import pathlib, sys, unittest
+
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite()
+          modules = sorted(
+              p.name for p in pathlib.Path("tests").glob("test_*.py")
+              if not p.name.startswith("test_fss4_")
+          )
+          assert modules, "no non-fss4 test modules discovered"
+          for name in modules:
+              suite.addTests(loader.discover("tests", pattern=name))
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(0 if result.wasSuccessful() else 1)
+          PY
       - name: Cross-build supported architectures
         run: bash tool/anytls-go/scripts/build-release.sh --no-upx
