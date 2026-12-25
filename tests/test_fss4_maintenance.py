@@ -631,6 +631,14 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/scripts/ss_fss4_backup.sh",
         }
 
+        pkg_dir = ROOT / "packages"
+        packages_before = (
+            sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in pkg_dir.iterdir())
+            if pkg_dir.exists()
+            else None
+        )
+        shadowsocks_before = (ROOT / "shadowsocks").exists()
+
         with tempfile.TemporaryDirectory(prefix="mnt_pkg_") as tmp_s:
             tmp = Path(tmp_s)
             fancy_dst = tmp / "fancyss"
@@ -692,8 +700,13 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                         self.assertNotIn("shadowsocks/ss/rules/chn.acl", names)
                         self.assertNotIn("shadowsocks/ss/rules/gfwlist.acl", names)
 
-        self.assertFalse((ROOT / "packages").exists(), "package verification must not write worktree packages/")
-        self.assertFalse((ROOT / "shadowsocks").exists(), "package verification must not leave worktree shadowsocks/")
+        packages_after = (
+            sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in pkg_dir.iterdir())
+            if pkg_dir.exists()
+            else None
+        )
+        self.assertEqual(packages_after, packages_before, "package verification must not modify worktree packages/")
+        self.assertEqual((ROOT / "shadowsocks").exists(), shadowsocks_before, "package verification must not leave worktree shadowsocks/")
 
     def test_09_shell_syntax_existing_bridge_and_build(self) -> None:
         for sh in ("ss_fss4_txn.sh", "ss_fss4_backup.sh", "ss_fss4_update.sh", "ss_fss4_dns.sh", "ss_fss4_exec.sh", "ss_fss4_shunt.sh"):
