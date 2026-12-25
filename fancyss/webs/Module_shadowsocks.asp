@@ -18,6 +18,7 @@
 <link rel="stylesheet" type="text/css" href="/res/layer/theme/default/layer.css">
 <link rel="stylesheet" type="text/css" href="/res/softcenter.css">
 <link rel="stylesheet" type="text/css" href="/res/fancyss.css">
+<link rel="stylesheet" type="text/css" href="/res/fss4-nav.css">
 <style type="text/css">
 .shunt-summary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:12px;padding:0 2px;}
 .shunt-summary-card,.shunt-rule-card,.shunt-fallback-card{position:relative;overflow:hidden;border:1px solid rgba(69,93,120,0.28);border-radius:8px;background:linear-gradient(180deg,rgba(22,30,40,0.96),rgba(15,21,30,0.92));box-shadow:0 10px 22px rgba(0,0,0,0.12),inset 0 1px 0 rgba(255,255,255,0.03);transition:all .2s ease;}
@@ -691,6 +692,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/client_function.js"></script>
 <script language="JavaScript" type="text/javascript" src="/js/table/table.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/ss-menu.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-nav.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -958,13 +960,20 @@ String.prototype.myReplace = function(f, e){
 	var reg = new RegExp(f, "g"); 
 	return this.replace(reg, e); 
 }
+function is_fss4_nav_enabled() {
+	return typeof window !== "undefined" && !!(window.Fss4Nav && window.Fss4Nav.isEnabled());
+}
 function init() {
 	show_menu(menu_hook);
 	bind_shunt_hint_global_events();
 	try_ws_connect(true);
 	get_dbus_data(function() {
-		check_node_migration_notice();
-		wait_ws_probe_then_start_status(0);
+		if (is_fss4_nav_enabled()) {
+			window.Fss4Nav.start();
+		} else {
+			check_node_migration_notice();
+			wait_ws_probe_then_start_status(0);
+		}
 	});
 }
 function get_fss_data(cb) {
@@ -1011,6 +1020,12 @@ function get_fss_node_data(cb) {
 function refresh_fss_bundle(cb) {
 	get_fss_data(function() {
 		get_fss_node_data(function() {
+			if (is_fss4_nav_enabled()) {
+				if (typeof cb === "function") {
+					cb(db_fss);
+				}
+				return;
+			}
 			fetch_subscription_profiles_dbus(function() {
 				if (typeof cb === "function") {
 					cb(db_fss);
@@ -3594,6 +3609,9 @@ function update_shunt_info_cards() {
 	}
 }
 function is_shunt_tab_active() {
+	if (is_fss4_nav_enabled()) {
+		return false;
+	}
 	if (!current_mode_is_shunt()) {
 		return false;
 	}
@@ -4042,6 +4060,10 @@ function render_shunt_rule_list() {
 function refresh_shunt_tab_visibility() {
 	var show = current_mode_is_shunt();
 	$("#show_btn5").toggle(show);
+	if (is_fss4_nav_enabled()) {
+		window.Fss4Nav.syncMode();
+		return;
+	}
 	if (!show && $(".show-btn5").hasClass("active")) {
 		$(".show-btn1").trigger("click");
 		stop_shunt_stats_runtime();
@@ -5901,7 +5923,7 @@ function load_subscription_profiles(cb) {
 		return;
 	}
 	subscribeProfilesLoading = true;
-	load_subscription_profiles_http(cb, true);
+	load_subscription_profiles_http(cb, !is_fss4_nav_enabled());
 }
 function format_subscription_timestamp(ts) {
 	var num = parseInt(ts, 10);
@@ -6864,12 +6886,51 @@ function is_page_live_updates_allowed() {
 	return true;
 }
 function is_node_tab_active() {
+	if (is_fss4_nav_enabled()) {
+		return window.Fss4Nav.allowsNodeLatencyLive();
+	}
 	return $("#tablet_1").is(":visible");
 }
+function is_node_view_hosted_visible() {
+	if (is_fss4_nav_enabled()) {
+		return window.Fss4Nav.isPageActive("node-library");
+	}
+	return $("#tablet_1").is(":visible");
+}
+function is_dns_test_view_visible() {
+	if (is_fss4_nav_enabled()) {
+		return window.Fss4Nav.isDnsTestPollAllowed();
+	}
+	return E("tablet_3").style.display != "none";
+}
+function is_status_history_view_visible() {
+	if (is_fss4_nav_enabled()) {
+		if (!window.Fss4Nav.isDocumentVisible()) {
+			return false;
+		}
+		var ssf = E("ssf_status_div");
+		var ssc = E("ssc_status_div");
+		return (!!ssf && $(ssf).css("visibility") === "visible" && $(ssf).css("display") !== "none") ||
+			(!!ssc && $(ssc).css("visibility") === "visible" && $(ssc).css("display") !== "none");
+	}
+	return E("tablet_2").style.display != "none";
+}
+function is_main_log_view_visible() {
+	if (is_fss4_nav_enabled()) {
+		return window.Fss4Nav.isPageActive("history-logs");
+	}
+	return E("tablet_9").style.display != "none";
+}
 function should_run_front_status_live() {
+	if (is_fss4_nav_enabled()) {
+		return false;
+	}
 	return true;
 }
 function should_run_node_latency_live() {
+	if (is_fss4_nav_enabled()) {
+		return is_page_live_updates_allowed() && is_node_tab_active();
+	}
 	return is_page_live_updates_allowed() && (is_node_tab_active() || is_shunt_tab_active());
 }
 function is_latency_feature_enabled() {
@@ -7298,22 +7359,29 @@ function get_dbus_data(cb) {
 					// generate options for node select
 					refresh_options();
 					sync_shunt_state_from_dbus();
+					var fss4NavOn = typeof is_fss4_nav_enabled === "function"
+						? is_fss4_nav_enabled()
+						: (typeof window !== "undefined" && !!(window.Fss4Nav && window.Fss4Nav.isEnabled()));
 					// generate node table
 					refresh_html();
-						if(is_latency_feature_enabled() && db_ss["ss_basic_lt_cru_opts"] != "1" && db_ss["ss_basic_lt_web_time"] != "0"){
+						if(!fss4NavOn && is_latency_feature_enabled() && db_ss["ss_basic_lt_cru_opts"] != "1" && db_ss["ss_basic_lt_web_time"] != "0"){
 							latency_test(db_ss["ss_basic_latency_val"]);
 						}
 					init_subscription_manager_entry();
 					// fill node value
 					ss_node_sel();
 					refresh_shunt_ui();
-					check_reference_notice();
+					if (!fss4NavOn) {
+						check_reference_notice();
+					}
 					// define click action
 					toggle_func();
 					setTimeout(init_subscription_manager_entry, 0);
 					// try to get latest version of fancyss
 					version_show();
-					message_show();
+					if (!fss4NavOn) {
+						message_show();
+					}
 					if (!node_form_defaults) {
 						capture_node_form_defaults();
 					}
@@ -7321,7 +7389,10 @@ function get_dbus_data(cb) {
 						cb(true);
 					}
 				}
-				if (need_auto_migrate_nodes()) {
+				var fss4NavGuard = typeof is_fss4_nav_enabled === "function"
+					? is_fss4_nav_enabled()
+					: (typeof window !== "undefined" && !!(window.Fss4Nav && window.Fss4Nav.isEnabled()));
+				if (need_auto_migrate_nodes() && !fss4NavGuard) {
 					auto_migrate_node_storage(function(done) {
 						if (done) {
 							get_dbus_data(cb);
@@ -8741,6 +8812,9 @@ function clear_text_file_poll_state(key){
 	if (state && state.timer){
 		clearTimeout(state.timer);
 	}
+	if (state && state.xhr && typeof state.xhr.abort === "function"){
+		try { state.xhr.abort(); } catch (e) {}
+	}
 	delete textFilePollStates[key];
 }
 function schedule_text_file_poll(key, delay, runner){
@@ -8773,8 +8847,12 @@ function poll_text_file(opts){
 			clearTimeout(state.timer);
 			state.timer = null;
 		}
+		if (state.xhr && typeof state.xhr.abort === "function"){
+			try { state.xhr.abort(); } catch (e) {}
+			state.xhr = null;
+		}
 	}
-	$.ajax({
+	var req = $.ajax({
 		url: opts.url,
 		type: opts.type || "GET",
 		dataType: opts.dataType || "text",
@@ -8782,8 +8860,15 @@ function poll_text_file(opts){
 		cache: false,
 		timeout: opts.timeout,
 		success: function(response) {
+			if (textFilePollStates[key] !== state){
+				return;
+			}
+			state.xhr = null;
 			state.attempt++;
 			var result = opts.onSuccess ? opts.onSuccess(response, state) : null;
+			if (textFilePollStates[key] !== state){
+				return;
+			}
 			if (result && result.done === false){
 				schedule_text_file_poll(key, result.delay || 0, function() {
 					poll_text_file($.extend({}, opts, {reset: false}));
@@ -8795,8 +8880,15 @@ function poll_text_file(opts){
 			}
 		},
 		error: function(xhr) {
+			if (textFilePollStates[key] !== state){
+				return;
+			}
+			state.xhr = null;
 			state.attempt++;
 			var result = opts.onError ? opts.onError(xhr, state) : null;
+			if (textFilePollStates[key] !== state){
+				return;
+			}
 			if (result && result.done === false){
 				schedule_text_file_poll(key, result.delay || 0, function() {
 					poll_text_file($.extend({}, opts, {reset: false}));
@@ -8808,6 +8900,9 @@ function poll_text_file(opts){
 			}
 		}
 	});
+	if (textFilePollStates[key] === state){
+		state.xhr = req;
+	}
 }
 function push_data(script, arg, obj, flag){
 	if (!flag) showSSLoadingBar();
@@ -9300,45 +9395,57 @@ function persist_shunt_custom_presets_state(extraFields, successText) {
 }
 function applyVisibility(container, ctx) {
 	if (!ctx) return;
-	var root = (typeof container == "string") ? document.querySelector(container) : container;
-	if (!root) return;
-	var rows = root.querySelectorAll("[data-show],[data-show-any],[data-show-not]");
-	for (var i = 0; i < rows.length; i++) {
-		var row = rows[i];
-		var show = true;
-		var showAll = row.dataset.show;
-		var showAny = row.dataset.showAny;
-		var showNot = row.dataset.showNot;
-		if (showAll){
-			var tokensAll = showAll.trim().split(/\s+/);
-			for (var a = 0; a < tokensAll.length; a++) {
-				if (!ctx[tokensAll[a]]){
-					show = false;
-					break;
+	var roots = [];
+	if (is_fss4_nav_enabled() && container === "#table_basic") {
+		var basicHosts = ["#table_basic", "#fss4-legacy-table-node-editor", "#fss4-legacy-table-first-setup", "#fss4-legacy-table-versions-rules"];
+		for (var h = 0; h < basicHosts.length; h++) {
+			var hostEl = document.querySelector(basicHosts[h]);
+			if (hostEl) roots.push(hostEl);
+		}
+	} else {
+		var root = (typeof container == "string") ? document.querySelector(container) : container;
+		if (root) roots.push(root);
+	}
+	if (!roots.length) return;
+	for (var r = 0; r < roots.length; r++) {
+		var rows = roots[r].querySelectorAll("[data-show],[data-show-any],[data-show-not]");
+		for (var i = 0; i < rows.length; i++) {
+			var row = rows[i];
+			var show = true;
+			var showAll = row.dataset.show;
+			var showAny = row.dataset.showAny;
+			var showNot = row.dataset.showNot;
+			if (showAll){
+				var tokensAll = showAll.trim().split(/\s+/);
+				for (var a = 0; a < tokensAll.length; a++) {
+					if (!ctx[tokensAll[a]]){
+						show = false;
+						break;
+					}
 				}
 			}
-		}
-		if (show && showAny){
-			var tokensAny = showAny.trim().split(/\s+/);
-			var anyOk = false;
-			for (var b = 0; b < tokensAny.length; b++) {
-				if (ctx[tokensAny[b]]){
-					anyOk = true;
-					break;
+			if (show && showAny){
+				var tokensAny = showAny.trim().split(/\s+/);
+				var anyOk = false;
+				for (var b = 0; b < tokensAny.length; b++) {
+					if (ctx[tokensAny[b]]){
+						anyOk = true;
+						break;
+					}
+				}
+				if (!anyOk) show = false;
+			}
+			if (show && showNot){
+				var tokensNot = showNot.trim().split(/\s+/);
+				for (var c = 0; c < tokensNot.length; c++) {
+					if (ctx[tokensNot[c]]){
+						show = false;
+						break;
+					}
 				}
 			}
-			if (!anyOk) show = false;
+			row.style.display = show ? "" : "none";
 		}
-		if (show && showNot){
-			var tokensNot = showNot.trim().split(/\s+/);
-			for (var c = 0; c < tokensNot.length; c++) {
-				if (ctx[tokensNot[c]]){
-					show = false;
-					break;
-				}
-			}
-		}
-		row.style.display = show ? "" : "none";
 	}
 }
 function getFieldValue(id, def) {
@@ -9644,7 +9751,13 @@ function verifyFields(r) {
 	if (Ti != "0") $(".re" + Ti).show();
 	if (Ti == "4") $(".re4_" + In).show();
 	// failover
-	if(E("ss_failover_enable").checked){
+	if(is_fss4_nav_enabled()){
+		if(E("ss_failover_enable").checked){
+			$("#failover_settings_1").show();
+		}else{
+			$("#failover_settings_1").hide();
+		}
+	}else if(E("ss_failover_enable").checked){
 		$("#interval_settings").show();
 		$("#failover_settings_1").show();
 		$("#failover_settings_2").show();
@@ -9658,7 +9771,10 @@ function verifyFields(r) {
 	showhide("ss_failover_s4_2",  E("ss_failover_enable").checked && E("ss_failover_s4_1").value == "2");
 	showhide("ss_failover_s4_3",  E("ss_failover_enable").checked && E("ss_failover_s4_1").value == "2" && E("ss_failover_s4_2").value == "1");
 	// node sub pannel
-	if(E("ss_adv_sub").checked == false){
+	var showAdvSub = is_fss4_nav_enabled()
+		? !!(window.Fss4Nav.isSubAdvancedExpanded && window.Fss4Nav.isSubAdvancedExpanded())
+		: (E("ss_adv_sub").checked == true);
+	if(!showAdvSub){
 		$("#ssr_subscribe_mode").parent().parent().hide();
 		$("#ss_basic_hy2_up_speed").parent().parent().hide();
 		$("#ss_basic_online_links_proxy").parent().parent().hide();
@@ -9695,7 +9811,7 @@ function verifyFields(r) {
 		}else{
 			push_data("dummy_script.sh", "", dbus_post, "1");
 		}
-		if ($("#tablet_1").is(":visible")) {
+		if (is_node_view_hosted_visible() || (is_fss4_nav_enabled() && window.Fss4Nav.isPageActive("node-display"))) {
 			refresh_html();
 		}
 	}
@@ -11783,7 +11899,7 @@ function schedule_current_node_card_scroll(delay) {
 	}
 	nodeCardCurrentScrollTimer = setTimeout(function() {
 		nodeCardCurrentScrollTimer = null;
-		if (!$("#tablet_1").is(":visible") || !get_node_view_prefers_cards()) {
+		if (!is_node_view_hosted_visible() || !get_node_view_prefers_cards()) {
 			return;
 		}
 		if (scroll_current_node_into_view(get_node_card_focus_node_id())) {
@@ -12255,7 +12371,7 @@ function schedule_node_card_view_height_adjust(maxVisibleRows) {
 	}
 	nodeCardHeightAdjustTimer = setTimeout(function() {
 		nodeCardHeightAdjustTimer = null;
-		if (!$("#tablet_1").is(":visible") || !get_node_view_prefers_cards()) {
+		if (!is_node_view_hosted_visible() || !get_node_view_prefers_cards()) {
 			return;
 		}
 		adjust_node_card_view_height(maxVisibleRows);
@@ -14381,7 +14497,9 @@ function start_single_latency_ws(node) {
 			dataType: "json",
 			success: function(response) {
 				if (response.result == id){
-					$(".show-btn1").trigger("click");
+					if (!is_fss4_nav_enabled()) {
+						$(".show-btn1").trigger("click");
+					}
 					if(test_flag == 0){
 						apply_latency_feature_disabled_ui();
 					}else if(test_flag == 2){
@@ -15002,7 +15120,9 @@ function save_row(action) {
 		dataType: "json",
 		success: function(response) {
 			if (response.result == id){
-				$(".show-btn1").trigger("click");
+				if (!is_fss4_nav_enabled()) {
+					$(".show-btn1").trigger("click");
+				}
 				refresh_table();
 			}
 		}
@@ -15238,6 +15358,10 @@ function update_ss() {
 }
 
 function tabSelect(w) {
+	if (is_fss4_nav_enabled()) {
+		window.Fss4Nav.openLegacyTab(w);
+		return;
+	}
 	for (var i = 0; i <= 10; i++) {
 		$('.show-btn' + i).removeClass('active');
 		$('#tablet_' + i).hide();
@@ -15354,6 +15478,10 @@ function handle_tab_click() {
 	var match = this.className.match(/show-btn(\d+)/);
 	if (!match) return;
 	var idx = parseInt(match[1], 10);
+	if (is_fss4_nav_enabled()) {
+		window.Fss4Nav.openLegacyTab(idx);
+		return;
+	}
 	if (idx !== 5) {
 		stop_shunt_stats_runtime();
 	}
@@ -15407,6 +15535,7 @@ function toggle_func() {
 		$('.sub-btn2').addClass('active2');
 		verifyFields()
 	});
+	if (is_fss4_nav_enabled()) return;
 	var default_tab = current_mode_is_shunt() ? 5 : parseInt(E("ss_basic_tablet").checked ? "1":"0");
 	if (node_nu == 0 && poped == 0) {
 		$(".show-btn1").trigger("click");
@@ -16107,7 +16236,7 @@ function get_dns_log(s) {
 		url: file,
 		dataType: 'html',
 		onSuccess: function(response, state) {
-			if(E("tablet_3").style.display == "none"){
+			if(!is_dns_test_view_visible()){
 				return {done: true};
 			}
 			if (response.search("XU6J03M6") != -1) {
@@ -16289,7 +16418,7 @@ function get_status_log_httpd(s) {
 		url: file,
 		dataType: 'html',
 		onSuccess: function(response, state) {
-			if(E("tablet_2").style.display == "none"){
+			if(!is_status_history_view_visible()){
 				return {done: true};
 			}
 			note_text_file_poll_progress(state, response);
@@ -16384,7 +16513,7 @@ function get_log_httpd() {
 				return {done: true};
 			}
 			note_text_file_poll_progress(state, response);
-			if (state.noChange > 5 || E("tablet_9").style.display == "none"){
+			if (state.noChange > 5 || !is_main_log_view_visible()){
 				return {done: true};
 			}
 			retArea.value = response;
@@ -17420,10 +17549,13 @@ function bind_acl_mode_sync() {
 	});
 }
 function bind_shunt_mode_sync() {
-	$("#ss_basic_mode").data("prev-mode", $("#ss_basic_mode").val() || get_selected_main_mode());
+	var fallbackMode = function() {
+		return (typeof get_selected_main_mode === "function" ? get_selected_main_mode() : String(db_ss["ss_basic_mode"] || "2"));
+	};
+	$("#ss_basic_mode").data("prev-mode", $("#ss_basic_mode").val() || fallbackMode());
 	$("#ss_basic_mode").off("change.shunt_sync").on("change.shunt_sync", function() {
 		var nextMode = String($(this).val() || "");
-		var prevMode = String($(this).data("prev-mode") || get_selected_main_mode());
+		var prevMode = String($(this).data("prev-mode") || fallbackMode());
 		var nodeId = resolve_node_id(E("ssconf_basic_node").value, true);
 		if (nextMode == "7" && nodeId && !is_shunt_supported_node(nodeId)) {
 			show_shunt_node_block_layer(nodeId);
@@ -17432,7 +17564,9 @@ function bind_shunt_mode_sync() {
 		}
 		$(this).data("prev-mode", nextMode);
 		refresh_shunt_ui();
-		if (nextMode == "7") {
+		if (is_fss4_nav_enabled()) {
+			window.Fss4Nav.onModeSelected(nextMode);
+		} else if (nextMode == "7") {
 			$(".show-btn5").trigger("click");
 		}
 	});
@@ -17670,7 +17804,31 @@ function hideClients_Block() {
 	E("pull_arrow").src = "/res/arrow-down.gif";
 	E('ClientList_Block').style.display = 'none';
 }
-function close_proc_status() {
+var procStatusStartTimer = null;
+var procStatusHttpXhr = null;
+var procStatusSessionSeq = 0;
+function is_proc_status_view_visible() {
+	if (is_fss4_nav_enabled() && !window.Fss4Nav.isDocumentVisible()) {
+		return false;
+	}
+	var el = E("detail_status");
+	if (!el) {
+		return false;
+	}
+	return $(el).is(":visible") && $(el).css("display") !== "none" && $(el).css("visibility") !== "hidden";
+}
+function stop_proc_status_runtime() {
+	procStatusSessionSeq++;
+	if (procStatusStartTimer) {
+		clearTimeout(procStatusStartTimer);
+		procStatusStartTimer = null;
+	}
+	if (procStatusHttpXhr && typeof procStatusHttpXhr.abort === "function") {
+		try {
+			procStatusHttpXhr.abort();
+		} catch (e) {}
+	}
+	procStatusHttpXhr = null;
 	if (window.procStatusWs) {
 		try {
 			window.procStatusWs.close();
@@ -17678,6 +17836,9 @@ function close_proc_status() {
 		window.procStatusWs = null;
 	}
 	clear_text_file_poll_state("proc_status");
+}
+function close_proc_status() {
+	stop_proc_status_runtime();
 	$("#detail_status").fadeOut(200);
 }
 function set_proc_status_text(text) {
@@ -17746,14 +17907,20 @@ function get_proc_status_ws() {
 	};
 }
 function get_proc_status_httpd() {
+	stop_proc_status_runtime();
+	var session = procStatusSessionSeq;
 	set_proc_status_text("请稍后，正在获取状态中...");
 	$("#detail_status").fadeIn(500);
 	var id = parseInt(Math.random() * 100000000);
 	var postData = {"id": id, "method": "ss_proc_status.sh", "params":[], "fields": ""};
-	setTimeout(function() {
-		write_proc_status(true);
+	procStatusStartTimer = setTimeout(function() {
+		procStatusStartTimer = null;
+		if (session !== procStatusSessionSeq || !is_proc_status_view_visible()) {
+			return;
+		}
+		write_proc_status(true, session);
 	}, 300);
-	$.ajax({
+	procStatusHttpXhr = $.ajax({
 		type: "POST",
 		cache: false,
 		url: "/_api/",
@@ -17761,22 +17928,38 @@ function get_proc_status_httpd() {
 		data: JSON.stringify(postData),
 		dataType: "json",
 		success: function(response) {
+			procStatusHttpXhr = null;
+			if (session !== procStatusSessionSeq || !is_proc_status_view_visible()) {
+				return;
+			}
 			if(response.result == id){
-				write_proc_status(false);
+				write_proc_status(false, session);
 			}
 		},
 		error: function() {
-			write_proc_status(false);
+			procStatusHttpXhr = null;
+			if (session !== procStatusSessionSeq || !is_proc_status_view_visible()) {
+				return;
+			}
+			write_proc_status(false, session);
 		}
 	});
 }
-function write_proc_status(reset) {
+function write_proc_status(reset, session) {
+	if ((typeof session === "number" && session !== procStatusSessionSeq) || !is_proc_status_view_visible()) {
+		clear_text_file_poll_state("proc_status");
+		return;
+	}
+	var activeSession = typeof session === "number" ? session : procStatusSessionSeq;
 	poll_text_file({
 		key: "proc_status",
 		reset: reset === true,
 		url: '/_temp/ss_proc_status.txt',
 		dataType: 'text',
 		onSuccess: function(res, state) {
+			if (activeSession !== procStatusSessionSeq || !is_proc_status_view_visible()) {
+				return {done: true};
+			}
 			var text = String(res || "");
 			if (!text.trim() && state.attempt < 40) {
 				return {done: false, delay: 250};
@@ -17785,6 +17968,9 @@ function write_proc_status(reset) {
 			return {done: true};
 		},
 		onError: function(xhr, state) {
+			if (activeSession !== procStatusSessionSeq || !is_proc_status_view_visible()) {
+				return {done: true};
+			}
 			if (state.attempt < 40) {
 				return {done: false, delay: 250};
 			}
