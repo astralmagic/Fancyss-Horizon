@@ -1,0 +1,598 @@
+// Wave 2A (#82 / #107) JS UMD + ASP integration tests for Fss4Transport + real ss_fss4_bridge.sh + real fancyss/ss/websocket.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const {spawnSync} = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '..');
+const BRIDGE_SH = path.join(ROOT, 'fancyss', 'scripts', 'ss_fss4_bridge.sh');
+const COMMON_SH = path.join(ROOT, 'fancyss', 'scripts', 'ss_fss4_common.sh');
+const WS_SH = path.join(ROOT, 'fancyss', 'ss', 'websocket');
+const ASP_PATH = path.join(ROOT, 'fancyss', 'webs', 'Module_shadowsocks.asp');
+const TRANSPORT_JS_PATH = path.join(ROOT, 'fancyss', 'res', 'fss4-transport.js');
+
+const Change = require(path.join(ROOT, 'fancyss', 'res', 'fss4-change.js'));
+const Txn = require(path.join(ROOT, 'fancyss', 'res', 'fss4-txn.js'));
+const Drafts = require(path.join(ROOT, 'fancyss', 'res', 'fss4-drafts.js'));
+const Maintenance = require(path.join(ROOT, 'fancyss', 'res', 'fss4-maintenance.js'));
+const Transport = require(TRANSPORT_JS_PATH);
+
+function which(cmd) {
+    const r = spawnSync('sh', ['-c', 'type "$1" >/dev/null 2>&1 && which "$1"', 'sh', cmd], {encoding: 'utf8'});
+    assert.equal(r.status, 0, `missing required binary: ${cmd}`);
+    return r.stdout.trim().split('\n')[0];
+}
+
+// 1. Static source & ASP wiring invariants.
+const transportSrc = fs.readFileSync(TRANSPORT_JS_PATH, 'utf8');
+assert.ok(!transportSrc.includes('.innerHTML'), 'fss4-transport.js must not use .innerHTML');
+assert.ok(!transportSrc.includes('dummy_script.sh') || !/['"]dummy_script\.sh['"]/.test(transportSrc), 'fss4-transport.js must never call dummy_script.sh');
+assert.ok(!/\blocalStorage\b/.test(transportSrc), 'fss4-transport.js must never touch localStorage');
+assert.ok(!/\bsessionStorage\b/.test(transportSrc), 'fss4-transport.js must never touch sessionStorage');
+assert.ok(!transportSrc.includes('\r\n'), 'fss4-transport.js must use LF line endings');
+
+const aspBuf = fs.readFileSync(ASP_PATH);
+assert.ok(aspBuf[0] === 0xef && aspBuf[1] === 0xbb && aspBuf[2] === 0xbf, 'Module_shadowsocks.asp must preserve UTF-8 BOM');
+const aspText = aspBuf.toString('utf8').slice(1);
+const maintTag = '<script language="JavaScript" type="text/javascript" src="/res/fss4-maintenance.js"></script>';
+const transportTag = '<script language="JavaScript" type="text/javascript" src="/res/fss4-transport.js"></script>';
+const maintIdx = aspText.indexOf(maintTag);
+const transportIdx = aspText.indexOf(transportTag);
+assert.ok(maintIdx > 0 && transportIdx > maintIdx, 'fss4-transport.js must load right after fss4-maintenance.js');
+assert.ok(transportIdx - (maintIdx + maintTag.length) <= 4, 'fss4-transport.js must be immediately after fss4-maintenance.js');
+assert.ok(aspText.includes('function fss4_draft_enable_real_dns_bridge('), 'ASP must expose opt-in fss4_draft_enable_real_dns_bridge');
+assert.ok(aspText.includes('function fss4_transport_probe('), 'ASP must expose read-only fss4_transport_probe');
+
+// Helper: real router sandbox backed by real ss_fss4_bridge.sh + fancyss/ss/websocket.
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fss4-transport-js-'));
+process.on('exit', () => { try { fs.rmSync(tmpRoot, {recursive: true, force: true}); } catch (e) {} });
+
+const JQ = process.env.FSS4_JQ_BIN || which('jq');
+const SHA = process.env.FSS4_SHA256SUM_BIN || which('sha256sum');
+const FLOCK = process.env.FSS4_FLOCK_BIN || which('flock');
+
+function makeRouterEnv(name, opts = {}) {
+    const dir = path.join(tmpRoot, name);
+    const txn = path.join(dir, 'txn');
+    const lockDir = path.join(dir, 'lock');
+    const legacyLockDir = path.join(dir, 'legacy-lock');
+    const upload = path.join(dir, 'upload');
+    const scratch = path.join(dir, 'scratch');
+    const bin = path.join(dir, 'bin');
+    const wsLog = path.join(dir, 'ws_logs', 'remote.log');
+    for (const d of [lockDir, legacyLockDir, upload, scratch, bin, path.dirname(wsLog)]) {
+        fs.mkdirSync(d, {recursive: true, mode: 0o700});
+    }
+    const dbusState = path.join(dir, 'dbus.json');
+    const dbusLog = path.join(dir, 'dbus.log');
+    const reloadLog = path.join(dir, 'reload.log');
+    const dnsState = path.join(dir, 'dns.json');
+    const httpResp = path.join(dir, 'http_resp.out');
+    fs.writeFileSync(dbusState, JSON.stringify({
+        ss_basic_dns_plan: opts.initialDns || '1',
+        ss_basic_enable: opts.serviceEnabled === false ? '0' : '1',
+        ss_basic_status: opts.serviceStatus === false ? '0' : '1',
+        ss_basic_dns_serverx: '0',
+    }));
+    fs.writeFileSync(dbusLog, '');
+    fs.writeFileSync(reloadLog, '');
+    fs.writeFileSync(dnsState, JSON.stringify({
+        plan: opts.initialDns || '1',
+        daemon: (opts.initialDns || '1') === '1' ? 'chinadns-ng' : 'smartdns',
+        port: 7913, udp_ok: true, tcp_ok: true, query_ok: true,
+    }));
+
+    const writeBin = (fname, body) => {
+        const p = path.join(bin, fname);
+        fs.writeFileSync(p, body, {mode: 0o755});
+        return p;
+    };
+
+    writeBin('dbus', `#!/usr/bin/env node
+const fs = require('fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(dbusLog)}, args.join(' ') + '\\n');
+const st = JSON.parse(fs.readFileSync(${JSON.stringify(dbusState)}, 'utf8'));
+if (args[0] === 'get') {
+    process.stdout.write((st[args[1]] || '') + '\\n');
+} else if (args[0] === 'set') {
+    for (const kv of args.slice(1)) {
+        const i = kv.indexOf('=');
+        if (i > 0) st[kv.slice(0, i)] = kv.slice(i + 1);
+    }
+    fs.writeFileSync(${JSON.stringify(dbusState)}, JSON.stringify(st));
+} else if (args[0] === 'list') {
+    const p = args[1] || '';
+    for (const k of Object.keys(st).sort()) if (!p || k.startsWith(p)) process.stdout.write(k + '=' + st[k] + '\\n');
+}
+`);
+    const ssconfigImpl = path.join(dir, 'ssconfig_impl.js');
+    fs.writeFileSync(ssconfigImpl, `const fs = require('fs');
+const st = JSON.parse(fs.readFileSync(${JSON.stringify(dbusState)}, 'utf8'));
+const plan = st.ss_basic_dns_plan || '1';
+const port = st.ss_basic_dns_serverx === '1' ? 53 : 7913;
+fs.appendFileSync(${JSON.stringify(reloadLog)}, 'reload ' + plan + ' ' + port + '\\n');
+fs.writeFileSync(${JSON.stringify(dnsState)}, JSON.stringify({
+    plan, daemon: plan === '1' ? 'chinadns-ng' : 'smartdns', port, udp_ok: true, tcp_ok: true, query_ok: true,
+}));
+`);
+    const ssconfigSh = path.join(dir, 'ssconfig.sh');
+    fs.writeFileSync(ssconfigSh, `#!/bin/sh\nexec node ${JSON.stringify(ssconfigImpl)} "$@"\n`, {mode: 0o755});
+
+    writeBin('pidof', `#!/usr/bin/env node
+const fs = require('fs');
+const st = JSON.parse(fs.readFileSync(${JSON.stringify(dnsState)}, 'utf8'));
+const t = process.argv[2] || '';
+if (t === 'websocketd') process.exit(0);
+process.exit(st.daemon === t && st.udp_ok ? 0 : 1);
+`);
+    writeBin('netstat', `#!/usr/bin/env node
+const fs = require('fs');
+const st = JSON.parse(fs.readFileSync(${JSON.stringify(dnsState)}, 'utf8'));
+const a = process.argv.slice(2).join(' ');
+console.log('Proto Recv-Q Send-Q Local Address Foreign Address State');
+if (a.includes('u') && st.udp_ok) console.log('udp 0 0 127.0.0.1:' + st.port + ' 0.0.0.0:*');
+if (a.includes('t') && st.tcp_ok) console.log('tcp 0 0 127.0.0.1:' + st.port + ' 0.0.0.0:* LISTEN');
+`);
+    writeBin('dnsclient', `#!/usr/bin/env node
+const fs = require('fs');
+const st = JSON.parse(fs.readFileSync(${JSON.stringify(dnsState)}, 'utf8'));
+if (!st.query_ok) process.exit(1);
+console.log('110.242.68.66');
+`);
+    writeBin('http_response', `#!/bin/sh\nprintf '%s\\n%s\\n%s\\n' "\${ACTION:-}" "\${ID:-}" "$1" > ${JSON.stringify(httpResp)}\n`);
+    writeBin('ip', `#!/bin/sh\necho 'inet 192.168.50.1/24 brd 192.168.50.255 scope global br0'\n`);
+
+    const env = Object.assign({}, process.env, {
+        PATH: `${bin}:${process.env.PATH || '/usr/bin:/bin'}`,
+        LC_ALL: 'C',
+        TMPDIR: scratch,
+        KSROOT: path.join(dir, 'ks'),
+        FSS4_SKIP_BASE_SH: '1',
+        FSS4_COMMON_SH: COMMON_SH,
+        FSS4_BRIDGE_SCRIPT: BRIDGE_SH,
+        FSS4_TXN_DIR: txn,
+        FSS4_WRITER_LOCK: path.join(lockDir, 'fss4.writer'),
+        FSS4_LEGACY_LOCK_DIR: legacyLockDir,
+        FSS4_PUBLIC_UPLOAD: upload,
+        UPLOAD_DIR: upload,
+        FSS4_SSCONFIG_SH: ssconfigSh,
+        FSS4_WS_LOGFILE: wsLog,
+        FSS4_JQ_BIN: JQ,
+        FSS4_SHA256SUM_BIN: SHA,
+        FSS4_FLOCK_BIN: FLOCK,
+        FSS4_BOOT_ID: opts.bootId || 'BOOT-JS-1',
+        FSS4_WAN_EPOCH: '4',
+        FSS4_NOW_EPOCH: '1790000000',
+        FSS4_WS_AVAILABLE: opts.wsAvailable === false ? '0' : '1',
+        FSS4_TEST_MODE: '1',
+        REMOTE_ADDR: '192.168.50.10',
+        REMOTE_PORT: '40000',
+    });
+
+    const httpCalls = [];
+    const wsCalls = [];
+    let dropConfirmReplyOnce = Boolean(opts.dropConfirmReplyOnce);
+
+    function httpPost(url, body) {
+        assert.equal(url, '/_api/', 'HTTP transport must target /_api/');
+        assert.equal(body.method, 'ss_fss4_bridge.sh', 'HTTP transport must invoke ss_fss4_bridge.sh');
+        assert.equal(body.fields, '', 'HTTP transport must NEVER pre-write fields');
+        httpCalls.push(body);
+        try { fs.unlinkSync(httpResp); } catch (e) {}
+        const args = [BRIDGE_SH, String(body.id)].concat(body.params || []);
+        const r = spawnSync('sh', args, {encoding: 'utf8', env, timeout: 30000});
+        assert.equal(r.status, 0, `bridge http failed: ${r.stderr}`);
+        const lines = fs.readFileSync(httpResp, 'utf8').trim().split('\n');
+        assert.equal(lines[0], String(body.id));
+        assert.equal(lines[1], String(body.id));
+        return {id: body.id, result: lines[2]};
+    }
+
+    function wsFactory() {
+        const ws = {readyState: 0, onopen: null, onmessage: null, onerror: null, onclose: null, _buf: []};
+        setImmediate(() => {
+            ws.readyState = 1;
+            if (ws.onopen) ws.onopen();
+        });
+        ws.send = msg => {
+            ws._buf.push(String(msg));
+            if (ws._buf.length < 2) return;
+            const header = ws._buf.shift();
+            const payload = ws._buf.shift();
+            wsCalls.push({header, payload});
+            const r = spawnSync('sh', [WS_SH], {
+                input: `${header}\n${payload}\n`,
+                encoding: 'utf8',
+                env,
+                timeout: 30000,
+            });
+            assert.equal(r.status, 0, `websocket failed: ${r.stderr} ${r.stdout}`);
+            if (header === 'fss4_rpc change.confirm' && dropConfirmReplyOnce) {
+                // Server executed confirm, then WS drops BEFORE browser receives reply!
+                dropConfirmReplyOnce = false;
+                ws.readyState = 3;
+                setImmediate(() => { if (ws.onclose) ws.onclose(); });
+                return;
+            }
+            setImmediate(() => {
+                if (ws.onmessage) ws.onmessage({data: r.stdout});
+            });
+        };
+        ws.close = () => { ws.readyState = 3; };
+        return ws;
+    }
+
+    return {
+        dir, txn, env, httpPost, wsFactory, httpCalls, wsCalls,
+        readDbus: () => JSON.parse(fs.readFileSync(dbusState, 'utf8')),
+        dbusSets: () => fs.readFileSync(dbusLog, 'utf8').split('\n').filter(l => l.startsWith('set ')),
+        reloads: () => fs.readFileSync(reloadLog, 'utf8').split('\n').filter(Boolean),
+    };
+}
+
+async function runTests() {
+    // 2. Full end-to-end save -> apply flow through Fss4Transport + Fss4Drafts + real bridge + real websocket!
+    {
+        const env1 = makeRouterEnv('e2e_save_apply');
+        const transport = Transport.createRouterTransport({
+            httpPost: env1.httpPost,
+            wsFactory: env1.wsFactory,
+        });
+        // Before probe: Fail-Closed!
+        const beforeCaps = transport.getCapabilities();
+        assert.equal(beforeCaps.authenticated, false);
+        const preFail = await transport.send(JSON.stringify({v: 1, method: 'change.query', kind: 'request', data: {requestId: 'R0'}}), {method: 'change.query', prewrite: false});
+        assert.equal(preFail.kind, 'error');
+        assert.equal(preFail.data.code, 'TRANSPORT_UNAVAILABLE');
+
+        const p = await transport.probe();
+        assert.equal(p.ok, true);
+        assert.equal(p.transport, 'ws');
+        assert.equal(p.hasSessionToken, true);
+        assert.equal(p.capabilities.opaqueHandle, true);
+        assert.equal(p.dnsBefore, '1');
+        assert.equal(p.loadedRevision, null, 'fresh router must report loadedRevision: null');
+        assert.equal(p.loadedDns, null, 'fresh router must report loadedDns: null');
+        assert.equal(p.externalDrift, false);
+        // Raw sessionToken MUST NOT appear on public probe snapshot!
+        assert.ok(!('sessionToken' in p), 'public probe object must not expose raw sessionToken');
+        assert.ok(!JSON.stringify(transport.getLastProbe()).includes('sessionToken'));
+
+        // URL-safe base64 decoding support (no +, /, =).
+        const urlSafeSample = Buffer.from('{"ok":"a+b/c=?"}', 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        assert.equal(Transport.decodeBase64Utf8(urlSafeSample), '{"ok":"a+b/c=?"}');
+
+        // Client-side non-dns.plan scope rejection before hitting network.
+        const wsCountBefore = env1.wsCalls.length;
+        const badScope = await transport.send(JSON.stringify({
+            v: 1, method: 'change.preview', kind: 'request',
+            data: {baseRevision: 0, epoch: p.epoch, op: 'save', scope: ['roles.plan'], changes: [{field: 'ssconf_basic_node', before: '1', after: '2'}], inputHandle: null, grantId: null},
+        }), {method: 'change.preview', prewrite: false});
+        assert.equal(badScope.kind, 'error');
+        assert.equal(badScope.data.code, 'SCOPE_DENIED');
+        assert.equal(badScope.data.writes, 0);
+        assert.equal(env1.wsCalls.length, wsCountBefore, 'client scope rejection should not even hit WS');
+
+        // End-to-end node.ipv4Only / ss_basic_node_ipv4_only reaches bridge and returns REPLAN (writes: 0)!
+        for (const [v4Scope, v4Field] of [
+            [['dns.plan'], 'ss_basic_node_ipv4_only'],
+            [['dns.plan'], 'node.ipv4Only'],
+            [['node.ipv4Only'], 'node.ipv4Only'],
+        ]) {
+            const v4Reply = await transport.send(JSON.stringify({
+                v: 1, method: 'change.preview', kind: 'request',
+                data: {baseRevision: 0, epoch: p.epoch, op: 'apply', scope: v4Scope, changes: [{field: v4Field, before: '0', after: '1'}], inputHandle: null, grantId: null},
+            }), {method: 'change.preview', prewrite: false});
+            assert.equal(v4Reply.kind, 'error');
+            assert.equal(v4Reply.data.code, 'REPLAN');
+            assert.equal(v4Reply.data.writes, 0);
+        }
+
+        // Strict exact-key enforcement on change.query data (extra key rejected)!
+        const badQuery = await transport.send(JSON.stringify({
+            v: 1, method: 'change.query', kind: 'request',
+            data: {requestId: 'U_EXTRA_1', extra: true},
+        }), {method: 'change.query', prewrite: false});
+        assert.equal(badQuery.kind, 'error');
+        assert.equal(badQuery.data.code, 'INVALID_REQUEST');
+
+        // Wire into Fss4Drafts.createDraftSession -> runTransaction('save') -> runTransaction('apply')!
+        const draftOpts = transport.createDraftSessionOpts();
+        assert.deepEqual(draftOpts.loadedKv, {}, 'fresh router loadedDns===null must keep loadedKv empty');
+        const session = Drafts.createDraftSession(draftOpts);
+        session.setFieldDraft('ss_basic_dns_plan', '2');
+        const saveRes = await session.runTransaction('save');
+        assert.equal(saveRes.ok, true, JSON.stringify(saveRes));
+        assert.equal(saveRes.state, 'saved_only');
+        assert.equal(saveRes.savedRevision, 1);
+        assert.equal(saveRes.loadedRevision, null);
+        assert.deepEqual(env1.dbusSets(), ['set ss_basic_dns_plan=2']);
+        assert.deepEqual(env1.reloads(), [], 'save must not reload');
+
+        // Apply already-saved DNS (changes: []) -> real reload + 3-stage verify -> loaded!
+        const applyRes = await session.runTransaction('apply', {keys: []});
+        assert.equal(applyRes.ok, true, JSON.stringify(applyRes));
+        assert.equal(applyRes.state, 'loaded');
+        assert.equal(applyRes.loadedVerified, true);
+        assert.equal(applyRes.savedRevision, 1);
+        assert.equal(applyRes.loadedRevision, 1);
+        assert.deepEqual(env1.dbusSets(), ['set ss_basic_dns_plan=2'], 'already-saved apply must not rewrite DBus');
+        assert.equal(env1.reloads().length, 1);
+
+        // Compatible with Fss4Maintenance.createMaintenanceCenter via transport.createTxnAdapter()!
+        const maint = Maintenance.createMaintenanceCenter({txnAdapter: transport.createTxnAdapter()});
+        const tv = await maint.queryTask(applyRes.requestId);
+        assert.equal(tv.state, 'loaded');
+        assert.equal(tv.loadedVerified, true);
+        transport.close();
+        console.log('PASS e2e save -> apply -> REPLAN -> Fss4Drafts & Fss4Maintenance integration');
+    }
+
+    // 3. WS disconnect mid-change.confirm -> automatic HTTP /_api/ query-first fallback (ZERO duplicate confirm!).
+    {
+        const env2 = makeRouterEnv('ws_disconnect_confirm', {dropConfirmReplyOnce: true});
+        const transport = Transport.createRouterTransport({
+            httpPost: env2.httpPost,
+            wsFactory: env2.wsFactory,
+        });
+        const p = await transport.probe();
+        assert.equal(p.ok, true);
+
+        const pvEnv = Change.makeRequest({
+            baseRevision: p.savedRevision, epoch: p.epoch, op: 'apply', scope: ['dns.plan'],
+            changes: [{field: 'ss_basic_dns_plan', before: '1', after: '2'}],
+            inputHandle: null, grantId: null,
+        });
+        const pAdapter = Change.createPreviewAdapter({transport: 'ws', capabilities: transport.getCapabilities(), send: transport.send});
+        const pv = await pAdapter.preview(pvEnv);
+        assert.equal(pv.kind, 'response');
+
+        const tAdapter = transport.createTxnAdapter();
+        const cf = await tAdapter.confirm(Txn.makeConfirmFromPlan(pv.data, 'U_WS_DROP_RECOVER_1'));
+        assert.equal(cf.kind, 'response', JSON.stringify(cf));
+        assert.equal(cf.method, 'change.confirm');
+        assert.equal(cf.data.requestId, 'U_WS_DROP_RECOVER_1');
+        assert.equal(cf.data.state, 'loaded');
+        assert.equal(cf.data.loadedRevision, 1);
+
+        const st = transport.getStats();
+        assert.equal(st.wsConfirms, 1, 'change.confirm must NEVER be resent over WS on disconnect');
+        assert.equal(st.wsDisconnectRecoveries, 1);
+        assert.equal(st.httpFallbackQueries, 1);
+        assert.ok(env2.httpCalls.some(c => c.params[0] === 'query' && c.params[1] === 'U_WS_DROP_RECOVER_1'),
+            'HTTP /_api/ query <requestId> fallback must be invoked');
+        assert.equal(env2.reloads().length, 1, 'real reload executed exactly once');
+        transport.close();
+        console.log('PASS WS disconnect mid-confirm -> HTTP query-first recovery (at-most-once confirm)');
+    }
+
+    // 4. wsAvailable=false -> writes Fail-Closed TRANSPORT_UNAVAILABLE while HTTP change.query still succeeds!
+    {
+        const env3 = makeRouterEnv('ws_down_http_query');
+        const tOnline = Transport.createRouterTransport({httpPost: env3.httpPost, wsFactory: env3.wsFactory});
+        const pOn = await tOnline.probe();
+        const sOn = Drafts.createDraftSession(tOnline.createDraftSessionOpts());
+        sOn.setFieldDraft('ss_basic_dns_plan', '2');
+        const saved = await sOn.runTransaction('save');
+        assert.equal(saved.state, 'saved_only');
+        const savedRid = saved.requestId;
+        tOnline.close();
+
+        // Now simulate websocketd down!
+        env3.env.FSS4_WS_AVAILABLE = '0';
+        const tDown = Transport.createRouterTransport({httpPost: env3.httpPost, wsFactory: env3.wsFactory});
+        const pDown = await tDown.probe();
+        assert.equal(pDown.ok, true);
+        assert.equal(pDown.wsAvailable, false);
+        assert.equal(pDown.capabilities.opaqueHandle, false);
+        assert.equal(pDown.capabilities.queryableResponse, true);
+
+        const adapterDown = tDown.createTxnAdapter();
+        const blockedConfirm = await adapterDown.confirm({planId: 'P' + 'a'.repeat(64), requestId: 'U_DOWN_1', inputDigest: 'a'.repeat(64)});
+        assert.equal(blockedConfirm.kind, 'error');
+        assert.equal(blockedConfirm.data.code, 'TRANSPORT_UNAVAILABLE');
+        assert.equal(blockedConfirm.data.writes, 0);
+
+        // Read-only HTTP change.query STILL works via Fss4Txn & Fss4Maintenance!
+        const qOk = await adapterDown.query(savedRid);
+        assert.equal(qOk.kind, 'response', JSON.stringify(qOk));
+        assert.equal(qOk.data.state, 'saved_only');
+        const maintDown = Maintenance.createMaintenanceCenter({txnAdapter: adapterDown});
+        const tvDown = await maintDown.queryTask(savedRid);
+        assert.equal(tvDown.state, 'saved_only');
+        tDown.close();
+        console.log('PASS wsAvailable=false -> write Fail-Closed + HTTP change.query still available');
+    }
+
+    // 4b. change.query after WS disconnect refreshes lastRuntimeEvidence for Fss4Drafts.queryOriginal() + non-destructive refreshRuntimeEvidence + same-origin wsUrl!
+    {
+        const envQ = makeRouterEnv('query_runtime_refresh', {dropConfirmReplyOnce: true});
+        let failHttpQueryCount = 1; // Fail transport fallback HTTP query once so confirm pauses at unknown with null runtimeEvidence!
+        let failProbeOnce = false;
+        const t1 = Transport.createRouterTransport({
+            httpPost: (url, body) => {
+                if (body.params[0] === 'query' && failHttpQueryCount > 0) {
+                    failHttpQueryCount -= 1;
+                    throw new Error('simulated network drop during confirm recovery');
+                }
+                if (body.params[0] === 'probe' && failProbeOnce) {
+                    failProbeOnce = false;
+                    throw new Error('transient probe hiccup');
+                }
+                return envQ.httpPost(url, body);
+            },
+            wsFactory: envQ.wsFactory,
+        });
+        await t1.probe();
+        assert.equal(t1.getRuntimeEvidence(), null, 'fresh router has null runtimeEvidence before apply');
+
+        const s1 = Drafts.createDraftSession(t1.createDraftSessionOpts());
+        s1.setFieldDraft('ss_basic_dns_plan', '2');
+        const pv = await s1.preview('apply');
+        assert.equal(pv.ok, true, JSON.stringify(pv));
+        const appliedRid = pv.requestId;
+
+        // Confirm executes on router, then WS + immediate HTTP fallback drop -> session pauses at unknown with lastRuntimeEvidence still null!
+        const cfLost = await s1.confirm({confirmed: true, autoQuery: false});
+        assert.equal(cfLost.state, 'unknown', JSON.stringify(cfLost));
+        assert.equal(t1.getRuntimeEvidence(), null, 'runtimeEvidence is still null before manual queryOriginal');
+
+        // Network returns -> user calls Fss4Drafts.queryOriginal() -> change.query refreshes lastRuntimeEvidence -> loadedVerified === true (NOT RUNTIME_EVIDENCE_MISSING)!
+        const qRes = await s1.queryOriginal(appliedRid);
+        assert.equal(qRes.ok, true, JSON.stringify(qRes));
+        assert.equal(qRes.state, 'loaded');
+        assert.equal(qRes.loadedVerified, true, 'change.query must refresh lastRuntimeEvidence so queryOriginal verifies loaded');
+        assert.ok(t1.getRuntimeEvidence() && t1.getRuntimeEvidence().lastRequestId === appliedRid);
+
+        // Transient probe failure inside refreshRuntimeEvidence() MUST NOT wipe active sessionToken or liveCaps!
+        failProbeOnce = true;
+        await t1.refreshRuntimeEvidence();
+        assert.equal(t1.getCapabilities().opaqueHandle, true);
+        const stillWorks = await t1.send(JSON.stringify({
+            v: 1, method: 'change.query', kind: 'request', data: {requestId: appliedRid},
+        }), {method: 'change.query', prewrite: false});
+        assert.equal(stillWorks.kind, 'response');
+        t1.close();
+
+        // Off-origin wsUrl rejected unless allowCustomOrigin === true; HTTPS page still uses plaintext ws://<host>:803/!
+        const seenWsUrls = [];
+        const tOff = Transport.createRouterTransport({
+            wsUrl: 'ws://evil.example:803/',
+            httpPost: envQ.httpPost,
+            wsFactory: u => { seenWsUrls.push(u); return envQ.wsFactory(u); },
+        });
+        const pOff = await tOff.probe();
+        const offReply = await tOff.send(JSON.stringify({
+            v: 1, method: 'change.preview', kind: 'request',
+            data: {baseRevision: pOff.savedRevision, epoch: pOff.epoch, op: 'save', scope: ['dns.plan'], changes: [{field: 'ss_basic_dns_plan', before: '2', after: '1'}], inputHandle: null, grantId: null},
+        }), {method: 'change.preview', prewrite: false});
+        assert.equal(offReply.kind, 'error');
+        assert.equal(offReply.data.code, 'TRANSPORT_UNAVAILABLE');
+        assert.equal(seenWsUrls.length, 0, 'off-origin wsUrl must never be opened');
+        tOff.close();
+
+        // Plaintext ws://<host>:803/ on HTTPS router admin page!
+        const prevWin = global.window;
+        try {
+            global.window = {location: {protocol: 'https:', hostname: '192.168.50.1'}};
+            const tHttps = Transport.createRouterTransport({
+                httpPost: envQ.httpPost,
+                wsFactory: u => { seenWsUrls.push(u); return envQ.wsFactory(u); },
+            });
+            const pHttps = await tHttps.probe();
+            await tHttps.send(JSON.stringify({
+                v: 1, method: 'change.preview', kind: 'request',
+                data: {baseRevision: pHttps.savedRevision, epoch: pHttps.epoch, op: 'save', scope: ['dns.plan'], changes: [{field: 'ss_basic_dns_plan', before: '2', after: '1'}], inputHandle: null, grantId: null},
+            }), {method: 'change.preview', prewrite: false});
+            assert.equal(seenWsUrls[0], 'ws://192.168.50.1:803/', 'must use plaintext ws://:803 even on HTTPS admin page');
+            tHttps.close();
+        } finally {
+            if (prevWin === undefined) delete global.window;
+            else global.window = prevWin;
+        }
+        console.log('PASS change.query runtime refresh + non-destructive refresh + same-origin plaintext ws://:803');
+    }
+
+    // 5. Module_shadowsocks.asp integration: default OFF preserves stock 3.6.10 save(); opt-in helper + auto-boot + sync + real label!
+    {
+        const env4 = makeRouterEnv('asp_bridge');
+        function extractFns(src, pred) {
+            const out = [];
+            for (const m of src.matchAll(/^function (\w+)\([^\n]*\)\s*\{[^]*?^\}/gm)) {
+                if (pred(m[1])) out.push(m[0]);
+            }
+            return out.join('\n');
+        }
+        const aspFns = extractFns(aspText, n =>
+            n.startsWith('fss4_draft') || n === 'fss4_transport_probe' || n === 'fss4_html_escape_safe' || n === 'fss4_page_kv_snapshot'
+        );
+        const autoBootMatch = aspText.match(/^if\s*\(typeof Fss4Drafts != "undefined" && typeof Fss4Transport != "undefined" && fss4_draft_root\(\)\.FSS4_REAL_DNS_TRANSPORT_ENABLED === true\)\s*\{[^]*?^\}/m);
+        assert.ok(autoBootMatch, 'ASP must contain opt-in FSS4_REAL_DNS_TRANSPORT_ENABLED auto-boot block');
+        assert.ok(autoBootMatch[0].includes('.catch('), 'ASP auto-boot promise must attach .catch(...)');
+        assert.ok(aspText.includes('真实 DNS 执行器回读证据'), 'ASP modal must show real DNS executor label for real_dns_executor');
+
+        const elements = {
+            ss_basic_dns_plan: {id: 'ss_basic_dns_plan', value: '1', style: {}},
+            fss4_draft_bar: {id: 'fss4_draft_bar', innerHTML: '', style: {display: 'none'}},
+            fss4_draft_modal: {id: 'fss4_draft_modal', innerHTML: '', style: {display: 'none'}},
+        };
+        const sandbox = {
+            console, JSON, Object, Array, String, Number, Math, Date, Promise, RegExp, Error,
+            Fss4Change: Change, Fss4Txn: Txn, Fss4Drafts: Drafts, Fss4Transport: Transport,
+            db_ss: {ss_basic_dns_plan: '1', ss_basic_enable: '1'},
+            db_fss: {fss_data_schema: '2'},
+            get_node_storage_schema: () => 2,
+            E: id => elements[id] || null,
+            document: {getElementById: id => elements[id] || null, body: {style: {}}},
+        };
+        sandbox.window = sandbox;
+        sandbox.globalThis = sandbox;
+        vm.runInNewContext(aspFns, sandbox);
+
+        // Default stock page load: fss4_draft_is_active() MUST be false so 3.6.10 save() is NEVER blocked!
+        assert.equal(sandbox.fss4_draft_is_active(), false, 'default stock router must keep drafts OFF');
+        assert.equal(sandbox.fss4_draft_legacy_save_gate(), null, 'default stock save() gate must return null');
+
+        // Read-only probe helper keeps drafts OFF.
+        const roProbe = await sandbox.fss4_transport_probe({httpPost: env4.httpPost});
+        assert.equal(roProbe.ok, true);
+        assert.equal(sandbox.fss4_draft_is_active(), false, 'read-only probe must not activate draft gate');
+
+        // Explicit opt-in enables real DNS bridge and wires Fss4Transport into #82 draft session!
+        const enabled = await sandbox.fss4_draft_enable_real_dns_bridge({
+            httpPost: env4.httpPost,
+            wsFactory: env4.wsFactory,
+        });
+        assert.equal(enabled.ok, true, JSON.stringify(enabled));
+        assert.equal(sandbox.fss4_draft_is_active(), true);
+
+        sandbox.fss4_draft_note_setting('ss_basic_dns_plan', '2');
+        const applyOut = await sandbox.fss4_draft_get_session().runTransaction('apply');
+        assert.equal(applyOut.ok, true, JSON.stringify(applyOut));
+        assert.equal(applyOut.state, 'loaded');
+        assert.equal(applyOut.loadedVerified, true);
+        assert.equal(env4.readDbus().ss_basic_dns_plan, '2');
+        assert.equal(env4.reloads().length, 1);
+
+        // Render receipt modal -> must display "真实 DNS 执行器回读证据" for real_dns_executor!
+        sandbox.fss4_draft_view_plan();
+        assert.ok(elements.fss4_draft_modal.innerHTML.includes('真实 DNS 执行器回读证据'),
+            'modal should display real DNS executor evidence label');
+
+        // Sync from dbus re-probes live state instead of clobbering with stale initial revision 0!
+        sandbox.fss4_draft_sync_from_dbus();
+        await new Promise(r => setTimeout(r, 30));
+        assert.equal(sandbox.fss4_draft_get_session().getVersions().savedRevision, 1);
+        enabled.transport.close();
+
+        // Execute opt-in auto-boot block in fresh sandbox with FSS4_REAL_DNS_TRANSPORT_ENABLED === true!
+        const envBoot = makeRouterEnv('asp_autoboot');
+        const bootSb = {
+            console, JSON, Object, Array, String, Number, Math, Date, Promise, RegExp, Error,
+            Fss4Change: Change, Fss4Txn: Txn, Fss4Drafts: Drafts, Fss4Transport: Transport,
+            FSS4_REAL_DNS_TRANSPORT_ENABLED: true,
+            FSS4_REAL_DNS_TRANSPORT_OPTS: {httpPost: envBoot.httpPost, wsFactory: envBoot.wsFactory},
+            db_ss: {ss_basic_dns_plan: '1', ss_basic_enable: '1'},
+            db_fss: {fss_data_schema: '2'},
+            get_node_storage_schema: () => 2,
+            E: id => elements[id] || null,
+            document: {getElementById: id => elements[id] || null, body: {style: {}}},
+        };
+        bootSb.window = bootSb;
+        bootSb.globalThis = bootSb;
+        vm.runInNewContext(aspFns + '\n' + autoBootMatch[0], bootSb);
+        await new Promise(r => setTimeout(r, 50));
+        assert.equal(bootSb.fss4_draft_is_active(), true, 'auto-boot with flag must activate real DNS bridge');
+        console.log('PASS Module_shadowsocks.asp default-OFF + opt-in + sync + modal label + auto-boot');
+    }
+
+    console.log('ALL fss4_transport.js tests passed!');
+}
+
+runTests().catch(err => {
+    console.error(err);
+    process.exit(1);
+});
