@@ -474,9 +474,19 @@ gen_folder(){
 	# ssLinks dedicated API is not ready yet; keep the UI/helper code in source,
 	# but do not ship the login backend in release packages for now.
 	rm -rf ./shadowsocks/scripts/sslinks_login.sh
-	# Phase 0 4.0 mock-only scripts and JS modules are not wired into runtime/UI yet;
-	# keep them in source and CI, but do not ship them in release packages until Phase 1/2 wiring.
-	rm -rf ./shadowsocks/scripts/ss_fss4_*.sh ./shadowsocks/res/fss4-*.js
+	# Phase 0 4.0 mock-only scripts and JS/CSS modules stay out of packages;
+	# fss4-nav.js and fss4-nav.css are the Phase 1 navigation shell wired into Module_shadowsocks.asp and ship.
+	rm -rf ./shadowsocks/scripts/ss_fss4_*.sh
+	for fss4_js in ./shadowsocks/res/fss4-*.js; do
+		[ -e "$fss4_js" ] || continue
+		[ "${fss4_js##*/}" = "fss4-nav.js" ] && continue
+		rm -f "$fss4_js"
+	done
+	for fss4_css in ./shadowsocks/res/fss4-*.css; do
+		[ -e "$fss4_css" ] || continue
+		[ "${fss4_css##*/}" = "fss4-nav.css" ] && continue
+		rm -f "$fss4_css"
+	done
 
 	# different platform	
 	if [ "${platform}" == "hnd" ];then
