@@ -693,7 +693,10 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/js/table/table.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/ss-menu.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-nav.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-change.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-txn.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-roles.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-drafts.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -7445,6 +7448,9 @@ function get_dbus_data(cb) {
 					if (!node_form_defaults) {
 						capture_node_form_defaults();
 					}
+					if (typeof fss4_draft_sync_from_dbus === "function") {
+						fss4_draft_sync_from_dbus();
+					}
 					if (typeof cb === "function") {
 						cb(true);
 					}
@@ -8043,17 +8049,724 @@ function fss4_confirm_role_preview(opts) {
 	opts = opts || {};
 	var st = fss4_role_preview_store();
 	if (!st.session || !st.preview) return {ok: false, confirmed: false, persisted: false, code: "NO_PREVIEW", writes: 0};
-	var gate = {
-		ok: false, confirmed: false, persisted: false, code: "SCOPE_DENIED",
-		reason: "TXN_SCOPE_NOT_READY", issue: "#82", scope: "roles.plan",
-		message: "角色关系确认属于 #82 后续开放范围，本次未写入任何配置。",
-		writes: 0, businessWrites: 0
-	};
+	var gate = null;
+	if (typeof Fss4Drafts != "undefined" && Fss4Drafts.gateRoleConfirmation) {
+		gate = Fss4Drafts.gateRoleConfirmation({
+			scope: "roles.plan", confirmed: opts.confirmed !== false,
+			openScopes: ["dns.plan"],
+			recoveryVerified: false, hasRecovery: false,
+			receiptEnvelope: opts.receiptEnvelope || null
+		});
+	} else {
+		gate = {
+			ok: false, confirmed: false, persisted: false, code: "SCOPE_DENIED",
+			reason: "TXN_SCOPE_NOT_READY", issue: "#82", scope: "roles.plan",
+			message: "角色关系确认属于 #82 后续开放范围，本次未写入任何配置。",
+			writes: 0, businessWrites: 0
+		};
+	}
 	st.lastConfirm = gate;
 	fss4_paint_role_preview_panel(true);
 	return gate;
 }
+function fss4_draft_root() {
+	return (typeof window != "undefined" && window) ? window : (typeof globalThis != "undefined" ? globalThis : this);
+}
+function fss4_draft_is_active() {
+	var r = fss4_draft_root();
+	if (r.FSS4_UNIFIED_DRAFTS_ENABLED === false) return false;
+	return !!(r.FSS4_UNIFIED_DRAFTS_ENABLED === true ||
+		r.FSS4_UNIFIED_GATE_ALL_SAVES === true ||
+		r.FSS4_UNIFIED_SESSION_OPTS ||
+		typeof r.FSS4_UNIFIED_TXN_SEND == "function");
+}
+function fss4_draft_ui_store() {
+	var r = fss4_draft_root();
+	if (!r.__fss4UnifiedDraftUi) r.__fss4UnifiedDraftUi = {session: null, modalVisible: false, modalMode: "view", lastActionMessage: "", recoveryDraft: null, initialControls: null, syncedFromDbus: false};
+	return r.__fss4UnifiedDraftUi;
+}
+function fss4_draft_el(id) {
+	if (typeof E == "function") {
+		var el = E(id);
+		if (el) return el;
+	}
+	if (typeof document != "undefined" && document.getElementById) return document.getElementById(id);
+	return null;
+}
+function fss4_draft_control_page_map() {
+	return {
+		ss_basic_dns_plan: "#dns",
+		ss_basic_proxy_ipv6: "#dual",
+		ss_basic_proxy_ipv6_outbound: "#dual",
+		ss_basic_proxy_ipv6_node: "#dual",
+		ss_basic_node_ipv4_only: "#dual",
+		submgr_profile_schedule_type: "#profiles",
+		submgr_profile_schedule_week: "#profiles"
+	};
+}
+function fss4_draft_tracked_control_ids() {
+	return Object.keys(fss4_draft_control_page_map());
+}
+function fss4_draft_page_for_control(controlId) {
+	var map = fss4_draft_control_page_map();
+	if (Object.prototype.hasOwnProperty.call(map, controlId)) return map[controlId];
+	if (typeof Fss4Drafts != "undefined" && Fss4Drafts.fieldMeta) return Fss4Drafts.fieldMeta(controlId).page;
+	return "#home";
+}
+function fss4_draft_is_checkbox_control(controlId, el) {
+	if (el && el.type == "checkbox") return true;
+	return controlId == "ss_basic_proxy_ipv6" || controlId == "ss_basic_node_ipv4_only" || controlId == "submgr_profile_schedule_enabled";
+}
+function fss4_draft_read_control_value(controlId) {
+	if (!controlId) return undefined;
+	var el = fss4_draft_el(controlId);
+	if (!el) return undefined;
+	if (fss4_draft_is_checkbox_control(controlId, el)) return el.checked ? "1" : "0";
+	return el.value === undefined || el.value === null ? "" : String(el.value);
+}
+function fss4_draft_read_all_tracked_controls() {
+	var out = {};
+	var ids = fss4_draft_tracked_control_ids();
+	for (var i = 0; i < ids.length; i++) {
+		var v = fss4_draft_read_control_value(ids[i]);
+		if (v !== undefined) out[ids[i]] = v;
+	}
+	return out;
+}
+function fss4_draft_set_control_value(controlId, value) {
+	if (!controlId) return;
+	var el = fss4_draft_el(controlId);
+	if (!el) return;
+	var sv = value === null || value === undefined ? "" : String(value);
+	if (fss4_draft_is_checkbox_control(controlId, el)) el.checked = (sv == "1" || sv == "true");
+	el.value = sv;
+}
+function fss4_draft_get_session(opts) {
+	opts = opts || {};
+	var ui = fss4_draft_ui_store();
+	var r = fss4_draft_root();
+	if (ui.session && !opts.recreate) return ui.session;
+	if (typeof Fss4Drafts == "undefined" || !Fss4Drafts.createDraftSession) throw new Error("Fss4Drafts module not loaded");
+	var merged = {};
+	var globalOpts = r.FSS4_UNIFIED_SESSION_OPTS || {};
+	for (var k0 in globalOpts) if (Object.prototype.hasOwnProperty.call(globalOpts, k0)) merged[k0] = globalOpts[k0];
+	for (var k1 in opts) if (Object.prototype.hasOwnProperty.call(opts, k1)) merged[k1] = opts[k1];
+	var kv = merged.kv || fss4_page_kv_snapshot();
+	var schema = merged.schema || ((typeof get_node_storage_schema == "function" && get_node_storage_schema() == 2) ? 2 : 1);
+	var baseRev = merged.baseRevision !== undefined ? merged.baseRevision
+		: (r.FSS4_PAGE_BASE_REVISION !== undefined ? r.FSS4_PAGE_BASE_REVISION : (typeof Fss4Roles != "undefined" ? Fss4Roles.savedRevisionOf(kv) : 0));
+	if (baseRev === undefined || baseRev === null) baseRev = 0;
+	var loadedRev = merged.loadedRevision !== undefined ? merged.loadedRevision
+		: (merged.epoch && merged.epoch.loadedRevision !== undefined ? merged.epoch.loadedRevision : null);
+	var epoch = merged.epoch || r.FSS4_PAGE_EPOCH || {
+		bootId: "", wanEpoch: 0, runEpoch: 0, savedRevision: baseRev,
+		loadedRevision: loadedRev,
+		resourceDigest: "", capabilityDigest: ""
+	};
+	var loadedKv = merged.loadedKv || r.FSS4_PAGE_LOADED_KV || {};
+	ui.session = Fss4Drafts.createDraftSession({
+		schema: schema, kv: kv, loadedKv: loadedKv, epoch: epoch,
+		savedRevision: merged.savedRevision !== undefined ? merged.savedRevision : baseRev,
+		loadedRevision: loadedRev,
+		baseRevision: merged.baseRevision !== undefined ? merged.baseRevision : baseRev,
+		snapshotId: merged.snapshotId || "PAGE",
+		transport: merged.transport || r.FSS4_UNIFIED_TRANSPORT || "http",
+		capabilities: merged.capabilities || r.FSS4_UNIFIED_CAPS || {},
+		send: merged.send || r.FSS4_UNIFIED_TXN_SEND || null,
+		readLiveKv: merged.readLiveKv || r.FSS4_UNIFIED_READ_LIVE_KV || function() { return fss4_page_kv_snapshot(); },
+		readRuntimeEvidence: merged.readRuntimeEvidence || r.FSS4_UNIFIED_READ_RUNTIME_EVIDENCE || null,
+		readTaskRecord: merged.readTaskRecord || r.FSS4_UNIFIED_READ_TASK_RECORD || null
+	});
+	ui.initialControls = fss4_draft_read_all_tracked_controls();
+	ui.lastActionMessage = "";
+	return ui.session;
+}
+function fss4_draft_sync_from_dbus() {
+	var ui = fss4_draft_ui_store();
+	ui.syncedFromDbus = true;
+	if (!fss4_draft_is_active()) return false;
+	if (ui.session && ui.session.getDraftCount() > 0) return false;
+	fss4_draft_reset_session({});
+	fss4_draft_paint_bar();
+	return true;
+}
+function fss4_draft_reset_session(opts) {
+	var ui = fss4_draft_ui_store();
+	ui.session = null;
+	ui.modalVisible = false;
+	ui.modalMode = "view";
+	ui.lastActionMessage = "";
+	ui.initialControls = null;
+	return fss4_draft_get_session(Object.assign({}, opts || {}, {recreate: true}));
+}
+function fss4_draft_sync_mock_store(storeDoc) {
+	var s = fss4_draft_get_session();
+	var v = s.refreshBaselineFromMockStore(storeDoc);
+	fss4_draft_paint_bar();
+	if (fss4_draft_ui_store().modalVisible) fss4_draft_paint_modal();
+	return v;
+}
+function fss4_draft_page_tab_index(page) {
+	var map = {"#home": 0, "#rules": 5, "#config": 1, "#profiles": 7, "#dual": 9, "#main": 10, "#dns": 3};
+	if (typeof page == "number" && isFinite(page) && page >= 0 && page <= 10) return Math.floor(page);
+	if (/^[0-9]{1,2}$/.test(String(page))) return parseInt(String(page), 10);
+	return map[page] !== undefined ? map[page] : 0;
+}
+function fss4_draft_focus_control(controlId) {
+	var el = fss4_draft_el(controlId);
+	if (el && typeof el.focus == "function") {
+		try { el.focus(); } catch (e) {}
+		return true;
+	}
+	return false;
+}
+function fss4_draft_render_bar_html() {
+	var s = fss4_draft_get_session();
+	var b = s.getBottomBarModel();
+	var dis = function(on) { return on ? "" : " disabled=\"disabled\""; };
+	var html = '<div class="fss4-draft-bar-inner" data-draft-count="' + b.count + '" data-readonly="' + (b.readOnly ? "1" : "0") + '" data-unknown-locked="' + (b.unknownLocked ? "1" : "0") + '" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">';
+	html += '<div style="flex:1;min-width:220px;"><b>' + fss4_html_escape_safe(b.label) + '</b> <span style="margin-left:8px;">' + fss4_html_escape_safe(b.versionsText) + '</span>';
+	html += ' <span style="margin-left:8px;color:#cbd5e1;">页面：' + fss4_html_escape_safe(b.activePageLabel) + '</span>';
+	html += '<div class="fss4-draft-ro-status" style="color:#cbd5e1;font-size:11px;">' + fss4_html_escape_safe(b.readOnlyStatusText) + '</div>';
+	if (b.readOnlyNote && !b.readOnly) html += '<div style="color:#fcd34d;font-size:11px;">' + fss4_html_escape_safe(b.readOnlyNote) + '</div>';
+	if (b.channelNotice) html += '<div class="fss4-draft-channel-notice" data-code="TRANSPORT_UNAVAILABLE" style="color:#fca5a5;font-size:11px;">' + fss4_html_escape_safe(b.channelNotice) + '</div>';
+	if (b.items.length) {
+		html += '<div style="margin-top:4px;color:#e2e8f0;">';
+		for (var i = 0; i < b.items.length; i++) {
+			html += '<span style="margin-right:10px;">' + fss4_html_escape_safe(b.items[i].label) + ': ' + fss4_html_escape_safe(b.items[i].valueLabel) +
+				' <a href="javascript:void(0);" style="color:#93c5fd;" data-fss4-revert-id="' + fss4_html_escape_safe(b.items[i].id) + '">撤回</a></span>';
+		}
+		html += '</div>';
+	}
+	html += '</div><div style="white-space:nowrap;">';
+	html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_view_plan();return false;">查看方案</button> ';
+	html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_open_apply_preview({op:\'apply\'});return false;"' + dis(b.buttons.previewApply.enabled) + '>预览并应用</button> ';
+	html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_open_apply_preview({op:\'save\'});return false;"' + dis(b.buttons.saveDns.enabled) + '>预览仅保存 DNS</button> ';
+	html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_discard_all();return false;"' + dis(b.buttons.discard.enabled) + '>放弃草稿</button>';
+	html += '</div></div>';
+	return html;
+}
+function fss4_draft_paint_bar() {
+	var box = fss4_draft_el("fss4_draft_bar");
+	if (!box) return;
+	if (!fss4_draft_is_active()) {
+		if (box.style) box.style.display = "none";
+		return;
+	}
+	box.innerHTML = fss4_draft_render_bar_html();
+	if (box.style) box.style.display = "block";
+	if (typeof document != "undefined" && document.body && document.body.style) {
+		document.body.style.paddingBottom = "64px";
+	}
+}
+function fss4_draft_render_rows_html(rows, showRevert) {
+	var html = '<table class="FormTable" style="width:100%;font-size:12px;" cellspacing="0" cellpadding="4">';
+	html += '<tr>' + (showRevert ? '<th>选择</th>' : '') + '<th>页面</th><th>对象</th><th>角色</th><th>地址族</th><th>当前值</th><th>修改值</th><th>受影响路径</th><th>保持不变路径</th><th>预计动作/范围</th>' + (showRevert ? '<th>操作</th>' : '') + '</tr>';
+	if (!rows || !rows.length) {
+		html += '<tr><td colspan="' + (showRevert ? 11 : 9) + '" style="text-align:center;color:#666;">当前无未保存差异（只读）</td></tr>';
+	}
+	for (var i = 0; rows && i < rows.length; i++) {
+		var r = rows[i];
+		var curText = r.currentText !== undefined ? r.currentText : (r.sensitive ? "（敏感值已隐藏）" : "");
+		var aftText = r.modifiedText !== undefined ? r.modifiedText : (r.sensitive ? "已修改" : "");
+		html += '<tr data-draft-id="' + fss4_html_escape_safe(r.id) + '" data-page="' + fss4_html_escape_safe(r.page) + '" data-role="' + fss4_html_escape_safe(r.role) + '" data-family="' + fss4_html_escape_safe(r.family) + '">';
+		if (showRevert) {
+			html += '<td><input type="checkbox" data-fss4-select-id="' + fss4_html_escape_safe(r.id) + '"' + (r.selected !== false ? ' checked="checked"' : '') + ' /></td>';
+		}
+		html += '<td>' + fss4_html_escape_safe(r.pageLabel) + '</td><td>' + fss4_html_escape_safe(r.label || r.object) + (r.object && r.object != r.label ? ' <span style="color:#888;">(' + fss4_html_escape_safe(r.object) + ')</span>' : '');
+		if (r.derivedDetails && r.derivedDetails.length) {
+			html += '<details style="margin-top:2px;"><summary>派生影响（' + r.derivedDetails.length + ' 项）</summary>';
+			for (var dIdx = 0; dIdx < r.derivedDetails.length; dIdx++) {
+				var dd = r.derivedDetails[dIdx];
+				html += '<div>' + fss4_html_escape_safe(typeof dd == "string" ? dd : (dd.label || dd.field || JSON.stringify(dd))) + '</div>';
+			}
+			html += '</details>';
+		}
+		html += '</td><td>' + fss4_html_escape_safe(r.role) + '</td><td>' + fss4_html_escape_safe(r.family) + '</td>';
+		html += '<td>' + fss4_html_escape_safe(curText) + '</td><td>' + fss4_html_escape_safe(aftText) + '</td>';
+		html += '<td>' + fss4_html_escape_safe((r.affected || []).join("、")) + '</td><td>' + fss4_html_escape_safe((r.unchanged || []).join("、")) + '</td>';
+		html += '<td>' + fss4_html_escape_safe(r.actionText) + '<br/><span style="color:#666;">' + fss4_html_escape_safe(r.scopeNote) + '</span></td>';
+		if (showRevert) {
+			html += '<td><button type="button" class="btn btn-sm" data-fss4-revert-id="' + fss4_html_escape_safe(r.id) + '">单项撤回</button>';
+			if (r.controlId) html += ' <button type="button" class="btn btn-sm" data-fss4-focus-control="' + fss4_html_escape_safe(r.controlId) + '">定位控件</button>';
+			html += '</td>';
+		}
+		html += '</tr>';
+	}
+	html += '</table>';
+	return html;
+}
+function fss4_draft_render_modal_html() {
+	var s = fss4_draft_get_session();
+	var ui = fss4_draft_ui_store();
+	var cv = s.getConfirmViewModel(null);
+	var html = '<div class="fss4-draft-modal-box" style="text-align:left;">';
+	html += '<div style="font-size:15px;font-weight:bold;margin-bottom:8px;">统一变更确认窗（跨页草稿与 DNS 定向提交）</div>';
+	html += '<div style="margin-bottom:6px;">' + fss4_html_escape_safe(cv.versionsText) + ' · 阶段：<b>' + fss4_html_escape_safe(s.getPhase()) + '</b> · 传输：' + fss4_html_escape_safe(cv.transport) + (cv.requestId ? ' · 任务号：' + fss4_html_escape_safe(cv.requestId) : '') + '</div>';
+	if (cv.expectedActionLabel) {
+		html += '<div style="margin-bottom:6px;">总体预计动作：<b>' + fss4_html_escape_safe(cv.expectedActionLabel) + '</b>' + (cv.requiresFullRestartConfirm ? ' <span style="color:#b91c1c;">[包含完整重启项，需单独确认]</span>' : '') + '</div>';
+	}
+	if (ui.lastActionMessage) {
+		html += '<div style="padding:6px 8px;margin:6px 0;background:#fef3c7;color:#92400e;">' + fss4_html_escape_safe(ui.lastActionMessage) + '</div>';
+	}
+	var chp = s.probeChannel ? s.probeChannel() : {ok: false, message: "TRANSPORT_UNAVAILABLE"};
+	if (!chp.ok) {
+		html += '<div class="fss4-draft-channel-notice" data-code="TRANSPORT_UNAVAILABLE" style="padding:6px 8px;margin:6px 0;background:#fee2e2;color:#991b1b;">' + fss4_html_escape_safe(chp.message) + '</div>';
+	}
+	if (cv.conflictDiffs && cv.conflictDiffs.length) {
+		html += '<div style="font-weight:bold;margin-top:8px;color:#b91c1c;">版本/内容冲突逐项差异（草稿已保留）</div>';
+		html += '<table class="FormTable" style="width:100%;font-size:12px;" cellpadding="4"><tr><th>字段/对象</th><th>草稿原值</th><th>草稿目标</th><th>服务端当前</th><th>原因</th><th>定位</th></tr>';
+		for (var c = 0; c < cv.conflictDiffs.length; c++) {
+			var cd = cv.conflictDiffs[c];
+			html += '<tr><td>' + fss4_html_escape_safe(cd.field) + '</td><td>' + fss4_html_escape_safe(cd.draftBeforeText) + '</td><td>' + fss4_html_escape_safe(cd.observedDraftText) + '</td><td>' + fss4_html_escape_safe(cd.liveText) + '</td><td>' + fss4_html_escape_safe(cd.reason) + '</td><td>' + (cd.controlId ? '<button type="button" class="btn btn-sm" data-fss4-focus-control="' + fss4_html_escape_safe(cd.controlId) + '">定位</button>' : '-') + '</td></tr>';
+		}
+		html += '</table>';
+	}
+	if (cv.planId) {
+		html += '<div style="font-weight:bold;margin-top:8px;">统一计划写集（scope: dns.plan，planId ' + fss4_html_escape_safe(cv.planId) + '）</div>';
+		var pc = cv.planChanges || [];
+		if (!pc.length) html += '<div>changes 为空（应用已保存版本，不重写业务键、不虚增保存版）</div>';
+		else html += '<div>ss_basic_dns_plan: ' + fss4_html_escape_safe(pc[0].before) + ' → ' + fss4_html_escape_safe(pc[0].after) + '</div>';
+		html += '<div>预计动作：' + fss4_html_escape_safe(cv.effectLabels.join("、") || "无 reload（仅保存）") + '</div>';
+		html += '<div>保持不变：' + fss4_html_escape_safe(cv.untouched.join("、")) + '</div>';
+	}
+	if (cv.comparisonDraft) {
+		html += '<div style="font-weight:bold;margin-top:8px;">恢复点比较草稿（新草稿，未写入，共 ' + cv.comparisonDraft.count + ' 项）</div>';
+		html += fss4_draft_render_rows_html(cv.comparisonDraft.items, false);
+	}
+	var diff = s.getDiffModel();
+	var allRows = cv.allRows && cv.allRows.length ? cv.allRows : diff.items;
+	html += '<div style="font-weight:bold;margin-top:8px;">跨页会话草稿（共 ' + diff.count + ' 项；未开放或未选中的草稿不进入写集）</div>';
+	html += fss4_draft_render_rows_html(allRows, true);
+
+	if (cv.receiptView) {
+		var rv = cv.receiptView;
+		html += '<div style="margin-top:10px;padding:8px;border:1px solid #cbd5e1;background:#f8fafc;" class="fss4-draft-receipt-box" data-state="' + fss4_html_escape_safe(rv.state) + '" data-loaded-verified="' + (rv.loadedVerified ? "1" : "0") + '">';
+		html += '<div><b>回执：' + fss4_html_escape_safe(rv.title) + '</b> · 状态标识 ' + fss4_html_escape_safe(rv.state) + '</div>';
+		html += '<div>' + fss4_html_escape_safe(rv.versionsText || ('保存版 ' + s.getVersions().savedRevision + ' / 已加载版 ' + s.getVersions().loadedRevision)) + '</div>';
+		if (rv.actualActionLabel || cv.actualActionLabel) html += '<div>实际动作：' + fss4_html_escape_safe(rv.actualActionLabel || cv.actualActionLabel) + '</div>';
+		if (rv.degradationReason || cv.degradationReason) html += '<div>降级/原因：' + fss4_html_escape_safe(rv.degradationReason || cv.degradationReason) + '</div>';
+		if (rv.timestamp || cv.timestamp) html += '<div>时间：' + fss4_html_escape_safe(rv.timestamp || cv.timestamp) + '</div>';
+		html += '<div>已加载验证：' + (rv.loadedVerified ? '是（已回读运行版与组件证据）' : '否（accepted/日志结束/未验证阶段均不算已加载）') + '</div>';
+		if (rv.protection) html += '<div>保护状态：' + fss4_html_escape_safe(rv.protection.label) + '（guardState=' + fss4_html_escape_safe(rv.guardState) + '）</div>';
+		if (rv.compensation) html += '<div>回退/补偿：' + fss4_html_escape_safe(rv.compensation.label) + '（rollback=' + fss4_html_escape_safe(rv.rollback) + '）</div>';
+		if (rv.componentList && rv.componentList.length) {
+			var cl = [];
+			for (var j = 0; j < rv.componentList.length; j++) cl.push(rv.componentList[j].name + '=' + rv.componentList[j].status);
+			html += '<div>组件回读：' + fss4_html_escape_safe(cl.join("、")) + '</div>';
+		}
+		if (cv.runtimeEvidence && cv.runtimeEvidence.allVerified) {
+			html += '<div>DNS 模拟执行器回读证据：UDP verified / TCP verified / 实际查询 verified</div>';
+		}
+		if (rv.failure) html += '<div style="color:#b91c1c;">失败/降级原因：' + fss4_html_escape_safe(rv.failure.code) + '（' + fss4_html_escape_safe(rv.failure.path) + '）</div>';
+		html += '<div>下一步：' + fss4_html_escape_safe(rv.nextAction) + ' · 草稿保留：' + (rv.draftKept ? '是' : '否') + '</div>';
+		html += '</div>';
+	}
+	var dis = function(on) { return on ? "" : " disabled=\"disabled\""; };
+	var hasPlan = Boolean(cv.planId);
+	var unknownLocked = s.getPhase() == "unknown";
+	html += '<div style="margin-top:10px;text-align:right;">';
+	html += '<button type="button" class="btn" onclick="fss4_draft_open_apply_preview({op:\'save\'});return false;"' + dis(!unknownLocked && diff.writeItems.length > 0) + '>预览仅保存 DNS</button> ';
+	html += '<button type="button" class="btn btn-primary" onclick="fss4_draft_confirm_current();return false;"' + dis(!unknownLocked && hasPlan && s.getPhase() == "preview_ready") + '>确认应用预览计划</button> ';
+	html += '<button type="button" class="btn" onclick="fss4_draft_open_apply_preview({op:\'apply\',keys:[]});return false;"' + dis(!unknownLocked && s.getSavedKv().ss_basic_dns_plan !== (s.getLoadedKv().ss_basic_dns_plan || "1")) + '>预览应用已保存 DNS</button> ';
+	html += '<button type="button" class="btn" onclick="fss4_draft_query_original();return false;">按原任务号查单</button> ';
+	html += '<button type="button" class="btn" onclick="fss4_draft_discard_all();return false;"' + dis(diff.count > 0) + '>放弃草稿</button> ';
+	html += '<button type="button" class="btn" onclick="fss4_draft_close_modal();return false;">关闭</button>';
+	html += '</div></div>';
+	return html;
+}
+function fss4_draft_paint_modal() {
+	var ui = fss4_draft_ui_store();
+	var box = fss4_draft_el("fss4_draft_modal");
+	if (!box) return;
+	box.innerHTML = ui.modalVisible ? fss4_draft_render_modal_html() : "";
+	if (box.style) box.style.display = ui.modalVisible ? "block" : "none";
+	if (ui.modalVisible && typeof window != "undefined" && window.Fss4Nav && window.Fss4Nav.notifyDialogOpened) {
+		try { window.Fss4Nav.notifyDialogOpened(box); } catch (e) {}
+	}
+}
+function fss4_draft_view_plan() {
+	var s = fss4_draft_get_session();
+	var ui = fss4_draft_ui_store();
+	ui.modalVisible = true;
+	ui.modalMode = "view";
+	ui.lastActionMessage = "";
+	fss4_draft_paint_modal();
+	fss4_draft_paint_bar();
+	return {ok: true, writes: 0, businessWrites: 0, model: s.getDiffModel(), confirmView: s.getConfirmViewModel(null)};
+}
+function fss4_draft_close_modal() {
+	var ui = fss4_draft_ui_store();
+	ui.modalVisible = false;
+	fss4_draft_paint_modal();
+	return {ok: true, writes: 0};
+}
+function fss4_draft_note_setting(field, value, opts) {
+	opts = opts || {};
+	var ui = fss4_draft_ui_store();
+	var s = fss4_draft_get_session();
+	var fopts = Object.assign({}, opts);
+	if (field != "ss_basic_dns_plan" && !Object.prototype.hasOwnProperty.call(fopts, "before") && ui.initialControls && Object.prototype.hasOwnProperty.call(ui.initialControls, field)) {
+		fopts.before = ui.initialControls[field];
+	}
+	var r = s.setFieldDraft(field, value, fopts);
+	var page = opts.page || fss4_draft_page_for_control(opts.controlId || field);
+	s.setPageInput(page, opts.controlId || field, value);
+	if (opts.syncControl !== false) fss4_draft_set_control_value(opts.controlId || field, value);
+	fss4_draft_paint_bar();
+	return {ok: true, count: r.count, changed: r.changed, draftCount: s.getDraftCount(), model: s.getDiffModel()};
+}
+function fss4_draft_revert_item(keyOrField) {
+	var s = fss4_draft_get_session();
+	var r = s.revert(keyOrField);
+	for (var i = 0; i < r.removed.length; i++) fss4_draft_set_control_value(r.removed[i].controlId || r.removed[i].field, r.removed[i].restoreValue);
+	if (r.controlId && r.restored !== null) fss4_draft_set_control_value(r.controlId, r.restored);
+	fss4_draft_paint_bar();
+	if (fss4_draft_ui_store().modalVisible) fss4_draft_paint_modal();
+	return r;
+}
+function fss4_draft_discard_all(opts) {
+	opts = opts || {};
+	var confirmed = opts.confirmed === true;
+	if (!confirmed && typeof window != "undefined" && window && typeof window.confirm == "function") confirmed = window.confirm("确认放弃全部未提交草稿？");
+	var s = fss4_draft_get_session();
+	var r = s.discardAll({confirmed: confirmed});
+	if (r.ok) {
+		for (var i = 0; i < r.resets.length; i++) fss4_draft_set_control_value(r.resets[i].controlId || r.resets[i].field, r.resets[i].value);
+		fss4_draft_ui_store().lastActionMessage = "已放弃全部会话草稿。";
+	} else {
+		fss4_draft_ui_store().lastActionMessage = r.message || "放弃草稿未确认。";
+	}
+	fss4_draft_paint_bar();
+	if (fss4_draft_ui_store().modalVisible) fss4_draft_paint_modal();
+	return r;
+}
+function fss4_draft_begin_editor(opts) {
+	opts = opts || {};
+	var field = opts.field || "";
+	if (!field && opts.role) {
+		if (opts.role == "system") field = (typeof get_node_storage_schema == "function" && get_node_storage_schema() == 2) ? "fss_node_current" : "ssconf_basic_node";
+		else if (opts.role == "fallback") field = "ss_basic_shunt_default_node";
+		else if (opts.role == "dns") field = "ss_basic_dns_plan";
+	}
+	var controlId = opts.controlId || field;
+	var entry = opts.entryValue;
+	if (entry === undefined || entry === null) {
+		var cv = fss4_draft_read_control_value(controlId);
+		if (cv !== undefined && cv !== "") entry = cv;
+	}
+	var b = Object.assign({}, opts, {field: field, controlId: controlId});
+	if (entry !== undefined) b.entryValue = entry;
+	return fss4_draft_get_session().beginEditor(b);
+}
+function fss4_draft_editor_select(value) {
+	var e = fss4_draft_get_session().selectEditor(value);
+	if (e.controlId) fss4_draft_set_control_value(e.controlId, e.sensitive ? value : e.value);
+	return e;
+}
+function fss4_draft_editor_cancel() {
+	var s = fss4_draft_get_session();
+	var edBefore = s.getEditor();
+	var r = s.cancelEditor();
+	if (r.controlId) {
+		var restoreVal = r.sensitive ? s.getRawPageInput(edBefore.page || "#home", r.controlId) : r.restored;
+		if (restoreVal !== undefined && restoreVal !== null) fss4_draft_set_control_value(r.controlId, restoreVal);
+	}
+	fss4_draft_paint_bar();
+	return r;
+}
+function fss4_draft_editor_commit() {
+	var s = fss4_draft_get_session();
+	var ed = s.getEditor();
+	var rawControlVal = fss4_draft_read_control_value(ed.controlId);
+	var r = s.commitEditor();
+	if (ed.controlId && rawControlVal !== undefined) fss4_draft_set_control_value(ed.controlId, rawControlVal);
+	fss4_draft_paint_bar();
+	return r;
+}
+function fss4_draft_switch_page(page, opts) {
+	opts = opts || {};
+	var ui = fss4_draft_ui_store();
+	var s = fss4_draft_get_session();
+	var prevPage = s.getBottomBarModel().activePage;
+	var targetPage = String(page || "#home");
+	var ids = fss4_draft_tracked_control_ids().slice();
+	var edState = s.getEditor();
+	if (edState.open && edState.controlId && ids.indexOf(edState.controlId) === -1) ids.push(edState.controlId);
+
+	// 1) Capture ONLY controls owned by prevPage before switching (never clobber other pages or resurrect saved DNS drafts).
+	for (var i = 0; i < ids.length; i++) {
+		var cid = ids[i];
+		var ownerPage = fss4_draft_page_for_control(cid);
+		if (ownerPage !== prevPage && !(edState.open && edState.controlId === cid)) continue;
+		var val = fss4_draft_read_control_value(cid);
+		if (val === undefined) continue;
+		s.setPageInput(prevPage, cid, val);
+		var isEditorControl = edState.open && edState.controlId === cid;
+		if (!isEditorControl && opts.captureDrafts !== false) {
+			var dOpts = {controlId: cid, page: ownerPage, selected: true};
+			if (cid != "ss_basic_dns_plan" && ui.initialControls && Object.prototype.hasOwnProperty.call(ui.initialControls, cid)) {
+				dOpts.before = ui.initialControls[cid];
+			}
+			s.setFieldDraft(cid, val, dOpts);
+		}
+	}
+
+	// 2) Navigate via Fss4Nav when enabled (avoids legacy tab index mismatch), else fall back to legacy tabSelect.
+	var tabIdx = fss4_draft_page_tab_index(targetPage);
+	if (typeof is_fss4_nav_enabled == "function" && is_fss4_nav_enabled() && window.Fss4Nav && window.Fss4Nav.navigateHash) {
+		window.Fss4Nav.navigateHash(targetPage);
+	} else if (typeof tabSelect == "function") {
+		tabSelect(tabIdx);
+	} else if (typeof E == "function") {
+		for (var ti = 0; ti <= 10; ti++) {
+			var tEl = E("tablet_" + ti);
+			if (tEl && tEl.style) tEl.style.display = ti == tabIdx ? "block" : "none";
+		}
+	}
+	if (targetPage == "#profiles" && typeof handle_subscription_manager_tab == "function" &&
+		typeof subscribeManagerLayerIndex != "undefined" && subscribeManagerLayerIndex !== null) {
+		try { handle_subscription_manager_tab("profiles"); } catch (e1) {}
+	}
+	s.switchPage(targetPage);
+
+	// 3) Restore ONLY controls owned by targetPage from session cache.
+	var targetInputs = s.getPageInputs(targetPage);
+	var restoredIds = [];
+	for (var cid2 in targetInputs) {
+		if (!Object.prototype.hasOwnProperty.call(targetInputs, cid2)) continue;
+		if (fss4_draft_page_for_control(cid2) !== targetPage) continue;
+		var rawVal = s.getRawPageInput(targetPage, cid2);
+		if (rawVal !== undefined) {
+			fss4_draft_set_control_value(cid2, rawVal);
+			restoredIds.push(cid2);
+		}
+	}
+	fss4_draft_paint_bar();
+	if (ui.modalVisible) fss4_draft_paint_modal();
+	return {
+		ok: true, page: targetPage, pageLabel: Fss4Drafts.pageLabel(targetPage), legacyTabIndex: tabIdx,
+		tabletId: "tablet_" + tabIdx, draftCount: s.getDraftCount(), restoredControlIds: restoredIds,
+		editor: s.getEditor(), writes: 0, businessWrites: 0
+	};
+}
+function fss4_draft_legacy_save_gate_sync_unwrap(g) {
+	if (g && typeof g.then == "function") {
+		g.unified = true;
+		g.legacyBlocked = true;
+		return g;
+	}
+	return g;
+}
+function fss4_draft_legacy_save_gate() {
+	if (!fss4_draft_is_active()) return null;
+	var r = fss4_draft_root();
+	var ui = fss4_draft_ui_store();
+	var hasDrafts = r.FSS4_UNIFIED_GATE_ALL_SAVES === true;
+	if (ui.session && typeof Fss4Drafts != "undefined") {
+		var s0 = ui.session;
+		if (s0.getDraftCount() > 0 || s0.getEditor().open || s0.getComparisonDraft()) hasDrafts = true;
+	}
+	if (!hasDrafts) return null;
+	var s = fss4_draft_get_session();
+	var ch = s.probeChannel();
+	if (!ch.ok) {
+		ui.lastActionMessage = "TRANSPORT_UNAVAILABLE：存在统一草稿但未接入安全内部提交通道，已拦截旧 fields/dummy_script 写入，本次未写入任何配置。";
+		ui.modalVisible = true;
+		fss4_draft_paint_bar();
+		fss4_draft_paint_modal();
+		return {
+			ok: false, code: "TRANSPORT_UNAVAILABLE", channelAvailable: false, legacyBlocked: true, unified: true,
+			writes: 0, businessWrites: 0, loadedVerified: false, message: ui.lastActionMessage
+		};
+	}
+	ui.lastActionMessage = "统一门控已接管保存/保存&应用：请先核对统一预览并明确确认，未走旧 fields/dummy_script。";
+	return fss4_draft_open_apply_preview({op: "apply"});
+}
+function fss4_draft_cache_input(controlId, value, page) {
+	var s = fss4_draft_get_session();
+	s.setPageInput(page || s.getBottomBarModel().activePage, controlId, value);
+	return true;
+}
+function fss4_draft_has_unsaved() {
+	if (!fss4_draft_is_active()) return false;
+	return fss4_draft_get_session().hasUnsaved();
+}
+function fss4_draft_beforeunload(evt) {
+	if (!fss4_draft_is_active()) return null;
+	var msg = fss4_draft_get_session().beforeUnloadPrompt();
+	if (msg && evt) {
+		if (evt.preventDefault) evt.preventDefault();
+		evt.returnValue = msg;
+	}
+	return msg;
+}
+function fss4_draft_open_apply_preview(opts) {
+	opts = opts || {};
+	var ui = fss4_draft_ui_store();
+	var s = fss4_draft_get_session();
+	ui.modalVisible = true;
+	ui.modalMode = "preview";
+	ui.lastActionMessage = "";
+	return s.preview(opts.op || "apply", opts).then(function(r) {
+		if (!r.ok) ui.lastActionMessage = r.message || ("预览未生成可写计划：" + (r.code || ""));
+		fss4_draft_paint_modal();
+		fss4_draft_paint_bar();
+		return r;
+	});
+}
+function fss4_draft_save_dns_only(opts) {
+	var ui = fss4_draft_ui_store();
+	ui.modalVisible = true;
+	ui.modalMode = "receipt";
+	ui.lastActionMessage = "正在执行统一 change.preview → change.confirm → change.query（仅保存 DNS）…";
+	fss4_draft_paint_modal();
+	var s = fss4_draft_get_session();
+	return s.runTransaction("save", opts || {}).then(function(r) {
+		ui.lastActionMessage = r.ok ? "仅保存完成：DNS 已保存但未 reload，运行版仍为旧版，请明确应用。" : ("仅保存未完成：" + ((r.view && (r.view.title || r.view.state)) || r.code || "未知"));
+		fss4_draft_paint_modal();
+		fss4_draft_paint_bar();
+		return r;
+	});
+}
+function fss4_draft_apply_saved_dns(opts) {
+	var ui = fss4_draft_ui_store();
+	ui.modalVisible = true;
+	ui.modalMode = "receipt";
+	ui.lastActionMessage = "正在应用已保存 DNS（纯加载计划，不重写业务键）…";
+	fss4_draft_paint_modal();
+	var o = Object.assign({}, opts || {}, {keys: []});
+	var s = fss4_draft_get_session();
+	return s.runTransaction("apply", o).then(function(r) {
+		ui.lastActionMessage = r.ok ? "应用完成并已回读验证（loaded）。" : ("应用未达到 loaded：" + ((r.view && (r.view.title || r.view.state)) || r.code || "未知"));
+		fss4_draft_paint_modal();
+		fss4_draft_paint_bar();
+		return r;
+	});
+}
+function fss4_draft_confirm_current(opts) {
+	opts = opts || {};
+	var ui = fss4_draft_ui_store();
+	var s = fss4_draft_get_session();
+	var cOpts = Object.assign({}, opts, {confirmed: true});
+	return s.confirm(cOpts).then(function(cf) {
+		if (cf.kind === "fault" && ["CONFLICT", "SCOPE_DENIED", "EXPIRED", "REPLAN", "PLAN_USED", "ID_REUSED", "BUSY", "INPUT_CHANGED", "UNKNOWN_RECONCILE_REQUIRED"].indexOf(cf.code) !== -1) return cf;
+		if (!s.getRequestId()) return cf;
+		return s.queryOriginal({requestId: s.getRequestId()}).then(function(q) {
+			// Never fall back to cf's loaded state when post-confirm readback fails/times out (#82 AC 5/8).
+			if (q && q.receipt) {
+				if (cf.receipt && cf.receipt.state === "loaded" && q.receipt.state !== "loaded") q.ok = false;
+				return q;
+			}
+			return {
+				ok: false, kind: "fault", code: (q && q.code) || "READBACK_TIMEOUT",
+				state: "unknown", loadedVerified: false, loadedRevision: null,
+				requestId: s.getRequestId(), draftKept: true,
+				receipt: {requestId: s.getRequestId(), state: "unknown", savedRevision: s.getVersions().savedRevision, loadedRevision: null, nextAction: "reconcile", failure: {code: (q && q.code) || "READBACK_TIMEOUT", path: "query"}}
+			};
+		});
+	}).then(function(r) {
+		ui.modalVisible = true;
+		ui.lastActionMessage = r.ok ? "确认与查单回读完成。" : "确认未达预期状态，草稿已保留，请查看回执或查原任务。";
+		fss4_draft_paint_modal();
+		fss4_draft_paint_bar();
+		return r;
+	});
+}
+function fss4_draft_query_original() {
+	var ui = fss4_draft_ui_store();
+	var s = fss4_draft_get_session();
+	return s.queryOriginal().then(function(r) {
+		ui.modalVisible = true;
+		ui.lastActionMessage = "已按原任务号 " + (r.requestId || s.getRequestId() || "") + " 查单（只读）。";
+		fss4_draft_paint_modal();
+		fss4_draft_paint_bar();
+		return r;
+	});
+}
+function fss4_draft_recovery_comparison(recoveryKv, opts) {
+	var ui = fss4_draft_ui_store();
+	var s = fss4_draft_get_session();
+	var cmp = s.createRecoveryComparisonDraft(recoveryKv, opts || {});
+	ui.modalVisible = true;
+	ui.lastActionMessage = "已生成恢复点比较草稿（未写入，共 " + cmp.count + " 项）。";
+	fss4_draft_paint_modal();
+	fss4_draft_paint_bar();
+	return cmp;
+}
+function fss4_draft_independent_task(kind, opts) {
+	opts = opts || {};
+	var io = Object.assign({}, opts, {kind: kind});
+	return fss4_draft_get_session().buildIndependentTask(io);
+}
+function fss4_draft_boot() {
+	var ui = fss4_draft_ui_store();
+	if (fss4_draft_is_active()) {
+		try { fss4_draft_paint_bar(); } catch (ePaint) {}
+	}
+	if (ui.booted) return;
+	ui.booted = true;
+	if (typeof window != "undefined" && window && window.Fss4Nav && window.Fss4Nav.registerExternalDialog) {
+		try { window.Fss4Nav.registerExternalDialog("fss4_draft_modal", fss4_draft_close_modal); } catch (eReg) {}
+	}
+	if (typeof window == "undefined" || !window || typeof window.addEventListener != "function") return;
+	window.addEventListener("beforeunload", function(ev) { fss4_draft_beforeunload(ev); });
+	window.addEventListener("DOMContentLoaded", function() { if (fss4_draft_is_active()) fss4_draft_paint_bar(); });
+	window.addEventListener("load", function() { if (fss4_draft_is_active()) fss4_draft_paint_bar(); });
+	if (typeof document != "undefined" && document.addEventListener) {
+		document.addEventListener("keydown", function(ev) {
+			if (!fss4_draft_is_active()) return;
+			var code = ev ? (ev.key || ev.keyCode) : "";
+			if (code == "Escape" || code == 27) {
+				if (ui.modalVisible && !(typeof is_fss4_nav_enabled == "function" && is_fss4_nav_enabled())) {
+					fss4_draft_close_modal();
+				} else if (ui.session && fss4_draft_get_session().getEditor().open) {
+					fss4_draft_editor_cancel();
+				}
+			}
+		});
+		document.addEventListener("click", function(ev) {
+			var t = ev && ev.target ? ev.target : null;
+			if (!t || typeof t.getAttribute != "function") return;
+			var revId = t.getAttribute("data-fss4-revert-id");
+			if (revId) {
+				if (ev.preventDefault) ev.preventDefault();
+				fss4_draft_revert_item(revId);
+				return;
+			}
+			var focusId = t.getAttribute("data-fss4-focus-control");
+			if (focusId) {
+				if (ev.preventDefault) ev.preventDefault();
+				fss4_draft_focus_control(focusId);
+			}
+		});
+		document.addEventListener("change", function(ev) {
+			var t = ev && ev.target ? ev.target : null;
+			if (!t) return;
+			if (typeof t.getAttribute == "function") {
+				var selId = t.getAttribute("data-fss4-select-id");
+				if (selId && ui.session) {
+					var sSel = fss4_draft_get_session();
+					if (sSel.setItemSelected) sSel.setItemSelected(selId, !!t.checked);
+					fss4_draft_paint_bar();
+					if (ui.modalVisible) fss4_draft_paint_modal();
+					return;
+				}
+			}
+			if (!fss4_draft_is_active() || !t.id) return;
+			var map = fss4_draft_control_page_map();
+			if (!Object.prototype.hasOwnProperty.call(map, t.id) || typeof Fss4Drafts == "undefined") return;
+			var val = fss4_draft_read_control_value(t.id);
+			fss4_draft_note_setting(t.id, val, {controlId: t.id, syncControl: false, page: map[t.id]});
+		});
+	}
+}
+if (typeof Fss4Drafts != "undefined") fss4_draft_boot();
 function save() {
+	if (typeof fss4_draft_legacy_save_gate == "function") {
+		var fss4UnifiedGateResult = fss4_draft_legacy_save_gate();
+		if (fss4UnifiedGateResult !== null && fss4UnifiedGateResult !== undefined) return fss4_draft_legacy_save_gate_sync_unwrap(fss4UnifiedGateResult);
+	}
 	var dbus = {};
 	var node_sel = resolve_node_id(E("ssconf_basic_node").value);
 	var saveMainPanelNode = false;
@@ -13509,23 +14222,29 @@ function select_default_node(o, opts){
 		E("reset_select").style.display = "none";
 	}
 		if(o == 1){
-			//定义取消按钮点击行为
-			if(db_ss["ss_basic_enable"] == "1"){
-				//开启开关，节点选择为db_ss["ssconf_basic_node"]
-				E("ssconf_basic_node").value = get_saved_current_node_id();
-				E("ss_basic_enable").checked = true;
-			$("#apply_ss_node_" + get_saved_current_node_id()).addClass("activate_icon");
-			$("#apply_ss_node_" + get_saved_current_node_id()).removeClass("deactivate_icon");
-			if(allowScroll && !scroll_current_node_into_view(get_saved_current_node_id()) && node_idx && node_nu > nodeN){
-				var rows2scroll = parseInt(((node_idx*trsH - nodeH*0.5)/trsH));
-				E("ss_node_list_table_main").scrollTop = rows2scroll*trsH;
+			//定义取消按钮点击行为 (#82 AC 1: 无论当前开关启用与否，均恢复已保存节点与主面板字段，不遗留 B)
+			var savedNodeId = get_saved_current_node_id();
+			if (savedNodeId) {
+				E("ssconf_basic_node").value = savedNodeId;
+				if (typeof fill_main_panel_node == "function") {
+					fill_main_panel_node(savedNodeId);
+				}
 			}
-		}else{
-			//关闭开关，则清除节点的勾选
-			E("ss_basic_enable").checked = false;
-		}
-		$("#reset_select").hide();
-	}else if(o == 2){
+			if(db_ss["ss_basic_enable"] == "1"){
+				E("ss_basic_enable").checked = true;
+				$("#apply_ss_node_" + savedNodeId).addClass("activate_icon");
+				$("#apply_ss_node_" + savedNodeId).removeClass("deactivate_icon");
+				if(allowScroll && !scroll_current_node_into_view(savedNodeId) && node_idx && node_nu > nodeN){
+					var rows2scroll = parseInt(((node_idx*trsH - nodeH*0.5)/trsH));
+					E("ss_node_list_table_main").scrollTop = rows2scroll*trsH;
+				}
+			}else{
+				//关闭开关，则清除节点的勾选
+				E("ss_basic_enable").checked = false;
+			}
+			sel_node = savedNodeId || sel_node;
+			$("#reset_select").hide();
+		}else if(o == 2){
 		//定义点击总开关行为 + 表格加载完毕行为
 		if(E("ss_basic_enable").checked){
 			//用户点击开启了总开关，节点选择为db_ss["ssconf_basic_node"]，没有就默认选1
@@ -13568,12 +14287,6 @@ function apply_this_ss_node(rowdata) {
 		$activateItem.removeClass("deactivate_icon");
 		if (E("ss_basic_mode") && E("ss_basic_mode").value == "7") {
 			enable_id = sync_shunt_current_node_selection(enable_id) || enable_id;
-		}
-		if (get_node_storage_schema() == 2) {
-			dbus["fss_node_current"] = enable_id;
-			dbus["fss_node_current_identity"] = get_node_identity(enable_id) || "";
-		} else {
-			dbus["ssconf_basic_node"] = enable_id;
 		}
 		if(get_saved_current_node_id() != enable_id){
 			E("reset_select").style.display = ""
@@ -19767,6 +20480,8 @@ function toggleKeyMask(o, show){
 			<td width="10" align="center" valign="top"></td>
 		</tr>
 	</table>
+	<div id="fss4_draft_bar" style="display:none;position:fixed;left:0;right:0;bottom:0;z-index:190;padding:8px 14px;background:#16283f;color:#f5f7fa;border-top:1px solid #3b82f6;text-align:left;font-size:12px;"><div class="fss4-draft-ro-status" data-readonly="1">当前无未保存差异（只读） · 正在初始化变更状态…</div></div>
+	<div id="fss4_draft_modal" style="display:none;position:fixed;top:8%;left:8%;width:84%;max-height:84%;overflow:auto;z-index:350;background:#fff;color:#222;padding:14px;border:1px solid #64748b;box-shadow:0 4px 24px rgba(0,0,0,.35);"></div>
 	<div id="footer"></div>
 </body>
 </html>

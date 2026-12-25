@@ -357,10 +357,10 @@ and (.failure | valid_failure)
 and (if (.state == "loaded") then ((.loadedRevision != null) and (.loadedRevision == .savedRevision) and (.nextAction == "none") and ([.components[] | IN("verified","unchanged","skipped")] | all(. == true))) else true end)
 '
 
-# Args: out rid state saved loaded(null or uint string) runEpoch compDns guard rollback nextAction failCode failPath bootId wanEpoch
+# Args: out rid state saved loaded(null or uint string) runEpoch compDns guard rollback nextAction failCode failPath bootId wanEpoch [compMode]
 fss4_txn_build_receipt() {
 	local out="$1" rid="$2" state="$3" saved="$4" loaded="$5" run="$6" comp="$7" guard="$8" rb="$9"
-	local next="${10}" fcode="${11}" fpath="${12}" boot="${13}" wan="${14}"
+	local next="${10}" fcode="${11}" fpath="${12}" boot="${13}" wan="${14}" cmode="${15:-0}"
 	fss4_txn_is_uint_str "${saved}" || return 1
 	case "${loaded}" in
 	null) ;;
@@ -372,15 +372,69 @@ fss4_txn_build_receipt() {
 		--arg rid "${rid}" --arg state "${state}" \
 		--argjson saved "${saved}" --argjson loaded "${loaded}" --argjson run "${run}" \
 		--arg comp "${comp}" --arg guard "${guard}" --arg rb "${rb}" --arg next "${next}" \
-		--arg fcode "${fcode}" --arg fpath "${fpath}" \
+		--arg fcode "${fcode}" --arg fpath "${fpath}" --arg cmode "${cmode}" \
 		--arg boot "${boot}" --argjson wan "${wan}" '
 		{ requestId: $rid, state: $state, savedRevision: $saved, loadedRevision: $loaded,
 		  bootId: $boot, wanEpoch: $wan, runEpoch: $run,
-		  components: {dns: $comp}, guardState: $guard, rollback: $rb,
+		  components: ({dns: $comp} + (
+		    if $cmode == "1" or $cmode == "hot_fallback" then {udp:"verified",tcp:"verified",query:"verified"}
+		    elif $cmode == "udp_fail" then {udp:"failed",tcp:"skipped",query:"skipped"}
+		    elif $cmode == "tcp_fail" then {udp:"verified",tcp:"failed",query:"skipped"}
+		    elif $cmode == "query_fail" then {udp:"verified",tcp:"verified",query:"failed"}
+		    elif $cmode == "verify_fail" then {udp:"unknown",tcp:"unknown",query:"unknown"}
+		    else {} end
+		  )),
+		  guardState: $guard, rollback: $rb,
 		  nextAction: $next,
 		  failure: (if $fcode == "" then null else {code: $fcode, path: $fpath} end) }
 	' > "${out}" 2>/dev/null || return 1
 	"${FSS4_TXN_JQ}" -e "${FSS4_TXN_RECEIPT_VALID_JQ}" "${out}" >/dev/null 2>&1
+}
+
+# Mock-only DNS runtime evidence (simulates reload_dns -> verify_udp_tcp -> verify_query).
+# Stored separately from store.json so store schema stays exact and saved/loaded evidence stay distinct.
+FSS4_DNS_RUNTIME_VALID_JQ='
+(type == "object") and .schema == 1 and .kind == "fss4-mock-dns-runtime" and .source == "mock_dns_executor"
+and ((.dnsPlan == "1") or (.dnsPlan == "2"))
+and (.udp == "verified") and (.tcp == "verified") and (.query == "verified") and (.verified == true)
+and ((.runEpoch | type) == "number") and ((.savedRevision | type) == "number")
+and ((.loadedRevision == null) or ((.loadedRevision | type) == "number"))
+and (.bootId | type == "string") and ((.wanEpoch | type) == "number")
+and (.lastRequestId | type == "string")
+'
+
+fss4_txn_dns_runtime_file() {
+	local txn="${1:-${FSS4_TXN_ROOT:-${FSS4_TXN_DIR:-}}}"
+	[ -n "${txn}" ] || return 1
+	printf '%s/dns-runtime.json\n' "${txn}"
+}
+
+fss4_txn_write_dns_runtime() {
+	local dns="$1" sr="$2" lr="$3" run="$4" boot="$5" wan="$6" rid="$7" rt tmp
+	rt="$(fss4_txn_dns_runtime_file)" || return 1
+	[ ! -L "${rt}" ] || return 1
+	fss4_txn_is_uint_str "${sr}" && fss4_txn_is_uint_str "${lr}" && fss4_txn_is_uint_str "${run}" || return 1
+	[ "${dns}" = "1" ] || [ "${dns}" = "2" ] || return 1
+	tmp="${FSS4_TXN_WORK}/dns-runtime.load.json"
+	"${FSS4_TXN_JQ}" -cn --arg dns "${dns}" --argjson sr "${sr}" --argjson lr "${lr}" --argjson run "${run}" \
+		--arg boot "${boot}" --argjson wan "${wan}" --arg rid "${rid}" '
+		{schema:1, kind:"fss4-mock-dns-runtime", source:"mock_dns_executor",
+		 dnsPlan:$dns, savedRevision:$sr, loadedRevision:$lr, runEpoch:$run,
+		 bootId:$boot, wanEpoch:$wan, lastRequestId:$rid,
+		 actions:["reload_dns","verify_udp_tcp","verify_query"],
+		 udp:"verified", tcp:"verified", query:"verified", verified:true}
+	' > "${tmp}" 2>/dev/null || return 1
+	fss4_txn_atomic_copy_json "${rt}" "${tmp}"
+}
+
+fss4_txn_verify_dns_runtime() {
+	local dns="$1" lr="$2" run="$3" boot="$4" wan="$5" rid="$6" txn_override="${7:-}" rt
+	rt="$(fss4_txn_dns_runtime_file "${txn_override}")" || return 1
+	[ -f "${rt}" ] && [ ! -L "${rt}" ] || return 1
+	"${FSS4_TXN_JQ}" -e \
+		--arg dns "${dns}" --arg lr "${lr}" --arg run "${run}" --arg boot "${boot}" --arg wan "${wan}" --arg rid "${rid}" \
+		"${FSS4_DNS_RUNTIME_VALID_JQ} and (.dnsPlan == \$dns) and ((.loadedRevision|tostring) == \$lr) and ((.runEpoch|tostring) == \$run) and (.bootId == \$boot) and ((.wanEpoch|tostring) == \$wan) and (\$rid == \"\" or .lastRequestId == \$rid)" \
+		"${rt}" >/dev/null 2>&1
 }
 
 fss4_txn_read_task_receipt() {
@@ -595,10 +649,11 @@ fss4_txn_loaded_contradicts() {
 		return $?
 	fi
 	sub="${work}/lad_chk"
-	local r_saved r_loaded r_ldns_target r_boot r_wan r_run
+	local r_saved r_loaded r_ldns_target r_boot r_wan r_run r_rid
 	r_saved="$("${FSS4_TXN_JQ}" -r '.receipt.savedRevision' "${task_file}" 2>/dev/null)"
 	r_loaded="$("${FSS4_TXN_JQ}" -r '.receipt.loadedRevision | tostring' "${task_file}" 2>/dev/null)"
 	r_ldns_target="$("${FSS4_TXN_JQ}" -r '.targetDns // ""' "${task_file}" 2>/dev/null)"
+	r_rid="$("${FSS4_TXN_JQ}" -r '.receipt.requestId // ""' "${task_file}" 2>/dev/null)"
 	r_boot="$("${FSS4_TXN_JQ}" -r '.receipt.bootId' "${task_file}" 2>/dev/null)"
 	r_wan="$("${FSS4_TXN_JQ}" -r '.receipt.wanEpoch' "${task_file}" 2>/dev/null)"
 	r_run="$("${FSS4_TXN_JQ}" -r '.receipt.runEpoch' "${task_file}" 2>/dev/null)"
@@ -624,6 +679,9 @@ fss4_txn_loaded_contradicts() {
 	[ "$("${FSS4_TXN_JQ}" -r '.epoch.bootId' "${ev}")" = "${r_boot}" ] || return 0
 	[ "$("${FSS4_TXN_JQ}" -r '.epoch.wanEpoch' "${ev}")" = "${r_wan}" ] || return 0
 	[ "$("${FSS4_TXN_JQ}" -r '.epoch.runEpoch' "${ev}")" = "${r_run}" ] || return 0
+	# Every native dns.plan loaded task requires simulated runtime evidence on disk; preview/save never seeds it.
+	[ -n "${r_rid}" ] || return 0
+	fss4_txn_verify_dns_runtime "${r_ldns_target}" "${r_loaded}" "${r_run}" "${r_boot}" "${r_wan}" "${r_rid}" "${task_file%/tasks/*}" || return 0
 	return 1
 }
 
@@ -817,13 +875,46 @@ fss4_txn_preview() (
 		return 0
 	fi
 
+	# Bind staged input record digest when inputHandle references a staged F<64hex> record (never persist raw inputHandle).
+	local req_ih="" staged_hk="" staged_fd=""
+	req_ih="$("${FSS4_TXN_JQ}" -r '.data.inputHandle // ""' "${work}/req.raw" 2>/dev/null)"
+	case "${req_ih}" in
+	F*)
+		local cand_hk="${req_ih#F}"
+		case "${cand_hk}" in
+		*[!0-9a-f]*) cand_hk="" ;;
+		*) [ "${#cand_hk}" -eq 64 ] || cand_hk="" ;;
+		esac
+		if [ -n "${cand_hk}" ] && [ -f "${txn}/inputs/${cand_hk}.json" ] && [ ! -L "${txn}/inputs/${cand_hk}.json" ] && \
+		   [ -f "${txn}/inputs/${cand_hk}.data" ] && [ ! -L "${txn}/inputs/${cand_hk}.data" ]; then
+			staged_fd="$("${FSS4_TXN_JQ}" -r '.fileDigest // ""' "${txn}/inputs/${cand_hk}.json" 2>/dev/null)"
+			case "${staged_fd}" in
+			*[!0-9a-f]*) staged_fd="" ;;
+			*) [ "${#staged_fd}" -eq 64 ] || staged_fd="" ;;
+			esac
+			if [ -n "${staged_fd}" ]; then
+				local live_fd
+				live_fd="$(fss4_sha256_stdin "${FSS4_TXN_SHA}" < "${txn}/inputs/${cand_hk}.data" 2>/dev/null || true)"
+				if [ "${live_fd}" != "${staged_fd}" ]; then
+					fss4_txn_emit_fault "change.preview" "INPUT_CHANGED" "inputHandle" "preview" "0" "" "" ""
+					return 0
+				fi
+				staged_hk="${cand_hk}"
+			fi
+		fi
+		;;
+	esac
+
 	# Always refresh plan record + pre-image so createdAt/expiresAt/plan stay one coherent generation.
 	"${FSS4_TXN_JQ}" -cn \
 		--slurpfile p "${work}/pr1.out" \
 		--arg storeDigest "${store_hash}" \
+		--arg irk "${staged_hk}" \
+		--arg ifd "${staged_fd}" \
 		--argjson createdAtEpoch "${created_at:-null}" '
 		{ schema: 1, kind: "fss4-plan", planId: $p[0].data.planId, inputDigest: $p[0].data.inputDigest,
 		  storeDigest: $storeDigest, createdAtEpoch: $createdAtEpoch, plan: $p[0].data }
+		+ (if ($irk != "" and $ifd != "") then {inputRecordKey: $irk, inputFileDigest: $ifd} else {} end)
 	' > "${work}/plan_rec.json" 2>/dev/null || return 0
 	"${FSS4_TXN_JQ}" -cn \
 		--slurpfile norm "${work}/ev/evidence.json" \
@@ -858,6 +949,7 @@ fss4_txn_preview() (
 		fss4_txn_emit_fault "change.preview" "DURABILITY_UNAVAILABLE" "recovery" "repair" "0" "" "" ""
 		return 0
 	fi
+	# Preview never creates dns-runtime.json or any runtime evidence; only explicit apply execution writes and reads it back.
 	cat "${work}/pr1.out"
 	return 0
 )
@@ -1304,6 +1396,12 @@ fss4_txn_confirm() (
 		reply|lost_reply|reply_lost) fault="reply" ;;
 		inconsistent|storage_mismatch|mismatch) fault="inconsistent" ;;
 		verify_fail) fault="verify_fail" ;;
+		udp_fail|dns_udp_fail) fault="dns_udp_fail" ;;
+		tcp_fail|dns_tcp_fail) fault="dns_tcp_fail" ;;
+		query_fail|dns_query_fail) fault="dns_query_fail" ;;
+		runtime_lost|dns_runtime_lost) fault="dns_runtime_lost" ;;
+		hot_reload_fallback|hot_fallback) fault="hot_reload_fallback" ;;
+		readback_timeout|query_timeout) fault="readback_timeout" ;;
 		esac
 	fi
 
@@ -1506,6 +1604,29 @@ fss4_txn_confirm() (
 			fss4_txn_emit_fault "${method}" "REPLAN" "effects" "preview" "0" "${rid}" "" ""
 			return 0
 		fi
+		# Re-verify bound staged input digest inside lock before any task or store write (S107-19).
+		local dns_irk dns_ifd
+		dns_irk="$("${FSS4_TXN_JQ}" -r '.inputRecordKey // ""' "${plan_rec}" 2>/dev/null)"
+		dns_ifd="$("${FSS4_TXN_JQ}" -r '.inputFileDigest // ""' "${plan_rec}" 2>/dev/null)"
+		if [ -n "${dns_irk}" ] || [ -n "${dns_ifd}" ]; then
+			local dns_irec="${txn}/inputs/${dns_irk}.json" dns_idata="${txn}/inputs/${dns_irk}.data" dns_live_fd=""
+			case "${dns_irk}" in *[!0-9a-f]*|"") dns_irk="" ;; esac
+			case "${dns_ifd}" in *[!0-9a-f]*|"") dns_ifd="" ;; esac
+			if [ "${#dns_irk}" -ne 64 ] || [ "${#dns_ifd}" -ne 64 ] || \
+			   [ ! -f "${dns_irec}" ] || [ -L "${dns_irec}" ] || \
+			   [ ! -f "${dns_idata}" ] || [ -L "${dns_idata}" ] || \
+			   ! "${FSS4_TXN_JQ}" -e --arg opid "${operator}" --arg fd "${dns_ifd}" \
+				'.kind == "fss4-input-record" and .operatorId == $opid and .fileDigest == $fd and .consumedBy == null' \
+				"${dns_irec}" >/dev/null 2>&1; then
+				fss4_txn_emit_fault "${method}" "INPUT_CHANGED" "inputHandle" "preview" "0" "${rid}" "" ""
+				return 0
+			fi
+			dns_live_fd="$(fss4_sha256_stdin "${FSS4_TXN_SHA}" < "${dns_idata}" 2>/dev/null || true)"
+			if [ "${dns_live_fd}" != "${dns_ifd}" ]; then
+				fss4_txn_emit_fault "${method}" "INPUT_CHANGED" "inputHandle" "preview" "0" "${rid}" "" ""
+				return 0
+			fi
+		fi
 	else
 		local pre_work="${work}/precheck" pre_fault="${work}/precheck.fault.json" ss_fault="${work}/precheck.ss.fault.json" pre_ok=1 ss_ok=1
 		mkdir -p "${pre_work}" 2>/dev/null && chmod 700 "${pre_work}" 2>/dev/null || pre_ok=0
@@ -1583,6 +1704,7 @@ fss4_txn_confirm() (
 		  businessWrites: 0, verified: false, autoApply: false, autoRetry: false,
 		  stages: [] }
 			| if $pscope == "dns.plan" then . else . + {scope: $pscope, execAdapter: "plugin", clearedInactiveRefs: ($prec[0].clearedInactiveRefs // [])} end
+			| .dnsRuntimeTracked = ($pscope == "dns.plan")
 	' --arg pscope "${plan_scope}" --slurpfile prec "${plan_rec}" > "${work}/task.base.json" 2>/dev/null || {
 		fss4_txn_emit_fault "${method}" "DURABILITY_UNAVAILABLE" "taskBuild" "repair" "0" "${rid}" "" ""
 		return 0
@@ -1785,6 +1907,93 @@ fss4_txn_confirm() (
 	fi
 
 	local new_run=$((old_run + 1)) new_loaded="${new_saved}" load_pre_hash="${FSS4_STORE_HASH}"
+
+	# Simulated DNS executor reload + UDP/TCP/query verification and dns-runtime.json write+readback
+	# MUST complete BEFORE advancing loadedRevision / loadedKv / runEpoch in store.json.
+	case "${fault}" in
+	hot_reload_fallback)
+		if ! fss4_txn_build_receipt "${fault_out}" "${rid}" "old_running" "${new_saved}" "${old_loaded_json}" "${old_run}" "restored" "unchanged" "restored" "apply" "HOT_RELOAD_FALLBACK" "reload" "${boot}" "${wan}" "hot_fallback" || \
+		   ! fss4_txn_persist_stage "${task_path}" "old_running" "true" "${fault_out}" "${need_save}" "true" "true"; then
+			fss4_txn_fail_postbusiness "${method}" "${rid}" "${work}" "${task_path}" "${new_saved}" "${old_run}" "${boot}" "${wan}" "OLD_RUNNING_PERSIST_FAILED"
+			return 0
+		fi
+		if ! rm -f "${txn}/inflight.json" 2>/dev/null || ! sync "${txn}" >/dev/null 2>&1; then
+			fss4_txn_fail_postbusiness "${method}" "${rid}" "${work}" "${task_path}" "${new_saved}" "${old_run}" "${boot}" "${wan}" "INFLIGHT_CLEAR_FAILED"
+			return 0
+		fi
+		fss4_txn_compact_completed "${txn}" || true
+		fss4_txn_emit_receipt_file "${method}" "${fault_out}"
+		return 0
+		;;
+	dns_udp_fail|dns_tcp_fail|dns_query_fail)
+		local dns_fcode="DNS_UDP_VERIFY_FAILED" dns_cmode="udp_fail"
+		if [ "${fault}" = "dns_tcp_fail" ]; then
+			dns_fcode="DNS_TCP_VERIFY_FAILED"
+			dns_cmode="tcp_fail"
+		elif [ "${fault}" = "dns_query_fail" ]; then
+			dns_fcode="DNS_QUERY_VERIFY_FAILED"
+			dns_cmode="query_fail"
+		fi
+		fss4_txn_set_guard_and_verify "active" "${rid}" "${dns_fcode}" "${work}/guard_dns.txt"
+		local dg
+		dg="$(cat "${work}/guard_dns.txt")"
+		[ "${dg}" = "active" ] || dg="unknown"
+		if ! fss4_txn_build_receipt "${fault_out}" "${rid}" "protected" "${new_saved}" "null" "${old_run}" "failed" "${dg}" "failed" "reconcile" "${dns_fcode}" "verify" "${boot}" "${wan}" "${dns_cmode}" || \
+		   ! fss4_txn_persist_stage "${task_path}" "protected" "true" "${fault_out}" "${need_save}" "false" "true"; then
+			FSS4_POST_UNKNOWN_GUARD="${dg}" fss4_txn_fail_postbusiness "${method}" "${rid}" "${work}" "${task_path}" "${new_saved}" "${old_run}" "${boot}" "${wan}" "PROTECTED_PERSIST_FAILED"
+			return 0
+		fi
+		rm -f "${txn}/inflight.json" 2>/dev/null || true
+		fss4_txn_emit_receipt_file "${method}" "${fault_out}"
+		return 0
+		;;
+	verify_fail)
+		fss4_txn_set_guard_and_verify "active" "${rid}" "LOAD_VERIFY_FAILED" "${work}/guard_v.txt"
+		local gv
+		gv="$(cat "${work}/guard_v.txt")"
+		[ "${gv}" = "active" ] || gv="unknown"
+		if ! fss4_txn_build_receipt "${fault_out}" "${rid}" "protected" "${new_saved}" "null" "${old_run}" "unknown" "${gv}" "failed" "reconcile" "LOAD_VERIFY_FAILED" "verify" "${boot}" "${wan}" "verify_fail" || \
+		   ! fss4_txn_persist_stage "${task_path}" "protected" "true" "${fault_out}" "${need_save}" "false" "true"; then
+			FSS4_POST_UNKNOWN_GUARD="${gv}" fss4_txn_fail_postbusiness "${method}" "${rid}" "${work}" "${task_path}" "${new_saved}" "${old_run}" "${boot}" "${wan}" "PROTECTED_PERSIST_FAILED"
+			return 0
+		fi
+		rm -f "${txn}/inflight.json" 2>/dev/null || true
+		fss4_txn_emit_receipt_file "${method}" "${fault_out}"
+		return 0
+		;;
+	dns_runtime_lost|readback_timeout)
+		local u_code="DNS_RUNTIME_PROOF_MISSING"
+		if [ "${fault}" = "readback_timeout" ]; then
+			u_code="READBACK_TIMEOUT"
+		else
+			# Runtime proof file deliberately absent/unverified -> unknown + reconcile, store.json loadedRevision NOT advanced.
+			rm -f "$(fss4_txn_dns_runtime_file)" 2>/dev/null || true
+		fi
+		fss4_txn_set_guard_and_verify "unknown" "${rid}" "${u_code}" "${work}/guard_rl.txt"
+		local rl_ev=""
+		[ -f "${work}/preload_ev/evidence.json" ] && rl_ev="${work}/preload_ev/evidence.json"
+		fss4_txn_unknown_receipt "${fault_out}" "${rid}" "${rl_ev}" "${new_saved}" "${old_run}" "${boot}" "${wan}" "unknown" "${u_code}" || true
+		fss4_txn_persist_stage "${task_path}" "unknown" "true" "${fault_out}" "${need_save}" "false" "true" || true
+		rm -f "${txn}/inflight.json" 2>/dev/null || true
+		fss4_txn_emit_receipt_file "${method}" "${fault_out}"
+		return 0
+		;;
+	*)
+		if ! fss4_txn_write_dns_runtime "${target_dns}" "${new_saved}" "${new_loaded}" "${new_run}" "${boot}" "${wan}" "${rid}" || \
+		   ! fss4_txn_verify_dns_runtime "${target_dns}" "${new_loaded}" "${new_run}" "${boot}" "${wan}" "${rid}"; then
+			fss4_txn_set_guard_and_verify "unknown" "${rid}" "DNS_RUNTIME_READBACK_FAILED" "${work}/guard_rr.txt"
+			local rr_ev=""
+			[ -f "${work}/preload_ev/evidence.json" ] && rr_ev="${work}/preload_ev/evidence.json"
+			fss4_txn_unknown_receipt "${fault_out}" "${rid}" "${rr_ev}" "${new_saved}" "${old_run}" "${boot}" "${wan}" "unknown" "DNS_RUNTIME_READBACK_FAILED" || true
+			fss4_txn_persist_stage "${task_path}" "unknown" "true" "${fault_out}" "${need_save}" "false" "true" || true
+			rm -f "${txn}/inflight.json" 2>/dev/null || true
+			fss4_txn_emit_receipt_file "${method}" "${fault_out}"
+			return 0
+		fi
+		;;
+	esac
+
+	# Advance loadedRevision / loadedKv / runEpoch in store.json ONLY after all DNS verification and runtime readback succeed.
 	if ! fss4_txn_write_mock_store "${load_pre_hash}" "${new_saved}" "${new_loaded}" "${target_dns}" 0 1 "${target_dns}" "${new_run}"; then
 		fss4_txn_fail_postbusiness "${method}" "${rid}" "${work}" "${task_path}" "${new_saved}" "${old_run}" "${boot}" "${wan}" "LOAD_STORE_WRITE_FAILED"
 		return 0
@@ -1803,9 +2012,9 @@ fss4_txn_confirm() (
 		rb_ok=0
 	fi
 
-	if [ "${rb_ok}" = "1" ] && [ "${fault}" != "verify_fail" ] && \
-	   [ "${rb_saved}" = "${new_saved}" ]; then
-		if ! fss4_txn_build_receipt "${fault_out}" "${rid}" "loaded" "${new_saved}" "${new_loaded}" "${new_run}" "verified" "unchanged" "not_required" "none" "" "" "${boot}" "${wan}" || \
+	if [ "${rb_ok}" = "1" ] && [ "${rb_saved}" = "${new_saved}" ] && \
+	   fss4_txn_verify_dns_runtime "${target_dns}" "${new_loaded}" "${new_run}" "${boot}" "${wan}" "${rid}"; then
+		if ! fss4_txn_build_receipt "${fault_out}" "${rid}" "loaded" "${new_saved}" "${new_loaded}" "${new_run}" "verified" "unchanged" "not_required" "none" "" "" "${boot}" "${wan}" "1" || \
 		   ! fss4_txn_persist_stage "${task_path}" "loaded" "true" "${fault_out}" "${need_save}" "true" "true"; then
 			# loaded task receipt NOT durably persisted: never report loaded and never exit 75 for reply fault.
 			fss4_txn_set_guard_and_verify "unknown" "${rid}" "LOADED_RECORD_PERSIST_FAILED" "${work}/guard_lpf.txt"
@@ -1829,31 +2038,21 @@ fss4_txn_confirm() (
 		return 0
 	fi
 
-	# Verification mismatch or background change after load write: protected (or unknown if persist fails), never loaded.
-	fss4_txn_set_guard_and_verify "active" "${rid}" "LOAD_VERIFY_FAILED" "${work}/guard_v.txt"
-	local gv
-	gv="$(cat "${work}/guard_v.txt")"
-	[ "${gv}" = "active" ] || gv="unknown"
-	if [ "${rb_ok}" = "0" ]; then
-		# Load readback contradicted expected digest -> state unknown is more accurate than protected loaded claim.
-		local out_pv="${work}/pv_unknown.json"
-		fss4_txn_unknown_receipt "${out_pv}" "${rid}" "${rb_ev_file}" "${rb_saved}" "${rb_run}" "${boot}" "${wan}" "${gv}" "LOAD_READBACK_DIGEST_MISMATCH" || return 1
-		if ! fss4_txn_persist_stage "${task_path}" "unknown" "true" "${out_pv}" "${need_save}" "false" "true"; then
-			FSS4_POST_UNKNOWN_GUARD="${gv}" fss4_txn_fail_postbusiness "${method}" "${rid}" "${work}" "${task_path}" "${rb_saved}" "${rb_run}" "${boot}" "${wan}" "UNKNOWN_PERSIST_FAILED"
-			return 0
-		fi
-		rm -f "${txn}/inflight.json" 2>/dev/null || true
-		fss4_txn_emit_receipt_file "${method}" "${out_pv}"
-		return 0
-	fi
-
-	if ! fss4_txn_build_receipt "${fault_out}" "${rid}" "protected" "${rb_saved}" "null" "${rb_run}" "unknown" "${gv}" "failed" "reconcile" "LOAD_VERIFY_FAILED" "verify" "${boot}" "${wan}" || \
-	   ! fss4_txn_persist_stage "${task_path}" "protected" "true" "${fault_out}" "${need_save}" "false" "true"; then
-		FSS4_POST_UNKNOWN_GUARD="${gv}" fss4_txn_fail_postbusiness "${method}" "${rid}" "${work}" "${task_path}" "${rb_saved}" "${rb_run}" "${boot}" "${wan}" "PROTECTED_PERSIST_FAILED"
+	# Post-write readback mismatch or runtime proof contradiction: emit unknown + reconcile, never loaded.
+	local post_code="LOAD_READBACK_DIGEST_MISMATCH"
+	if [ "${rb_ok}" = "1" ]; then post_code="DNS_RUNTIME_READBACK_FAILED"; fi
+	fss4_txn_set_guard_and_verify "active" "${rid}" "${post_code}" "${work}/guard_v.txt"
+	local gv2
+	gv2="$(cat "${work}/guard_v.txt")"
+	[ "${gv2}" = "active" ] || gv2="unknown"
+	local out_pv="${work}/pv_unknown.json"
+	fss4_txn_unknown_receipt "${out_pv}" "${rid}" "${rb_ev_file}" "${rb_saved}" "${rb_run}" "${boot}" "${wan}" "${gv2}" "${post_code}" || return 1
+	if ! fss4_txn_persist_stage "${task_path}" "unknown" "true" "${out_pv}" "${need_save}" "false" "true"; then
+		FSS4_POST_UNKNOWN_GUARD="${gv2}" fss4_txn_fail_postbusiness "${method}" "${rid}" "${work}" "${task_path}" "${rb_saved}" "${rb_run}" "${boot}" "${wan}" "UNKNOWN_PERSIST_FAILED"
 		return 0
 	fi
 	rm -f "${txn}/inflight.json" 2>/dev/null || true
-	fss4_txn_emit_receipt_file "${method}" "${fault_out}"
+	fss4_txn_emit_receipt_file "${method}" "${out_pv}"
 	return 0
 )
 
