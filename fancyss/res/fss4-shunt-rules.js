@@ -2113,7 +2113,40 @@
 			return false;
 		}
 
-		function recompute() {
+		/* Publish only committed in-memory changes. Never send editor input, DBus
+		 * hydration or an echo of the peer's update back to the other manager. */
+		var lastRules, lastPresets;
+		function shareDraft(fromPeer) {
+			var rules = canonicalJson(state.rules);
+			var presets = canonicalJson(state.customPresets);
+			var send = !fromPeer && lastRules !== undefined && typeof opts.onRuleDraft === 'function';
+			var delta = {};
+			if (send && lastRules !== rules) delta.rules = deepClone(state.rules);
+			if (send && lastPresets !== presets) delta.customPresets = state.customPresets.map(serializeCustomPreset);
+			lastRules = rules;
+			lastPresets = presets;
+			if (delta.rules || delta.customPresets) opts.onRuleDraft(delta);
+		}
+
+		function acceptRuleDraft(delta) {
+			if (delta.customPresets) {
+				state.customPresets = delta.customPresets.map(function(p, i) { return normalizeCustomPreset(p, i + 1); });
+			}
+			if (delta.rules) {
+				var ctx = {manifestById: state.manifestInfo.byId, customById: customByIdMap()};
+				var previous = Object.create(null);
+				state.rules.forEach(function(r) { previous[r.id] = r; });
+				state.rules = delta.rules.map(function(r, i) {
+					return normalizeRule(extendObj({}, previous[r.id] || {}, r), i + 1, ctx);
+				});
+				while (findRuleIndex('rule_' + state.ruleSeq) !== -1) state.ruleSeq++;
+			}
+			state.pendingDeletePreset = null;
+			markMissingPresets(state.rules);
+			recompute(true);
+		}
+
+		function recompute(fromPeer) {
 			if (state.keepContext && state.keepContext !== overlapContext()) {
 				state.keptOrderPairs = Object.create(null);
 				state.keepContext = null;
@@ -2139,6 +2172,7 @@
 				policy6: state.policy6,
 				global6: state.global6
 			});
+			shareDraft(fromPeer);
 			return {
 				compile: state.lastCompile,
 				quota: state.lastQuota,
@@ -3407,6 +3441,13 @@
 
 		return {
 			getViewModel: getViewModel,
+			getRuleDraft: function() {
+				var delta = {};
+				if (canonicalJson(state.rules) !== canonicalJson(state.savedRules)) delta.rules = deepClone(state.rules);
+				if (canonicalJson(state.customPresets) !== canonicalJson(state.savedCustomPresets)) delta.customPresets = state.customPresets.map(serializeCustomPreset);
+				return delta;
+			},
+			acceptRuleDraft: acceptRuleDraft,
 			getRules: function() { return deepClone(state.rules); },
 			getSavedRules: function() { return deepClone(state.savedRules); },
 			getRuleOrderIds: getRuleOrderIds,
