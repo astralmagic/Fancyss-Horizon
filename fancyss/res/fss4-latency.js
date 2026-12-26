@@ -1162,7 +1162,8 @@
 		var chainDigest = buildChainDigest(frontUid, landingUid, n.chainDigest);
 		var nodeSavedRev = isUint(n.savedRevision) ? n.savedRevision : (isUint(savedRevision) ? savedRevision : 1);
 		var configGeneration = trimStr(n.configGeneration) || ('rev' + String(nodeSavedRev) + ':' + connDigest);
-		var cfgCheck = validateNodeConfigForTest(mergeSimple(n, {nodeUid: nodeUid}));
+		var cfgCheck = n.configCheck && n.configCheck.valid === false
+			? deepClone(n.configCheck) : validateNodeConfigForTest(mergeSimple(n, {nodeUid: nodeUid}));
 		return {
 			nodeUid: nodeUid,
 			locator: locator,
@@ -1195,19 +1196,26 @@
 		var map = isObj(confs) ? confs : {};
 		var dbf = isObj(dbFss) ? dbFss : {};
 		var dbs = isObj(dbSs) ? dbSs : {};
-		if (!order.length && typeof dbf.fss_node_order === 'string' && trimStr(dbf.fss_node_order)) {
+		if (!order.length && String(dbs.fss_data_schema || dbf.fss_data_schema || '') !== '1' && typeof dbf.fss_node_order === 'string' && trimStr(dbf.fss_node_order)) {
 			order = trimStr(dbf.fss_node_order).split(',').filter(Boolean);
 		}
 		if (!order.length && Object.keys(map).length) {
 			order = Object.keys(map);
 		}
 
+		if (!order.length) {
+			Object.keys(dbs).forEach(function(key) {
+				var match = /^ssconf_basic_type_([1-9]\d*)$/.exec(key);
+				if (match) order.push(match[1]);
+			});
+			order.sort(function(a, b) { return Number(a) - Number(b); });
+		}
 		/* Pass 1: decode real Schema 2 Base64 JSON (or raw JSON) and map locator -> stable _identity (incl. Schema 1 double-underscore). */
 		var decodedByLoc = Object.create(null);
 		var identityByLoc = Object.create(null);
 		for (var p1 = 0; p1 < order.length; p1++) {
 			var loc1 = String(order[p1]);
-			var rawBlob = dbf['fss_node_' + loc1];
+			var rawBlob = String(dbs.fss_data_schema || dbf.fss_data_schema || '') === '1' ? null : dbf['fss_node_' + loc1];
 			var dec = typeof rawBlob === 'string' ? parseJsonOrBase64Json(rawBlob) : (isObj(rawBlob) ? rawBlob : null);
 			if (isObj(dec)) decodedByLoc[loc1] = dec;
 			var conf1 = isObj(map[loc1]) ? map[loc1] : {};
@@ -1217,7 +1225,8 @@
 				dbs['ssconf_basic__identity_' + loc1] ||
 				dbs['ssconf_basic_identity_' + loc1]
 			);
-			if (id1) identityByLoc[loc1] = id1;
+			var profile = trimStr((dec && dec._profile_id) || conf1._profile_id || dbs['ssconf_basic__profile_id_' + loc1]);
+			if (id1) identityByLoc[loc1] = id1.indexOf(':') >= 0 ? id1 : ((profile || 'local') + ':' + id1);
 		}
 
 		/* Pass 2: build normalized entries resolving _dialer_proxy_identity (Schema 2 & Schema 1 double-underscore) and sentinel values cleanly. */
@@ -1250,7 +1259,9 @@
 			);
 			var frontUid = 'none';
 			if (rawDialerId) {
-				frontUid = normalizeFrontUid(rawDialerId);
+				var savedFront = identityByLoc[rawDialer];
+				frontUid = savedFront && savedFront.slice(-(rawDialerId.length + 1)) === ':' + rawDialerId
+					? savedFront : normalizeFrontUid(rawDialerId);
 			} else if (rawDialer) {
 				var normDialer = normalizeFrontUid(rawDialer);
 				if (normDialer !== 'none') {
@@ -1352,12 +1363,17 @@
 		var nodesByLocator = Object.create(null);
 
 		function setNodes(list) {
+			invalidateInFlight();
 			var arr = Array.isArray(list) ? list : [];
 			nodes = [];
 			nodesByUid = Object.create(null);
 			nodesByLocator = Object.create(null);
 			for (var i = 0; i < arr.length; i++) {
 				var norm = normalizeNodeEntry(arr[i], i, pkgType, epoch.savedRevision);
+				if (own(nodesByUid, norm.nodeUid)) {
+					nodesByUid[norm.nodeUid].configCheck = {valid: false, code: 'DUPLICATE_IDENTITY', reason: '节点身份重复，请先核实来源'};
+					continue;
+				}
 				nodes.push(norm);
 				nodesByUid[norm.nodeUid] = norm;
 				nodesByLocator[norm.locator] = norm;
@@ -1452,6 +1468,8 @@
 		var stateListeners = [];
 		var lastNotice = '';
 		var activeSettingsPreview = null;
+		var settingsPending = false;
+		var destroyed = false;
 
 		function notifyState() {
 			for (var i = 0; i < stateListeners.length; i++) {
@@ -1481,6 +1499,29 @@
 			if (pollTimerId !== null) count++;
 			if (autoRefreshTimerId !== null) count++;
 			return count;
+		}
+
+		// Only an explicitly attached worker owns scheduled dispatch. Page visibility
+		// controls read-only polling and never arms a background job.
+		var workerEnabled = false;
+		var workerTimer = null;
+		var workerGeneration = 0;
+
+		function syncScheduledTask() {
+			var generation = ++workerGeneration;
+			if (workerTimer !== null) scheduler.clearInterval(workerTimer);
+			workerTimer = null;
+			if (!workerEnabled || !runnerHook || !featureEnabled || savedSettings.ss_basic_lt_cru_opts !== '1') return;
+			workerTimer = scheduler.setInterval(function() {
+				if (generation !== workerGeneration || singleState.running || batchState.status === 'running') return;
+				startBatch({triggerMode: 'scheduled'});
+			}, resolveActiveTtlSec(savedSettings, 'scheduled') * 1000);
+		}
+
+		function setScheduledTaskEnabled(enabled) {
+			workerEnabled = !destroyed && enabled === true && Boolean(runnerHook);
+			syncScheduledTask();
+			return {active: workerTimer !== null, writes: 0};
 		}
 
 		function shouldPollForeground() {
@@ -1602,19 +1643,6 @@
 			var inp = isObj(input) ? input : {};
 			var method = normalizeMethod(inp.method || 'webtest');
 
-			/* Strict service-layer isolation: service_probe updates ONLY serviceProbeState, NEVER node webtest pool;
-			 * and webtest/http204/single/batch NEVER mark serviceProbeState or systemProbeState healthy! */
-			if (method === 'service_probe') {
-				var spCls = classifyOutcome(inp, inp.ownership || inp.runner, null);
-				serviceProbeState = {
-					status: spCls.state,
-					healthy: spCls.state === 'ok' ? true : (spCls.isNodeConnectivityFailure ? false : null),
-					lastSource: 'service_probe',
-					configSource: 'loaded',
-					loadedRevision: epoch.loadedRevision
-				};
-				return {accepted: true, layer: 'service_probe', state: spCls.state};
-			}
 
 			/* Late response rejection by clearGeneration / targetGeneration / batchGeneration / singleSeq. */
 			if (inp.clearGeneration !== undefined && inp.clearGeneration !== clearGeneration) {
@@ -1628,6 +1656,20 @@
 			}
 			if (inp.singleSeq !== undefined && singleState.running && inp.singleSeq !== singleState.singleSeq) {
 				return recordLateDiscard('STALE_SINGLE_SEQ');
+			}
+
+			/* Strict service-layer isolation: service_probe updates ONLY serviceProbeState, NEVER node webtest pool;
+			 * and webtest/http204/single/batch NEVER mark serviceProbeState or systemProbeState healthy! */
+			if (method === 'service_probe') {
+				var spCls = classifyOutcome(inp, inp.ownership || inp.runner, null);
+				serviceProbeState = {
+					status: spCls.state,
+					healthy: spCls.state === 'ok' ? true : (spCls.isNodeConnectivityFailure ? false : null),
+					lastSource: 'service_probe',
+					configSource: 'loaded',
+					loadedRevision: epoch.loadedRevision
+				};
+				return {accepted: true, layer: 'service_probe', state: spCls.state};
 			}
 
 			var node = findNode(inp.nodeUid || inp.uid);
@@ -1734,6 +1776,7 @@
 			var nextVal = featureEnabled ? '2' : '0';
 			savedSettings.ss_basic_latency_val = nextVal;
 			draftSettings.ss_basic_latency_val = nextVal;
+			syncScheduledTask();
 			if (!featureEnabled) {
 				if (batchState.status === 'running') {
 					stopBatch();
@@ -1746,6 +1789,29 @@
 			}
 			notifyState();
 			return {ok: true, featureEnabled: featureEnabled, ss_basic_latency_val: nextVal};
+		}
+
+		function invalidateInFlight() {
+			if (batchState && batchState.status === 'running') stopBatch();
+			if (singleState && singleState.running) {
+				singleSeq++;
+				singleState.running = false;
+				singleState.nodeUid = null;
+				ensurePollingState();
+			}
+		}
+
+		function matchesDispatch(raw, node, method, family, target) {
+			return node && (raw.nodeUid === undefined || raw.nodeUid === node.nodeUid) &&
+				(raw.uid === undefined || raw.uid === node.nodeUid) &&
+				(raw.locator === undefined || String(raw.locator) === String(node.locator)) &&
+				(raw.method === undefined || normalizeMethod(raw.method) === method) &&
+				(raw.family === undefined || normalizeFamily(raw.family) === family) &&
+				(raw.targetUrl === undefined || raw.targetUrl === target) &&
+				(raw.target === undefined || raw.target === target) &&
+				(raw.configGeneration === undefined || raw.configGeneration === node.configGeneration) &&
+				(raw.frontUid === undefined || normalizeFrontUid(raw.frontUid) === node.frontUid) &&
+				(raw.landingUid === undefined || raw.landingUid === node.landingUid);
 		}
 
 		function startSingleTest(nodeUid, optsSingle) {
@@ -1763,6 +1829,7 @@
 				return {ok: false, code: 'SINGLE_BUSY', reason: '已有单节点测速进行中'};
 			}
 			var probeMethod = normalizeMethod(os.method || 'webtest');
+			if (!includes(NODE_LATENCY_METHODS, probeMethod)) return {ok: false, code: 'INVALID_NODE_METHOD'};
 			if (!node.capability.supported) {
 				var unsup = recordSample({
 					nodeUid: node.nodeUid,
@@ -1836,20 +1903,8 @@
 			};
 
 			if (runnerHook && os.deferExecution !== true) {
-				var out;
-				try {
-					out = runnerHook({kind: 'single', node: deepClone(node), token: deepClone(token), settings: deepClone(savedSettings)});
-				} catch (err) {
-					out = {
-						state: 'process_not_ready',
-						code: 'RUNNER_EXCEPTION',
-						reason: err && err.message ? err.message : '测速执行器抛出异常',
-						ownership: {frameworkOk: false}
-					};
-				}
-				if (out && typeof out.then !== 'function') {
-					ingestSingleResult(token, out);
-				}
+				runProbe({kind: 'single', node: deepClone(node), token: deepClone(token), settings: deepClone(savedSettings)},
+					function(result) { ingestSingleResult(token, result); });
 			}
 			return {ok: true, token: token};
 		}
@@ -1866,12 +1921,20 @@
 				return recordLateDiscard('STALE_SINGLE_SEQ');
 			}
 			var raw = isObj(rawResult) ? rawResult : {state: rawResult};
+			var current = findNode(singleState.nodeUid);
+			if (!matchesDispatch(raw, current, singleState.method, singleState.family, singleState.targetUrl) ||
+				tk.targetUrl !== singleState.targetUrl || tk.configGeneration !== current.configGeneration) {
+				invalidateInFlight();
+				notifyState();
+				return recordLateDiscard('SINGLE_CONTEXT_MISMATCH');
+			}
 			var merged = deepClone(raw);
-			merged.nodeUid = tk.nodeUid;
-			merged.configGeneration = tk.configGeneration;
-			merged.targetUrl = tk.targetUrl;
-			merged.method = merged.method || singleState.method || 'webtest';
-			merged.family = merged.family || singleState.family || '4';
+			merged.nodeUid = current.nodeUid;
+			merged.configGeneration = current.configGeneration;
+			merged.targetUrl = singleState.targetUrl;
+			merged.method = singleState.method;
+			merged.family = singleState.family;
+			merged.batchId = null;
 			merged.clearGeneration = tk.clearGeneration;
 			merged.targetGeneration = tk.targetGeneration;
 			merged.singleSeq = tk.singleSeq;
@@ -1888,6 +1951,8 @@
 
 		function startBatch(optsBatch) {
 			var ob = isObj(optsBatch) ? optsBatch : {};
+			if (singleState.running) return {ok: false, code: 'SINGLE_BUSY'};
+			if (!includes(NODE_LATENCY_METHODS, normalizeMethod(ob.method || 'webtest'))) return {ok: false, code: 'INVALID_NODE_METHOD'};
 			if (!featureEnabled) {
 				if (ob.enableIfDisabled === true) {
 					setFeatureEnabled(true);
@@ -2036,6 +2101,51 @@
 			};
 		}
 
+		function runnerFailure() {
+			return {state: 'process_not_ready', code: 'RUNNER_EXCEPTION', reason: '测速执行器未返回有效结果',
+				ownership: {frameworkOk: false}};
+		}
+
+		// Complete exactly once, including rejecting thenables. Never publish driver error text.
+		function runProbe(request, receive) {
+			var finished = false;
+			function settle(value) {
+				if (finished) return;
+				finished = true;
+				receive(value === null || value === undefined ? runnerFailure() : value);
+			}
+			try {
+				var result = runnerHook(request);
+				if (result && typeof result.then === 'function') {
+					result.then(settle, function() { settle(runnerFailure()); });
+				} else {
+					settle(result);
+				}
+			} catch (e) {
+				if (finished) throw e;
+				settle(runnerFailure());
+			}
+		}
+
+		function dispatchBatchNode(gen, node) {
+			var synchronous = true;
+			var uid = node.nodeUid;
+			runProbe({
+				kind: 'batch', batchId: batchState.batchId, batchGeneration: gen,
+				node: deepClone(node), settings: deepClone(savedSettings)
+			}, function(result) {
+				if (isObj(result) && gen === batchGeneration &&
+					((result.clearGeneration !== undefined && result.clearGeneration !== clearGeneration) ||
+					(result.targetGeneration !== undefined && result.targetGeneration !== targetGeneration))) {
+					recordLateDiscard('BATCH_CONTEXT_MISMATCH');
+					result = runnerFailure();
+				}
+				var accepted = ingestBatchResult(gen, uid, result);
+				if (!synchronous && accepted.accepted) runBatchWithRunner(gen);
+			});
+			synchronous = false;
+		}
+
 		function runBatchWithRunner(expectedGen) {
 			while (batchState.status === 'running' &&
 				!batchState.dispatchHalted &&
@@ -2043,32 +2153,10 @@
 				batchState.queue.length > 0) {
 				var nextUid = batchState.queue[0];
 				var node = findNode(nextUid);
-				if (!node) {
-					batchState.queue.shift();
-					continue;
-				}
+				if (!node) { stopBatch(); return; }
 				batchState.items[nextUid] = {nodeUid: nextUid, state: 'testing', code: 'TESTING', reason: ''};
-				var rawOut;
-				try {
-					rawOut = runnerHook({
-						kind: 'batch',
-						batchId: batchState.batchId,
-						batchGeneration: expectedGen,
-						node: deepClone(node),
-						settings: deepClone(savedSettings)
-					});
-				} catch (err) {
-					rawOut = {
-						state: 'process_not_ready',
-						code: 'RUNNER_EXCEPTION',
-						reason: err && err.message ? err.message : '测速执行器抛出异常',
-						ownership: {frameworkOk: false}
-					};
-				}
-				if (rawOut && typeof rawOut.then === 'function') {
-					break;
-				}
-				ingestBatchResult(expectedGen, nextUid, rawOut);
+				dispatchBatchNode(expectedGen, node);
+				if (batchState.queue[0] === nextUid) return;
 			}
 		}
 
@@ -2103,22 +2191,25 @@
 			if (qIdx === -1) {
 				return {accepted: false, duplicate: true, reason: 'DUPLICATE_BATCH_RESULT', batch: getBatchProgress()};
 			}
-			batchState.queue.splice(qIdx, 1);
-
+			if (!matchesDispatch(raw, findNode(uid), batchState.method, batchState.family, batchState.targetUrl)) {
+				recordLateDiscard('BATCH_CONTEXT_MISMATCH');
+				raw = runnerFailure();
+			}
 			var merged = deepClone(raw);
 			merged.nodeUid = uid;
 			merged.targetUrl = batchState.targetUrl;
-			merged.family = merged.family || batchState.family;
-			merged.method = merged.method || batchState.method || 'webtest';
+			merged.family = batchState.family;
+			merged.method = batchState.method;
 			merged.batchId = batchState.batchId;
 			merged.batchGeneration = expectedGen;
 			merged.clearGeneration = batchState.clearGeneration;
 			merged.targetGeneration = batchState.targetGeneration;
 			merged.triggerScope = 'batch';
-			merged.triggerMode = merged.triggerMode === 'scheduled' ? 'scheduled' : batchState.triggerMode;
-
+			merged.triggerMode = batchState.triggerMode;
 			var res = recordSample(merged);
 			if (!res.accepted) return res;
+			if (expectedGen !== batchGeneration || batchState.status !== 'running') return recordLateDiscard('STALE_BATCH_GENERATION');
+			batchState.queue.splice(qIdx, 1);
 
 			var s = res.sample;
 			batchState.items[uid] = {
@@ -2357,11 +2448,45 @@
 		}
 
 		function saveSettings() {
+			if (destroyed || settingsPending) return {ok: false, code: 'SETTINGS_UNAVAILABLE'};
 			var preview = buildSettingsSavePreview();
+			var submitted = deepClone(draftSettings);
+			var generation = targetGeneration;
+			function complete(ack) {
+				settingsPending = false;
+				if (destroyed || generation !== targetGeneration) return {ok: false, code: 'SETTINGS_RELOAD_REQUIRED'};
+				if (ack === false || (ack && ack.ok === false)) {
+					lastNotice = '测速设置保存失败，原计划不变。';
+					notifyState();
+					return {ok: false, code: 'SETTINGS_SAVE_FAILED'};
+				}
+				return applySettings(submitted, preview);
+			}
+			if (onSettingsSave) {
+				var acknowledgement;
+				settingsPending = true;
+				try {
+					acknowledgement = onSettingsSave({
+						scope: ['latency.settings'], changes: deepClone(preview.changes), values: deepClone(draftSettings),
+						commitsRouteDraft: false, serviceStartOrReload: false, independentTask: preview.independentTask
+					});
+				} catch (err) {
+					acknowledgement = false;
+				}
+				if (acknowledgement && typeof acknowledgement.then === 'function') {
+					return acknowledgement.then(complete, function() { return complete(false); });
+				}
+				return complete(acknowledgement);
+			}
+			return complete(true);
+		}
+
+		function applySettings(submitted, preview) {
+			stopPollingTimers();
 			var prevFurl = savedSettings.ss_basic_furl;
 			var prevCurl = savedSettings.ss_basic_curl;
 			requestAccounting.settingsSaves++;
-			savedSettings = deepClone(draftSettings);
+			savedSettings = submitted;
 			featureEnabled = savedSettings.ss_basic_latency_val !== '0';
 			activeSettingsPreview = null;
 			if (!featureEnabled) {
@@ -2386,16 +2511,7 @@
 					singleState.nodeUid = null;
 				}
 			}
-			if (onSettingsSave) {
-				onSettingsSave({
-					scope: ['latency.settings'],
-					changes: deepClone(preview.changes),
-					values: deepClone(savedSettings),
-					commitsRouteDraft: false,
-					serviceStartOrReload: false,
-					independentTask: preview.independentTask
-				});
-			}
+			syncScheduledTask();
 			if (urlSynced) {
 				notifyUrlSync({
 					source: 'speed',
@@ -2405,9 +2521,8 @@
 				});
 			}
 			ensurePollingState();
-			lastNotice = targetChanged
-				? '已保存测速设置（独立作用域）；国外测速网址变更，旧网址样本已隔离且与 #checks 同步。'
-				: '已保存测速设置（独立作用域，未触碰业务草稿或重启服务）。';
+			lastNotice = onSettingsSave ? '已提交独立测速设置，请以回读结果为准。' : '设置仅在本次会话生效，未写入路由器。';
+			if (targetChanged) lastNotice += '已隔离旧目标的样本。';
 			notifyState();
 			return {
 				ok: true,
@@ -2912,6 +3027,7 @@
 					if (nodes[i].locator === loc) { idx = i; break; }
 				}
 				var nextNorm = normalizeNodeEntry(mergeSimple(nextRawNode, {locator: loc}), idx >= 0 ? idx : nodes.length, pkgType, epoch.savedRevision);
+				invalidateInFlight();
 				if (idx >= 0) {
 					var prev = nodes[idx];
 					delete nodesByUid[prev.nodeUid];
@@ -2927,13 +3043,17 @@
 			updateNodeFront: function(nodeUid, nextFrontUid, nextChainDigest) {
 				var n = findNode(nodeUid);
 				if (!n) return false;
-				n.frontUid = normalizeFrontUid(nextFrontUid);
-				n.chainDigest = buildChainDigest(n.frontUid, n.landingUid, nextChainDigest);
+				var front = normalizeFrontUid(nextFrontUid);
+				var digest = buildChainDigest(front, n.landingUid, nextChainDigest);
+				if (front !== n.frontUid || digest !== n.chainDigest) invalidateInFlight();
+				n.frontUid = front;
+				n.chainDigest = digest;
 				notifyState();
 				return true;
 			},
 			setEpoch: function(nextEpoch) {
 				if (isObj(nextEpoch)) {
+					if (canonicalJson(epoch) !== canonicalJson(nextEpoch)) invalidateInFlight();
 					epoch = deepClone(nextEpoch);
 					notifyState();
 				}
@@ -2964,6 +3084,7 @@
 			stopBatch: stopBatch,
 			cancelBatch: cancelBatch,
 			clearCache: clearCache,
+			setScheduledTaskEnabled: setScheduledTaskEnabled,
 			toHealthSample: toHealthSample,
 			setSettingsDraft: setSettingsDraft,
 			buildSettingsSavePreview: buildSettingsSavePreview,
@@ -2986,6 +3107,9 @@
 				};
 			},
 			destroy: function() {
+				destroyed = true;
+				setScheduledTaskEnabled(false);
+				invalidateInFlight();
 				stopPollingTimers();
 				stateListeners = [];
 				urlSyncListeners = [];
