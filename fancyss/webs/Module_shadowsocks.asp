@@ -784,6 +784,30 @@ body[skin="TS"] select option {
 	.fss4-sub-mount,.fss4-sub-mount .fss4-sub-view{max-width:100%;width:100%;padding:6px;}
 	.fss4-sub-mount .fss4-sub-field-row{display:flex;flex-direction:column;gap:4px;}
 }
+.fss4-ds-root,.fss4-ds-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#e2e8f0;}
+.fss4-ds-mount{padding:10px;margin-top:10px;border:1px solid rgba(148,163,184,0.35);border-radius:6px;background:rgba(15,23,42,0.5);font-size:12px;line-height:1.5;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-ds-mount .fss4-ds-title{margin:0 0 8px 0;font-size:14px;font-weight:700;color:#f8fafc;}
+.fss4-ds-mount .fss4-ds-subtitle{margin:8px 0 6px 0;font-size:13px;font-weight:600;color:#cbd5e1;}
+.fss4-ds-mount .fss4-ds-card,.fss4-ds-mount .fss4-ds-editor-shell,.fss4-ds-mount .fss4-ds-protection,.fss4-ds-mount .fss4-ds-col{padding:8px;margin:6px 0;border:1px solid rgba(148,163,184,0.32);border-radius:5px;background:rgba(15,23,42,0.68);box-sizing:border-box;min-width:0;}
+.fss4-ds-mount .fss4-ds-columns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0;}
+.fss4-ds-mount .fss4-ds-bar,.fss4-ds-mount .fss4-ds-editor-top,.fss4-ds-mount .fss4-ds-actions,.fss4-ds-mount .fss4-ds-rule-line{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;}
+.fss4-ds-mount .fss4-ds-pill{padding:2px 8px;border-radius:4px;background:rgba(30,41,59,0.88);border:1px solid rgba(148,163,184,0.35);}
+.fss4-ds-mount .fss4-ds-notice{padding:6px 8px;margin:6px 0;border-radius:4px;background:rgba(30,64,175,0.28);border:1px solid rgba(96,165,250,0.45);}
+.fss4-ds-mount .fss4-ds-warn{padding:6px 8px;margin:6px 0;border-radius:4px;background:rgba(146,64,14,0.35);border:1px solid rgba(251,191,36,0.5);color:#fde68a;}
+.fss4-ds-mount .fss4-ds-alert{padding:5px 8px;margin:4px 0;border-radius:4px;background:rgba(153,27,27,0.38);border:1px solid rgba(248,113,113,0.55);color:#fecaca;}
+.fss4-ds-mount .fss4-ds-path-box{padding:6px 8px;margin:6px 0;border-radius:4px;background:rgba(12,74,110,0.35);border:1px solid rgba(56,189,248,0.45);}
+.fss4-ds-mount .fss4-ds-input,.fss4-ds-mount .fss4-ds-select{max-width:100%;box-sizing:border-box;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.42);background:#0f172a;color:#f1f5f9;}
+.fss4-ds-mount .fss4-ds-btn{padding:4px 10px;border-radius:4px;border:1px solid rgba(148,163,184,0.45);background:#1e293b;color:#f1f5f9;cursor:pointer;}
+.fss4-ds-mount .fss4-ds-btn-primary{background:#2563eb;border-color:#3b82f6;color:#ffffff;}
+.fss4-ds-mount .fss4-ds-label{display:block;margin-top:6px;font-weight:600;color:#cbd5e1;}
+.fss4-ds-mount .fss4-ds-meta{font-size:12px;margin:3px 0;}
+.fss4-ds-mount .fss4-ds-muted{color:#94a3b8;font-size:11px;}
+.fss4-ds-mount .fss4-ds-matrix-row{padding:6px 8px;margin:4px 0;border:1px solid rgba(148,163,184,0.28);border-radius:4px;background:rgba(15,23,42,0.58);}
+@media (max-width: 760px){
+	.fss4-ds-mount,.fss4-ds-mount .fss4-ds-view{max-width:100%;width:100%;padding:6px;}
+	.fss4-ds-mount .fss4-ds-columns{grid-template-columns:1fr !important;}
+	.fss4-ds-mount .fss4-ds-bar,.fss4-ds-mount .fss4-ds-actions,.fss4-ds-mount .fss4-ds-editor-top{flex-direction:column;align-items:stretch;}
+}
 </style>
 <style type="text/css">
 .fss4-maint-root,.fss4-maint-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
@@ -841,6 +865,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-node-editor.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-acl-editor.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-subscribe.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-dualstack.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -1142,6 +1167,9 @@ function init() {
 			}
 			if (typeof fss4_subscribe_sync_from_dbus === "function") {
 				fss4_subscribe_sync_from_dbus();
+			}
+			if (typeof fss4_dualstack_sync_from_dbus === "function") {
+				fss4_dualstack_sync_from_dbus();
 			}
 		} else {
 			check_node_migration_notice();
@@ -7647,6 +7675,9 @@ function get_dbus_data(cb) {
 					}
 					if (typeof fss4_subscribe_sync_from_dbus === "function") {
 						fss4_subscribe_sync_from_dbus();
+					}
+					if (typeof fss4_dualstack_sync_from_dbus === "function") {
+						fss4_dualstack_sync_from_dbus();
 					}
 					if (typeof cb === "function") {
 						cb(true);
@@ -23157,6 +23188,608 @@ function toggleKeyMask(o, show){
 	bindWindowListeners();
 }(window, document));
 </script>
+<script type="text/javascript" id="fss4-dualstack-page-script">
+(function(win, doc) {
+	"use strict";
+	var state = {
+		initialized: false,
+		unmounted: false,
+		routes: null,
+		options: {},
+		syncedFromDbus: false,
+		origPushState: null,
+		origReplaceState: null,
+		wrappedPushState: null,
+		wrappedReplaceState: null,
+		historyWrapped: false
+	};
+	var hasOwn = Object.prototype.hasOwnProperty;
+
+	function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+	function own(o, k) { return o !== null && o !== undefined && hasOwn.call(o, k); }
+	function mergePlain(a, b) {
+		var out = {}, k;
+		a = isObj(a) ? a : {};
+		b = isObj(b) ? b : {};
+		for (k in a) if (own(a, k)) out[k] = a[k];
+		for (k in b) if (own(b, k) && b[k] !== undefined) out[k] = b[k];
+		return out;
+	}
+	function trimStr(v) {
+		return String(v === null || v === undefined ? "" : v).replace(/^\s+|\s+$/g, "");
+	}
+	function isNavEnabled() {
+		if (typeof win.is_fss4_nav_enabled === "function") {
+			try { return Boolean(win.is_fss4_nav_enabled()); } catch (e) {}
+		}
+		return Boolean(win.Fss4Nav && typeof win.Fss4Nav.isEnabled === "function" && win.Fss4Nav.isEnabled());
+	}
+	function stripHashQuery(h) {
+		return String(h || "").split("?")[0];
+	}
+	function parseHashParams(h) {
+		var out = {};
+		var s = String(h || "");
+		var qi = s.indexOf("?");
+		if (qi === -1) return out;
+		var parts = s.slice(qi + 1).split("&");
+		for (var i = 0; i < parts.length; i++) {
+			if (!parts[i]) continue;
+			var eq = parts[i].indexOf("=");
+			var k = eq === -1 ? parts[i] : parts[i].slice(0, eq);
+			var v = eq === -1 ? "" : parts[i].slice(eq + 1);
+			try { k = decodeURIComponent(k); v = decodeURIComponent(v); } catch (e) {}
+			if (k) out[k] = v;
+		}
+		return out;
+	}
+	function serializeTargetHash(targetHash, params) {
+		var base = String(targetHash || "#rules");
+		if (base.charAt(0) !== "#") base = "#" + base;
+		if (!isObj(params)) return base;
+		var keys = Object.keys(params).sort();
+		var qs = [];
+		for (var i = 0; i < keys.length; i++) {
+			var v = params[keys[i]];
+			if (v === null || v === undefined || v === "") continue;
+			qs.push(encodeURIComponent(keys[i]) + "=" + encodeURIComponent(String(v)));
+		}
+		if (!qs.length) return base;
+		return base + (base.indexOf("?") === -1 ? "?" : "&") + qs.join("&");
+	}
+	function normalizeRoute(route) {
+		var r = stripHashQuery(route).replace(/^#/, "");
+		if (r === "dual" || r === "ipv6") return "dual";
+		return "editor";
+	}
+	function isDualstackHash(h) {
+		var base = stripHashQuery(h);
+		return base === "#rules" || base === "#dual" || base === "#ipv6";
+	}
+	function isNavHosted() {
+		return isNavEnabled() && Boolean(
+			doc.getElementById("fss4-page-shunt-rules") ||
+			doc.getElementById("fss4-page-ipv6")
+		);
+	}
+	function findNavCardHost(pageEl) {
+		if (!pageEl) return null;
+		var kids = pageEl.childNodes || [];
+		for (var i = 0; i < kids.length; i++) {
+			var c = kids[i];
+			if (c && typeof c.className === "string" && c.className.indexOf("fss4-page-card") !== -1) return c;
+		}
+		return pageEl;
+	}
+	function attachNavHosts() {
+		if (!isNavEnabled()) return false;
+		var pairs = [
+			["fss4-page-shunt-rules", "fss4-ds-editor"],
+			["fss4-page-ipv6", "fss4-ds-ipv6"]
+		];
+		var rootWrap = doc.getElementById("fss4-dualstack-root");
+		var attached = false;
+		for (var i = 0; i < pairs.length; i++) {
+			var pageEl = doc.getElementById(pairs[i][0]);
+			var mountEl = doc.getElementById(pairs[i][1]);
+			if (pageEl && mountEl) {
+				var host = findNavCardHost(pageEl);
+				if (mountEl.parentNode !== host) host.appendChild(mountEl);
+				mountEl.style.display = "block";
+				attached = true;
+			}
+		}
+		if (attached && rootWrap && rootWrap.style) rootWrap.style.display = "none";
+		return attached;
+	}
+	function hideLegacyPanels() {
+		for (var i = 0; i <= 10; i++) {
+			var t = doc.getElementById("tablet_" + i);
+			if (t && t.style) t.style.display = "none";
+		}
+		var ap = doc.getElementById("apply_button");
+		if (ap && ap.style) ap.style.display = "none";
+		var fs = doc.getElementById("ss_failover_save");
+		if (fs && fs.style) fs.style.display = "none";
+	}
+	function hideStandalone() {
+		if (isNavEnabled()) return false;
+		var ids = ["fss4-dualstack-root", "fss4-ds-editor", "fss4-ds-ipv6"];
+		for (var i = 0; i < ids.length; i++) {
+			var el = doc.getElementById(ids[i]);
+			if (el && el.style) el.style.display = "none";
+		}
+		return true;
+	}
+	function parseB64JsonArray(DS, rawB64) {
+		if (!rawB64 || typeof rawB64 !== "string") return null;
+		try {
+			var decoded = DS.base64DecodeUtf8(rawB64);
+			var parsed = decoded ? JSON.parse(decoded) : null;
+			return Array.isArray(parsed) ? parsed : null;
+		} catch (e) {
+			return null;
+		}
+	}
+	function decodeSchema2NodeSafe(DS, locKey, rawVal, secrets) {
+		var docObj = null;
+		if (typeof rawVal === "string" && rawVal) {
+			try {
+				var trimmed = trimStr(rawVal);
+				if (trimmed.charAt(0) === "{") {
+					docObj = JSON.parse(trimmed);
+				} else {
+					var dec = DS.base64DecodeUtf8(trimmed);
+					if (dec && dec.charAt(0) === "{") docObj = JSON.parse(dec);
+				}
+			} catch (e) {
+				docObj = null;
+			}
+		} else if (isObj(rawVal)) {
+			docObj = rawVal;
+		}
+		if (!isObj(docObj)) return null;
+		var loc = /^[0-9]+$/.test(locKey) ? Number(locKey) : null;
+		var ident = trimStr(docObj._identity || docObj.identity || "");
+		var srcTag = trimStr(docObj._source || docObj._profile_id || docObj.source || "");
+		var uid = trimStr(docObj._uid || "") || (srcTag && ident ? (srcTag + ":" + ident) : (ident || (loc !== null ? ("loc:" + loc) : locKey)));
+		var safeType = docObj.type !== undefined && docObj.type !== "" ? Number(docObj.type) : 0;
+		return {
+			locator: loc,
+			uid: uid,
+			identity: ident,
+			source: srcTag,
+			name: DS.redactText(trimStr(docObj.name || ("节点 #" + locKey)), secrets),
+			type: isFinite(safeType) ? safeType : 0,
+			ssObfs: trimStr(docObj.ss_obfs || docObj.ssObfs || ""),
+			hy2Obfs: trimStr(docObj.hy2_obfs || docObj.hy2Obfs || ""),
+			dialerRaw: trimStr(docObj._dialer_proxy || docObj.dialer_proxy || ""),
+			dialerIdent: trimStr(docObj._dialer_proxy_identity || ""),
+			state: "ready"
+		};
+	}
+	function readLiveNodes(DS, dbSs, dbFss, schema, secrets) {
+		var out = [];
+		var k, m;
+		if (schema !== 1 && isObj(dbFss)) {
+			var orderList = trimStr(dbFss.fss_node_order || "").split(",");
+			var orderedKeys = [];
+			for (var o = 0; o < orderList.length; o++) {
+				var oid = trimStr(orderList[o]);
+				if (oid && /^[0-9]+$/.test(oid) && own(dbFss, "fss_node_" + oid)) {
+					orderedKeys.push("fss_node_" + oid);
+				}
+			}
+			var fssKeys = Object.keys(dbFss);
+			for (k = 0; k < fssKeys.length; k++) {
+				if (/^fss_node_\d+$/.test(fssKeys[k]) && orderedKeys.indexOf(fssKeys[k]) === -1) {
+					orderedKeys.push(fssKeys[k]);
+				}
+			}
+			for (k = 0; k < orderedKeys.length; k++) {
+				var fKey = orderedKeys[k];
+				var idStr = fKey.slice("fss_node_".length);
+				var decoded = decodeSchema2NodeSafe(DS, idStr, dbFss[fKey], secrets);
+				if (decoded) out.push(decoded);
+			}
+		}
+		if (schema === 1 && isObj(dbSs)) {
+			var ssKeys = Object.keys(dbSs);
+			var s1Ids = [];
+			for (k = 0; k < ssKeys.length; k++) {
+				m = /^ssconf_basic_(?:name|server|type|_identity)_(\d+)$/.exec(ssKeys[k]);
+				if (m && s1Ids.indexOf(m[1]) === -1) s1Ids.push(m[1]);
+			}
+			s1Ids.sort(function(a, b) { return Number(a) - Number(b); });
+			for (k = 0; k < s1Ids.length; k++) {
+				var sid = s1Ids[k];
+				var sIdent = trimStr(dbSs["ssconf_basic__identity_" + sid] || dbSs["ssconf_basic_identity_" + sid] || "");
+				var sSrc = trimStr(dbSs["ssconf_basic__source_" + sid] || dbSs["ssconf_basic_source_" + sid] || "");
+				var sUid = (sSrc && sIdent) ? (sSrc + ":" + sIdent) : (sIdent || ("loc:" + sid));
+				var rawType = dbSs["ssconf_basic_type_" + sid];
+				var sType = (rawType !== undefined && rawType !== "") ? Number(rawType) : 0;
+				out.push({
+					locator: Number(sid),
+					uid: sUid,
+					identity: sIdent,
+					source: sSrc,
+					name: DS.redactText(trimStr(dbSs["ssconf_basic_name_" + sid] || ("节点 #" + sid)), secrets),
+					type: isFinite(sType) ? sType : 0,
+					ssObfs: trimStr(dbSs["ssconf_basic_ss_obfs_" + sid] || ""),
+					hy2Obfs: trimStr(dbSs["ssconf_basic_hy2_obfs_" + sid] || ""),
+					dialerRaw: trimStr(dbSs["ssconf_basic__dialer_proxy_" + sid] || ""),
+					dialerIdent: trimStr(dbSs["ssconf_basic__dialer_proxy_identity_" + sid] || ""),
+					state: "ready"
+				});
+			}
+		}
+		return out;
+	}
+	function readSystemRefFromDbus(schema, dbSs, dbFss, nodes) {
+		var rawId = schema === 2
+			? trimStr((dbFss && dbFss.fss_node_current) || (dbSs && dbSs.fss_node_current) || "")
+			: trimStr((dbSs && dbSs.ssconf_basic_node) || "");
+		var rawIdent = schema === 2
+			? trimStr((dbFss && dbFss.fss_node_current_identity) || (dbSs && (dbSs.fss_node_current_identity || dbSs.fss_current_node_identity)) || "")
+			: trimStr((dbSs && (dbSs.fss_node_current_identity || dbSs.fss_current_node_identity)) || "");
+		if (!rawId && !rawIdent) return null;
+		var matched = null;
+		if (rawIdent) {
+			var matches = [];
+			for (var i = 0; i < nodes.length; i++) {
+				if (nodes[i].identity && nodes[i].identity === rawIdent) matches.push(nodes[i]);
+			}
+			if (matches.length === 1) {
+				matched = matches[0];
+			} else {
+				return {
+					owner: "sys", role: "system", family: "both", active: true, binding: "fixed",
+					uid: null, locator: null, identity: rawIdent, mismatch: true, ambiguous: matches.length > 1,
+					front: "inherit", frontUid: null
+				};
+			}
+		} else if (rawId && /^[0-9]+$/.test(rawId)) {
+			for (var j = 0; j < nodes.length; j++) {
+				if (nodes[j].locator === Number(rawId)) { matched = nodes[j]; break; }
+			}
+		}
+		return {
+			owner: "sys", role: "system", family: "both", active: true, binding: "fixed",
+			uid: matched ? matched.uid : null,
+			locator: matched ? matched.locator : (/^[0-9]+$/.test(rawId) ? Number(rawId) : null),
+			identity: matched && matched.identity ? matched.identity : (rawIdent || ""),
+			front: "inherit", frontUid: null
+		};
+	}
+	function readFallbackFromDbus(dbSs) {
+		var raw = trimStr((dbSs && dbSs.ss_basic_shunt_default_node) || "");
+		var ident = trimStr((dbSs && dbSs.ss_basic_shunt_default_node_identity) || "");
+		var dRaw = trimStr((dbSs && dbSs.ss_basic_shunt_default_dialer_node) || "");
+		var dIdent = trimStr((dbSs && dbSs.ss_basic_shunt_default_dialer_node_identity) || "");
+		var upperVal = raw.toUpperCase();
+		if (upperVal === "DIRECT") return {binding: "direct", targetUid: null, locator: null};
+		if (upperVal === "REJECT" || upperVal === "BLOCK") return {binding: "reject", targetUid: null, locator: null};
+		var frontMode = !dRaw ? "inherit" : (dRaw.toUpperCase() === "NONE" ? "none" : "fixed");
+		if (!raw || upperVal === "FOLLOW") {
+			return {binding: "follow", targetUid: null, locator: null, front: frontMode, frontId: dRaw, frontIdentity: dIdent};
+		}
+		if (/^[0-9]+$/.test(raw)) {
+			return {binding: "fixed", locator: Number(raw), targetUid: null, identity: ident, front: frontMode, frontId: dRaw, frontIdentity: dIdent};
+		}
+		return {binding: "fixed", targetUid: raw, locator: null, identity: ident, front: frontMode, frontId: dRaw, frontIdentity: dIdent};
+	}
+	function readGlobal6FromDbus(dbSs) {
+		var outb = trimStr((dbSs && dbSs.ss_basic_proxy_ipv6_outbound) || "follow").toLowerCase();
+		if (outb !== "node" && outb !== "direct" && outb !== "reject" && outb !== "follow") outb = "follow";
+		var nodeRaw = trimStr((dbSs && dbSs.ss_basic_proxy_ipv6_node) || "");
+		var ident = trimStr((dbSs && dbSs.ss_basic_proxy_ipv6_node_identity) || "");
+		if (outb === "node") {
+			return {
+				mode: "node",
+				locator: /^[0-9]+$/.test(nodeRaw) ? Number(nodeRaw) : null,
+				targetUid: /^[0-9]+$/.test(nodeRaw) ? null : (nodeRaw || null),
+				identity: ident
+			};
+		}
+		return {mode: outb, locator: null, targetUid: null, identity: ""};
+	}
+	function readAclFromDbus(DS, dbSs, secrets) {
+		var STRICT_ACL_KEY_RE = /^ss_acl_(?:default_(?:mode|mode_format|ports|udp|quic)|(?:match|ip|mac|name|mode|port|udp|quic)_\d+)$/;
+		var src = isObj(win.db_acl) && Object.keys(win.db_acl).length > 0 ? win.db_acl : dbSs;
+		var aclKv = {};
+		var hasAcl = false;
+		if (isObj(src)) {
+			var keys = Object.keys(src);
+			for (var i = 0; i < keys.length; i++) {
+				if (STRICT_ACL_KEY_RE.test(keys[i])) {
+					var rawV = String(src[keys[i]] === null || src[keys[i]] === undefined ? "" : src[keys[i]]);
+					aclKv[keys[i]] = DS.redactText(rawV, secrets);
+					hasAcl = true;
+				}
+			}
+		}
+		var mainMode = /^[0123567]$/.test(String((dbSs && dbSs.ss_basic_mode) || "")) ? Number(dbSs.ss_basic_mode) : 7;
+		return hasAcl ? {kv: aclKv, mainMode: mainMode} : {rows: [], mainMode: mainMode, dnsHijack: true};
+	}
+	function buildManagerOptions(options) {
+		var DS = win.Fss4Dualstack;
+		options = isObj(options) ? options : {};
+		var dbSs = isObj(win.db_ss) ? win.db_ss : {};
+		var dbFss = isObj(win.db_fss) ? win.db_fss : {};
+		var mergedRaw = mergePlain(mergePlain(dbSs, dbFss), options.kv || {});
+		var collectedSecrets = DS.collectSecretsFromKv(mergedRaw);
+		if (Array.isArray(options.secrets)) {
+			for (var si = 0; si < options.secrets.length; si++) {
+				if (typeof options.secrets[si] === "string" && collectedSecrets.indexOf(options.secrets[si]) === -1) {
+					collectedSecrets.push(options.secrets[si]);
+				}
+			}
+		}
+		var rawRulesArr = parseB64JsonArray(DS, dbSs.ss_basic_shunt_rules || "");
+		var liveRules = Array.isArray(options.rules) ? options.rules
+			: (rawRulesArr !== null ? rawRulesArr : []);
+		var rawCustomArr = parseB64JsonArray(DS, dbSs.ss_basic_shunt_custom_presets || "");
+		var liveCustomRaw = Array.isArray(options.customPresets) ? options.customPresets
+			: (rawCustomArr !== null ? rawCustomArr : []);
+		var liveCustom = DS.redactTree(liveCustomRaw, collectedSecrets);
+		var manifest = Array.isArray(options.manifest) ? options.manifest
+			: (Array.isArray(win.SHUNT_PRESET_MANIFEST) ? win.SHUNT_PRESET_MANIFEST : []);
+		var pkgType = options.edition || options.pkgType || (String(win.PKG_TYPE || dbSs.ss_basic_pkg_type || "").toLowerCase() === "lite" ? "lite" : "full");
+		var rawSchemaStr = trimStr((dbSs && dbSs.fss_data_schema) || (dbFss && dbFss.fss_data_schema) || "");
+		var schema = options.schema !== undefined ? Number(options.schema) : (rawSchemaStr === "1" ? 1 : (rawSchemaStr === "2" ? 2 : 1));
+		var nodes = Array.isArray(options.nodes) ? options.nodes : readLiveNodes(DS, dbSs, dbFss, schema, collectedSecrets);
+		var safeKv = DS.sanitizeKv(mergedRaw, collectedSecrets);
+		var mopts = {
+			mode: options.mode !== undefined ? String(options.mode) : String(dbSs.ss_basic_mode || "7"),
+			schema: schema,
+			edition: pkgType,
+			manifest: manifest,
+			rules: liveRules,
+			customPresets: liveCustom,
+			nodes: nodes,
+			systemRef: options.systemRef !== undefined ? options.systemRef : readSystemRefFromDbus(schema, dbSs, dbFss, nodes),
+			fallback: isObj(options.fallback) ? options.fallback : readFallbackFromDbus(dbSs),
+			global6: isObj(options.global6) ? options.global6 : readGlobal6FromDbus(dbSs),
+			acl: isObj(options.acl) ? options.acl : readAclFromDbus(DS, dbSs, collectedSecrets),
+			entry6: options.entry6 !== undefined ? Boolean(options.entry6) : String(dbSs.ss_basic_proxy_ipv6 || "0") === "1",
+			policy6: options.policy6 || (String(dbSs.ss_basic_proxy_ipv6_priority || "") === "override" ? "override" : "fallback"),
+			nodeV4Only: options.nodeV4Only !== undefined ? Boolean(options.nodeV4Only) : String(dbSs.ss_basic_node_ipv4_only || "0") === "1",
+			hotReloadEnabled: options.hotReloadEnabled !== undefined ? Boolean(options.hotReloadEnabled) : String(dbSs.ss_basic_shunt_hot_reload || "1") !== "0",
+			kv: safeKv,
+			secrets: collectedSecrets
+		};
+		/* Zero unsolicited pre-DBus fss4_draft_get_session() init! Only bind if explicitly passed OR DBus synced & already active. */
+		if (options.draftSession !== undefined) {
+			mopts.draftSession = options.draftSession;
+		} else if (state.syncedFromDbus && typeof win.fss4_draft_is_active === "function" && win.fss4_draft_is_active() && typeof win.fss4_draft_get_session === "function") {
+			try { mopts.draftSession = win.fss4_draft_get_session(); } catch (eD) {}
+		}
+		if (options.assetMaterials !== undefined) mopts.assetMaterials = options.assetMaterials;
+		if (options.dnsRecords !== undefined) mopts.dnsRecords = options.dnsRecords;
+		if (options.loadedEvidence !== undefined) mopts.loadedEvidence = options.loadedEvidence;
+		if (options.epoch !== undefined) mopts.epoch = options.epoch;
+		if (options.unrelatedDrafts !== undefined) mopts.unrelatedDrafts = options.unrelatedDrafts;
+		return mopts;
+	}
+	function activeDualstackRouteFromNav() {
+		if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.getDiagnostics === "function") {
+			var diag = win.Fss4Nav.getDiagnostics();
+			if (diag && diag.activePageId === "ipv6") return "dual";
+			if (diag && diag.activePageId === "shunt-rules") return "editor";
+		}
+		var h = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		return isDualstackHash(h) ? normalizeRoute(h) : null;
+	}
+	function wrapHistory() {
+		if (state.historyWrapped || !win || !win.history) return;
+		var h = win.history;
+		var origPush = typeof h.pushState === "function" ? h.pushState : null;
+		var origReplace = typeof h.replaceState === "function" ? h.replaceState : null;
+		if (origPush) {
+			state.origPushState = origPush;
+			state.wrappedPushState = function() {
+				var ret = origPush.apply(h, arguments);
+				if (state.historyWrapped) syncRoute();
+				return ret;
+			};
+			h.pushState = state.wrappedPushState;
+		}
+		if (origReplace) {
+			state.origReplaceState = origReplace;
+			state.wrappedReplaceState = function() {
+				var ret = origReplace.apply(h, arguments);
+				if (state.historyWrapped) syncRoute();
+				return ret;
+			};
+			h.replaceState = state.wrappedReplaceState;
+		}
+		state.historyWrapped = true;
+	}
+	function unwrapHistory() {
+		if (!state.historyWrapped || !win || !win.history) return;
+		if (state.origPushState && win.history.pushState === state.wrappedPushState) {
+			win.history.pushState = state.origPushState;
+		}
+		if (state.origReplaceState && win.history.replaceState === state.wrappedReplaceState) {
+			win.history.replaceState = state.origReplaceState;
+		}
+		state.origPushState = null;
+		state.origReplaceState = null;
+		state.wrappedPushState = null;
+		state.wrappedReplaceState = null;
+		state.historyWrapped = false;
+	}
+	function init(options) {
+		if (typeof win.Fss4Dualstack === "undefined") return null;
+		options = isObj(options) ? options : {};
+		var recreate = options.recreate === true;
+		if (state.initialized && !recreate) {
+			if (isNavEnabled() && attachNavHosts() && state.routes) state.routes.syncAll();
+			return state.routes;
+		}
+		wrapHistory();
+		state.options = mergePlain(state.options, options);
+		var mopts = buildManagerOptions(state.options);
+		state.routes = win.Fss4Dualstack.mountDualstackRoutes({
+			document: doc,
+			managerOptions: mopts,
+			onNavigate: function(targetHash, params) {
+				var fullHash = serializeTargetHash(targetHash, params);
+				if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.navigateHash === "function") {
+					win.Fss4Nav.navigateHash(fullHash);
+					syncRoute();
+				} else if (!isNavEnabled()) {
+					if (win.location) win.location.hash = fullHash;
+					if (isDualstackHash(fullHash)) show(fullHash);
+					else hideStandalone();
+				}
+			}
+		});
+		state.initialized = true;
+		state.unmounted = false;
+		if (isNavEnabled() && attachNavHosts() && state.routes) {
+			if (state.routes.editor) state.routes.editor.show();
+			if (state.routes.dual) state.routes.dual.show();
+		}
+		return state.routes;
+	}
+	function show(route, options) {
+		if (typeof win.Fss4Dualstack === "undefined") return null;
+		state.unmounted = false;
+		if (!state.initialized) init(options || {});
+		else if (isObj(options) && Object.keys(options).length > 0) init(mergePlain(options, {recreate: true}));
+		var r = normalizeRoute(route);
+		if (isNavEnabled() && attachNavHosts()) {
+			var navHandle = state.routes ? state.routes[r] : null;
+			if (navHandle) navHandle.show();
+			return navHandle;
+		}
+		hideLegacyPanels();
+		var rootWrap = doc.getElementById("fss4-dualstack-root");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "block";
+		return state.routes ? state.routes.show(r) : null;
+	}
+	function openEditor(ruleIdOrSpec, entryOpts) {
+		if (!state.initialized) init({});
+		if (!state.routes || !state.routes.manager) return null;
+		/* If #87 ShuntRulesPage is mounted and dualstack has no dirty edits yet, refresh read-only rule list from #87 when needed */
+		if (win.Fss4ShuntRulesPage && typeof win.Fss4ShuntRulesPage.getManager === "function") {
+			var srMgr = win.Fss4ShuntRulesPage.getManager();
+			var dsDiff = state.routes.manager.getDraftDiff();
+			if (srMgr && typeof srMgr.getRules === "function" && (!dsDiff || !dsDiff.dirty)) {
+				var srRules = srMgr.getRules();
+				if (Array.isArray(srRules) && srRules.length > 0 && state.routes.manager.getRules().length === 0) {
+					init(mergePlain(state.options, {rules: srRules, recreate: true}));
+				}
+			}
+		}
+		var prev = state.routes.manager.openRuleEditor(ruleIdOrSpec, entryOpts || {sourceEntry: "rules"});
+		state.routes.syncAll();
+		if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.navigateHash === "function") {
+			var src = (entryOpts && (entryOpts.sourceEntry || entryOpts.source)) || "rules";
+			win.Fss4Nav.navigateHash(serializeTargetHash("#rules", {editor: "1", source: src}));
+			syncRoute();
+		} else if (!isNavEnabled()) {
+			show("editor");
+		}
+		return prev;
+	}
+	function getHandle(route) {
+		if (!state.routes) return null;
+		return state.routes[normalizeRoute(route)] || null;
+	}
+	function unmount() {
+		unwrapHistory();
+		state.unmounted = true;
+		if (!state.routes) return false;
+		state.routes.unmount();
+		hideStandalone();
+		state.initialized = false;
+		state.routes = null;
+		return true;
+	}
+	function syncFromDbus() {
+		state.syncedFromDbus = true;
+		if (typeof win.Fss4Dualstack === "undefined") return false;
+		if (state.initialized && state.routes && state.routes.manager) {
+			var diff = state.routes.manager.getDraftDiff();
+			var edVm = state.routes.manager.getViewModel("editor");
+			if ((diff && diff.dirty) || (edVm && edVm.editor && edVm.editor.open) || (edVm && edVm.pendingProtection && edVm.pendingProtection.active)) {
+				if (isNavEnabled()) attachNavHosts();
+				return false;
+			}
+		}
+		init(mergePlain(state.options, {recreate: true}));
+		return true;
+	}
+	function syncRoute() {
+		if (state.unmounted) return false;
+		var h = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		var params = parseHashParams(h);
+		if (isNavEnabled()) {
+			if (state.initialized && attachNavHosts() && state.routes) {
+				var r = activeDualstackRouteFromNav();
+				if (r === "editor" && params.editor === "1" && params.rule && state.routes.manager) {
+					var curVm = state.routes.manager.getViewModel("editor");
+					if (!curVm.editor || !curVm.editor.open || (curVm.editor.rule && curVm.editor.rule.id !== params.rule)) {
+						state.routes.manager.openRuleEditor(params.rule, {sourceEntry: params.source || "rules"});
+					}
+				}
+				if (r && state.routes[r]) state.routes[r].render();
+			}
+			return true;
+		}
+		if (isDualstackHash(h)) {
+			show(h);
+			return true;
+		}
+		hideStandalone();
+		return false;
+	}
+	function handleNavClick(ev) {
+		if (!isNavEnabled() || !state.initialized) return;
+		var cur = ev && ev.target ? ev.target : null;
+		var foundHash = false;
+		while (cur && cur !== doc) {
+			if (typeof cur.getAttribute === "function" && cur.getAttribute("data-fss4-hash")) {
+				foundHash = true;
+				break;
+			}
+			cur = cur.parentNode;
+		}
+		if (!foundHash) return;
+		if (typeof win.setTimeout === "function") win.setTimeout(syncRoute, 0);
+		else syncRoute();
+	}
+
+	win.fss4_dualstack_sync_from_dbus = syncFromDbus;
+	win.Fss4DualstackPage = {
+		init: init,
+		show: show,
+		openEditor: openEditor,
+		unmount: unmount,
+		hideStandalone: hideStandalone,
+		syncFromDbus: syncFromDbus,
+		syncRoute: syncRoute,
+		getHandle: getHandle,
+		getManager: function() { return state.routes ? state.routes.manager : null; },
+		isNavHosted: isNavHosted
+	};
+
+	if (doc && typeof doc.addEventListener === "function") {
+		doc.addEventListener("DOMContentLoaded", function() {
+			if (typeof win.Fss4Dualstack === "undefined") return;
+			init({});
+			if (!isNavEnabled() && win.location && isDualstackHash(win.location.hash)) show(win.location.hash);
+		}, false);
+		doc.addEventListener("click", handleNavClick, false);
+	}
+	if (win && typeof win.addEventListener === "function") {
+		win.addEventListener("hashchange", syncRoute, false);
+		win.addEventListener("popstate", syncRoute, false);
+	}
+}(window, document));
+</script>
 </head>
 <body id="app" skin='<% nvram_get("sc_skin"); %>' onload="init();">
 	<div id="TopBanner"></div>
@@ -24530,6 +25163,10 @@ function toggleKeyMask(o, show){
 											<div id="fss4-subscribe-root" class="fss4-sub-root" style="display: none;">
 												<div id="fss4-sub-profiles" class="fss4-sub-mount" data-fss4-sub-route="profiles" style="display: none;"></div>
 												<div id="fss4-sub-defaults" class="fss4-sub-mount" data-fss4-sub-route="defaults" style="display: none;"></div>
+											</div>
+											<div id="fss4-dualstack-root" class="fss4-ds-root" style="display: none;">
+												<div id="fss4-ds-editor" class="fss4-ds-mount" data-fss4-dual-route="editor" style="display: none;"></div>
+												<div id="fss4-ds-ipv6" class="fss4-ds-mount" data-fss4-dual-route="dual" style="display: none;"></div>
 											</div>
 											<div class="apply_gen" id="log_switch_panel" style="display:none;padding-top:10px;">
 												<div class="log-switch-bar">

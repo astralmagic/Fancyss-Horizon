@@ -610,6 +610,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         self.assertIn("fss4-node-editor.js", build_src)
         self.assertIn("fss4-acl-editor.js", build_src)
         self.assertIn("fss4-subscribe.js", build_src)
+        self.assertIn("fss4-dualstack.js", build_src)
         self.assertIn("ss_fss4_bridge.sh", build_src)
         js_case = re.search(r'for fss4_js in \./shadowsocks/res/fss4-\*\.js;[\s\S]*?case "\$\{fss4_js##\*/\}" in\s*\n\s*([A-Za-z0-9_.|-]+)\)', build_src)
         self.assertIsNotNone(js_case, "build.sh fss4-*.js allowlist case missing")
@@ -636,6 +637,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-node-editor.js",
             "shadowsocks/res/fss4-acl-editor.js",
             "shadowsocks/res/fss4-subscribe.js",
+            "shadowsocks/res/fss4-dualstack.js",
         ):
             self.assertIn(req_js, allowlisted_js)
         self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
@@ -717,6 +719,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                         self.assertEqual(asp_js, fss4_js, f"ASP script tags must match packaged res/fss4-*.js in {platform} {pkgtype}")
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-maintenance.js").read(), MAINT_JS.read_bytes())
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-shunt-rules.js").read(), (ROOT / "fancyss/res/fss4-shunt-rules.js").read_bytes())
+                        self.assertEqual(tf.extractfile("shadowsocks/res/fss4-dualstack.js").read(), (ROOT / "fancyss/res/fss4-dualstack.js").read_bytes())
                         self.assertIn("shadowsocks/res/shunt_manifest.json.js", names)
                         packed_manifest_bytes = tf.extractfile("shadowsocks/res/shunt_manifest.json.js").read()
                         src_manifest_bytes = (ROOT / "fancyss/res/shunt_manifest.json.js").read_bytes()
@@ -746,7 +749,10 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                     self.assertIn('data-fss4-shunt-route="library"', mod_text)
                     self.assertIn('data-fss4-shunt-route="custom"', mod_text)
                     self.assertNotRegex(mod_text, r'id="fss4-shunt-(?:rules|presets|custom)-main"[^>]*data-fss4-hash')
-                    for script_id in ("fss4-maintenance-page-script", "fss4-shunt-rules-page-script"):
+                    self.assertIn('data-fss4-dual-route="editor"', mod_text)
+                    self.assertIn('data-fss4-dual-route="dual"', mod_text)
+                    self.assertNotRegex(mod_text, r'id="fss4-ds-(?:editor|ipv6)"[^>]*data-fss4-hash')
+                    for script_id in ("fss4-maintenance-page-script", "fss4-shunt-rules-page-script", "fss4-dualstack-page-script"):
                         sm = re.search(rf'<script type="text/javascript" id="{script_id}">([\s\S]*?)</script>', mod_text)
                         self.assertIsNotNone(sm, f"{script_id} removed in {platform} {pkgtype}")
                         chk = subprocess.run([self.node_bin, "-e", "new (require('vm').Script)(require('fs').readFileSync(0,'utf8'))"],
