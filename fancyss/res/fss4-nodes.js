@@ -489,6 +489,13 @@
 		return {status: 'bad_json', doc: null};
 	}
 
+	function lookupLatency(byUid, byLocator, uid, locator, identityState) {
+		if (identityState !== 'valid' || !uid || /^loc:/.test(uid)) return null;
+		if (own(byUid, uid)) return byUid[uid];
+		var entry = locator !== null && own(byLocator, String(locator)) ? byLocator[String(locator)] : null;
+		return entry && (entry.nodeUid || entry.uid) === uid ? entry : null;
+	}
+
 	function normalizeLatencyEntry(raw) {
 		if (!isObj(raw)) {
 			return {
@@ -506,6 +513,7 @@
 		if (st === 'canceled' || st === 'cancelled' || raw.canceled === true) status = 'canceled';
 		else if (st === 'ok' || st === 'success' || st === 's' || (st === '' && ms !== null)) status = 'ok';
 		else if (st === 'timeout' || st === 't') status = 'timeout';
+		else if (['testing', 'queued', 'expired', 'stopped', 'no_timestamp', 'clock_skew', 'config_invalid', 'process_not_ready', 'runtime_config_failed'].indexOf(st) >= 0) status = st;
 		else if (st === 'fail' || st === 'failed' || st === 'error' || st === 'f') status = 'failed';
 		return {
 			status: status,
@@ -713,9 +721,7 @@
 			var rawServer = extractServerHost(p.doc);
 			var rawPort = extractServerPort(p.doc);
 			var hasDupName = Boolean(nes(p.doc.name) && (nameFreq[trimStr(p.doc.name)] || 0) > 1);
-			var latRaw = own(latencyMap, stableUid)
-				? latencyMap[stableUid]
-				: (p.identity && own(latencyMap, p.identity) ? latencyMap[p.identity] : (p.locator !== null && own(latencyByLoc, String(p.locator)) ? latencyByLoc[String(p.locator)] : null));
+			var latRaw = lookupLatency(latencyMap, latencyByLoc, stableUid, p.locator, identityState);
 
 			return {
 				uid: stableUid,
@@ -2293,6 +2299,14 @@
 		var profileNames = deepClone(opts.profileNames || {});
 		var latencyByUid = deepClone(opts.latencyByUid || {});
 		var latencyByLocator = deepClone(opts.latencyByLocator || {});
+		var latencyNotice = null;
+		function latencyRow(n) {
+			if (!n || n.uidFallback || n.identityState !== 'valid' || typeof opts.getLatencyController !== 'function') return null;
+			var ctl = opts.getLatencyController();
+			if (!ctl || typeof ctl.getNodeSampleView !== 'function') return null;
+			var row = ctl.getNodeSampleView(n.uid);
+			return row && row.nodeUid === n.uid && String(row.locator) === String(n.locator) ? row : null;
+		}
 		var confsFallback = isObj(opts.confs) ? deepClone(opts.confs) : null;
 		var ssNodesFallback = Array.isArray(opts.ssNodes) ? opts.ssNodes.slice() : null;
 		var draftSession = opts.draftSession || null;
@@ -2405,9 +2419,12 @@
 				: null;
 
 			var nodes = pendingLayer.parsed.nodes.map(function(n) {
-				var latRaw = own(latencyByUid, n.uid)
-					? latencyByUid[n.uid]
-					: (n.identity && own(latencyByUid, n.identity) ? latencyByUid[n.identity] : (n.locator !== null && own(latencyByLocator, String(n.locator)) ? latencyByLocator[String(n.locator)] : null));
+				var latRaw = lookupLatency(latencyByUid, latencyByLocator, n.uid, n.locator, n.identityState);
+				var live = latencyRow(n);
+				if (live) {
+					latRaw = {status: live.state, latencyMs: live.latencyMs, sampledAt: live.sampledAt,
+						errorText: live.displayText, method: live.method, family: live.family};
+				}
 				var loadedEntries = loadedLayer && own(loadedLayer.entriesByUid, n.uid) ? loadedLayer.entriesByUid[n.uid] : [];
 				var allPendingEntries = own(pendingLayer.entriesByUid, n.uid) ? pendingLayer.entriesByUid[n.uid] : [];
 				var loadedSig = {};
@@ -2621,6 +2638,7 @@
 				node: pv,
 				actions: evaluateRoleActions(n, {shuntRules: snap.shuntRules}),
 				entries: evaluateDetailEntries(n, effPrefs, state.temporaryHide),
+				latencyNotice: latencyNotice && latencyNotice.uid === n.uid ? latencyNotice.message : null,
 				shuntRules: snap.shuntRules.map(function(r) {
 					var conflict4 = checkRuleFrontConflict(r.raw, n, snap.nodesByLoc, '4');
 					var conflict6 = checkRuleFrontConflict(r.raw, n, snap.nodesByLoc, '6');
@@ -2861,6 +2879,7 @@
 
 			if (state.selectedUid !== target.uid) {
 				clearShareState('selection_changed');
+				latencyNotice = null;
 				state.roleEditor = null;
 				state.precheckPanel = null;
 			}
@@ -2876,6 +2895,7 @@
 
 		function closeDetail() {
 			clearShareState('detail_closed');
+			latencyNotice = null;
 			state.roleEditor = null;
 			state.precheckPanel = null;
 			state.detailOpen = false;
@@ -3350,6 +3370,19 @@
 					? Drafts.buildIndependentTask({kind: 'latency', params: {uid: node.uid, locator: node.locator}, savedKv: savedKv})
 					: {kind: 'independent_task', taskKind: 'latency', scope: 'task.speedtest', draftIncluded: false, carriedDraftCount: 0};
 				var latRes = {ok: true, entry: 'latencyTest', issue: '#97', targetHash: '#speed', nodeUid: node.uid, locator: node.locator, task: taskDesc, writes: 0};
+				latencyNotice = null;
+				if (typeof opts.getLatencyController === 'function') {
+					var ctl = opts.getLatencyController();
+					var res = ctl && latencyRow(node) && typeof ctl.startSingleTest === 'function'
+						? ctl.startSingleTest(node.uid) : null;
+					if (!res || !res.ok) {
+						latRes.ok = false;
+						latRes.code = res && res.code || 'LATENCY_IDENTITY_UNAVAILABLE';
+						latencyNotice = {uid: node.uid, message: !res ? '尚未取得与当前节点身份一致的测速资料，请刷新节点库。'
+							: (res.code === 'RUNNER_UNAVAILABLE' ? '测速执行器尚未接入，已保留上次结果。'
+							: (res.code === 'FEATURE_DISABLED' ? '请先在延迟测试页启用测速。' : '未能发起测速，请在延迟测试页查看状态。'))};
+					}
+				}
 				recordAudit('detail_entry_latency', {uid: node.uid, locator: node.locator});
 				return latRes;
 			}
@@ -3807,6 +3840,7 @@
 				? (String(detail.node.latency.ms) + ' ms' + (detail.node.latency.sampledAt ? (' · 采样时间 ' + detail.node.latency.sampledAt) : ''))
 				: ((detail.node.latency.errorText || '未测速') + (detail.node.latency.sampledAt ? (' · 采样时间 ' + detail.node.latency.sampledAt) : ''));
 			panel.appendChild(mkEl(doc, 'div', 'fss4-nodes-line', '延迟：' + latText + '（测速失败不隐藏用途徽章）'));
+			if (detail.latencyNotice) panel.appendChild(mkEl(doc, 'div', 'fss4-nodes-disabled-reason', detail.latencyNotice));
 			panel.appendChild(mkEl(doc, 'div', 'fss4-nodes-line', '复制预览：' + detail.node.copyPreview));
 
 			panel.appendChild(renderUsageSection('已加载用途 (loaded)', detail.node.usage.loaded, detail.node.usage.loadedKnown, 'loaded'));
