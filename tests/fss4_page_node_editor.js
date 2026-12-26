@@ -350,6 +350,24 @@ function makePageSandbox({pkgType = 'full', hash = '', navEnabled = false, dbSs 
 	assert.equal(vm2.fields.name, 'HK-Alpha');
 	assert.ok(!edPage.textContent.includes(SECRET_UUID), 'raw UUID must NEVER appear in DOM');
 
+	// An explicit stable ID cannot fall back to a reused slot, even with a previous edit open.
+	for (const q of ['uid=gone%3Au2&locator=2', 'uid=A%3Au2&locator=8', 'uid=A%3Au2&locator=bad']) {
+		pNav.sandbox.Fss4Nav.navigateHash('#config?' + q);
+		const store = pNav.sandbox.Fss4NodeEditorPage.getStore();
+		assert.equal(store.getViewModel().mode, 'not_found', q);
+		assert.equal(store.getViewModel().uid, null);
+		assert.notEqual(store.getViewModel().fields.name, 'HK-Alpha');
+		assert.equal(store.setField('name', 'Mistaken edit').ok, false);
+		assert.equal(store.stageToDraft().code, 'NO_ACTIVE_NODE');
+		assert.equal(store.getStagedNodes().length, 0);
+	}
+	for (const q of ['locator=2', 'uid=A%3Au2&locator=2']) {
+		pNav.sandbox.Fss4Nav.navigateHash('#config?' + q);
+		assert.equal(pNav.sandbox.Fss4NodeEditorPage.getStore().getViewModel().uid, 'A:u2');
+	}
+	assert.equal(JSON.stringify(pNav.sandbox.db_fss), pNav.dbFssBefore);
+	assert.equal(pNav.getLegacyCalls(), 0);
+
 	// Direct history.pushState('#config?uid=local:u8') opens Hy2 node, XSS stays literal textContent!
 	pNav.sandbox.history.pushState({}, '', '#config?uid=local:u8');
 	const vm8 = pNav.sandbox.Fss4NodeEditorPage.getStore().getViewModel();
