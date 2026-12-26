@@ -808,6 +808,32 @@ body[skin="TS"] select option {
 	.fss4-ds-mount .fss4-ds-columns{grid-template-columns:1fr !important;}
 	.fss4-ds-mount .fss4-ds-bar,.fss4-ds-mount .fss4-ds-actions,.fss4-ds-mount .fss4-ds-editor-top{flex-direction:column;align-items:stretch;}
 }
+.fss4-wb-root,.fss4-wb-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;}
+.fss4-wb-mount{padding:10px;margin-top:10px;border:1px solid rgba(148,163,184,0.35);border-radius:6px;background:rgba(15,23,42,0.45);color:#e2e8f0;font-size:12px;line-height:1.5;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-wb-mount .fss4-wb-title{margin:0 0 8px 0;font-size:14px;font-weight:700;color:#f8fafc;}
+.fss4-wb-mount .fss4-wb-subtitle{margin:8px 0 6px 0;font-size:13px;font-weight:600;color:#cbd5e1;}
+.fss4-wb-mount .fss4-wb-summary-bar,.fss4-wb-mount .fss4-wb-pills,.fss4-wb-mount .fss4-wb-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;}
+.fss4-wb-mount .fss4-wb-pill{padding:2px 8px;border-radius:4px;background:rgba(30,41,59,0.85);border:1px solid rgba(148,163,184,0.3);}
+.fss4-wb-mount .fss4-wb-pill-err{background:rgba(153,27,27,0.45);border-color:rgba(248,113,113,0.6);color:#fecaca;}
+.fss4-wb-mount .fss4-wb-pill-warn{background:rgba(146,64,14,0.45);border-color:rgba(251,191,36,0.6);color:#fde68a;}
+.fss4-wb-mount .fss4-wb-guide,.fss4-wb-mount .fss4-wb-section,.fss4-wb-mount .fss4-wb-group,.fss4-wb-mount .fss4-wb-card{padding:8px;margin:8px 0;border:1px solid rgba(148,163,184,0.28);border-radius:5px;background:rgba(15,23,42,0.65);box-sizing:border-box;min-width:0;}
+.fss4-wb-mount .fss4-wb-card.is-error-focus{border-color:#f87171;box-shadow:0 0 0 1px rgba(248,113,113,0.75);}
+.fss4-wb-mount .fss4-wb-card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;}
+.fss4-wb-mount .fss4-wb-label{font-weight:600;color:#f1f5f9;}
+.fss4-wb-mount .fss4-wb-textarea{width:100%;max-width:100%;min-height:96px;box-sizing:border-box;padding:6px;border-radius:4px;border:1px solid rgba(148,163,184,0.45);background:#0f172a;color:#f8fafc;font-family:monospace;font-size:12px;line-height:1.45;}
+.fss4-wb-mount .fss4-wb-btn{padding:4px 10px;border-radius:4px;border:1px solid rgba(148,163,184,0.45);background:#1e293b;color:#f1f5f9;cursor:pointer;}
+.fss4-wb-mount .fss4-wb-btn-sm{padding:2px 8px;font-size:11px;}
+.fss4-wb-mount .fss4-wb-btn-primary{background:#2563eb;border-color:#3b82f6;color:#ffffff;}
+.fss4-wb-mount .fss4-wb-notice{padding:6px 8px;margin:6px 0;border-radius:4px;background:rgba(30,64,175,0.28);border:1px solid rgba(96,165,250,0.45);}
+.fss4-wb-mount .fss4-wb-alert,.fss4-wb-mount .fss4-wb-err-item{padding:6px 8px;margin:6px 0;border-radius:4px;background:rgba(153,27,27,0.35);border:1px solid rgba(248,113,113,0.55);color:#fecaca;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;}
+.fss4-wb-mount .fss4-wb-conflict-item,.fss4-wb-mount .fss4-wb-overlap-item,.fss4-wb-mount .fss4-wb-set-row{padding:6px 8px;margin:4px 0;border-radius:4px;background:rgba(30,41,59,0.55);border:1px solid rgba(148,163,184,0.28);overflow-wrap:anywhere;word-break:break-word;}
+.fss4-wb-mount .fss4-wb-set-row.is-dirty{border-color:rgba(56,189,248,0.65);}
+.fss4-wb-mount .fss4-wb-line{margin:2px 0;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-wb-mount .fss4-wb-muted{color:#94a3b8;font-size:11px;overflow-wrap:anywhere;word-break:break-word;}
+@media (max-width: 760px){
+	.fss4-wb-mount,.fss4-wb-mount .fss4-wb-view{max-width:100%;width:100%;padding:6px;}
+	.fss4-wb-mount .fss4-wb-card-head,.fss4-wb-mount .fss4-wb-actions{flex-direction:column;align-items:stretch;}
+}
 </style>
 <style type="text/css">
 .fss4-maint-root,.fss4-maint-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
@@ -866,6 +892,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-acl-editor.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-subscribe.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-dualstack.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-wblist.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -1170,6 +1197,9 @@ function init() {
 			}
 			if (typeof fss4_dualstack_sync_from_dbus === "function") {
 				fss4_dualstack_sync_from_dbus();
+			}
+			if (typeof fss4_wblist_sync_from_dbus === "function") {
+				fss4_wblist_sync_from_dbus();
 			}
 		} else {
 			check_node_migration_notice();
@@ -7678,6 +7708,9 @@ function get_dbus_data(cb) {
 					}
 					if (typeof fss4_dualstack_sync_from_dbus === "function") {
 						fss4_dualstack_sync_from_dbus();
+					}
+					if (typeof fss4_wblist_sync_from_dbus === "function") {
+						fss4_wblist_sync_from_dbus();
 					}
 					if (typeof cb === "function") {
 						cb(true);
@@ -23790,6 +23823,317 @@ function toggleKeyMask(o, show){
 	}
 }(window, document));
 </script>
+<script type="text/javascript" id="fss4-wblist-page-script">
+(function(win, doc) {
+	"use strict";
+	var state = {
+		initialized: false,
+		routeObj: null,
+		options: {},
+		origPushState: null,
+		origReplaceState: null,
+		wrappedPushState: null,
+		wrappedReplaceState: null,
+		historyWrapped: false
+	};
+	var hasOwn = Object.prototype.hasOwnProperty;
+
+	function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+	function own(o, k) { return o !== null && o !== undefined && hasOwn.call(o, k); }
+	function mergePlain(a, b) {
+		var out = {}, k;
+		a = isObj(a) ? a : {};
+		b = isObj(b) ? b : {};
+		for (k in a) if (own(a, k)) out[k] = a[k];
+		for (k in b) if (own(b, k) && b[k] !== undefined) out[k] = b[k];
+		return out;
+	}
+	function trimStr(v) {
+		return String(v === null || v === undefined ? "" : v).replace(/^\s+|\s+$/g, "");
+	}
+	function isNavEnabled() {
+		if (typeof win.is_fss4_nav_enabled === "function") {
+			try { return Boolean(win.is_fss4_nav_enabled()); } catch (e) {}
+		}
+		return Boolean(win.Fss4Nav && typeof win.Fss4Nav.isEnabled === "function" && win.Fss4Nav.isEnabled());
+	}
+	function stripHashQuery(h) {
+		return String(h || "").split("?")[0];
+	}
+	function isWanHash(h) {
+		var base = stripHashQuery(h);
+		return base === "#wan" || base === "#wblist";
+	}
+	function findNavCardHost(pageEl) {
+		if (!pageEl) return null;
+		var kids = pageEl.childNodes || [];
+		for (var i = 0; i < kids.length; i++) {
+			var c = kids[i];
+			if (c && typeof c.className === "string" && c.className.indexOf("fss4-page-card") !== -1) return c;
+		}
+		return pageEl;
+	}
+	function attachNavHost() {
+		if (!isNavEnabled()) return false;
+		var pageEl = doc.getElementById("fss4-page-wblist");
+		var mountEl = doc.getElementById("fss4-wb-wan");
+		var rootWrap = doc.getElementById("fss4-wblist-root");
+		if (pageEl && mountEl) {
+			var host = findNavCardHost(pageEl);
+			if (mountEl.parentNode !== host) host.appendChild(mountEl);
+			mountEl.style.display = "block";
+			if (rootWrap && rootWrap.style) rootWrap.style.display = "none";
+			return true;
+		}
+		return false;
+	}
+	function hideLegacyPanels() {
+		for (var i = 0; i <= 10; i++) {
+			var t = doc.getElementById("tablet_" + i);
+			if (t && t.style) t.style.display = "none";
+		}
+		var ap = doc.getElementById("apply_button");
+		if (ap && ap.style) ap.style.display = "none";
+		var fs = doc.getElementById("ss_failover_save");
+		if (fs && fs.style) fs.style.display = "none";
+	}
+	function hideStandalone() {
+		if (isNavEnabled()) return false;
+		var ids = ["fss4-wblist-root", "fss4-wb-wan"];
+		for (var i = 0; i < ids.length; i++) {
+			var el = doc.getElementById(ids[i]);
+			if (el && el.style) el.style.display = "none";
+		}
+		return true;
+	}
+	function readAclFromDbus(WB, dbSs, secrets) {
+		var STRICT_ACL_RE = /^ss_acl_(?:default_(?:mode|mode_format|ports|udp|quic)|(?:match|ip|mac|name|mode|port|udp|quic)_\d+)$/;
+		var src = isObj(win.db_acl) && Object.keys(win.db_acl).length > 0 ? win.db_acl : dbSs;
+		var aclSecrets = Array.isArray(secrets) ? secrets : ((WB && typeof WB.collectSecretsFromKv === "function") ? WB.collectSecretsFromKv(dbSs) : []);
+		var aclKv = {};
+		var hasAcl = false;
+		if (isObj(src)) {
+			var keys = Object.keys(src);
+			for (var i = 0; i < keys.length; i++) {
+				if (STRICT_ACL_RE.test(keys[i])) {
+					var rawV = String(src[keys[i]] === null || src[keys[i]] === undefined ? "" : src[keys[i]]);
+					aclKv[keys[i]] = (WB && typeof WB.redactText === "function") ? WB.redactText(rawV, aclSecrets) : rawV;
+					hasAcl = true;
+				}
+			}
+		}
+		var mainMode = /^[0123567]$/.test(String((dbSs && dbSs.ss_basic_mode) || "")) ? Number(dbSs.ss_basic_mode) : 2;
+		return hasAcl ? {kv: aclKv, mainMode: mainMode} : {rows: [], mainMode: mainMode, dnsHijack: true};
+	}
+	function buildManagerOptions(options) {
+		var WB = win.Fss4Wblist;
+		options = isObj(options) ? options : {};
+		var dbSs = isObj(win.db_ss) ? win.db_ss : {};
+		var dbFss = isObj(win.db_fss) ? win.db_fss : {};
+		var combinedKv = mergePlain(mergePlain(dbSs, dbFss), options.kv || {});
+		var kvSecrets = (WB && typeof WB.collectSecretsFromKv === "function")
+			? WB.collectSecretsFromKv(combinedKv, options.secrets)
+			: (Array.isArray(options.secrets) ? options.secrets : []);
+		var rawSchemaStr = trimStr((dbSs && dbSs.fss_data_schema) || (dbFss && dbFss.fss_data_schema) || "");
+		var schema = options.schema !== undefined ? Number(options.schema) : (rawSchemaStr === "2" ? 2 : 1);
+		var pkgType = options.edition || options.pkgType || (String(win.PKG_TYPE || dbSs.ss_basic_pkg_type || "").toLowerCase() === "lite" ? "lite" : "full");
+		var mopts = {
+			mode: options.mode !== undefined ? String(options.mode) : String(dbSs.ss_basic_mode || "2"),
+			ingressMode: options.ingressMode !== undefined ? String(options.ingressMode) : String(dbSs.ss_basic_shunt_ingress_mode || "2"),
+			dnsPlan: options.dnsPlan !== undefined ? String(options.dnsPlan) : String(dbSs.ss_basic_dns_plan || "1"),
+			entry6: options.entry6 !== undefined ? Boolean(options.entry6) : String(dbSs.ss_basic_proxy_ipv6 || "0") === "1",
+			policy6: options.policy6 || (String(dbSs.ss_basic_proxy_ipv6_priority || "") === "override" ? "override" : "fallback"),
+			nodeV4Only: options.nodeV4Only !== undefined ? Boolean(options.nodeV4Only) : String(dbSs.ss_basic_node_ipv4_only || "0") === "1",
+			schema: schema,
+			edition: pkgType,
+			kv: combinedKv,
+			rawKvBase64: options.rawKvBase64 !== undefined ? options.rawKvBase64 : true,
+			acl: isObj(options.acl) ? options.acl : readAclFromDbus(WB, dbSs, kvSecrets)
+		};
+		if (options.lists !== undefined) mopts.lists = options.lists;
+		if (options.nodes !== undefined) mopts.nodes = options.nodes;
+		if (options.rules !== undefined) mopts.rules = options.rules;
+		if (options.refs !== undefined) mopts.refs = options.refs;
+		if (options.epoch !== undefined) mopts.epoch = options.epoch;
+		if (options.runtimeSets !== undefined) mopts.runtimeSets = options.runtimeSets;
+		if (options.loadedEvidence !== undefined) mopts.loadedEvidence = options.loadedEvidence;
+		if (options.unrelatedDrafts !== undefined) mopts.unrelatedDrafts = options.unrelatedDrafts;
+		if (options.draftSession !== undefined) mopts.draftSession = options.draftSession;
+		if (options.secrets !== undefined) mopts.secrets = options.secrets;
+		return mopts;
+	}
+	function wrapHistory() {
+		if (state.historyWrapped || !win || !win.history) return;
+		var h = win.history;
+		if (typeof h.pushState === "function") {
+			var origPush = h.pushState;
+			var wrappedPush = function() {
+				var ret = origPush.apply(h, arguments);
+				if (state.historyWrapped) syncRoute();
+				return ret;
+			};
+			state.origPushState = origPush;
+			state.wrappedPushState = wrappedPush;
+			h.pushState = wrappedPush;
+		}
+		if (typeof h.replaceState === "function") {
+			var origReplace = h.replaceState;
+			var wrappedReplace = function() {
+				var ret = origReplace.apply(h, arguments);
+				if (state.historyWrapped) syncRoute();
+				return ret;
+			};
+			state.origReplaceState = origReplace;
+			state.wrappedReplaceState = wrappedReplace;
+			h.replaceState = wrappedReplace;
+		}
+		state.historyWrapped = true;
+	}
+	function unwrapHistory() {
+		if (!state.historyWrapped || !win || !win.history) return;
+		if (state.origPushState && win.history.pushState === state.wrappedPushState) {
+			win.history.pushState = state.origPushState;
+		}
+		if (state.origReplaceState && win.history.replaceState === state.wrappedReplaceState) {
+			win.history.replaceState = state.origReplaceState;
+		}
+		state.origPushState = null;
+		state.origReplaceState = null;
+		state.wrappedPushState = null;
+		state.wrappedReplaceState = null;
+		state.historyWrapped = false;
+	}
+	function init(options) {
+		if (typeof win.Fss4Wblist === "undefined") return null;
+		options = isObj(options) ? options : {};
+		var recreate = options.recreate === true;
+		if (state.initialized && !recreate) {
+			if (isNavEnabled() && attachNavHost() && state.routeObj) state.routeObj.syncAll();
+			return state.routeObj;
+		}
+		wrapHistory();
+		state.options = mergePlain(state.options, options);
+		var mopts = buildManagerOptions(state.options);
+		state.routeObj = win.Fss4Wblist.mountWblistRoute({
+			document: doc,
+			managerOptions: mopts,
+			onNavigate: function(targetHash) {
+				if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.navigateHash === "function") {
+					win.Fss4Nav.navigateHash(targetHash);
+					syncRoute();
+				} else if (win.location) {
+					win.location.hash = targetHash;
+					syncRoute();
+				}
+			}
+		});
+		state.initialized = true;
+		if (isNavEnabled() && attachNavHost() && state.routeObj && state.routeObj.wan) {
+			state.routeObj.wan.show();
+		}
+		return state.routeObj;
+	}
+	function show(options) {
+		if (typeof win.Fss4Wblist === "undefined") return null;
+		if (!state.initialized) init(options || {});
+		else if (isObj(options) && Object.keys(options).length > 0) init(mergePlain(options, {recreate: true}));
+		if (isNavEnabled() && attachNavHost()) {
+			return state.routeObj && state.routeObj.wan ? state.routeObj.wan.show() : null;
+		}
+		hideLegacyPanels();
+		var rootWrap = doc.getElementById("fss4-wblist-root");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "block";
+		return state.routeObj ? state.routeObj.show() : null;
+	}
+	function getHandle() {
+		return state.routeObj ? state.routeObj.wan : null;
+	}
+	function unmount() {
+		unwrapHistory();
+		if (!state.routeObj) return false;
+		state.routeObj.unmount();
+		hideStandalone();
+		state.initialized = false;
+		state.routeObj = null;
+		return true;
+	}
+	function syncFromDbus() {
+		if (typeof win.Fss4Wblist === "undefined") return false;
+		if (state.initialized && state.routeObj && state.routeObj.manager) {
+			var pc = state.routeObj.manager.precheck({stage: "live"});
+			if (pc && pc.listDiffs && pc.listDiffs.dirty) {
+				if (isNavEnabled()) attachNavHost();
+				return false;
+			}
+		}
+		init(mergePlain(state.options, {recreate: true}));
+		return true;
+	}
+	function syncRoute() {
+		var h = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		if (isNavEnabled()) {
+			if (state.initialized && attachNavHost() && state.routeObj && state.routeObj.wan) {
+				var activeWan = isWanHash(h);
+				if (win.Fss4Nav && typeof win.Fss4Nav.getDiagnostics === "function") {
+					var diag = win.Fss4Nav.getDiagnostics();
+					if (diag && diag.activePageId === "wblist") activeWan = true;
+				}
+				if (activeWan) state.routeObj.wan.updateLivePanels(false);
+			}
+			return true;
+		}
+		if (isWanHash(h)) {
+			show();
+			return true;
+		}
+		hideStandalone();
+		return false;
+	}
+	function handleNavClick(ev) {
+		if (!isNavEnabled() || !state.initialized) return;
+		var cur = ev && ev.target ? ev.target : null;
+		var foundHash = false;
+		while (cur && cur !== doc) {
+			if (typeof cur.getAttribute === "function" && cur.getAttribute("data-fss4-hash")) {
+				foundHash = true;
+				break;
+			}
+			cur = cur.parentNode;
+		}
+		if (!foundHash) return;
+		if (typeof win.setTimeout === "function") win.setTimeout(syncRoute, 0);
+		else syncRoute();
+	}
+
+	win.fss4_wblist_sync_from_dbus = syncFromDbus;
+	win.Fss4WblistPage = {
+		init: init,
+		show: show,
+		unmount: unmount,
+		hideStandalone: hideStandalone,
+		syncFromDbus: syncFromDbus,
+		syncRoute: syncRoute,
+		getHandle: getHandle,
+		getManager: function() { return state.routeObj ? state.routeObj.manager : null; },
+		isNavHosted: function() {
+			return isNavEnabled() && Boolean(doc.getElementById("fss4-page-wblist"));
+		}
+	};
+
+	if (doc && typeof doc.addEventListener === "function") {
+		doc.addEventListener("DOMContentLoaded", function() {
+			if (typeof win.Fss4Wblist === "undefined") return;
+			init({});
+			if (!isNavEnabled() && win.location && isWanHash(win.location.hash)) show();
+		}, false);
+		doc.addEventListener("click", handleNavClick, false);
+	}
+	if (win && typeof win.addEventListener === "function") {
+		win.addEventListener("hashchange", syncRoute, false);
+		win.addEventListener("popstate", syncRoute, false);
+	}
+}(window, document));
+</script>
 </head>
 <body id="app" skin='<% nvram_get("sc_skin"); %>' onload="init();">
 	<div id="TopBanner"></div>
@@ -25167,6 +25511,9 @@ function toggleKeyMask(o, show){
 											<div id="fss4-dualstack-root" class="fss4-ds-root" style="display: none;">
 												<div id="fss4-ds-editor" class="fss4-ds-mount" data-fss4-dual-route="editor" style="display: none;"></div>
 												<div id="fss4-ds-ipv6" class="fss4-ds-mount" data-fss4-dual-route="dual" style="display: none;"></div>
+											</div>
+											<div id="fss4-wblist-root" class="fss4-wb-root" style="display: none;">
+												<div id="fss4-wb-wan" class="fss4-wb-mount" data-fss4-wb-route="wan" style="display: none;"></div>
 											</div>
 											<div class="apply_gen" id="log_switch_panel" style="display:none;padding-top:10px;">
 												<div class="log-switch-bar">
