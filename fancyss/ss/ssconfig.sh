@@ -14468,6 +14468,7 @@ firewall_profile() {
 }
 
 firewall_profile_matches() {
+	local allow_ipv6_node_hot="${1:-0}"
 	local active=""
 	local active_mode="" active_rest="" active_core="" active_tail=""
 	if type read_ipv6_runtime_state >/dev/null 2>&1 && read_ipv6_runtime_state && [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
@@ -14475,8 +14476,12 @@ firewall_profile_matches() {
 	fi
 	ipv6_rule_policy_requires_restart && return 1
 	# Preparing a node exit can change the listening port or fall back to firewall rejection.
+	# Allow only when caller explicitly requests non-Mode-7 P1 zero-restart hot switch and both
+	# active and target firewall profiles remain on dedicated tproxy_v6 (port 3334 unchanged).
 	if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-}" = "node" ]; then
-		return 1
+		if [ "${allow_ipv6_node_hot}" != "1" ] || [ "${ss_basic_mode:-2}" = "7" ] || [ "${ss_basic_xray_node_hot_switch:-0}" != "1" ]; then
+			return 1
+		fi
 	fi
 	[ -r "${FIREWALL_PROFILE}" ] && read -r active < "${FIREWALL_PROFILE}" || return 1
 	active_mode="${active%%:*}"
@@ -14491,8 +14496,15 @@ firewall_profile_matches() {
 		esac
 	fi
 	[ "${active}" = "$(firewall_profile)" ] || return 1
+	if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-}" = "node" ]; then
+		case "${active}" in
+		*:tproxy_v6) ;;
+		*) return 1 ;;
+		esac
+	fi
 	iptables -t nat -C PREROUTING -p tcp -j SHADOWSOCKS >/dev/null 2>&1 || return 1
-	! iptables -t filter -L FSS_FC_GUARD >/dev/null 2>&1
+	! iptables -t filter -L FSS_FC_GUARD >/dev/null 2>&1 || return 1
+	! { type ip6tables >/dev/null 2>&1 && ip6tables -t filter -L FSS_FC_GUARD6 >/dev/null 2>&1; }
 }
 
 runtime_node_profile() {
@@ -14732,6 +14744,7 @@ reload_node_only() {
 	local cur_rule_ts=""
 	local _hot_tfo="0"
 	local _fp_x_conf="" _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
+	local _ipv6_node_hot_only="0"
 
 	echo_date "-------------------- [fast-switch] 轻量切换节点 --------------------"
 	if [ "${ss_basic_status}" != "1" ] || [ -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ]; then
@@ -14742,7 +14755,7 @@ reload_node_only() {
 		echo_date "[reload-node] 未检测到在位的 SHADOWSOCKS 防火墙入口，回退完整重启。"
 		return 1
 	fi
-	if iptables -t filter -L FSS_FC_GUARD >/dev/null 2>&1; then
+	if iptables -t filter -L FSS_FC_GUARD >/dev/null 2>&1 || { type ip6tables >/dev/null 2>&1 && ip6tables -t filter -L FSS_FC_GUARD6 >/dev/null 2>&1; }; then
 		echo_date "[reload-node] 检测到未卸载的 Fail-Closed 保护链，回退完整重启。"
 		return 1
 	fi
@@ -14759,7 +14772,10 @@ reload_node_only() {
 		echo_date "[reload-node] IPv6 运行状态目录预检未通过，回退完整重启。"
 		return 1
 	fi
-	if ! firewall_profile_matches; then
+	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_xray_node_hot_switch:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-}" = "node" ]; then
+		_ipv6_node_hot_only="1"
+	fi
+	if ! firewall_profile_matches "${_ipv6_node_hot_only}"; then
 		echo_date "[reload-node] 目标节点与活动防火墙配置不一致，回退完整重启。"
 		return 1
 	fi
@@ -14889,6 +14905,12 @@ reload_node_only() {
 			esac
 			;;
 		esac
+	fi
+
+	# Dedicated IPv6 node exit only allows zero-restart Tier 1b hot switch; degrade directly to full restart on miss
+	if [ "${_ipv6_node_hot_only}" = "1" ]; then
+		echo_date "[reload-node] 独立 IPv6 出口模式下无重启热切未命中，回退 Fail-Closed 完整重启。"
+		return 1
 	fi
 
 	# Tier 2 (light): proxy-only restart preserving firewall/ipset/dnsmasq/DNS/status/cron
