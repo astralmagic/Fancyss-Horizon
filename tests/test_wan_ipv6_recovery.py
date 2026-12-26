@@ -500,7 +500,7 @@ printf 'DESC_READY=%s\\n' "$(GET_IPV6_PROXY_DESC)"
             res = run_sh(script, cwd=root)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("RESTORED=reject_fw|waiting|wan_not_ready", res.stdout)
-            self.assertIn("PROFILE=2:4:0:reject_fw", res.stdout)
+            self.assertIn("PROFILE=2:xray:0:reject_fw", res.stdout)
             self.assertIn("MATCHES=0", res.stdout)
             self.assertIn("FLAG_BASE=0", res.stdout)
             self.assertIn("FLAG_RESET=0", res.stdout)

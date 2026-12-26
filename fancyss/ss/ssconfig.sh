@@ -18,6 +18,7 @@ LOG_FILE=/tmp/upload/ss_log.txt
 CONFIG_FILE=/koolshare/ss/ssr.json
 LOCK_FILE=/var/lock/koolss.lock
 FIREWALL_PROFILE=/var/run/fancyss_firewall_profile
+RUNTIME_NODE_PROFILE="${RUNTIME_NODE_PROFILE:-/var/run/fancyss_node_runtime_profile}"
 FSS_SHUNT_DNS_READY_FILE=/var/run/fss_shunt_dns_filter.ready
 FSS_IPV6_RUNTIME_STATE_FILE="${FSS_IPV6_RUNTIME_STATE_FILE:-/var/run/fss_ipv6_runtime.state}"
 FSS_IPV6_RECOVER_PID_FILE="${FSS_IPV6_RECOVER_PID_FILE:-/var/run/fss_ipv6_recover.pid}"
@@ -8345,12 +8346,29 @@ start_trojan(){
 		fi
 	fi
 
+	type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 	echo_date "开启Xray主进程，用以运行trojan协议节点..."
 	cd /koolshare/bin
 	local xray_memlimit=""
 	xray_memlimit="$(fss_xray_gomemlimit)"
 	run_bg env "GOMEMLIMIT=${xray_memlimit}" /koolshare/bin/xray run -c $TROJAN_CONFIG_FILE
-	detect_running_status3 xray 23456 0 force
+	detect_running_status3 xray 23456 0 force || {
+		type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
+		return 1
+	}
+	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
+		local _fp_x_conf="${TROJAN_CONFIG_FILE:-${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}}"
+		local _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
+		_fp_x_sig="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
+		_fp_x_jsig="$(fss_fp_file_sig "${_fp_x_conf}" 2>/dev/null || true)"
+		_fp_x_pid="$(pidof xray 2>/dev/null | awk 'NF == 1 {print $1}')"
+		[ -n "${_fp_x_pid}" ] && _fp_x_proc="$(fss_fp_proc_identity "${_fp_x_pid}" 2>/dev/null || true)"
+		if [ -n "${_fp_x_sig}" ] && [ -n "${_fp_x_jsig}" ] && [ -n "${_fp_x_proc}" ]; then
+			fss_fp_publish xray "${_fp_x_sig}" >/dev/null 2>&1 || true
+			fss_fp_publish xray_json "${_fp_x_jsig}" >/dev/null 2>&1 || true
+			fss_fp_publish xray_proc_id "${_fp_x_proc}" >/dev/null 2>&1 || true
+		fi
+	fi
 }
 
 creat_hy2_json(){
@@ -8539,12 +8557,29 @@ start_hy2(){
 		fi
 	fi
 
+	type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 	echo_date "开启Xray主进程，用以运行hysteria2协议节点..."
 	cd /koolshare/bin
 	local xray_memlimit=""
 	xray_memlimit="$(fss_xray_gomemlimit)"
 	run_bg env "GOMEMLIMIT=${xray_memlimit}" /koolshare/bin/xray run -c $HY2_CONFIG_FILE
-	detect_running_status3 xray 23456 0 force
+	detect_running_status3 xray 23456 0 force || {
+		type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
+		return 1
+	}
+	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
+		local _fp_x_conf="${HY2_CONFIG_FILE:-${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}}"
+		local _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
+		_fp_x_sig="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
+		_fp_x_jsig="$(fss_fp_file_sig "${_fp_x_conf}" 2>/dev/null || true)"
+		_fp_x_pid="$(pidof xray 2>/dev/null | awk 'NF == 1 {print $1}')"
+		[ -n "${_fp_x_pid}" ] && _fp_x_proc="$(fss_fp_proc_identity "${_fp_x_pid}" 2>/dev/null || true)"
+		if [ -n "${_fp_x_sig}" ] && [ -n "${_fp_x_jsig}" ] && [ -n "${_fp_x_proc}" ]; then
+			fss_fp_publish xray "${_fp_x_sig}" >/dev/null 2>&1 || true
+			fss_fp_publish xray_json "${_fp_x_jsig}" >/dev/null 2>&1 || true
+			fss_fp_publish xray_proc_id "${_fp_x_proc}" >/dev/null 2>&1 || true
+		fi
+	fi
 }
 
 
@@ -12780,7 +12815,7 @@ disable_ss() {
 	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
 	type clear_ipv6_runtime_state >/dev/null 2>&1 && clear_ipv6_runtime_state
 	type fss_fp_clear_all >/dev/null 2>&1 && fss_fp_clear_all
-	rm -f "${FIREWALL_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_LAST_WAN_IP_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
+	rm -f "${FIREWALL_PROFILE}" "${RUNTIME_NODE_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_LAST_WAN_IP_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	echo_date ------------------------- 关闭【科学上网】 -----------------------------
@@ -12995,7 +13030,7 @@ apply_ss() {
 	local _fp_reuse_xray_live="0"
 	local _fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
 	if [ "${shunt_hot_restart}" != "1" ] && [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && [ "${force_xray_process_restart:-0}" != "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
-		if [ "${ss_basic_mode}" = "7" ] || [ "${ss_basic_type}" = "0" ] || [ "${ss_basic_type}" = "3" ] || [ "${ss_basic_type}" = "4" ]; then
+		if [ "${ss_basic_mode}" = "7" ] || [ "${ss_basic_type}" = "0" ] || [ "${ss_basic_type}" = "3" ] || [ "${ss_basic_type}" = "4" ] || [ "${ss_basic_type}" = "5" ] || [ "${ss_basic_type}" = "8" ]; then
 			local _fp_x_cand="" _fp_x_prev=""
 			_fp_x_cand="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
 			_fp_x_prev="$(fss_fp_read xray 2>/dev/null || true)"
@@ -13023,10 +13058,20 @@ apply_ss() {
 			fi
 			;;
 		1) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_ssr_redir ;;
-		5) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_trojan ;;
+		5)
+			if [ "${_fp_reuse_xray_live}" != "1" ]; then
+				[ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }
+				start_trojan || return 1
+			fi
+			;;
 		6) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_naive ;;
 		7) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_tuic ;;
-		8) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_hy2 ;;
+		8)
+			if [ "${_fp_reuse_xray_live}" != "1" ]; then
+				[ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }
+				start_hy2 || return 1
+			fi
+			;;
 		9) type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray; [ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }; start_anytls ;;
 		esac
 	fi
@@ -13110,6 +13155,8 @@ apply_ss() {
 		printf '%s\n' 1 > "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ||
 			echo_date "错误：无法记录待恢复状态。"
 		state_rc=1
+	else
+		type write_runtime_node_profile >/dev/null 2>&1 && write_runtime_node_profile
 	fi
 	# Keep a waiting generation recoverable during DBus outages. Never
 	# publish a new ready state if the service status could not be committed.
@@ -14033,6 +14080,7 @@ reload_dns_only() {
 		return 1
 	fi
 	[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
+	type write_runtime_node_profile >/dev/null 2>&1 && write_runtime_node_profile
 	echo_date "[partial-reload] DNS 服务局部重载完成。"
 	return 0
 }
@@ -14098,6 +14146,7 @@ reload_dns_process() {
 		return 1
 	fi
 	[ -n "${snap_dir}" ] && type fss_dns_reload_cleanup >/dev/null 2>&1 && fss_dns_reload_cleanup "${snap_dir}"
+	type write_runtime_node_profile >/dev/null 2>&1 && write_runtime_node_profile
 	return 0
 }
 
@@ -14106,6 +14155,7 @@ reload_scopes() {
 	local FSS_PARTIAL_RELOAD=1
 	local scopes_raw="$1"
 	local scope=""
+	local has_node="0"
 	local has_ipset="0"
 	local has_dnsmasq="0"
 	local has_dns="0"
@@ -14119,6 +14169,9 @@ reload_scopes() {
 	for scope in ${scopes_raw}; do
 		[ -n "${scope}" ] || continue
 		case "${scope}" in
+		node)
+			has_node="1"
+			;;
 		ipset)
 			has_ipset="1"
 			;;
@@ -14146,16 +14199,19 @@ reload_scopes() {
 	done
 	IFS="${old_ifs}"
 
-	if [ "${has_ipset}" = "0" ] && [ "${has_dnsmasq}" = "0" ] && [ "${has_dns}" = "0" ] && [ "${has_iptables}" = "0" ] && [ "${has_cron}" = "0" ] && [ "${has_status}" = "0" ]; then
+	if [ "${has_node}" = "0" ] && [ "${has_ipset}" = "0" ] && [ "${has_dnsmasq}" = "0" ] && [ "${has_dns}" = "0" ] && [ "${has_iptables}" = "0" ] && [ "${has_cron}" = "0" ] && [ "${has_status}" = "0" ]; then
 		return 1
 	fi
-	if [ "${has_ipset}${has_dnsmasq}${has_dns}${has_iptables}" != "0000" ] && ipv6_rule_policy_requires_restart; then
+	if [ "${has_node}${has_ipset}${has_dnsmasq}${has_dns}${has_iptables}" != "00000" ] && ipv6_rule_policy_requires_restart; then
 		return 1
 	fi
 
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	echo_date "-------------------- 局部重载配置（${scopes_raw}） --------------------"
+	if [ "${has_node}" = "1" ]; then
+		reload_node_only || return 1
+	fi
 	if [ "${has_ipset}" = "1" ]; then
 		reload_ipset_wb_only || return 1
 	fi
@@ -14181,7 +14237,22 @@ reload_scopes() {
 
 firewall_profile() {
 	local core="${ss_basic_type}"
-	[ "${ss_basic_mode}" != "7" ] || core=xray
+	if [ "${ss_basic_mode}" = "7" ]; then
+		core=xray
+	else
+		case "${ss_basic_type}" in
+		0)
+			if [ "${ss_basic_ss_obfs:-}" = "tls" ]; then
+				core="xray_obfs"
+			else
+				core="xray"
+			fi
+			;;
+		3|4|5|8)
+			core="xray"
+			;;
+		esac
+	fi
 	local ipv6=""
 	if [ "${FSS_IPV6_WAIT_STATE:-}" = "waiting" ]; then
 		ipv6=":$(ipv6_proxy_runtime_mode)"
@@ -14193,6 +14264,7 @@ firewall_profile() {
 
 firewall_profile_matches() {
 	local active=""
+	local active_mode="" active_rest="" active_core="" active_tail=""
 	if type read_ipv6_runtime_state >/dev/null 2>&1 && read_ipv6_runtime_state && [ "${FSS_IPV6_STATE_WAIT_STATE}" = "waiting" ]; then
 		return 1
 	fi
@@ -14202,15 +14274,116 @@ firewall_profile_matches() {
 		return 1
 	fi
 	[ -r "${FIREWALL_PROFILE}" ] && read -r active < "${FIREWALL_PROFILE}" || return 1
+	active_mode="${active%%:*}"
+	active_rest="${active#*:}"
+	if [ "${active_rest}" != "${active}" ]; then
+		active_core="${active_rest%%:*}"
+		active_tail="${active_rest#*:}"
+		case "${active_core}" in
+		0|3|4|5|8)
+			active="${active_mode}:xray:${active_tail}"
+			;;
+		esac
+	fi
 	[ "${active}" = "$(firewall_profile)" ] || return 1
 	iptables -t nat -C PREROUTING -p tcp -j SHADOWSOCKS >/dev/null 2>&1 || return 1
 	! iptables -t filter -L FSS_FC_GUARD >/dev/null 2>&1
+}
+
+runtime_node_profile() {
+	local dns_plan_runtime="${ss_basic_dns_plan:-1}"
+	local special_smartdns_label=""
+	local udp_cap="0"
+	local udp_dns_cap="0"
+
+	if [ "${AIRPORT_DNS_CURRENT_MATCHED:-0}" = "1" ] && [ "${AIRPORT_DNS_PREFERRED_PLAN:-}" = "smartdns" ]; then
+		dns_plan_runtime="2"
+	elif type fss_airport_special_active_labels_by_plan >/dev/null 2>&1; then
+		special_smartdns_label="$(fss_airport_special_active_labels_by_plan "smartdns" 2>/dev/null || true)"
+		[ -n "${special_smartdns_label}" ] && dns_plan_runtime="2"
+	fi
+	if type proxy_core_supports_udp >/dev/null 2>&1; then
+		proxy_core_supports_udp && udp_cap="1"
+	else
+		udp_cap="1"
+	fi
+	if type proxy_core_supports_udp_dns_relay >/dev/null 2>&1; then
+		proxy_core_supports_udp_dns_relay && udp_dns_cap="1"
+	else
+		udp_dns_cap="${udp_cap}"
+	fi
+	printf '%s|%s:%s:%s|%s|%s\n' \
+		"${dns_plan_runtime}" \
+		"${AIRPORT_DNS_CURRENT_MATCHED:-0}" \
+		"${AIRPORT_DNS_AIRPORT_IDENTITY:-}" \
+		"${AIRPORT_DNS_PREFERRED_PLAN:-}" \
+		"${udp_cap}" \
+		"${udp_dns_cap}"
+}
+
+write_runtime_node_profile() {
+	local profile_file="${RUNTIME_NODE_PROFILE:-/var/run/fancyss_node_runtime_profile}"
+	if type fss_require_base_dns >/dev/null 2>&1; then
+		fss_require_base_dns >/dev/null 2>&1 || true
+	fi
+	if type fss_airport_dns_override_load >/dev/null 2>&1; then
+		fss_airport_dns_override_load >/dev/null 2>&1 || true
+	fi
+	runtime_node_profile > "${profile_file}" 2>/dev/null || true
+}
+
+runtime_node_profile_matches() {
+	local profile_file="${RUNTIME_NODE_PROFILE:-/var/run/fancyss_node_runtime_profile}"
+	local saved=""
+	local current=""
+
+	[ -r "${profile_file}" ] && read -r saved < "${profile_file}" || return 1
+	[ -n "${saved}" ] || return 1
+	if type fss_require_base_dns >/dev/null 2>&1; then
+		fss_require_base_dns >/dev/null 2>&1 || true
+	fi
+	if type fss_airport_dns_override_load >/dev/null 2>&1; then
+		fss_airport_dns_override_load >/dev/null 2>&1 || true
+	fi
+	current="$(runtime_node_profile)" || return 1
+	[ "${saved}" = "${current}" ]
+}
+
+fss_domain_in_node_direct_runtime() {
+	local domain="$1"
+	local f=""
+	[ -n "${domain}" ] || return 0
+	for f in "${FSS_NODE_DIRECT_RUNTIME_FILE:-/tmp/ss_node_domains.txt}" /tmp/ss_node_domains_airport_*.txt; do
+		[ -f "${f}" ] || continue
+		if grep -Fxq "${domain}" "${f}" 2>/dev/null; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+fss_record_node_name_snapshot() {
+	local node_name_file="${FSS_NODE_NAME_FILE:-/tmp/upload/fancyss_node_name.txt}"
+	local node_name_dir="${node_name_file%/*}"
+	local curr_node_name="" curr_node_hash=""
+	[ -d "${node_name_dir}" ] || return 0
+	[ -n "${ss_basic_name:-}" ] || return 0
+	curr_node_name="$(printf '%s' "${ss_basic_name}" | tr -d '\r')"
+	curr_node_hash="$(printf '%s' "${curr_node_name}" | md5sum 2>/dev/null | awk '{print $1}')"
+	if type base64_encode >/dev/null 2>&1; then
+		printf '%s\n' "${curr_node_name}" | base64_encode | sed 's/$/\n/' > "${node_name_file}" 2>/dev/null || return 0
+	else
+		printf '%s\n' "${curr_node_name}" > "${node_name_file}" 2>/dev/null || return 0
+	fi
+	printf '%s\n%s\n%s\n' "${curr_node_hash}" "${ss_basic_smrt:-}" "${ssconf_basic_node:-}" >> "${node_name_file}" 2>/dev/null || true
 }
 
 reload_proxy_only() {
 	local FSS_PARTIAL_RELOAD=1
 	local FSS_FAIL_CLOSED_RESTART=1
 	local backup_xray_json="/tmp/fss_reload_proxy_prev_xray.json.$$"
+	local need_dns_reload="0"
+	local node_domains_file="${FSS_NODE_DIRECT_RUNTIME_FILE:-/tmp/ss_node_domains.txt}"
 
 	echo_date "-------------------- [fail-closed] 轻量重载代理主程序 --------------------"
 	if [ "${ss_basic_status}" != "1" ]; then
@@ -14227,8 +14400,18 @@ reload_proxy_only() {
 		echo_date "[reload-proxy] 当前节点与活动防火墙配置不一致，需完整重启。"
 		return 1
 	fi
+	if type runtime_node_profile_matches >/dev/null 2>&1 && ! runtime_node_profile_matches; then
+		echo_date "[reload-proxy] 当前节点 DNS 方案、机场特调或 UDP 中继能力与运行态不一致，需完整重启。"
+		return 1
+	fi
+	if type validate_chain_proxy_preflight >/dev/null 2>&1 && ! validate_chain_proxy_preflight; then
+		echo_date "[reload-proxy] 链式代理预检未通过，保留当前服务并回退完整重启。"
+		return 1
+	fi
 	refresh_runtime_context
 	init_protocol_config_paths
+	type normalize_ss2022_password >/dev/null 2>&1 && normalize_ss2022_password
+	ulimit -n 16384 >/dev/null 2>&1 || true
 
 	# 依赖外部 helper 进程（如 SS TLS obfs-local）的节点回退 Fail-Closed 完整重启，避免 helper 丢失
 	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_type}" = "0" ] && [ "${ss_basic_ss_obfs}" = "tls" ]; then
@@ -14244,8 +14427,18 @@ reload_proxy_only() {
 	fi
 	add_current_server_ip_to_ignlist "${CURRENT_NODE_SERVER_RESOLVED_IP:-${ss_basic_server_ip}}"
 	if [ -n "${ss_basic_server}" ] && is_domain "${ss_basic_server}" >/dev/null 2>&1; then
-		if [ -f /tmp/ss_node_domains.txt ] && ! grep -Fxq "${ss_basic_server}" /tmp/ss_node_domains.txt 2>/dev/null; then
-			printf '%s\n' "${ss_basic_server}" >> /tmp/ss_node_domains.txt
+		if type fss_domain_in_node_direct_runtime >/dev/null 2>&1; then
+			if ! fss_domain_in_node_direct_runtime "${ss_basic_server}"; then
+				printf '%s\n' "${ss_basic_server}" >> "${node_domains_file}" 2>/dev/null || true
+				if type reload_dns_process >/dev/null 2>&1; then
+					need_dns_reload="1"
+				fi
+			fi
+		elif [ -f "${node_domains_file}" ] && ! grep -Fxq "${ss_basic_server}" "${node_domains_file}" 2>/dev/null; then
+			printf '%s\n' "${ss_basic_server}" >> "${node_domains_file}"
+			if type reload_dns_process >/dev/null 2>&1; then
+				need_dns_reload="1"
+			fi
 		fi
 	fi
 
@@ -14270,7 +14463,29 @@ reload_proxy_only() {
 		echo_date "[reload-proxy] 生成或校验代理配置失败（rc=${gen_rc}），已恢复旧配置并保留当前运行进程。"
 		return 1
 	fi
+
+	if [ "${need_dns_reload}" = "1" ]; then
+		echo_date "[reload-proxy] 新节点域名未在运行态直连列表中，先联动刷新 DNS 解析服务..."
+		if ! ( unset_lock() { :; }; reload_dns_process ); then
+			[ -f "${backup_xray_json}" ] && mv -f "${backup_xray_json}" /koolshare/ss/xray.json >/dev/null 2>&1
+			echo_date "[reload-proxy] 联动刷新 DNS 失败，保留当前运行进程并回退完整重启。"
+			return 1
+		fi
+		if [ -n "${ss_basic_server}" ] && is_domain "${ss_basic_server}" >/dev/null 2>&1; then
+			if type refresh_current_node_server_ip_runtime >/dev/null 2>&1; then
+				refresh_current_node_server_ip_runtime >/dev/null 2>&1 || true
+			fi
+			add_current_server_ip_to_ignlist "${CURRENT_NODE_SERVER_RESOLVED_IP:-${ss_basic_server_ip}}"
+		fi
+	fi
 	rm -f "${backup_xray_json}" >/dev/null 2>&1
+
+	if type record_chain_bypass_addrs_from_config >/dev/null 2>&1 && [ -s /koolshare/ss/xray.json ]; then
+		record_chain_bypass_addrs_from_config /koolshare/ss/xray.json >/dev/null 2>&1 || true
+	fi
+	if [ -n "${FSS_CHAIN_EXTRA_BYPASS_IPS:-}" ] || [ -n "${FSS_IPV6_EXIT_SERVER_ADDR:-}" ]; then
+		type add_wan_bypass_ips_to_ignlist >/dev/null 2>&1 && add_wan_bypass_ips_to_ignlist
+	fi
 
 	kill_proxy_only
 
@@ -14291,11 +14506,104 @@ reload_proxy_only() {
 
 	get_proxy_server_ip >/dev/null 2>&1 || true
 	write_numbers >/dev/null 2>&1 || true
+	type fss_record_node_name_snapshot >/dev/null 2>&1 && fss_record_node_name_snapshot
 	if [ -z "${FSS_FAILOVER_TARGET_NODE:-}" ] && [ "${ss_basic_mode}" = "7" ] && [ "${ss_basic_shunt_hot_reload}" = "1" ] && [ -x "/koolshare/scripts/ss_shunt_hot_reload.sh" ]; then
 		sh /koolshare/scripts/ss_shunt_hot_reload.sh seed >/dev/null 2>&1 || true
 	fi
 	echo_date "-------------------- [fail-closed] 代理主程序轻量重载完毕 --------------------"
 	return 0
+}
+
+reload_node_only() {
+	local FSS_PARTIAL_RELOAD=1
+	local FSS_FAIL_CLOSED_RESTART=1
+	local hot="${FSS_SHUNT_HOT_SCRIPT:-/koolshare/scripts/ss_shunt_hot_reload.sh}"
+	local dns_flag="${HOT_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_shunt_hot_reload/need_dns_reload}"
+	local applied_ts_file="${HOT_APPLIED_RULE_TS_FILE:-${HOT_STATE_DIR:-/tmp/fancyss_shunt_hot_reload}/applied_rule_ts}"
+	local target_id=""
+	local shunt_default_raw=""
+	local cur_rule_ts=""
+
+	echo_date "-------------------- [fast-switch] 轻量切换节点 --------------------"
+	if [ "${ss_basic_status}" != "1" ] || [ -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ]; then
+		echo_date "[reload-node] 服务未处于稳态运行，回退完整重启。"
+		return 1
+	fi
+	if ! iptables -t nat -C PREROUTING -p tcp -j SHADOWSOCKS >/dev/null 2>&1; then
+		echo_date "[reload-node] 未检测到在位的 SHADOWSOCKS 防火墙入口，回退完整重启。"
+		return 1
+	fi
+	if iptables -t filter -L FSS_FC_GUARD >/dev/null 2>&1; then
+		echo_date "[reload-node] 检测到未卸载的 Fail-Closed 保护链，回退完整重启。"
+		return 1
+	fi
+
+	FSS_CURRENT_NODE_ENV_LOADED=0
+	fss_base_load_current_node_env || return 1
+	refresh_runtime_context
+	init_protocol_config_paths
+	if type validate_chain_proxy_preflight >/dev/null 2>&1 && ! validate_chain_proxy_preflight; then
+		echo_date "[reload-node] 链式代理预检未通过，回退完整重启。"
+		return 1
+	fi
+	if type preflight_ipv6_runtime_state >/dev/null 2>&1 && ! preflight_ipv6_runtime_state; then
+		echo_date "[reload-node] IPv6 运行状态目录预检未通过，回退完整重启。"
+		return 1
+	fi
+	if ! firewall_profile_matches; then
+		echo_date "[reload-node] 目标节点与活动防火墙配置不一致，回退完整重启。"
+		return 1
+	fi
+	if type runtime_node_profile_matches >/dev/null 2>&1 && ! runtime_node_profile_matches; then
+		echo_date "[reload-node] 目标节点 DNS 方案、机场特调或 UDP 中继能力与运行态不一致，回退完整重启。"
+		return 1
+	fi
+
+	# Tier 1 (hot): Mode 7 Xray API zero-restart default node switch
+	# Only use stage_default_node when fallback is synced to target_id (never overwrite DIRECT/custom fallback).
+	if [ "${ss_basic_mode}" = "7" ] && [ "${ss_basic_shunt_hot_reload:-0}" = "1" ] && [ -x "${hot}" ]; then
+		target_id="${ssconf_basic_node:-}"
+		[ -n "${target_id}" ] || target_id="$(fss_get_current_node_id 2>/dev/null || true)"
+		shunt_default_raw="${ss_basic_shunt_default_node:-}"
+		[ -n "${shunt_default_raw}" ] || shunt_default_raw="$(dbus get ss_basic_shunt_default_node 2>/dev/null || true)"
+		case "${target_id}" in
+		''|*[!0-9]*)
+			;;
+		*)
+			if [ -z "${shunt_default_raw}" ] || [ "${shunt_default_raw}" = "${target_id}" ]; then
+				if sh "${hot}" stage_default_node "${target_id}"; then
+					if [ ! -f "${dns_flag}" ] || ( unset_lock() { :; }; reload_dns_process ); then
+						rm -f "${dns_flag}" >/dev/null 2>&1 || true
+						if [ -f "${applied_ts_file}" ]; then
+							cur_rule_ts="${ss_basic_shunt_rule_ts:-$(dbus get ss_basic_shunt_rule_ts 2>/dev/null || true)}"
+							[ -n "${cur_rule_ts}" ] && printf '%s\n' "${cur_rule_ts}" > "${applied_ts_file}" 2>/dev/null || true
+						fi
+						write_numbers >/dev/null 2>&1 || true
+						type fss_record_node_name_snapshot >/dev/null 2>&1 && fss_record_node_name_snapshot
+						dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
+						echo_date "[reload-node] 已通过 Xray API 热切换至节点 #${target_id}（hot，未重启代理与防火墙）。"
+						return 0
+					fi
+					echo_date "[reload-node] 模式 7 热切换后联动刷新 DNS 失败，降级尝试轻量重载代理..."
+				else
+					echo_date "[reload-node] 模式 7 热切换未命中条件，降级尝试轻量重载代理..."
+				fi
+			else
+				echo_date "[reload-node] 模式 7 兜底出站（${shunt_default_raw}）与主节点 #${target_id} 独立，降级轻量重载代理以保留兜底策略。"
+			fi
+			;;
+		esac
+	fi
+
+	# Tier 2 (light): proxy-only restart preserving firewall/ipset/dnsmasq/DNS/status/cron
+	if ( unset_lock() { :; }; reload_proxy_only ); then
+		dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
+		echo_date "[reload-node] 节点轻量切换完成（light，已复用防火墙、ipset 与 DNS 服务）。"
+		return 0
+	fi
+
+	echo_date "[reload-node] 轻量切换未通过，回退 Fail-Closed 完整重启。"
+	return 1
 }
 
 # Run under koolss.lock. Configuration generation reads the candidate locally until recovery succeeds.
@@ -14635,6 +14943,13 @@ reload_proxy_only)
 	set_lock
 	reload_rc=0
 	reload_proxy_only || reload_rc=$?
+	unset_lock
+	exit ${reload_rc}
+	;;
+reload_node)
+	set_lock
+	reload_rc=0
+	reload_node_only || reload_rc=$?
 	unset_lock
 	exit ${reload_rc}
 	;;
