@@ -125,7 +125,7 @@ reload_fancyss_scopes(){
 		shunt_hot)
 			need_shunt_hot="1"
 			;;
-		ipset|dnsmasq|dns|iptables|cron|status)
+		node|ipset|dnsmasq|dns|iptables|cron|status)
 			if [ -n "${ssconfig_scopes}" ]; then
 				ssconfig_scopes="${ssconfig_scopes}-${scope}"
 			else

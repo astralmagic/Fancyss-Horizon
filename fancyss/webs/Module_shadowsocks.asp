@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml">
 <html xmlns:v>
 <head>
@@ -8258,6 +8258,14 @@ function save() {
 				apply_dialer_proxy_to_node_bag(dbus, node_sel, mainDialerVal);
 			}
 		}
+		var curGlobalMode = E("ss_basic_mode") ? String(E("ss_basic_mode").value || "") : "";
+		var savedGlobalMode = String(db_ss["ss_basic_mode"] || "");
+		var preservedNodeMode = get_node_persistent_mode(node_sel);
+		if (curGlobalMode == "7" || (curGlobalMode == savedGlobalMode && preservedNodeMode)) {
+			dbus["ssconf_basic_mode_" + node_sel] = preservedNodeMode || curGlobalMode;
+		} else {
+			dbus["ssconf_basic_mode_" + node_sel] = curGlobalMode;
+		}
 		}
 	// show different title when subscribe
 	if(E("ss_basic_enable").checked){
@@ -8592,6 +8600,15 @@ function resolve_config_submit_action(post_dbus){
 	var shuntHotEnabled = !!(E("ss_basic_shunt_hot_reload") && E("ss_basic_shunt_hot_reload").checked);
 	var prevWebrtcAction = String(db_ss["ss_basic_block_webrtc_action"] || "reject");
 	var nextWebrtcAction = E("ss_basic_block_webrtc_action") ? String(E("ss_basic_block_webrtc_action").value || "reject") : prevWebrtcAction;
+	var nodeSwitchKeys = {
+		"fss_node_current": 1,
+		"fss_node_current_identity": 1,
+		"ssconf_basic_node": 1
+	};
+	var shuntDefaultNodeKeys = {
+		"ss_basic_shunt_default_node": 1,
+		"ss_basic_shunt_default_node_identity": 1
+	};
 	var shuntHotKeys = {
 		"ss_basic_shunt_rules": 1,
 		"ss_basic_shunt_default_node": 1,
@@ -8608,7 +8625,9 @@ function resolve_config_submit_action(post_dbus){
 	};
 	var aclRowRegex = /^ss_acl_(name|mode|port|udp|quic|ip|mac|match)_\d+$/;
 	var chngDnsRegex = /^ss_basic_chng_(china|trust)_(dns_[123]_chk|net_[123]_typ|(udp|tcp|dot)_[123]_(opt|usr))$/;
+	var nodeModeKeyRegex = /^ssconf_basic_mode_\d+$/;
 	var scopes = {
+		"node": false,
 		"shunt_hot": false,
 		"ipset": false,
 		"dnsmasq": false,
@@ -8619,6 +8638,9 @@ function resolve_config_submit_action(post_dbus){
 	};
 	var hasAnyKey = false;
 	var hasRealKey = false;
+	var hasNodeSwitchKey = false;
+	var hasShuntDefaultNodeKey = false;
+	var hasShuntRuleEditKey = false;
 
 	for (var key in post_dbus) {
 		if (!post_dbus.hasOwnProperty(key)) continue;
@@ -8629,11 +8651,33 @@ function resolve_config_submit_action(post_dbus){
 		}
 		hasRealKey = true;
 
+		if (nodeSwitchKeys[key]) {
+			if (!currentMode || currentMode != savedMode) {
+				return "start";
+			}
+			scopes.node = true;
+			hasNodeSwitchKey = true;
+			continue;
+		}
+		if (nodeModeKeyRegex.test(key)) {
+			if (!currentMode || currentMode != savedMode) {
+				return "start";
+			}
+			continue;
+		}
 		if (shuntHotKeys[key]) {
-			if (currentMode != "7" || savedMode != "7" || !shuntHotEnabled) {
+			if (currentMode != "7" || savedMode != "7") {
+				return "start";
+			}
+			if (shuntDefaultNodeKeys[key]) {
+				hasShuntDefaultNodeKey = true;
+				continue;
+			}
+			if (!shuntHotEnabled) {
 				return "start";
 			}
 			scopes.shunt_hot = true;
+			hasShuntRuleEditKey = true;
 			continue;
 		}
 		if (key == "ss_basic_shunt_ingress_mode") {
@@ -8671,12 +8715,32 @@ function resolve_config_submit_action(post_dbus){
 		return "start";
 	}
 
+	if (hasShuntDefaultNodeKey) {
+		if (hasNodeSwitchKey) {
+			if (hasShuntRuleEditKey) {
+				return "start";
+			}
+			if (post_dbus.hasOwnProperty("ss_basic_shunt_default_node") && !/^\d+$/.test(String(post_dbus["ss_basic_shunt_default_node"] || ""))) {
+				return "start";
+			}
+		} else {
+			if (!shuntHotEnabled) {
+				return "start";
+			}
+			scopes.shunt_hot = true;
+		}
+	}
+
+	if (hasNodeSwitchKey && scopes.shunt_hot) {
+		return "start";
+	}
+
 	if (scopes.dns) {
 		scopes.dnsmasq = false;
 	}
 
 	var orderedScopes = [];
-	var order = ["shunt_hot", "ipset", "dnsmasq", "dns", "iptables", "cron", "status"];
+	var order = ["node", "shunt_hot", "ipset", "dnsmasq", "dns", "iptables", "cron", "status"];
 	for (var i = 0; i < order.length; i++) {
 		if (scopes[order[i]]) {
 			orderedScopes.push(order[i]);
