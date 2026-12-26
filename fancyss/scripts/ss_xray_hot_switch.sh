@@ -220,19 +220,90 @@ hot_switch_slurp_planned_outbounds() {
 	local plan_file="$1"
 	local out_file="$2"
 	local plan_seq="" plan_tag="" plan_json="" plan_addr=""
+	local expected_tags=""
 
 	set --
 	if [ -s "${plan_file}" ]; then
 		while IFS='|' read -r plan_seq plan_tag plan_json plan_addr; do
-			[ -n "${plan_json}" ] || continue
+			[ -n "${plan_tag}" ] && [ -s "${plan_json}" ] || return 1
 			set -- "$@" "${plan_json}"
+			if [ -n "${expected_tags}" ]; then
+				expected_tags="${expected_tags}
+${plan_tag}"
+			else
+				expected_tags="${plan_tag}"
+			fi
 		done < "${plan_file}"
 	fi
 	if [ "$#" -eq 0 ]; then
 		printf '[]\n' > "${out_file}"
 		return $?
 	fi
-	run jq -s '.' -- "$@" > "${out_file}" 2>/dev/null
+	run jq -e -s --arg exp "${expected_tags}" '
+		($exp | split("\n")) as $expected
+		| select(
+			length == ($expected | length)
+			and all(.[]; type == "object" and ((.protocol // "") | type == "string" and length > 0))
+			and (map(.tag // "") == $expected)
+		)
+	' -- "$@" > "${out_file}" 2>/dev/null && [ -s "${out_file}" ]
+}
+
+hot_switch_validate_planned_batch() {
+	local prev_conf="$1"
+	local added_json="$2"
+	local target="$3"
+
+	[ -s "${prev_conf}" ] && [ -s "${added_json}" ] && [ -n "${target}" ] || return 1
+	run jq -e --arg target "${target}" --slurpfile added "${added_json}" '
+		($added | length) == 1
+		and ($added[0] | type == "array")
+		and all($added[0][]; type == "object" and ((.tag // "") | type == "string" and length > 0) and ((.protocol // "") | type == "string" and length > 0))
+		and (
+			($added[0] | map(.tag)) as $add_tags
+			| (($add_tags | unique | length) == ($add_tags | length))
+			and (
+				((.outbounds // []) | map(select((.tag // "") as $t | ($add_tags | index($t)) == null))) as $kept
+				| ($kept | map(.tag // "") | map(select(length > 0))) as $kept_tags
+				| ($kept + $added[0]) as $merged
+				| ($merged | map(.tag // "") | map(select(length > 0))) as $all_tags
+				| any($merged[]; .tag == $target)
+				and (
+					reduce range(0; ($added[0] | length)) as $i (
+						{ok: true, seen: $kept_tags};
+						($added[0][$i]) as $ob
+						| (($ob.streamSettings.sockopt.dialerProxy // "") as $dp
+						   | ($ob.proxySettings.tag // "") as $pt
+						   | {
+								ok: (.ok
+									and ($dp == "" or ((.seen | index($dp)) != null))
+									and ($pt == "" or ((.seen | index($pt)) != null))),
+								seen: (.seen + [$ob.tag])
+							})
+					) | .ok
+				)
+				and (
+					([$target] | until(
+						. as $cur
+						| ($cur + [
+							$merged[]
+							| select((.tag // "") as $t | ($cur | index($t)) != null)
+							| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+							| select(type == "string" and length > 0)
+						]) | unique | length == ($cur | length);
+						. as $cur
+						| ($cur + [
+							$merged[]
+							| select((.tag // "") as $t | ($cur | index($t)) != null)
+							| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+							| select(type == "string" and length > 0)
+						]) | unique
+					)) as $reach
+					| all($reach[]; . as $t | ($all_tags | index($t)) != null)
+				)
+			)
+		)
+	' "${prev_conf}" >/dev/null 2>&1
 }
 
 hot_switch_routes_match_runtime() {
@@ -443,8 +514,10 @@ hot_switch_normalize_outbound_file() {
 	[ -s "${src_file}" ] || return 1
 	[ -n "${LINUX_VER:-}" ] || LINUX_VER="$(uname -r 2>/dev/null | awk -F'.' '{print $1$2}' || true)"
 	[ "${LINUX_VER:-}" = "26" ] && strip_tfo="1"
-	if ! run jq --arg dp "${dialer_tag}" --arg strip_tfo "${strip_tfo}" '
-		(if ($dp | length) > 0 then
+	if ! run jq -e -s --arg dp "${dialer_tag}" --arg strip_tfo "${strip_tfo}" '
+		select(length == 1 and (.[0] | type == "object" and ((.protocol // "") | type == "string" and length > 0)))
+		| .[0]
+		| (if ($dp | length) > 0 then
 			.streamSettings = ((.streamSettings // {}) | if type == "object" then . else {} end)
 			| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $dp})
 			| (if (.proxySettings | type) == "object" and ((.proxySettings.tag // "") == "") then del(.proxySettings.tag) else . end)
@@ -477,16 +550,19 @@ hot_switch_normalize_outbound_file() {
 		else
 			.
 		end)
-	' "${src_file}" > "${dst_file}" 2>/dev/null; then
+	' "${src_file}" > "${dst_file}" 2>/dev/null || [ ! -s "${dst_file}" ]; then
+		rm -f "${dst_file}" >/dev/null 2>&1 || true
 		return 1
 	fi
 
 	# Single jq read for outbound server address + SS-2022 password normalization metadata (fail-closed)
-	if ! meta_raw="$(run jq -r '
-		([.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // ""),
-		(.protocol // ""),
-		(if (.protocol // "") == "shadowsocks" and ((.settings.servers? | type) == "array") then (.settings.servers[0].method // "") else "" end),
-		(if (.protocol // "") == "shadowsocks" and ((.settings.servers? | type) == "array") then (.settings.servers[0].password // "") else "" end)
+	if ! meta_raw="$(run jq -e -r -s '
+		select(length == 1 and (.[0] | type == "object" and ((.protocol // "") | type == "string" and length > 0)))
+		| .[0]
+		| ([.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // ""),
+		  (.protocol // ""),
+		  (if (.protocol // "") == "shadowsocks" and ((.settings.servers? | type) == "array") then (.settings.servers[0].method // "") else "" end),
+		  (if (.protocol // "") == "shadowsocks" and ((.settings.servers? | type) == "array") then (.settings.servers[0].password // "") else "" end)
 	' "${dst_file}" 2>/dev/null)"; then
 		return 1
 	fi
@@ -528,39 +604,83 @@ EOF
 	return 0
 }
 
+hot_switch_active_chain_tags() {
+	local config="$1"
+	local root_tag="$2"
+
+	[ -s "${config}" ] && [ -n "${root_tag}" ] || return 0
+	run jq -r --arg root "${root_tag}" '
+		(.outbounds // []) as $obs
+		| ([$root] | until(
+			. as $cur
+			| ($cur + [
+				$obs[]
+				| select((.tag // "") as $t | ($cur | index($t)) != null)
+				| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+				| select(type == "string" and length > 0)
+			]) | unique | length == ($cur | length);
+			. as $cur
+			| ($cur + [
+				$obs[]
+				| select((.tag // "") as $t | ($cur | index($t)) != null)
+				| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+				| select(type == "string" and length > 0)
+			]) | unique
+		))
+		| .[]
+	' "${config}" 2>/dev/null
+}
+
 hot_switch_pick_tag_and_action() {
 	local runtime_conf="$1"
 	local cand_file="$2"
 	local hop_id="$3"
 	local gen_ts="$4"
 	local reserved_tags="$5"
+	local active_chain_tags="${6:-}"
 	local base_tag="proxy${hop_id}"
-	local state="" gen_tag="" seq=0
+	local tag_regex="^proxy${hop_id}(_g[0-9]+(_[0-9]+)?)?$"
+	local pick_out="" gen_tag="" seq=0
 
-	state="$(run jq -r --arg tag "${base_tag}" --slurpfile cand "${cand_file}" '
-		(.outbounds // []) | map(select(.tag == $tag)) as $hits
-		| if ($hits | length) == 0 then
-			"missing"
-		  elif ($hits | length) == 1 and ($hits[0] == ($cand[0] + {"tag": $tag})) then
-			"match"
+	pick_out="$(run jq -r -e \
+		--arg base "${base_tag}" \
+		--arg re "${tag_regex}" \
+		--arg active "${active_chain_tags}" \
+		--arg reserved "${reserved_tags}" \
+		--slurpfile cand "${cand_file}" '
+		select(($cand | length) == 1 and ($cand[0] | type == "object" and ((.protocol // "") | type == "string" and length > 0)))
+		| ($cand[0] | del(.tag)) as $want
+		| ($active | split("\n") | map(select(length > 0))) as $active_list
+		| ($reserved | split(" ") | map(select(length > 0))) as $reserved_list
+		| (.outbounds // []) as $obs
+		| [
+			$obs[]
+			| select(
+				((.tag // "") | test($re))
+				and ((. | del(.tag)) == $want)
+				and ((.tag // "") as $t | ($reserved_list | index($t)) == null)
+			)
+			| .tag
+		] as $matches
+		| ([ $matches[] | select(. as $t | ($active_list | index($t)) != null) ]) as $active_matches
+		| ([ $matches[] | select(. == $base) ]) as $base_matches
+		| if ($active_matches | length) > 0 then
+			"reuse|" + $active_matches[0]
+		  elif ($base_matches | length) > 0 then
+			"reuse|" + $base_matches[0]
+		  elif ($matches | length) > 0 then
+			"reuse|" + $matches[0]
+		  elif (any($obs[]; .tag == $base) | not) and (($reserved_list | index($base)) == null) then
+			"add|" + $base
 		  else
-			"conflict"
+			"alloc|"
 		  end
 	' "${runtime_conf}" 2>/dev/null)" || return 1
 
-	case "${state}" in
-	match)
-		printf 'reuse|%s\n' "${base_tag}"
+	case "${pick_out}" in
+	reuse\|*|add\|*)
+		printf '%s\n' "${pick_out}"
 		return 0
-		;;
-	missing)
-		case " ${reserved_tags} " in
-		*" ${base_tag} "*) ;;
-		*)
-			printf 'add|%s\n' "${base_tag}"
-			return 0
-			;;
-		esac
 		;;
 	esac
 
@@ -662,6 +782,7 @@ hot_switch_single_node() {
 		old_default_tag="${old_default_pair%%|*}"
 		old_outbound_tag="${old_default_pair#*|}"
 		[ -n "${old_default_tag}" ] && [ -n "${old_outbound_tag}" ] || exit 1
+		active_chain_tags="$(hot_switch_active_chain_tags "${work}/previous.json" "${old_outbound_tag}" || true)"
 
 		if type fss_chain_resolve_node_hops >/dev/null 2>&1; then
 			hops="$(fss_chain_resolve_node_hops "${target_id}")" || {
@@ -729,7 +850,7 @@ EOF
 			[ -r "${addr_file}" ] || exit 1
 			IFS= read -r hop_addr < "${addr_file}" || true
 			hot_switch_collect_unlisted_domain "${norm_file}" "${work}/unlisted_domains.txt" "${hop_addr}" || exit 1
-			pick="$(hot_switch_pick_tag_and_action "${work}/previous.json" "${norm_file}" "${hop_id}" "${gen_ts}" "${reserved_tags}")" || exit 1
+			pick="$(hot_switch_pick_tag_and_action "${work}/previous.json" "${norm_file}" "${hop_id}" "${gen_ts}" "${reserved_tags}" "${active_chain_tags}")" || exit 1
 			action="${pick%%|*}"
 			assigned_tag="${pick#*|}"
 			[ -n "${assigned_tag}" ] || exit 1
@@ -738,7 +859,13 @@ EOF
 			printf '%s|%s|%s\n' "${assigned_tag}" "${norm_file}" "${hop_addr}" >> "${work}/bypass_plan.tsv" || exit 1
 			if [ "${action}" = "add" ]; then
 				tagged_file="${work}/add_${hop_seq}.json"
-				run jq --arg tag "${assigned_tag}" '. + {"tag": $tag}' "${norm_file}" > "${tagged_file}" 2>/dev/null || exit 1
+				if ! run jq -e -s --arg tag "${assigned_tag}" '
+					select(length == 1 and (.[0] | type == "object" and ((.protocol // "") | type == "string" and length > 0)))
+					| .[0] + {"tag": $tag}
+				' "${norm_file}" > "${tagged_file}" 2>/dev/null || [ ! -s "${tagged_file}" ]; then
+					hot_switch_log "构造节点 #${hop_id} 注入出站片段失败，降级重载。"
+					exit 1
+				fi
 				printf '%s|%s|%s|%s\n' "${hop_seq}" "${assigned_tag}" "${tagged_file}" "${hop_addr}" >> "${work}/add_plan.tsv" || exit 1
 			fi
 			prev_tag="${assigned_tag}"
@@ -773,6 +900,10 @@ EOF
 		else
 			if ! hot_switch_slurp_planned_outbounds "${work}/add_plan.tsv" "${work}/added_obs.json"; then
 				hot_switch_log "聚合待注入出站配置失败，降级重载。"
+				exit 1
+			fi
+			if ! hot_switch_validate_planned_batch "${work}/previous.json" "${work}/added_obs.json" "${target_tag}"; then
+				hot_switch_log "待注入出站链路完整性校验未通过，中止热切并降级重载。"
 				exit 1
 			fi
 
@@ -891,7 +1022,29 @@ EOF
 			if ! run jq -e --arg target "${target_tag}" --arg new_rule_tag "${new_default_tag}" --slurpfile added "${work}/added_obs.json" '
 				($added[0] | map(.tag)) as $add_tags
 				| (((.outbounds // []) | map(select((.tag // "") as $t | ($add_tags | index($t)) == null))) + $added[0]) as $merged_obs
+				| ($merged_obs | map(.tag // "") | map(select(length > 0))) as $all_tags
 				| select(any($merged_obs[]; .tag == $target))
+				| select(all($added[0][]; (
+					((.streamSettings.sockopt.dialerProxy // "") as $dp | ($dp == "" or (($all_tags | index($dp)) != null)))
+					and ((.proxySettings.tag // "") as $pt | ($pt == "" or (($all_tags | index($pt)) != null)))
+				)))
+				| ([$target] | until(
+					. as $cur
+					| ($cur + [
+						$merged_obs[]
+						| select((.tag // "") as $t | ($cur | index($t)) != null)
+						| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+						| select(type == "string" and length > 0)
+					]) | unique | length == ($cur | length);
+					. as $cur
+					| ($cur + [
+						$merged_obs[]
+						| select((.tag // "") as $t | ($cur | index($t)) != null)
+						| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+						| select(type == "string" and length > 0)
+					]) | unique
+				)) as $reach
+				| select(all($reach[]; . as $t | ($all_tags | index($t)) != null))
 				| (.routing.rules // []) as $rules
 				| ($rules | map(select(.inboundTag == ["api-in"] and .outboundTag == "api" and ((.ruleTag // "") == "")))) as $api_rules
 				| ($rules | map(select((.ruleTag // "") == "fss_in_ipv6_exit"))) as $ipv6_rules
