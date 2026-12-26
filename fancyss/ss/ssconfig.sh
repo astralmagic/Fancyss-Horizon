@@ -6047,7 +6047,7 @@ can_reuse_wan_xray_config() {
 				if ! run jq -e '
 					(.api.tag // "") == "api"
 					and any(.inbounds[]?; .tag == "api-in" and .port == 10085)
-					and any(.routing.rules[]?; .ruleTag == "fss_default")
+					and any(.routing.rules[]?; ((.ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$")))
 				' "${config_file}" >/dev/null 2>&1; then
 					return 1
 				fi
@@ -6495,7 +6495,7 @@ fss_xray_attach_hot_switch_skeleton() {
 				($rules | map(select(
 					(.inboundTag != ["api-in"])
 					and ((.ruleTag // "") != "fss_in_ipv6_exit")
-					and ((.ruleTag // "") != "fss_default")
+					and ((((.ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$")) | not))
 				)) | length) == 0
 			)
 		) as $eligible
@@ -8401,6 +8401,7 @@ start_xray() {
 		type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 		return 1
 	}
+	rm -f "${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}" >/dev/null 2>&1 || true
 	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
 		local _fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
 		local _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
@@ -8559,6 +8560,7 @@ start_trojan(){
 		type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 		return 1
 	}
+	rm -f "${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}" >/dev/null 2>&1 || true
 	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
 		local _fp_x_conf="${TROJAN_CONFIG_FILE:-${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}}"
 		local _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
@@ -8771,6 +8773,7 @@ start_hy2(){
 		type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 		return 1
 	}
+	rm -f "${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}" >/dev/null 2>&1 || true
 	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
 		local _fp_x_conf="${HY2_CONFIG_FILE:-${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}}"
 		local _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
@@ -13019,7 +13022,7 @@ disable_ss() {
 	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
 	type clear_ipv6_runtime_state >/dev/null 2>&1 && clear_ipv6_runtime_state
 	type fss_fp_clear_all >/dev/null 2>&1 && fss_fp_clear_all
-	rm -f "${FIREWALL_PROFILE}" "${RUNTIME_NODE_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_LAST_WAN_IP_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
+	rm -f "${FIREWALL_PROFILE}" "${RUNTIME_NODE_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_LAST_WAN_IP_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" "${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}"
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	echo_date ------------------------- 关闭【科学上网】 -----------------------------
@@ -14738,6 +14741,7 @@ reload_node_only() {
 	local hot_single="${FSS_XRAY_HOT_SWITCH_SCRIPT:-/koolshare/scripts/ss_xray_hot_switch.sh}"
 	local dns_flag="${HOT_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_shunt_hot_reload/need_dns_reload}"
 	local hot_single_dns_flag="${HOT_SINGLE_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_xray_hot_switch/need_dns_reload}"
+	local hot_single_desync_file="${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}"
 	local applied_ts_file="${HOT_APPLIED_RULE_TS_FILE:-${HOT_STATE_DIR:-/tmp/fancyss_shunt_hot_reload}/applied_rule_ts}"
 	local target_id=""
 	local shunt_default_raw=""
@@ -14835,7 +14839,7 @@ reload_node_only() {
 					local _node_domains_file="${FSS_NODE_DIRECT_RUNTIME_FILE:-/tmp/ss_node_domains.txt}"
 					local _domains_bak="" _domains_existed="0" _unlisted_d=""
 					rm -f "${hot_single_dns_flag}" >/dev/null 2>&1 || true
-					HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
+					HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_SWITCH_DESYNC_FILE="${hot_single_desync_file}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
 					if [ "${_hot_rc}" = "2" ] && [ -s "${hot_single_dns_flag}" ]; then
 						echo_date "[reload-node] 检测到未收录节点域名，先联动刷新 DNS 解析服务再执行无重启热切..."
 						_domains_bak="${_node_domains_file}.hotbak.$$"
@@ -14853,7 +14857,7 @@ reload_node_only() {
 						if ( unset_lock() { :; }; reload_dns_process ); then
 							rm -f "${_domains_bak}" >/dev/null 2>&1 || true
 							_hot_rc=0
-							HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
+							HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_SWITCH_DESYNC_FILE="${hot_single_desync_file}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
 						else
 							if [ "${_domains_existed}" = "1" ] && [ -f "${_domains_bak}" ]; then
 								mv -f "${_domains_bak}" "${_node_domains_file}" >/dev/null 2>&1 || true
@@ -14899,6 +14903,9 @@ reload_node_only() {
 						echo_date "[reload-node] 已通过 Xray API 无重启热切换至节点 #${target_id}（hot，未重启代理与防火墙）。"
 						return 0
 					fi
+					if [ -f "${hot_single_desync_file}" ]; then
+						type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
+					fi
 					echo_date "[reload-node] 单节点热切换未命中条件，降级尝试轻量重载代理..."
 				fi
 				;;
@@ -14915,6 +14922,7 @@ reload_node_only() {
 
 	# Tier 2 (light): proxy-only restart preserving firewall/ipset/dnsmasq/DNS/status/cron
 	if ( unset_lock() { :; }; reload_proxy_only ); then
+		rm -f "${hot_single_desync_file}" >/dev/null 2>&1 || true
 		dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
 		echo_date "[reload-node] 节点轻量切换完成（light，已复用防火墙、ipset 与 DNS 服务）。"
 		return 0
