@@ -2748,7 +2748,35 @@
 			return String(f.targetUid || f.uid || '');
 		}
 
-		function syncDraftSessionFields() {
+		var lastRules = canonicalJson(state.rules);
+		var lastPresets = canonicalJson(state.customPresets);
+		function acceptRuleDraft(delta) {
+			if (delta.rules) {
+				var previous = Object.create(null);
+				state.rules.forEach(function(r) { previous[r.id] = r; });
+				state.rules = delta.rules.map(function(r, i) {
+					var old = previous[r.id];
+					/* Keep local-only front UIDs and hidden columns across moves. */
+					return normalizeRule(extendObj({}, old || {}, r), i + 1, state.secrets);
+				});
+			}
+			if (delta.customPresets) state.customPresets = redactTree(deepClone(delta.customPresets), state.secrets);
+			/* The old protection dialog was calculated for a different ordered set. */
+			state.pendingProtection = null;
+			syncDraftSessionFields(true);
+		}
+
+		function syncDraftSessionFields(fromPeer) {
+			if (typeof opts.onRuleDraft === 'function') {
+				var rules = canonicalJson(state.rules);
+				var presets = canonicalJson(state.customPresets);
+				var delta = {};
+				if (!fromPeer && rules !== lastRules) delta.rules = deepClone(state.rules);
+				if (!fromPeer && presets !== lastPresets) delta.customPresets = deepClone(state.customPresets);
+				lastRules = rules;
+				lastPresets = presets;
+				if (delta.rules || delta.customPresets) opts.onRuleDraft(delta);
+			}
 			var ds = state.draftSession;
 			if (!ds || typeof ds.setFieldDraft !== 'function') return;
 			var savedRulesB64 = base64EncodeUtf8(JSON.stringify(redactTree(state.savedRules.map(serializeRuleForDbus), state.secrets)));
@@ -3368,7 +3396,11 @@
 				}
 			}
 
+			if (!ruleObj && ((typeof ruleIdOrSpec === 'string' && trim(ruleIdOrSpec)) || (isObj(ruleIdOrSpec) && ruleIdOrSpec.id && !ruleIdOrSpec.preset))) {
+				return {open: false, ok: false, code: 'RULE_NOT_FOUND', canStage: false, writes: 0};
+			}
 			if (!ruleObj) {
+				while (findRuleIndex('rule_' + state.ruleSeq) !== -1) state.ruleSeq++;
 				isNew = true;
 				var spec = isObj(ruleIdOrSpec) ? ruleIdOrSpec : (isObj(entryOpts.overrides) ? entryOpts.overrides : {});
 				var presetId = trim(spec.preset || entryOpts.preset || '');
@@ -3741,6 +3773,11 @@
 
 			/* Aggregate blocking errors pinned by family */
 			var blockingErrors = [];
+			var live = state.rules[findRuleIndex(r.id)];
+			if (state.editor.isNew ? !!live : (!live || canonicalJson(live) !== canonicalJson(state.editor.originalRule))) {
+				blockingErrors.push({code: 'RULE_DRAFT_CONFLICT', family: 'both', nodeUid: null,
+					message: '规则已删除或变更，请重新选择规则后再编辑。'});
+			}
 			var i;
 			if (!compileRes.available) {
 				blockingErrors.push({
@@ -3871,10 +3908,8 @@
 			var restored = null;
 			if (state.editor.open && !state.editor.isNew && state.editor.originalRule) {
 				var idx = findRuleIndex(state.editor.originalRule.id);
-				if (idx !== -1) {
-					state.rules[idx] = deepClone(state.editor.originalRule);
-				}
-				restored = deepClone(state.editor.originalRule);
+				/* Local edits never mutate the list. Cancel must not roll back a peer. */
+				if (idx !== -1) restored = deepClone(state.rules[idx]);
 			}
 			state.editor = {
 				open: false,
@@ -4641,6 +4676,13 @@
 			getServicePathMatrix: getServicePathMatrix,
 			getRuntimeChangePlan: getRuntimeChangePlan,
 			getDraftDiff: buildDraftDiff,
+			getRuleDraft: function() {
+				var delta = {};
+				if (canonicalJson(state.rules) !== canonicalJson(state.savedRules)) delta.rules = deepClone(state.rules);
+				if (canonicalJson(state.customPresets) !== canonicalJson(state.savedCustomPresets)) delta.customPresets = deepClone(state.customPresets);
+				return delta;
+			},
+			acceptRuleDraft: acceptRuleDraft,
 			getRules: function() { return redactTree(deepClone(state.rules), state.secrets); },
 			getSavedRules: function() { return redactTree(deepClone(state.savedRules), state.secrets); },
 			getNodes: function() { return redactTree(deepClone(state.nodes), state.secrets); },
