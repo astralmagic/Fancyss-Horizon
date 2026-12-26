@@ -369,7 +369,7 @@
 				var cap = capabilityForProtocol(typeNum, obfs, edition, anytlsUdp, useJson);
 				var src = strVal(rn.source || rn._profile_id || (rn._source === 'subscribe' ? 'sub' : 'local'), 'local');
 				var ident = rn.identity !== undefined && rn.identity !== null ? strVal(rn.identity) : (rn._identity ? strVal(rn._identity) : '');
-				var uid = rn.uid ? strVal(rn.uid) : (own(metaUidMap, String(loc)) ? strVal(metaUidMap[String(loc)]) : (ident ? (src + ':' + ident) : ('local:loc' + loc)));
+				var uid = rn.uid ? strVal(rn.uid) : (own(metaUidMap, String(loc)) ? strVal(metaUidMap[String(loc)]) : (ident ? (ident.indexOf(':') >= 0 ? ident : src + ':' + ident) : ('local:loc' + loc)));
 				rawNodes.push({
 					locator: loc,
 					uid: uid,
@@ -411,12 +411,12 @@
 				var parsed = parseJsonOrB64(kv['fss_node_' + nid]);
 				if (!isObj(parsed)) continue;
 				var nloc = Number(nid);
-				var ntype = /^\d+$/.test(String(parsed.type || '')) ? Number(parsed.type) : null;
+				var ntype = /^\d+$/.test(String(parsed.type)) ? Number(parsed.type) : null;
 				var nobfs = strVal(parsed.ss_obfs, '0');
 				var njson = parsed.v2ray_use_json === '1' || parsed.xray_use_json === '1' || parsed.use_json === '1';
 				var nsrc = strVal(parsed._profile_id || (parsed._source === 'subscribe' ? 'sub' : 'local'), 'local');
 				var nident = strVal(parsed._identity, '');
-				var nuid = own(metaUidMap, nid) ? strVal(metaUidMap[nid]) : (nident ? (nsrc + ':' + nident) : ('local:loc' + nid));
+				var nuid = own(metaUidMap, nid) ? strVal(metaUidMap[nid]) : (nident ? (nident.indexOf(':') >= 0 ? nident : nsrc + ':' + nident) : ('local:loc' + nid));
 				rawNodes.push({
 					locator: nloc,
 					uid: nuid,
@@ -453,8 +453,8 @@
 			var tNum = /^\d+$/.test(String(tRaw || '')) ? Number(tRaw) : 0;
 			var oRaw = strVal(kv['ssconf_basic_ss_obfs_' + idStr], '0');
 			var jRaw = kv['ssconf_basic_v2ray_use_json_' + idStr] === '1' || kv['ssconf_basic_xray_use_json_' + idStr] === '1';
-			var idt = strVal(kv['ssconf_basic_identity_' + idStr], '');
-			var u1 = own(metaUidMap, idStr) ? strVal(metaUidMap[idStr]) : (idt ? ('local:' + idt) : ('local:loc' + idStr));
+			var idt = strVal(kv['ssconf_basic__identity_' + idStr] || kv['ssconf_basic_identity_' + idStr], '');
+			var u1 = own(metaUidMap, idStr) ? strVal(metaUidMap[idStr]) : (idt ? (idt.indexOf(':') >= 0 ? idt : 'local:' + idt) : ('local:loc' + idStr));
 			rawNodes.push({
 				locator: ids[i],
 				uid: u1,
@@ -561,23 +561,41 @@
 		return [];
 	}
 
+	// Stable fields must all agree on exactly one node. A locator is only a legacy hint.
+	function resolveBinding(nodes, raw, uid, identity) {
+		var loc = /^[1-9]\d*$/.test(raw) ? Number(raw) : null;
+		var matches = [], occupied = false, uidMatches = 0;
+		for (var i = 0; i < nodes.length; i++) {
+			var n = nodes[i];
+			if (loc !== null && n.locator === loc) occupied = true;
+			if (uid && n.uid === uid) uidMatches++;
+			if (uid && n.uid !== uid) continue;
+			if (identity && n.identity !== identity && n.uid !== identity) continue;
+			if (!uid && !identity && (loc === null || n.locator !== loc)) continue;
+			matches.push(n);
+		}
+		var match = matches.length === 1 && uidMatches <= 1 ? matches[0] : null;
+		return {
+			follow: !raw && !uid && !identity,
+			node: match,
+			locator: match ? match.locator : loc,
+			conflict: !match && Boolean(occupied || uidMatches || matches.length)
+		};
+	}
+
+	function rtcBinding(state, nodes) {
+		var kv = state.kv || {};
+		return resolveBinding(nodes, trimStr(kv.ss_basic_block_webrtc_node),
+			trimStr(state.webrtcTargetUid !== undefined ? state.webrtcTargetUid : kv.ss_basic_block_webrtc_node_uid),
+			trimStr(state.webrtcTargetIdentity !== undefined ? state.webrtcTargetIdentity : kv.ss_basic_block_webrtc_node_identity));
+	}
+
 	function findSystemNode(kv, nodes, opts) {
 		opts = opts || {};
 		var locRaw = opts.systemLocator !== undefined ? String(opts.systemLocator) : strVal(kv.fss_node_current || kv.ssconf_basic_node, '');
 		var identRaw = opts.systemIdentity !== undefined ? strVal(opts.systemIdentity) : strVal(kv.fss_node_current_identity || kv.fss_current_node_identity, '');
 		var uidRaw = opts.systemUid !== undefined ? strVal(opts.systemUid) : '';
-		var i;
-		if (uidRaw) {
-			for (i = 0; i < nodes.length; i++) if (nodes[i].uid === uidRaw) return nodes[i];
-		}
-		if (identRaw) {
-			for (i = 0; i < nodes.length; i++) if (nodes[i].identity === identRaw || nodes[i].uid === identRaw) return nodes[i];
-		}
-		if (/^[1-9]\d*$/.test(locRaw)) {
-			var locN = Number(locRaw);
-			for (i = 0; i < nodes.length; i++) if (nodes[i].locator === locN) return nodes[i];
-		}
-		return null;
+		return resolveBinding(nodes, locRaw, uidRaw, identRaw).node;
 	}
 
 	function deriveEffectiveCapabilities(kv, nodes, opts) {
@@ -733,31 +751,11 @@
 		// rtc.6 is only emitted/active when business IPv6 proxy is enabled AND outbound is follow (matches ss_fss4_routes.sh & ssconfig.sh)
 		var wActive6 = wActive4 && wV6On && v6ProxyOn && v6Outbound === 'follow';
 
-		var wNodeRaw = trimStr(kv.ss_basic_block_webrtc_node);
-		var wUidRaw = state.webrtcTargetUid !== undefined ? trimStr(state.webrtcTargetUid) : trimStr(kv.ss_basic_block_webrtc_node_uid);
-		var wIdentRaw = state.webrtcTargetIdentity !== undefined ? trimStr(state.webrtcTargetIdentity) : trimStr(kv.ss_basic_block_webrtc_node_identity);
-
+		var rtc = rtcBinding(state, nodes);
 		function mkRtcRef(fam, activeFlag) {
-			if (!wNodeRaw && !wUidRaw) {
-				return {owner: 'rtc', role: 'webrtc', family: fam, active: activeFlag, binding: 'follow', uid: null, locator: null, front: 'inherit', frontUid: null};
-			}
-			var locNum = /^[1-9]\d*$/.test(wNodeRaw) ? Number(wNodeRaw) : null;
-			var resolvedUid = wUidRaw || null;
-			if (!resolvedUid && wIdentRaw) {
-				for (var j = 0; j < nodes.length; j++) {
-					if (nodes[j].identity === wIdentRaw || nodes[j].uid === wIdentRaw) {
-						resolvedUid = nodes[j].uid;
-						break;
-					}
-				}
-				if (!resolvedUid) resolvedUid = wIdentRaw.indexOf(':') !== -1 ? wIdentRaw : ('expected:' + wIdentRaw);
-			}
-			if (!resolvedUid && locNum !== null) {
-				for (var k = 0; k < nodes.length; k++) {
-					if (nodes[k].locator === locNum) { resolvedUid = nodes[k].uid; break; }
-				}
-			}
-			return {owner: 'rtc', role: 'webrtc', family: fam, active: activeFlag, binding: 'fixed', uid: resolvedUid, locator: locNum, front: 'inherit', frontUid: null};
+			return {owner: 'rtc', role: 'webrtc', family: fam, active: activeFlag,
+				binding: rtc.follow ? 'follow' : 'fixed', uid: rtc.node ? rtc.node.uid : null,
+				locator: rtc.node ? rtc.node.locator : null, front: 'inherit', frontUid: null};
 		}
 		refs.push(mkRtcRef('4', wActive4));
 		if (wV6On && v6ProxyOn) {
@@ -1400,10 +1398,10 @@
 		var exitLoaded = loadedKv ? (ingress.mainMode.loadedLabel) : unv;
 
 		var wSaved = webrtc.saved.ss_basic_block_webrtc === '1'
-			? ('开启 / ' + webrtc.saved.ss_basic_block_webrtc_action + ' / ' + (webrtc.saved.ss_basic_block_webrtc_node ? ('#' + webrtc.saved.ss_basic_block_webrtc_node) : 'follow'))
+			? ('开启 / ' + webrtc.saved.ss_basic_block_webrtc_action + ' / ' + webrtc.saved.nodeLabel)
 			: '关闭';
 		var wDraft = webrtc.draft.ss_basic_block_webrtc === '1'
-			? ('开启 / ' + webrtc.draft.ss_basic_block_webrtc_action + ' / ' + (webrtc.draft.ss_basic_block_webrtc_node ? ('#' + webrtc.draft.ss_basic_block_webrtc_node) : 'follow'))
+			? ('开启 / ' + webrtc.draft.ss_basic_block_webrtc_action + ' / ' + webrtc.draft.nodeLabel)
 			: '关闭';
 		var wLoaded = webrtc.loaded
 			? (webrtc.loaded.ss_basic_block_webrtc === '1' ? ('开启 / ' + webrtc.loaded.ss_basic_block_webrtc_action) : '关闭')
@@ -1950,8 +1948,6 @@
 			subjects = [targetInfo.expectedUid];
 		} else if (targetInfo.locator !== null) {
 			subjects = ['loc:' + String(targetInfo.locator)];
-		} else if (nodes.length > 0) {
-			subjects = [nodes[0].uid];
 		}
 
 		// NEVER fabricate verified loaded evidence! Pass real verified evidence only when supplied by caller.
@@ -2089,6 +2085,8 @@
 
 		var savedKeys = readKeys(savedKv);
 		var draftKeys = readKeys(draftKv);
+		savedKeys.nodeLabel = rtcBinding(savedState, nodes).follow ? 'follow' : (savedKeys.ss_basic_block_webrtc_node ? '#' + savedKeys.ss_basic_block_webrtc_node : '固定身份');
+		draftKeys.nodeLabel = rtcBinding(draftState, nodes).follow ? 'follow' : (draftKeys.ss_basic_block_webrtc_node ? '#' + draftKeys.ss_basic_block_webrtc_node : '固定身份');
 		var loadedKeys = loadedKv ? readKeys(loadedKv) : null;
 
 		var enabled = draftKeys.ss_basic_block_webrtc === '1';
@@ -2138,10 +2136,10 @@
 			return {ok: true, status: 'healthy', reasonCode: null, msg: ''};
 		}
 
-		// Resolve WebRTC target binding: empty "" = explicit follow; non-empty = fixed by stable UID/identity!
+		var rtc = rtcBinding(draftState, nodes);
 		var binding;
 		var i;
-		if (rawNode === '' && expectedUid === '') {
+		if (rtc.follow) {
 			var fStatus = 'following_system';
 			var fReason = null;
 			var fSummary = '';
@@ -2185,49 +2183,11 @@
 				summary: redactText(fSummary, secrets)
 			};
 		} else {
-			var locNum = /^[1-9]\d*$/.test(rawNode) ? Number(rawNode) : null;
-			var byUid = null, byIdent = null, byLoc = null;
-			for (i = 0; i < nodes.length; i++) {
-				if (expectedUid && nodes[i].uid === expectedUid) byUid = nodes[i];
-				if (expectedIdent && (nodes[i].identity === expectedIdent || nodes[i].uid === expectedIdent)) byIdent = nodes[i];
-				if (locNum !== null && nodes[i].locator === locNum) byLoc = nodes[i];
-			}
-			var matched = null;
-			var status = 'healthy';
-			var reasonCode = null;
-			var detail = '';
-
-			if (expectedUid) {
-				if (byUid) {
-					matched = byUid;
-				} else if (byLoc) {
-					status = 'dangling';
-					reasonCode = 'IDENTITY_MISMATCH';
-					detail = '原固定编号 #' + String(locNum) + ' 已被另一节点（' + byLoc.uid + '）复用，与绑定身份 ' + expectedUid + ' 不匹配；严禁静默回退为跟随系统节点。';
-				} else {
-					status = 'dangling';
-					reasonCode = 'REFERENCE_DANGLING';
-					detail = '固定 WebRTC 节点（UID ' + expectedUid + '）已缺失或被删除；严禁静默回退为跟随系统节点。';
-				}
-			} else if (expectedIdent) {
-				if (byIdent) {
-					matched = byIdent;
-				} else if (byLoc) {
-					status = 'dangling';
-					reasonCode = 'IDENTITY_MISMATCH';
-					detail = '原固定编号 #' + String(locNum) + ' 现存节点身份（' + byLoc.identity + '）与期望身份（' + expectedIdent + '）不一致；严禁静默回退。';
-				} else {
-					status = 'dangling';
-					reasonCode = 'REFERENCE_DANGLING';
-					detail = '固定 WebRTC 节点（身份 ' + expectedIdent + '）不存在；严禁静默回退为跟随系统节点。';
-				}
-			} else if (byLoc) {
-				matched = byLoc;
-			} else {
-				status = 'dangling';
-				reasonCode = 'REFERENCE_DANGLING';
-				detail = '固定 WebRTC 节点 #' + rawNode + ' 不存在或无对应出站；严禁静默回退为跟随系统节点。';
-			}
+			var locNum = rtc.locator;
+			var matched = rtc.node;
+			var status = matched ? 'healthy' : 'dangling';
+			var reasonCode = matched ? null : (rtc.conflict ? 'IDENTITY_MISMATCH' : 'REFERENCE_DANGLING');
+			var detail = rtc.conflict ? '固定 WebRTC 节点身份冲突，请核对原引用。' : '固定 WebRTC 节点缺失，保留原绑定。';
 
 			if (matched) {
 				if (matched.state === 'invalid') {
@@ -2370,21 +2330,11 @@
 		opts = opts || {};
 		var kv = isObj(state.kv) ? state.kv : {};
 		var nodes = extractNodesFromKv(kv, state);
-		var rawNode = trimStr(kv.ss_basic_block_webrtc_node);
-		var expectedUid = state.webrtcTargetUid !== undefined
-			? trimStr(state.webrtcTargetUid)
-			: trimStr(kv.ss_basic_block_webrtc_node_uid);
-		var isFollow = rawNode === '' && expectedUid === '';
-		var fixedLoc = !isFollow && /^[1-9]\d*$/.test(rawNode) ? Number(rawNode) : null;
-		var fixedNode = null, i;
-		if (!isFollow) {
-			for (i = 0; i < nodes.length; i++) {
-				if ((expectedUid && nodes[i].uid === expectedUid) || (fixedLoc !== null && nodes[i].locator === fixedLoc)) {
-					fixedNode = nodes[i];
-					break;
-				}
-			}
-		}
+		var rtc = rtcBinding(state, nodes);
+		var isFollow = rtc.follow;
+		var fixedLoc = rtc.locator;
+		var fixedNode = rtc.node, i;
+		var expectedUid = trimStr(state.webrtcTargetUid !== undefined ? state.webrtcTargetUid : kv.ss_basic_block_webrtc_node_uid);
 
 		// Support S109-18 three-candidate failover scenario object: {system, backup, order, latency}
 		if (isObj(nextOrScenario) && Array.isArray(nextOrScenario.order)) {
@@ -2418,8 +2368,8 @@
 					newFollow: c.chosen,
 					followTargetUid: chosenNode ? chosenNode.uid : ('A:u' + c.chosen),
 					fixedLocator: fixedLoc !== null ? fixedLoc : sys0,
-					fixedTargetUid: fixedNode ? fixedNode.uid : (expectedUid || ('A:u' + (fixedLoc !== null ? fixedLoc : sys0))),
-					webrtcTargetLocator: isFollow ? c.chosen : (fixedLoc !== null ? fixedLoc : sys0),
+					fixedTargetUid: fixedNode ? fixedNode.uid : (expectedUid || null),
+					webrtcTargetLocator: isFollow ? c.chosen : (fixedNode ? fixedNode.locator : null),
 					webrtcFollowed: isFollow,
 					fixedUnchanged: true,
 					autoFallbackToSystemCount: 0
@@ -2447,13 +2397,7 @@
 		} else if (typeof nextOrScenario === 'string') {
 			nextUid2 = nextOrScenario;
 		}
-		var targetB = null;
-		for (i = 0; i < nodes.length; i++) {
-			if ((nextUid2 && nodes[i].uid === nextUid2) || (nextLoc2 !== null && nodes[i].locator === nextLoc2)) {
-				targetB = nodes[i];
-				break;
-			}
-		}
+		var targetB = resolveBinding(nodes, String(nextLoc2), nextUid2, '').node;
 		var bLoc = targetB ? targetB.locator : nextLoc2;
 		var bUid = targetB ? targetB.uid : nextUid2;
 
@@ -2464,7 +2408,7 @@
 			webrtcBindingMode: isFollow ? 'follow' : 'fixed',
 			followed: isFollow,
 			unchanged: !isFollow,
-			newTargetLocator: isFollow ? bLoc : (fixedNode ? fixedNode.locator : fixedLoc),
+			newTargetLocator: isFollow ? bLoc : (fixedNode ? fixedNode.locator : null),
 			newTargetUid: isFollow ? bUid : (fixedNode ? fixedNode.uid : (expectedUid || null)),
 			autoFallbackToSystemCount: 0
 		};
@@ -2687,6 +2631,10 @@
 						draftMeta.webrtcTargetIdentity = found ? found.identity : '';
 					}
 				}
+				// An explicit selection may change only the identity, e.g. repairing a reused number.
+				draftKvPatch.ss_basic_block_webrtc_node_uid = draftMeta.webrtcTargetUid;
+				draftKvPatch.ss_basic_block_webrtc_node_identity = draftMeta.webrtcTargetIdentity;
+				changed.push('ss_basic_block_webrtc_node_uid', 'ss_basic_block_webrtc_node_identity');
 			}
 			if (own(patch, 'ss_basic_block_webrtc_ports') || own(patch, 'ports')) {
 				var pRaw = own(patch, 'ss_basic_block_webrtc_ports') ? patch.ss_basic_block_webrtc_ports : patch.ports;
@@ -3103,7 +3051,7 @@
 		var headCard = mkEl(doc, 'div', 'fss4-net-card');
 		headCard.appendChild(mkEl(doc, 'h3', 'fss4-net-heading', 'WebRTC 防泄漏与稳定身份绑定（#rtc）'));
 		headCard.appendChild(mkEl(doc, 'div', 'fss4-net-line', '证据层级：' + w.evidenceLabel + '（状态：' + w.evidenceStatus + ' / ' + w.verificationState + '）'));
-		headCard.appendChild(mkEl(doc, 'div', 'fss4-net-line', '已保存（saved）：' + w.saved.ss_basic_block_webrtc + '/' + w.saved.ss_basic_block_webrtc_action + '/node=' + (w.saved.ss_basic_block_webrtc_node || 'follow') + ' ｜ 草稿（draft）：' + w.draft.ss_basic_block_webrtc + '/' + w.draft.ss_basic_block_webrtc_action + '/node=' + (w.draft.ss_basic_block_webrtc_node || 'follow') + ' ｜ 已加载（loaded）：' + (w.loaded ? (w.loaded.ss_basic_block_webrtc + '/' + w.loaded.ss_basic_block_webrtc_action) : '未核验（prediction_only）')));
+		headCard.appendChild(mkEl(doc, 'div', 'fss4-net-line', '已保存（saved）：' + w.saved.ss_basic_block_webrtc + '/' + w.saved.ss_basic_block_webrtc_action + '/node=' + w.saved.nodeLabel + ' ｜ 草稿（draft）：' + w.draft.ss_basic_block_webrtc + '/' + w.draft.ss_basic_block_webrtc_action + '/node=' + w.draft.nodeLabel + ' ｜ 已加载（loaded）：' + (w.loaded ? (w.loaded.ss_basic_block_webrtc + '/' + w.loaded.ss_basic_block_webrtc_action) : '未核验（prediction_only）')));
 		wrap.appendChild(headCard);
 
 		// 2. Call Impact Warning + 5 Preserved 3.6.10 Controls
@@ -3163,14 +3111,18 @@
 			o.textContent = optItem.label;
 			nodeSel.appendChild(o);
 		});
-		if (w.draft.ss_basic_block_webrtc_node && !w.nodeOptions.some(function(x) { return x.value === w.draft.ss_basic_block_webrtc_node; })) {
+		var selection = w.binding.mode === 'follow' ? '' : (w.binding.resolvedLocator !== null ? String(w.binding.resolvedLocator) : 'unresolved');
+		if (selection === 'unresolved') {
 			var preservedOpt = doc.createElement('option');
-			preservedOpt.value = w.draft.ss_basic_block_webrtc_node;
-			preservedOpt.textContent = '节点 #' + w.draft.ss_basic_block_webrtc_node + '（已保存/缺失）';
+			preservedOpt.value = selection;
+			preservedOpt.disabled = true;
+			preservedOpt.textContent = '固定节点待修复（' + w.draft.nodeLabel + '）';
 			nodeSel.appendChild(preservedOpt);
 		}
-		nodeSel.value = w.draft.ss_basic_block_webrtc_node;
-		nodeSel.addEventListener('change', function() { center.setDraftWebrtc({ss_basic_block_webrtc_node: nodeSel.value}); });
+		nodeSel.value = selection;
+		nodeSel.addEventListener('change', function() {
+			if (nodeSel.value !== 'unresolved') center.setDraftWebrtc({ss_basic_block_webrtc_node: nodeSel.value});
+		});
 		nodeRow.appendChild(nodeSel);
 		subWrap.appendChild(nodeRow);
 
