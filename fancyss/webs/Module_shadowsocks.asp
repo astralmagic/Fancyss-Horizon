@@ -20475,6 +20475,9 @@ function toggleKeyMask(o, show){
 		if (!speedEl) return null;
 		var copts = buildControllerOptions(state.options);
 		state.handle = win.Fss4Latency.mountLatencyPage(speedEl, {document: doc, controllerOptions: copts});
+		state.handle.controller.subscribe(function() {
+			if (win.Fss4NodesPage && typeof win.Fss4NodesPage.refreshLatency === "function") win.Fss4NodesPage.refreshLatency();
+		});
 		state.unsubUrl = state.handle.controller.subscribeUrlSync(function(payload) {
 			reflectUrlsToChecksDom(payload);
 			if (typeof state.options.onUrlSync === "function") {
@@ -21165,6 +21168,14 @@ function toggleKeyMask(o, show){
 			try { sopts.draftSession = win.fss4_draft_get_session(); } catch (e0) {}
 		}
 		if (typeof options.onNavigate === "function") sopts.onNavigate = options.onNavigate;
+		else sopts.onNavigate = function(hash) {
+			if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.navigateHash === "function") win.Fss4Nav.navigateHash(hash);
+			else win.location.hash = hash;
+		};
+		sopts.getLatencyController = function() {
+			return win.Fss4LatencyPage && typeof win.Fss4LatencyPage.getController === "function"
+				? win.Fss4LatencyPage.getController() : null;
+		};
 		sopts.onCopyClipboard = typeof options.onCopyClipboard === "function" ? options.onCopyClipboard : defaultCopyClipboard;
 		return sopts;
 	}
@@ -21279,6 +21290,12 @@ function toggleKeyMask(o, show){
 
 	win.fss4_nodes_sync_from_dbus = syncFromDbus;
 	win.Fss4NodesPage = {
+		refreshLatency: function() {
+			if (!state.routes || !state.routes.nodes || parseRouteInfo(win.location.hash).route !== "nodes") return;
+			var view = state.routes.store.getDetailViewModel();
+			if (view && (view.roleEditor || view.shareStatus.open)) return;
+			state.routes.nodes.render();
+		},
 		init: init,
 		show: show,
 		mount: mount,
