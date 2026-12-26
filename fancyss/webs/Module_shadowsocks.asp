@@ -20975,6 +20975,11 @@ function toggleKeyMask(o, show){
 		state.options = mergePlain(state.options, options);
 		var copts = buildCenterOptions(state.options);
 		state.routes = win.Fss4Network.mountNetworkRoutes({document: doc, centerOptions: copts});
+		var aclPage = win.Fss4AclEditorPage;
+		var editor = aclPage && aclPage.getEditor && aclPage.getEditor();
+		if (editor && editor.getDraftDiff().dirty) {
+			state.routes.center.setAclPreview(editor.buildNetworkSyncPayload());
+		}
 		state.lastAclSnapshot = aclSnapshotSig(win.db_acl);
 		state.initialized = true;
 		if (isNavEnabled() && attachNavHosts()) {
@@ -22463,8 +22468,7 @@ function toggleKeyMask(o, show){
 		origReplaceState: null,
 		wrappedPushState: null,
 		wrappedReplaceState: null,
-		windowListenersBound: false,
-		networkOverrideActive: false
+		windowListenersBound: false
 	};
 	var hasOwn = Object.prototype.hasOwnProperty;
 
@@ -22580,41 +22584,16 @@ function toggleKeyMask(o, show){
 		if (aclEl && aclEl.style) aclEl.style.display = "none";
 		return true;
 	}
-	function clearNetworkScopeOverride() {
-		if (!state.networkOverrideActive) return;
-		state.networkOverrideActive = false;
-		if (win.Fss4NetworkPage && typeof win.Fss4NetworkPage.getCenter === "function" && typeof win.Fss4NetworkPage.init === "function") {
-			try {
-				var nc = win.Fss4NetworkPage.getCenter();
-				if (nc) {
-					var nd = typeof nc.getDraftDiff === "function" ? nc.getDraftDiff() : null;
-					if (!nd || !nd.dirty) {
-						win.Fss4NetworkPage.init({recreate: true, aclRows: null, aclDefaults: null});
-					}
-				}
-			} catch (e) {}
-		}
+	function updateNetworkPreview(payload) {
+		var page = win.Fss4NetworkPage;
+		var center = page && page.getCenter && page.getCenter();
+		if (center && center.setAclPreview) center.setAclPreview(payload);
 	}
 	function notifyNetworkScopeSync(payload) {
+		var editor = state.routes && state.routes.editor;
+		updateNetworkPreview(editor && editor.getDraftDiff().dirty ? payload : null);
 		if (isObj(state.options) && typeof state.options.onNetworkSync === "function") {
 			try { state.options.onNetworkSync(payload); } catch (e1) {}
-		}
-		var isDirty = Boolean(state.routes && state.routes.editor && state.routes.editor.getDraftDiff().dirty);
-		if (!isDirty) {
-			clearNetworkScopeOverride();
-			return;
-		}
-		if (win.Fss4NetworkPage && typeof win.Fss4NetworkPage.getCenter === "function" && typeof win.Fss4NetworkPage.init === "function") {
-			try {
-				var nc = win.Fss4NetworkPage.getCenter();
-				if (nc) {
-					var nd = typeof nc.getDraftDiff === "function" ? nc.getDraftDiff() : null;
-					if (!nd || !nd.dirty) {
-						state.networkOverrideActive = true;
-						win.Fss4NetworkPage.init({recreate: true, aclRows: payload.aclRows, aclDefaults: payload.aclDefaults});
-					}
-				}
-			} catch (e2) {}
 		}
 	}
 	function buildEditorOptions(options) {
@@ -22795,6 +22774,7 @@ function toggleKeyMask(o, show){
 		}
 		state.options = mergePlain(state.options, stripRecreate(options));
 		var eopts = buildEditorOptions(state.options);
+		if (state.routes) updateNetworkPreview(null);
 		state.routes = win.Fss4AclEditor.mountAclEditorRoutes({document: doc, editorOptions: eopts});
 		state.lastAclSnapshot = aclSnapshotSig(win.db_acl);
 		state.initialized = true;
@@ -22826,7 +22806,7 @@ function toggleKeyMask(o, show){
 		return win.Fss4AclEditor.mountAclEditor(target, mergePlain(options || {}, {document: doc, editorOptions: eopts}));
 	}
 	function unmount() {
-		clearNetworkScopeOverride();
+		updateNetworkPreview(null);
 		if (state.routes && state.routes.acl) state.routes.acl.unmount();
 		unhookHistoryTransitions();
 		hideStandalone();
@@ -22845,7 +22825,6 @@ function toggleKeyMask(o, show){
 				return false;
 			}
 		}
-		clearNetworkScopeOverride();
 		init(mergePlain(state.options, {recreate: true}));
 		return true;
 	}

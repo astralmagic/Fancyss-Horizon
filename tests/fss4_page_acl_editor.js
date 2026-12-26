@@ -556,6 +556,39 @@ function runChecks() {
 	p.sandbox.fss4_network_sync_from_dbus();
 	p.sandbox.fss4_acl_editor_sync_from_dbus();
 
+	// Interleave independent #90 WebRTC and #100 ACL drafts in both orders.
+	const network = () => p.sandbox.Fss4NetworkPage.getCenter();
+	const aclEditor = () => p.sandbox.Fss4AclEditorPage.getEditor();
+	const countRows = () => network().getViewModel('devices').devices.filter(d => d.kind === 'row').length;
+	const deleteLast = () => {
+		findAction(aclMain, 'delete-row', 1).click();
+		findAction(aclMain, 'confirm-scope').click();
+	};
+	const rtcDraft = () => network().setDraftWebrtc({enabled: true, action: 'block'});
+	rtcDraft();
+	const rtcDiff = JSON.stringify(network().getDraftDiff());
+	deleteLast();
+	assert.equal(countRows(), 0);
+	assert.equal(JSON.stringify(network().getDraftDiff()), rtcDiff);
+	network().resetDraft();
+	assert.equal(countRows(), 0, 'resetting WebRTC must preserve ACL preview');
+	p.sandbox.fss4_network_sync_from_dbus();
+	assert.equal(countRows(), 0, 'network remount still uses the current ACL preview');
+	aclEditor().resetDraft();
+	assert.equal(countRows(), 1);
+	deleteLast();
+	rtcDraft();
+	aclEditor().resetDraft();
+	assert.equal(countRows(), 1, 'ACL reset removes override even with unsaved WebRTC settings');
+	assert.equal(JSON.stringify(network().getDraftDiff()), rtcDiff);
+	network().resetDraft();
+	p.sandbox.fss4_network_sync_from_dbus();
+	p.sandbox.fss4_acl_editor_sync_from_dbus();
+	assert.equal(countRows(), 1);
+	assert.equal(network().getDraftDiff().dirty, false);
+	assert.equal(aclEditor().getDraftDiff().dirty, false);
+	assert.equal(p.dbSnap(), dbBefore);
+
 	/* Clicking #devices & #diag buttons serialize query params cleanly for Fss4Nav.navigateHash(fullHash)! */
 	findAction(aclMain, 'goto-devices').click();
 	const devCall = p.navCalls[p.navCalls.length - 1];
