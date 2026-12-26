@@ -1298,6 +1298,10 @@
 				landingUid: identity,
 				savedRevision: savedRevision
 			};
+			// The locator is useful for display, but cannot prove sample ownership.
+			if (!identityByLoc[loc] || frontUid.indexOf('loc:') === 0) {
+				nodeObj.configCheck = {valid: false, code: 'IDENTITY_UNRESOLVED', reason: '节点或前置身份未确认，暂不能测速'};
+			}
 			list.push(normalizeNodeEntry(nodeObj, i, pkgType, savedRevision));
 		}
 		return list;
@@ -1362,8 +1366,15 @@
 		var nodesByUid = Object.create(null);
 		var nodesByLocator = Object.create(null);
 
+		function dispatchContext(list) {
+			return canonicalJson(list.map(function(n) {
+				return [n.nodeUid, n.locator, n.configGeneration, n.connectionDigest, n.frontUid, n.landingUid,
+					n.chainDigest, n.chainValid, n.configCheck.valid, n.capability.supported];
+			}));
+		}
+
 		function setNodes(list) {
-			invalidateInFlight();
+			var previous = nodes;
 			var arr = Array.isArray(list) ? list : [];
 			nodes = [];
 			nodesByUid = Object.create(null);
@@ -1378,7 +1389,21 @@
 				nodesByUid[norm.nodeUid] = norm;
 				nodesByLocator[norm.locator] = norm;
 			}
+			if (((batchState && batchState.status === 'running') || (singleState && singleState.running)) &&
+				dispatchContext(previous) !== dispatchContext(nodes)) invalidateInFlight();
 			return nodes.slice();
+		}
+
+		// A DBus read is not a clear action. Keep samples, drafts and timers across
+		// alias-only refreshes. Rebuild on a different storage/revision/settings baseline.
+		function refreshSnapshot(next) {
+			if (destroyed || next.pkgType !== pkgType || next.storageSchema !== storageSchema ||
+				next.savedRevision !== epoch.savedRevision ||
+				canonicalJson(readSettingsFromKv(next.kv).values) !== canonicalJson(settingsInit.values)) return false;
+			serviceEnabled = Boolean(next.serviceEnabled);
+			setNodes(next.nodes);
+			notifyState();
+			return true;
 		}
 
 		if (Array.isArray(o.nodes)) {
@@ -3013,6 +3038,7 @@
 			canRunLatencyTest: function() { return featureEnabled && nodes.length > 0; },
 
 			setNodes: setNodes,
+			refreshSnapshot: refreshSnapshot,
 			renameNode: function(nodeUid, nextName) {
 				var n = findNode(nodeUid);
 				if (!n) return false;

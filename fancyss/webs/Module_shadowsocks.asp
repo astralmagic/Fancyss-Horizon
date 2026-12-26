@@ -20521,12 +20521,9 @@ function toggleKeyMask(o, show){
 		state.syncedFromDbus = true;
 		if (typeof win.Fss4Latency === "undefined") return false;
 		if (state.initialized && state.handle && state.handle.controller) {
-			var bp = state.handle.controller.getBatchProgress();
-			var vm = state.handle.controller.getViewModel();
-			if (bp.status === "running" || (vm.single && vm.single.running)) {
+			if (state.handle.controller.refreshSnapshot(buildControllerOptions(state.options))) {
 				if (isNavEnabled()) attachNavHost();
-				state.handle.render();
-				return false;
+				return true;
 			}
 		}
 		init(mergePlain(state.options, {recreate: true}));
