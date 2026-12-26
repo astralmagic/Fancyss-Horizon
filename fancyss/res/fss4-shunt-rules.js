@@ -2114,6 +2114,10 @@
 		}
 
 		function recompute() {
+			if (state.keepContext && state.keepContext !== overlapContext()) {
+				state.keptOrderPairs = Object.create(null);
+				state.keepContext = null;
+			}
 			state.stats.compiles += 1;
 			var compileRes = compileRoutes(state, {view: 'draft'});
 			state.lastCompile = compileRes;
@@ -2410,8 +2414,14 @@
 			return state.rules.map(function(r) { return r.id; });
 		}
 
+		function overlapContext() {
+			return sha256Hex([state.rules, state.customPresets, state.manifestInfo.digest, state.manifestInfo.version,
+				state.entry6, state.policy6, state.global6]);
+		}
+
 		function acknowledgeOverlapKeepOrder(pairKey) {
-			if (!pairKey) return false;
+			if (!pairKey || !state.lastOverlaps.items.some(function(item) { return item.pairKey === pairKey; })) return false;
+			state.keepContext = overlapContext();
 			state.keptOrderPairs[String(pairKey)] = true;
 			recompute();
 			return true;
@@ -2883,6 +2893,11 @@
 			};
 		}
 
+		function deleteImpact(pid) {
+			return sha256Hex([pid, getPresetReferences(pid), state.customPresets, state.manifestInfo.digest,
+				state.manifestInfo.version, state.fallback, state.entry6, state.policy6, state.global6]);
+		}
+
 		function requestDeleteCustomPreset(presetId) {
 			var pid = trim(presetId || state.customEditor.selectedId || '');
 			if (!pid || pid === '__new__') {
@@ -2900,6 +2915,7 @@
 			state.pendingDeletePreset = {
 				presetId: pid,
 				presetLabel: found.label,
+				impactDigest: deleteImpact(pid),
 				referencingRules: refs,
 				actions: ['replace_ref', 'cascade_delete', 'cancel'],
 				draftOnly: true
@@ -2933,6 +2949,12 @@
 				};
 			}
 
+			var preview = state.pendingDeletePreset;
+			if (!preview || preview.presetId !== pid || preview.impactDigest !== deleteImpact(pid)) {
+				state.pendingDeletePreset = null;
+				state.lastNotice = '合集或引用已变化，请重新检查删除影响。草稿未修改。';
+				return {ok: false, code: 'DELETE_PREVIEW_REQUIRED', deleted: false, writes: 0};
+			}
 			var pIdx = -1;
 			for (var k = 0; k < state.customPresets.length; k++) {
 				if (String(state.customPresets[k].id) === pid) { pIdx = k; break; }
@@ -3212,6 +3234,8 @@
 			}
 			return {
 				dirty: changes.length > 0,
+				editorDirty: state.customEditor.dirty,
+				hasPendingAction: Boolean(state.pendingDeletePreset || state.pendingAddPresetId),
 				scope: 'shunt.rules',
 				changes: changes,
 				writes: 0

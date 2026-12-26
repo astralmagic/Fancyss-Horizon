@@ -21764,7 +21764,7 @@ function toggleKeyMask(o, show){
 		if (typeof win.Fss4ShuntRules === "undefined") return false;
 		if (state.initialized && state.routes && state.routes.manager) {
 			var diff = state.routes.manager.getDraftDiff();
-			if (diff && diff.dirty) {
+			if (diff && (diff.dirty || diff.editorDirty || diff.hasPendingAction)) {
 				if (isNavEnabled()) attachNavHosts();
 				return false;
 			}
