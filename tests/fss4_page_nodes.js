@@ -333,6 +333,43 @@ function makePageSandbox({pkgType = 'full', hash = '', navEnabled = false, dbSs 
 	};
 }
 
+// Real #97 controller, zero sample, clear, and a reused locator.
+{
+	const p = makePageSandbox({hash: '#nodes?uid=subA:u8'});
+	const L = require('../fancyss/res/fss4-latency.js');
+	const calls = [];
+	const ctl = L.createLatencyController({
+		featureEnabled: true, nowSec: () => 1000,
+		nodes: [{nodeUid: 'subA:u8', type: '4', locator: '8'}],
+		runner: req => {
+			calls.push(req.node.nodeUid);
+			return {state: 'ok', latencyMs: 0, sampledAtSec: 1000,
+				ownership: {runnerPid: 732, generation: 'g1', listenPort: 19801, portVerified: true}};
+		}
+	});
+	p.sandbox.Fss4LatencyPage = {getController: () => ctl};
+	p.doc.emit('DOMContentLoaded');
+	const store = p.sandbox.Fss4NodesPage.getStore();
+	const main = p.doc.getElementById('fss4-nodes-main');
+	const click = () => findByAttr(main, 'data-fss4-nodes-entry', 'latencyTest')[0].click();
+	assert.deepEqual(calls, []);
+	click();
+	assert.deepEqual(calls, ['subA:u8']);
+	assert.equal(store.getDetailViewModel().node.latency.ms, 0);
+	assert.ok(main.textContent.includes('0 ms'));
+	ctl.clearCache();
+	assert.equal(store.getDetailViewModel().node.latency.ms, null);
+	ctl.replaceNodeAtLocator(8, {nodeUid: 'other:u8', type: '4'});
+	click();
+	assert.deepEqual(calls, ['subA:u8']);
+	assert.ok(main.textContent.includes('身份一致'));
+	assert.equal(store.getPendingIntents().length, 0);
+	assert.equal(JSON.stringify(p.sandbox.db_ss), p.dbSsBefore);
+	assert.equal(JSON.stringify(p.sandbox.db_fss), p.dbFssBefore);
+	assert.equal(p.getLegacyCalls(), 0);
+	ctl.destroy();
+}
+
 // 2. Zero unsolicited pre-DBus draft init + Real QR & Clipboard wiring + Route-change share clearing + Deep link!
 {
 	const p = makePageSandbox({pkgType: 'full', hash: '#home'});
