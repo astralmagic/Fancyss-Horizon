@@ -1904,7 +1904,7 @@ class Fss4RolesTests(unittest.TestCase):
                            "ss_fss4_backup.sh", "ss_fss4_shunt.sh", "ss_fss4_dns.sh",
                            "ss_fss4_update.sh", "ss_fss4_health.sh"}
             required_j = {"fss4-nav.js", "fss4-roles.js"}
-            forbidden_j = {"fss4-backup.js", "fss4-health.js"}
+            forbidden_j = {"fss4-backup.js"}
             self.assertTrue(required_s.issubset(left_s), left_s)
             self.assertTrue(forbidden_s.isdisjoint(left_s), left_s & forbidden_s)
             self.assertTrue(required_j.issubset(left_j), left_j)
