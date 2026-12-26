@@ -1693,18 +1693,24 @@ hot_switch_single_node 6
             self.assertEqual(d_live["proxy6"]["streamSettings"]["sockopt"]["dialerProxy"], "proxy4")
             self.assertIn("proxy4", d_live)
 
-            # 3. H2 Layer-1 standalone: unreachable disk-residual generation tag (absent from live Xray,
-            # NO desync file) MUST NOT be reused; switch injects fresh proxy4 + proxy6 cleanly.
+            # 3. H2 Layer-1 standalone (L3): generate a REAL normalized generation outbound (including
+            # tcpKeepAliveIdle=60 / tcpKeepAliveInterval=15), leave it on disk via GC mv failure,
+            # remove the desync marker, and verify ONLY $live_reachable prevents reusing the dead tag.
             u_dir = root / "h2_unreachable_residual"
             u_dir.mkdir()
-            u_initial = make_initial_runtime_conf(
-                "proxy5",
-                make_outbound("vless", "203.0.113.5", 443, "proxy5"),
-                extra_outbounds=[make_outbound("vless", "203.0.113.4", 443, "proxy4_g1700000000")],
-            )
-            # Remove proxy4_g1700000000 from live Xray state while leaving it on disk xray.json
-            u_commands = f"""
-jq '.outbounds = (.outbounds | map(select(.tag != "proxy4_g1700000000")))' "{u_dir}/xray_state.json" > "{u_dir}/s.tmp" && mv "{u_dir}/s.tmp" "{u_dir}/xray_state.json"
+            u_initial = make_initial_runtime_conf("proxy4", make_outbound("vless", "203.0.113.4", 8443, "proxy4"))
+            u_commands = """
+hot_switch_single_node 4
+mv() {
+    case "$2" in
+        */pruned.json) return 1 ;;
+    esac
+    command mv "$@"
+}
+assert_fail hot_switch_single_node 5
+unset -f mv
+[ -s "$HOT_SWITCH_DESYNC_FILE" ]
+mv "$HOT_SWITCH_DESYNC_FILE" "$HOT_SWITCH_STATE_DIR/saved-marker"
 hot_switch_single_node 6
 """
             ctx_u = self._run_hot_switch_harness(u_dir, u_initial, nodes_456, {"6": ["6", "4"]}, u_commands)
@@ -1785,6 +1791,120 @@ assert_fail hot_switch_validate_planned_batch "{prev_conf}" "{overlap_batch}" "p
 """
             )
             self.assertEqual(ov_res.returncode, 0, ov_res.stdout + ov_res.stderr)
+
+    def test_p2a_round3_regressions_m5_ambiguous_desync_and_m6_gc_enospc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial = make_initial_runtime_conf("proxy4", make_outbound("vless", "203.0.113.4", 8443, "proxy4"))
+            nodes_456 = {
+                str(i): {"type": "4", "outbound": make_outbound("vless", f"203.0.113.{i}", 443, f"proxy{i}")}
+                for i in (4, 5, 6)
+            }
+
+            # 1. M5: Identifiable single PID & ambiguous multi-PID at GC failure time
+            # - Ambiguous ("9100001 9100002") records all candidate PIDs
+            # - Reducing multi-PID to either original PID ("9100001" or "9100002") MUST stay blocked
+            # - Genuine restart to new unambiguous PID ("9100003") clears marker and recovers hot switch
+            for pids_at_gc, subname in (("9100001", "m5_identifiable"), ("9100001 9100002", "m5_ambiguous")):
+                cdir = root / subname
+                cdir.mkdir()
+                extra_same_pid_checks = ""
+                if " " in pids_at_gc:
+                    extra_same_pid_checks = """
+# Shrinking 2 PIDs -> 1 surviving original PID MUST stay blocked and MUST NOT clear marker
+pidof() { echo 9100001; }
+assert_fail hot_switch_single_node 6
+[ -s "$HOT_SWITCH_DESYNC_FILE" ]
+pidof() { echo 9100002; }
+assert_fail hot_switch_single_node 6
+[ -s "$HOT_SWITCH_DESYNC_FILE" ]
+"""
+                commands = f"""
+pidof() {{ echo "{pids_at_gc}"; }}
+mv() {{
+    case "$2" in
+        */pruned.json) return 1 ;;
+    esac
+    command mv "$@"
+}}
+assert_fail hot_switch_single_node 5
+unset -f mv
+[ -s "$HOT_SWITCH_DESYNC_FILE" ]
+assert_fail hot_switch_single_node 6
+{extra_same_pid_checks}
+pidof() {{ echo 9100003; }}
+jq '.outbounds |= map(select(.tag=="api" or .tag=="proxy5"))' "$XRAY_RUNTIME_CONF" > "$HOT_SWITCH_STATE_DIR/clean"
+mv "$HOT_SWITCH_STATE_DIR/clean" "$XRAY_RUNTIME_CONF"
+hot_switch_single_node 6
+[ ! -f "$HOT_SWITCH_DESYNC_FILE" ]
+"""
+                ctx = self._run_hot_switch_harness(cdir, initial, nodes_456, {"6": ["6", "4"]}, commands)
+                self.assertEqual(ctx["res"].returncode, 0, ctx["res"].stdout + ctx["res"].stderr)
+                self.assertFalse((cdir / "hot_state/desync").exists())
+                state = json.loads(ctx["xray_state"].read_text(encoding="utf-8"))
+                live = {ob["tag"]: ob for ob in state["outbounds"]}
+                self.assertEqual(state["rules"][-1]["tag"], "proxy6")
+                dialer = live["proxy6"]["streamSettings"]["sockopt"]["dialerProxy"]
+                self.assertIn(dialer, live)
+                self.assertEqual(live[dialer]["settings"]["vnext"][0]["port"], 443)
+
+            # 2. M6a: gc_removed.txt pointed at /dev/full under set +e (exact pr166_round3_checks.py repro)
+            # In-memory GC tracking is immune to record-file ENOSPC and keeps live & disk completely synced.
+            m6a_dir = root / "m6_record_enospc"
+            m6a_dir.mkdir()
+            m6a_cmds = """
+set +e
+run() {
+    if [ "$1" = "$XAPI_TOOL_BIN" ] && [ "$2" = handler-remove-outbound ]; then
+        ln -sf /dev/full "$work/gc_removed.txt" || return 1
+        echo injected > "$HOT_SWITCH_STATE_DIR/fault"
+    fi
+    "$@"
+}
+hot_switch_single_node 5
+echo "switch_rc=$?"
+"""
+            ctx_m6a = self._run_hot_switch_harness(m6a_dir, initial, nodes_456, {"6": ["6", "4"]}, m6a_cmds)
+            self.assertEqual(ctx_m6a["res"].returncode, 0, ctx_m6a["res"].stdout + ctx_m6a["res"].stderr)
+            self.assertTrue((m6a_dir / "hot_state/fault").exists())
+            live_m6a = json.loads(ctx_m6a["xray_state"].read_text(encoding="utf-8"))
+            disk_m6a = json.loads(ctx_m6a["xray_conf"].read_text(encoding="utf-8"))
+            live_tags_m6a = [o["tag"] for o in live_m6a["outbounds"]]
+            disk_tags_m6a = [o["tag"] for o in disk_m6a["outbounds"]]
+            self.assertEqual(live_m6a["rules"][-1]["tag"], "proxy5")
+            self.assertIn("proxy5", live_tags_m6a)
+            self.assertNotIn("proxy4", live_tags_m6a)
+            self.assertNotIn("proxy4", disk_tags_m6a)
+            self.assertIn("switch_rc=0", ctx_m6a["res"].stdout)
+            self.assertFalse((m6a_dir / "hot_state/desync").exists())
+
+            # 3. M6b: Final pruned.json writeback gets ENOSPC (/dev/full) under set +e
+            # MUST keep live proxy5 active, mark desync, and return rc=1 to trigger safe upper-layer reload.
+            m6b_dir = root / "m6_pruned_enospc"
+            m6b_dir.mkdir()
+            m6b_cmds = """
+set +e
+run() {
+    if [ "$1" = "$XAPI_TOOL_BIN" ] && [ "$2" = handler-remove-outbound ]; then
+        ln -sf /dev/full "$work/pruned.json" || return 1
+        echo injected > "$HOT_SWITCH_STATE_DIR/fault"
+    fi
+    "$@"
+}
+hot_switch_single_node 5
+echo "switch_rc=$?"
+"""
+            ctx_m6b = self._run_hot_switch_harness(m6b_dir, initial, nodes_456, {"6": ["6", "4"]}, m6b_cmds)
+            self.assertEqual(ctx_m6b["res"].returncode, 0, ctx_m6b["res"].stdout + ctx_m6b["res"].stderr)
+            self.assertTrue((m6b_dir / "hot_state/fault").exists())
+            live_m6b = json.loads(ctx_m6b["xray_state"].read_text(encoding="utf-8"))
+            disk_m6b = json.loads(ctx_m6b["xray_conf"].read_text(encoding="utf-8"))
+            self.assertEqual(live_m6b["rules"][-1]["tag"], "proxy5")
+            self.assertIn("proxy5", [o["tag"] for o in live_m6b["outbounds"]])
+            self.assertNotIn("proxy4", [o["tag"] for o in live_m6b["outbounds"]])
+            self.assertIn("proxy4", [o["tag"] for o in disk_m6b["outbounds"]])
+            self.assertTrue((m6b_dir / "hot_state/desync").exists())
+            self.assertIn("switch_rc=1", ctx_m6b["res"].stdout)
 
 
 class ReloadNodeOnlyP1IntegrationTests(unittest.TestCase):
@@ -1901,9 +2021,10 @@ dbus() {{ echo "DBUS:$*" >> '{events}'; }}
             self.assertIn("LIGHT_PROXY", ev3)
             self.assertNotIn("FP_CLEAR", ev3)
 
-            # Case 4b (H2): hot_single returns rc=1 with desync sentinel -> clears Xray reuse fp before light fallback
+            # Case 4b (H2/M5): hot_single returns rc=1 with desync sentinel -> clears Xray reuse fp
+            # before light fallback AND clears desync sentinel (even "unknown") once reload_proxy_only succeeds
             desync_flag = root / "desync"
-            desync_flag.write_text("4321|\n", encoding="utf-8")
+            desync_flag.write_text("unknown\n", encoding="utf-8")
             events.write_text("", encoding="utf-8")
             res3_desync = run_sh(
                 base + f"\nHOT_SINGLE_DESYNC_FILE='{desync_flag}'\nss_basic_xray_node_hot_switch=1\nHOT_SINGLE_RC=1 reload_node_only\n"
@@ -1911,6 +2032,7 @@ dbus() {{ echo "DBUS:$*" >> '{events}'; }}
             self.assertEqual(res3_desync.returncode, 0, res3_desync.stderr)
             ev3_d = events.read_text(encoding="utf-8").splitlines()
             self.assertEqual(ev3_d[:3], ["HOT_SINGLE:stage 18", "FP_CLEAR", "LIGHT_PROXY"])
+            self.assertFalse(desync_flag.exists())
 
             # Case 5 (Gap 2): Residual IPv6 FSS_FC_GUARD6 blocks reload_node_only before touching anything
             events.write_text("", encoding="utf-8")

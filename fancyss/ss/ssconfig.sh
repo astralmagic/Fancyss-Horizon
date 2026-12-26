@@ -8401,6 +8401,7 @@ start_xray() {
 		type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 		return 1
 	}
+	rm -f "${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}" >/dev/null 2>&1 || true
 	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
 		local _fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
 		local _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
@@ -8559,6 +8560,7 @@ start_trojan(){
 		type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 		return 1
 	}
+	rm -f "${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}" >/dev/null 2>&1 || true
 	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
 		local _fp_x_conf="${TROJAN_CONFIG_FILE:-${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}}"
 		local _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
@@ -8771,6 +8773,7 @@ start_hy2(){
 		type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 		return 1
 	}
+	rm -f "${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}" >/dev/null 2>&1 || true
 	if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
 		local _fp_x_conf="${HY2_CONFIG_FILE:-${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}}"
 		local _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
@@ -13019,7 +13022,7 @@ disable_ss() {
 	type stop_ipv6_delayed_recovery >/dev/null 2>&1 && stop_ipv6_delayed_recovery
 	type clear_ipv6_runtime_state >/dev/null 2>&1 && clear_ipv6_runtime_state
 	type fss_fp_clear_all >/dev/null 2>&1 && fss_fp_clear_all
-	rm -f "${FIREWALL_PROFILE}" "${RUNTIME_NODE_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_LAST_WAN_IP_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending"
+	rm -f "${FIREWALL_PROFILE}" "${RUNTIME_NODE_PROFILE}" "${FSS_SHUNT_DNS_READY_FILE}" "${FSS_LAST_WAN_IP_FILE}" "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" "${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}"
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	echo_date ------------------------- 关闭【科学上网】 -----------------------------
@@ -14919,6 +14922,7 @@ reload_node_only() {
 
 	# Tier 2 (light): proxy-only restart preserving firewall/ipset/dnsmasq/DNS/status/cron
 	if ( unset_lock() { :; }; reload_proxy_only ); then
+		rm -f "${hot_single_desync_file}" >/dev/null 2>&1 || true
 		dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
 		echo_date "[reload-node] 节点轻量切换完成（light，已复用防火墙、ipset 与 DNS 服务）。"
 		return 0

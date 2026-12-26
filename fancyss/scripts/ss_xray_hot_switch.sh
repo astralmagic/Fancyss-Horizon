@@ -27,8 +27,19 @@ hot_switch_ensure_state_dir() {
 	mkdir -p "${HOT_SWITCH_STATE_DIR}" >/dev/null 2>&1 || return 1
 }
 
+hot_switch_pid_identity() {
+	local pid="$1" start_t=""
+	case "${pid}" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	if [ -r "/proc/${pid}/stat" ]; then
+		start_t="$(awk -F')' '{split($NF, a, " "); print a[20]}' "/proc/${pid}/stat" 2>/dev/null || true)"
+	fi
+	printf '%s|%s\n' "${pid}" "${start_t}"
+}
+
 hot_switch_runtime_identity() {
-	local pids="" pid="" match_pid="" match_count=0 start_t=""
+	local pids="" pid="" match_pid="" match_count=0
 	pids="$(pidof xray 2>/dev/null || true)"
 	[ -n "${pids}" ] || return 1
 	for pid in ${pids}; do
@@ -48,10 +59,24 @@ hot_switch_runtime_identity() {
 	else
 		return 1
 	fi
-	if [ -r "/proc/${pid}/stat" ]; then
-		start_t="$(awk -F')' '{split($NF, a, " "); print a[20]}' "/proc/${pid}/stat" 2>/dev/null || true)"
+	hot_switch_pid_identity "${pid}"
+}
+
+hot_switch_record_desync() {
+	local desync_id="" pids="" pid="" any="0"
+	if desync_id="$(hot_switch_runtime_identity)"; then
+		printf '%s\n' "${desync_id}" > "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null || true
+		return 0
 	fi
-	printf '%s|%s\n' "${pid}" "${start_t}"
+	pids="$(pidof xray 2>/dev/null || true)"
+	{
+		for pid in ${pids}; do
+			if hot_switch_pid_identity "${pid}"; then
+				any="1"
+			fi
+		done
+		[ "${any}" = "1" ] || printf 'unknown\n'
+	} > "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null || true
 }
 
 hot_switch_mktemp_dir() {
@@ -397,10 +422,9 @@ hot_switch_require_ready() {
 		return 1
 	}
 	if [ -f "${HOT_SWITCH_DESYNC_FILE}" ]; then
-		local desync_recorded="" cur_xray_id=""
-		IFS= read -r desync_recorded < "${HOT_SWITCH_DESYNC_FILE}" || true
+		local cur_xray_id=""
 		cur_xray_id="$(hot_switch_runtime_identity || true)"
-		if [ -z "${desync_recorded}" ] || [ "${desync_recorded}" = "unknown" ] || [ -z "${cur_xray_id}" ] || [ "${desync_recorded}" = "${cur_xray_id}" ]; then
+		if [ -z "${cur_xray_id}" ] || [ ! -s "${HOT_SWITCH_DESYNC_FILE}" ] || grep -Fxq "unknown" "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null || grep -Fxq "${cur_xray_id}" "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null; then
 			hot_switch_log "检测到此前热切 GC 写回失败导致磁盘与运行态失同步，拒绝继续热切并降级重载。"
 			return 1
 		fi
@@ -1171,23 +1195,26 @@ EOF
 		# Step 6: Garbage-collect unreachable old proxy* outbounds (protecting api & fss_ipv6_out closure)
 		gc_list="$(hot_switch_list_gc_candidates "${XRAY_RUNTIME_CONF}" || true)"
 		if [ -n "${gc_list}" ]; then
-			: > "${work}/gc_removed.txt"
+			gc_rm_lines=""
 			while IFS= read -r gc_tag; do
 				[ -n "${gc_tag}" ] || continue
 				if hot_switch_remove_outbound "${gc_tag}"; then
-					printf '%s\n' "${gc_tag}" >> "${work}/gc_removed.txt"
+					if [ -n "${gc_rm_lines}" ]; then
+						gc_rm_lines="${gc_rm_lines}
+${gc_tag}"
+					else
+						gc_rm_lines="${gc_tag}"
+					fi
 				fi
 			done <<-EOF
 ${gc_list}
 EOF
-			if [ -s "${work}/gc_removed.txt" ]; then
-				gc_rm_lines="$(cat "${work}/gc_removed.txt" 2>/dev/null || true)"
-				if [ -z "${gc_rm_lines}" ] || ! run jq --arg rm_lines "${gc_rm_lines}" '
+			if [ -n "${gc_rm_lines}" ]; then
+				if ! run jq --arg rm_lines "${gc_rm_lines}" '
 					($rm_lines | split("\n") | map(select(length > 0))) as $rm
 					| .outbounds = ((.outbounds // []) | map(select((.tag // "") as $t | ($rm | index($t)) == null)))
 				' "${XRAY_RUNTIME_CONF}" > "${work}/pruned.json" 2>/dev/null || [ ! -s "${work}/pruned.json" ] || ! mv -f "${work}/pruned.json" "${XRAY_RUNTIME_CONF}" >/dev/null 2>&1; then
-					desync_id="$(hot_switch_runtime_identity || printf 'unknown\n')"
-					printf '%s\n' "${desync_id}" > "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null || true
+					hot_switch_record_desync
 					hot_switch_log "GC 已删除运行态出站但写回 ${XRAY_RUNTIME_CONF} 失败，标记运行态失同步并降级重载。"
 					exit 1
 				fi
