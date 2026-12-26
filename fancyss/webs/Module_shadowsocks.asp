@@ -834,6 +834,26 @@ body[skin="TS"] select option {
 	.fss4-wb-mount,.fss4-wb-mount .fss4-wb-view{max-width:100%;width:100%;padding:6px;}
 	.fss4-wb-mount .fss4-wb-card-head,.fss4-wb-mount .fss4-wb-actions{flex-direction:column;align-items:stretch;}
 }
+.fss4-dns-root,.fss4-dns-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
+.fss4-dns-mount{margin-top:10px;padding:8px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-dns-mount .fss4-dns-card{background:rgba(20,30,42,0.92);border:1px solid rgba(107,143,163,0.45);border-radius:6px;padding:10px;margin-bottom:10px;min-width:0;box-sizing:border-box;}
+.fss4-dns-mount .fss4-dns-title{font-weight:bold;margin-bottom:6px;font-size:13px;}
+.fss4-dns-mount .fss4-dns-subtitle{font-weight:bold;margin:8px 0 4px 0;font-size:12px;color:#9cc9e8;}
+.fss4-dns-mount .fss4-dns-group{border-top:1px solid rgba(107,143,163,0.25);padding-top:6px;margin-top:6px;}
+.fss4-dns-mount .fss4-dns-line,.fss4-dns-mount .fss4-dns-label{margin:3px 0;font-size:12px;line-height:1.45;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-dns-mount .fss4-dns-row,.fss4-dns-mount .fss4-dns-slot-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:5px 0;min-width:0;}
+.fss4-dns-mount .fss4-dns-row-col{display:flex;flex-direction:column;gap:4px;margin:6px 0;min-width:0;}
+.fss4-dns-mount .fss4-dns-actions{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;}
+.fss4-dns-mount .fss4-dns-btn{margin:2px 4px 2px 0;padding:4px 10px;cursor:pointer;}
+.fss4-dns-mount .fss4-dns-select,.fss4-dns-mount .fss4-dns-input,.fss4-dns-mount .fss4-dns-textarea{max-width:100%;box-sizing:border-box;}
+.fss4-dns-mount .fss4-dns-textarea{width:100%;font-family:monospace;font-size:12px;}
+.fss4-dns-mount .fss4-dns-notice{margin-top:6px;padding:6px 8px;border-radius:4px;background:rgba(16,80,104,0.45);border:1px solid rgba(107,196,232,0.45);font-size:12px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-dns-mount .fss4-dns-error{margin-top:4px;padding:5px 8px;border-radius:4px;background:rgba(120,28,28,0.45);border:1px solid rgba(232,107,107,0.55);color:#ffd5d5;font-size:12px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-dns-mount .fss4-dns-pre{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-width:100%;background:rgba(10,16,24,0.75);padding:6px;border-radius:4px;margin-top:6px;font-size:12px;}
+@media (max-width: 760px){
+	.fss4-dns-mount,.fss4-dns-mount .fss4-dns-view{max-width:100%;width:100%;padding:6px;}
+	.fss4-dns-mount .fss4-dns-row,.fss4-dns-mount .fss4-dns-slot-row{flex-direction:column;align-items:stretch;}
+}
 </style>
 <style type="text/css">
 .fss4-maint-root,.fss4-maint-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
@@ -893,6 +913,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-subscribe.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-dualstack.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-wblist.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-dns-config.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -1200,6 +1221,9 @@ function init() {
 			}
 			if (typeof fss4_wblist_sync_from_dbus === "function") {
 				fss4_wblist_sync_from_dbus();
+			}
+			if (typeof fss4_dns_config_sync_from_dbus === "function") {
+				fss4_dns_config_sync_from_dbus();
 			}
 		} else {
 			check_node_migration_notice();
@@ -7711,6 +7735,9 @@ function get_dbus_data(cb) {
 					}
 					if (typeof fss4_wblist_sync_from_dbus === "function") {
 						fss4_wblist_sync_from_dbus();
+					}
+					if (typeof fss4_dns_config_sync_from_dbus === "function") {
+						fss4_dns_config_sync_from_dbus();
 					}
 					if (typeof cb === "function") {
 						cb(true);
@@ -24134,6 +24161,489 @@ function toggleKeyMask(o, show){
 	}
 }(window, document));
 </script>
+<script type="text/javascript" id="fss4-dns-config-page-script">
+(function(win, doc) {
+	"use strict";
+	var state = {
+		initialized: false,
+		unmounted: false,
+		routes: null,
+		options: {},
+		syncedFromDbus: false,
+		historyWrapped: false,
+		wrappedHistoryObj: null,
+		origPushState: null,
+		origReplaceState: null,
+		wrappedPushState: null,
+		wrappedReplaceState: null
+	};
+	var hasOwn = Object.prototype.hasOwnProperty;
+
+	function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+	function own(o, k) { return o !== null && o !== undefined && hasOwn.call(o, k); }
+	function mergePlain(a, b) {
+		var out = {}, k;
+		a = isObj(a) ? a : {};
+		b = isObj(b) ? b : {};
+		for (k in a) if (own(a, k)) out[k] = a[k];
+		for (k in b) if (own(b, k) && b[k] !== undefined) out[k] = b[k];
+		return out;
+	}
+	function trimStr(v) { return String(v === null || v === undefined ? "" : v).replace(/^\s+|\s+$/g, ""); }
+	function isNavEnabled() {
+		if (typeof win.is_fss4_nav_enabled === "function") {
+			try { return Boolean(win.is_fss4_nav_enabled()); } catch (e) {}
+		}
+		return Boolean(win.Fss4Nav && typeof win.Fss4Nav.isEnabled === "function" && win.Fss4Nav.isEnabled());
+	}
+	function stripHashQuery(h) { return String(h || "").split("?")[0]; }
+	function normalizeRoute(raw) {
+		var s = stripHashQuery(raw).replace(/^#/, "");
+		if (s === "china" || s === "chinadns") return "china";
+		if (s === "smart" || s === "smartdns") return "smart";
+		return "dns";
+	}
+	function isDnsHash(h) {
+		var base = stripHashQuery(h);
+		return base === "#dns" || base === "#china" || base === "#smart";
+	}
+	function findNavCardHost(pageEl) {
+		if (!pageEl) return null;
+		var kids = pageEl.childNodes || [];
+		for (var i = 0; i < kids.length; i++) {
+			var c = kids[i];
+			if (c && typeof c.className === "string" && c.className.indexOf("fss4-page-card") !== -1) return c;
+		}
+		return pageEl;
+	}
+	function attachNavHosts() {
+		if (!isNavEnabled()) return false;
+		var pairs = [
+			["fss4-page-dns-plan", "fss4-dns-plan-main"],
+			["fss4-page-chinadns", "fss4-dns-china-main"],
+			["fss4-page-smartdns", "fss4-dns-smart-main"]
+		];
+		var rootWrap = doc.getElementById("fss4-dns-config-root");
+		var attached = false;
+		for (var i = 0; i < pairs.length; i++) {
+			var pageEl = doc.getElementById(pairs[i][0]);
+			var mountEl = doc.getElementById(pairs[i][1]);
+			if (pageEl && mountEl) {
+				var host = findNavCardHost(pageEl);
+				if (mountEl.parentNode !== host) host.appendChild(mountEl);
+				mountEl.style.display = "block";
+				attached = true;
+			}
+		}
+		if (attached && rootWrap && rootWrap.style) rootWrap.style.display = "none";
+		return attached;
+	}
+	function hideLegacyPanels() {
+		for (var i = 0; i <= 10; i++) {
+			var t = doc.getElementById("tablet_" + i);
+			if (t && t.style) t.style.display = "none";
+		}
+		var ap = doc.getElementById("apply_button");
+		if (ap && ap.style) ap.style.display = "none";
+		var fs = doc.getElementById("ss_failover_save");
+		if (fs && fs.style) fs.style.display = "none";
+	}
+	function hideStandalone() {
+		if (isNavEnabled()) return false;
+		var ids = ["fss4-dns-config-root", "fss4-dns-plan-main", "fss4-dns-china-main", "fss4-dns-smart-main"];
+		for (var i = 0; i < ids.length; i++) {
+			var el = doc.getElementById(ids[i]);
+			if (el && el.style) el.style.display = "none";
+		}
+		return true;
+	}
+	function readGlobalDnsData(name) {
+		try {
+			if (name === "china_dnsData" && typeof china_dnsData !== "undefined" && isObj(china_dnsData)) return china_dnsData;
+			if (name === "trust_dnsData" && typeof trust_dnsData !== "undefined" && isObj(trust_dnsData)) return trust_dnsData;
+		} catch (e) {}
+		if (isObj(win[name])) return win[name];
+		return null;
+	}
+	function readGlobalIspDns(idx) {
+		try {
+			if (idx === 1 && typeof isp_dns_1 !== "undefined" && isp_dns_1) return String(isp_dns_1);
+			if (idx === 2 && typeof isp_dns_2 !== "undefined" && isp_dns_2) return String(isp_dns_2);
+		} catch (e) {}
+		var k = "isp_dns_" + idx;
+		return win[k] ? String(win[k]) : "";
+	}
+	function readIpv6Available(options) {
+		if (own(options, "ipv6Available")) return options.ipv6Available !== false;
+		try {
+			if (typeof smartdnsIpv6ServiceEnabled !== "undefined") return Boolean(smartdnsIpv6ServiceEnabled);
+		} catch (e) {}
+		if (own(win, "smartdnsIpv6ServiceEnabled")) return Boolean(win.smartdnsIpv6ServiceEnabled);
+		return true;
+	}
+	function readLiveNodesForDns(DC, dbSs, dbFss, schema) {
+		var out = [];
+		var k, m;
+		if (schema === 2 && isObj(dbFss)) {
+			var keys = Object.keys(dbFss);
+			for (k = 0; k < keys.length; k++) {
+				if (!/^fss_node_\d+$/.test(keys[k])) continue;
+				var idStr = keys[k].slice("fss_node_".length);
+				var raw = dbFss[keys[k]];
+				var docObj = null;
+				if (typeof raw === "string" && raw) {
+					var tr = trimStr(raw);
+					if (tr.charAt(0) === "{") {
+						try { docObj = JSON.parse(tr); } catch (e1) { docObj = null; }
+					} else {
+						var dec = DC.base64DecodeUtf8Strict(tr);
+						if (dec.ok && dec.text && dec.text.charAt(0) === "{") {
+							try { docObj = JSON.parse(dec.text); } catch (e2) { docObj = null; }
+						}
+					}
+				} else if (isObj(raw)) {
+					docObj = raw;
+				}
+				if (!isObj(docObj)) continue;
+				var tNum = docObj.type !== undefined && docObj.type !== "" ? Number(docObj.type) : 0;
+				out.push({
+					locator: Number(idStr),
+					uid: trimStr(docObj._identity || ("loc:" + idStr)),
+					source: trimStr(docObj._airport_identity || docObj._source || "local"),
+					type: isFinite(tNum) ? tNum : 0,
+					server: trimStr(docObj.server || docObj.hy2_server || docObj.naive_server || docObj.anytls_server || ""),
+					dialer_proxy: trimStr(docObj._dialer_proxy || "")
+				});
+			}
+			return out;
+		}
+		if (schema === 1 && isObj(dbSs)) {
+			var sKeys = Object.keys(dbSs);
+			var ids = [];
+			for (k = 0; k < sKeys.length; k++) {
+				m = /^ssconf_basic_(?:name|server|type|_identity)_(\d+)$/.exec(sKeys[k]);
+				if (m && ids.indexOf(m[1]) === -1) ids.push(m[1]);
+			}
+			ids.sort(function(a, b) { return Number(a) - Number(b); });
+			for (k = 0; k < ids.length; k++) {
+				var sid = ids[k];
+				var rt = dbSs["ssconf_basic_type_" + sid];
+				var st = (rt !== undefined && rt !== "") ? Number(rt) : 0;
+				out.push({
+					locator: Number(sid),
+					uid: trimStr(dbSs["ssconf_basic__identity_" + sid] || ("loc:" + sid)),
+					source: trimStr(dbSs["ssconf_basic__source_" + sid] || "local"),
+					type: isFinite(st) ? st : 0,
+					server: trimStr(dbSs["ssconf_basic_server_" + sid] || dbSs["ssconf_basic_hy2_server_" + sid] || dbSs["ssconf_basic_naive_server_" + sid] || dbSs["ssconf_basic_anytls_server_" + sid] || ""),
+					dialer_proxy: trimStr(dbSs["ssconf_basic__dialer_proxy_" + sid] || "")
+				});
+			}
+		}
+		return out;
+	}
+	function readLiveRulesForDns(DC, liveKv) {
+		var raw = liveKv && liveKv.ss_basic_shunt_rules;
+		if (!raw) return [];
+		var parsed = null;
+		if (Array.isArray(raw)) {
+			parsed = raw;
+		} else if (typeof raw === "string") {
+			var txt = trimStr(raw);
+			if (!txt) return [];
+			if (txt.charAt(0) === "[" || txt.charAt(0) === "{") {
+				try { parsed = JSON.parse(txt); } catch (e1) { parsed = null; }
+			} else if (DC && typeof DC.base64DecodeUtf8Strict === "function") {
+				var dec = DC.base64DecodeUtf8Strict(txt);
+				if (dec && dec.ok && dec.text) {
+					try { parsed = JSON.parse(dec.text); } catch (e2) { parsed = null; }
+				}
+			}
+		}
+		if (isObj(parsed) && Array.isArray(parsed.rules)) parsed = parsed.rules;
+		if (!Array.isArray(parsed)) return [];
+		var out = [];
+		for (var i = 0; i < parsed.length; i++) {
+			var r = parsed[i];
+			if (!isObj(r)) continue;
+			var doms = [];
+			if (Array.isArray(r.domains)) {
+				for (var d = 0; d < r.domains.length; d++) {
+					var dv = trimStr(r.domains[d]);
+					if (dv) doms.push(DC && typeof DC.redactText === "function" ? DC.redactText(dv) : dv);
+				}
+			} else if (typeof r.domain_list === "string" && trimStr(r.domain_list)) {
+				var parts = trimStr(r.domain_list).split(/[\r\n,]+/);
+				for (var p = 0; p < parts.length; p++) {
+					var pv = trimStr(parts[p]);
+					if (pv) doms.push(DC && typeof DC.redactText === "function" ? DC.redactText(pv) : pv);
+				}
+			}
+			var ips = Array.isArray(r.ips) ? r.ips.slice() : [];
+			var item = {
+				id: trimStr(r.id || r.name || ("rule_" + (i + 1))),
+				enabled: (r.enabled === false || String(r.enabled) === "0") ? 0 : 1,
+				target_node_id: trimStr(r.target_node_id || r.node_id || ""),
+				ipv6_mode: trimStr(r.ipv6_mode || r.ipv6Mode || "inherit"),
+				ipv6_node_id: trimStr(r.ipv6_node_id || r.ipv6NodeId || ""),
+				domains: doms,
+				ips: ips
+			};
+			out.push(DC && typeof DC.redactTree === "function" ? DC.redactTree(item) : item);
+		}
+		return out;
+	}
+	function buildStoreOptions(options) {
+		var DC = win.Fss4DnsConfig;
+		options = isObj(options) ? options : {};
+		var dbSs = isObj(win.db_ss) ? win.db_ss : {};
+		var dbFss = isObj(win.db_fss) ? win.db_fss : {};
+		var liveKv = mergePlain(mergePlain(dbSs, dbFss), options.kv || {});
+		var edition = options.edition || options.pkgType || (String(win.PKG_TYPE || dbSs.ss_basic_pkg_type || "").toLowerCase() === "lite" ? "lite" : "full");
+		var rawSchema = trimStr(liveKv.fss_data_schema || "");
+		var schema = options.schema !== undefined ? Number(options.schema) : (rawSchema === "2" ? 2 : 1);
+		var sopts = {
+			edition: edition,
+			schema: schema,
+			kv: liveKv,
+			ipv6Available: readIpv6Available(options),
+			ispDns1: options.ispDns1 !== undefined ? options.ispDns1 : readGlobalIspDns(1),
+			ispDns2: options.ispDns2 !== undefined ? options.ispDns2 : readGlobalIspDns(2),
+			chinaDnsData: options.chinaDnsData !== undefined ? options.chinaDnsData : readGlobalDnsData("china_dnsData"),
+			trustDnsData: options.trustDnsData !== undefined ? options.trustDnsData : readGlobalDnsData("trust_dnsData"),
+			nodes: Array.isArray(options.nodes) ? options.nodes : readLiveNodesForDns(DC, dbSs, dbFss, schema),
+			fullOnlyFields: Array.isArray(options.fullOnlyFields) ? options.fullOnlyFields : [],
+			loadedKv: options.loadedKv !== undefined ? options.loadedKv : (isObj(win.FSS4_PAGE_LOADED_KV) ? win.FSS4_PAGE_LOADED_KV : null),
+			runtimeEvidence: options.runtimeEvidence !== undefined ? options.runtimeEvidence : (isObj(win.FSS4_PAGE_DNS_EVIDENCE) ? win.FSS4_PAGE_DNS_EVIDENCE : null),
+			epoch: options.epoch !== undefined ? options.epoch : (isObj(win.FSS4_PAGE_EPOCH) ? win.FSS4_PAGE_EPOCH : null),
+			dedicatedSources: Array.isArray(options.dedicatedSources) ? options.dedicatedSources : [],
+			rules: Array.isArray(options.rules) ? options.rules : readLiveRulesForDns(DC, liveKv),
+			onNavigate: typeof options.onNavigate === "function" ? options.onNavigate : defaultNavigate
+		};
+		if (options.draftSession !== undefined) {
+			sopts.draftSession = options.draftSession;
+		} else if (state.syncedFromDbus && typeof win.fss4_draft_is_active === "function" && win.fss4_draft_is_active() && typeof win.fss4_draft_get_session === "function") {
+			try { sopts.draftSession = win.fss4_draft_get_session(); } catch (e0) {}
+		}
+		if (options.unrelatedDrafts !== undefined) sopts.unrelatedDrafts = options.unrelatedDrafts;
+		return sopts;
+	}
+	function defaultNavigate(fullHash) {
+		if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.navigateHash === "function") {
+			win.Fss4Nav.navigateHash(fullHash);
+			syncRoute();
+			return true;
+		}
+		if (isDnsHash(fullHash)) {
+			if (win.location) win.location.hash = fullHash;
+			show(fullHash);
+			return true;
+		}
+		if (win.location) {
+			win.location.hash = fullHash;
+			return true;
+		}
+		return false;
+	}
+	function wrapHistory() {
+		if (state.historyWrapped || !win || !win.history) return;
+		var h = win.history;
+		var origPush = typeof h.pushState === "function" ? h.pushState : null;
+		var origReplace = typeof h.replaceState === "function" ? h.replaceState : null;
+		if (!origPush && !origReplace) return;
+		var active = {on: true};
+		var wrappedPush = null;
+		var wrappedReplace = null;
+		if (origPush) {
+			wrappedPush = function() {
+				var ret = origPush.apply(h, arguments);
+				if (active.on && state.historyWrapped && !state.unmounted) syncRoute();
+				return ret;
+			};
+			h.pushState = wrappedPush;
+		}
+		if (origReplace) {
+			wrappedReplace = function() {
+				var ret = origReplace.apply(h, arguments);
+				if (active.on && state.historyWrapped && !state.unmounted) syncRoute();
+				return ret;
+			};
+			h.replaceState = wrappedReplace;
+		}
+		state.wrappedHistoryObj = h;
+		state.origPushState = origPush;
+		state.origReplaceState = origReplace;
+		state.wrappedPushState = wrappedPush;
+		state.wrappedReplaceState = wrappedReplace;
+		state.historyWrapperActive = active;
+		state.historyWrapped = true;
+	}
+	function unwrapHistory() {
+		if (!state.historyWrapped) return;
+		if (state.historyWrapperActive) {
+			state.historyWrapperActive.on = false;
+			state.historyWrapperActive = null;
+		}
+		var h = state.wrappedHistoryObj || (win && win.history);
+		if (h) {
+			if (state.wrappedPushState && h.pushState === state.wrappedPushState) {
+				h.pushState = state.origPushState;
+			}
+			if (state.wrappedReplaceState && h.replaceState === state.wrappedReplaceState) {
+				h.replaceState = state.origReplaceState;
+			}
+		}
+		state.wrappedHistoryObj = null;
+		state.origPushState = null;
+		state.origReplaceState = null;
+		state.wrappedPushState = null;
+		state.wrappedReplaceState = null;
+		state.historyWrapped = false;
+	}
+	function activeDnsRouteFromNav() {
+		if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.getDiagnostics === "function") {
+			var diag = win.Fss4Nav.getDiagnostics();
+			if (diag && diag.activePageId === "dns-plan") return "dns";
+			if (diag && diag.activePageId === "chinadns") return "china";
+			if (diag && diag.activePageId === "smartdns") return "smart";
+		}
+		var h = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		return isDnsHash(h) ? normalizeRoute(h) : null;
+	}
+	function init(options) {
+		if (typeof win.Fss4DnsConfig === "undefined") return null;
+		options = isObj(options) ? options : {};
+		var recreate = options.recreate === true;
+		state.unmounted = false;
+		if (state.initialized && !recreate) {
+			if (isNavEnabled() && attachNavHosts() && state.routes) state.routes.syncAll();
+			return state.routes;
+		}
+		wrapHistory();
+		var persistOpts = mergePlain({}, options);
+		delete persistOpts.recreate;
+		state.options = mergePlain(state.options, persistOpts);
+		var sopts = buildStoreOptions(state.options);
+		state.routes = win.Fss4DnsConfig.mountDnsConfigRoutes({
+			document: doc,
+			storeOptions: sopts,
+			onNavigate: sopts.onNavigate
+		});
+		state.initialized = true;
+		if (isNavEnabled() && attachNavHosts() && state.routes) {
+			if (state.routes.dns) state.routes.dns.show();
+			if (state.routes.china) state.routes.china.show();
+			if (state.routes.smart) state.routes.smart.show();
+		}
+		return state.routes;
+	}
+	function show(route, options) {
+		if (typeof win.Fss4DnsConfig === "undefined") return null;
+		if (!state.initialized) init(options || {});
+		else if (isObj(options) && Object.keys(options).length > 0) init(mergePlain(options, {recreate: true}));
+		var r = normalizeRoute(route);
+		if (isNavEnabled() && attachNavHosts()) {
+			var navHandle = state.routes ? state.routes[r] : null;
+			if (navHandle) navHandle.show();
+			return navHandle;
+		}
+		hideLegacyPanels();
+		var rootWrap = doc.getElementById("fss4-dns-config-root");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "block";
+		return state.routes ? state.routes.show(r) : null;
+	}
+	function getHandle(route) {
+		if (!state.routes) return null;
+		return state.routes[normalizeRoute(route)] || null;
+	}
+	function unmount() {
+		state.unmounted = true;
+		unwrapHistory();
+		if (!state.routes) return false;
+		state.routes.unmount();
+		hideStandalone();
+		state.initialized = false;
+		state.routes = null;
+		return true;
+	}
+	function syncFromDbus() {
+		state.syncedFromDbus = true;
+		if (typeof win.Fss4DnsConfig === "undefined") return false;
+		if (state.initialized && state.routes && state.routes.store && state.routes.store.isDirty()) {
+			if (isNavEnabled()) attachNavHosts();
+			return false;
+		}
+		init(mergePlain(state.options, {recreate: true}));
+		return true;
+	}
+	function syncRoute() {
+		if (state.unmounted) return false;
+		var h = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		if (isNavEnabled()) {
+			if (state.initialized && attachNavHosts() && state.routes) {
+				var r = activeDnsRouteFromNav();
+				if (r && state.routes[r]) state.routes[r].render();
+			}
+			return true;
+		}
+		if (isDnsHash(h)) {
+			show(h);
+			return true;
+		}
+		hideStandalone();
+		return false;
+	}
+	function handleNavClick(ev) {
+		if (!isNavEnabled() || !state.initialized || state.unmounted) return;
+		var cur = ev && ev.target ? ev.target : null;
+		var foundHash = false;
+		while (cur && cur !== doc) {
+			if (typeof cur.getAttribute === "function" && cur.getAttribute("data-fss4-hash")) {
+				foundHash = true;
+				break;
+			}
+			cur = cur.parentNode;
+		}
+		if (!foundHash) return;
+		if (typeof win.setTimeout === "function") win.setTimeout(syncRoute, 0);
+		else syncRoute();
+	}
+
+	win.fss4_dns_config_sync_from_dbus = syncFromDbus;
+	win.Fss4DnsConfigPage = {
+		init: init,
+		show: show,
+		unmount: unmount,
+		hideStandalone: hideStandalone,
+		syncFromDbus: syncFromDbus,
+		syncRoute: syncRoute,
+		getHandle: getHandle,
+		getStore: function() { return state.routes ? state.routes.store : null; },
+		isNavHosted: function() {
+			return isNavEnabled() && Boolean(
+				doc.getElementById("fss4-page-dns-plan") ||
+				doc.getElementById("fss4-page-chinadns") ||
+				doc.getElementById("fss4-page-smartdns")
+			);
+		}
+	};
+
+	if (doc && typeof doc.addEventListener === "function") {
+		doc.addEventListener("DOMContentLoaded", function() {
+			if (typeof win.Fss4DnsConfig === "undefined") return;
+			if (isNavEnabled()) {
+				init({});
+			} else if (win.location && isDnsHash(win.location.hash)) {
+				show(win.location.hash);
+			}
+		}, false);
+		doc.addEventListener("click", handleNavClick, false);
+	}
+	if (win && typeof win.addEventListener === "function") {
+		win.addEventListener("hashchange", syncRoute, false);
+		win.addEventListener("popstate", syncRoute, false);
+	}
+}(window, document));
+</script>
 </head>
 <body id="app" skin='<% nvram_get("sc_skin"); %>' onload="init();">
 	<div id="TopBanner"></div>
@@ -25514,6 +26024,11 @@ function toggleKeyMask(o, show){
 											</div>
 											<div id="fss4-wblist-root" class="fss4-wb-root" style="display: none;">
 												<div id="fss4-wb-wan" class="fss4-wb-mount" data-fss4-wb-route="wan" style="display: none;"></div>
+											</div>
+											<div id="fss4-dns-config-root" class="fss4-dns-root" style="display: none;">
+												<div id="fss4-dns-plan-main" class="fss4-dns-mount" data-fss4-dns-route="dns" style="display: none;"></div>
+												<div id="fss4-dns-china-main" class="fss4-dns-mount" data-fss4-dns-route="china" style="display: none;"></div>
+												<div id="fss4-dns-smart-main" class="fss4-dns-mount" data-fss4-dns-route="smart" style="display: none;"></div>
 											</div>
 											<div class="apply_gen" id="log_switch_panel" style="display:none;padding-top:10px;">
 												<div class="log-switch-bar">
