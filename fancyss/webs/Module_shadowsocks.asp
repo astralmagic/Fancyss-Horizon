@@ -8626,6 +8626,20 @@ function resolve_config_submit_action(post_dbus){
 	var aclRowRegex = /^ss_acl_(name|mode|port|udp|quic|ip|mac|match)_\d+$/;
 	var chngDnsRegex = /^ss_basic_chng_(china|trust)_(dns_[123]_chk|net_[123]_typ|(udp|tcp|dot)_[123]_(opt|usr))$/;
 	var nodeModeKeyRegex = /^ssconf_basic_mode_\d+$/;
+	var schema2NodeBlobRegex = /^fss_node_(\d+)$/;
+	var schema1NodeFieldRegex = /^ssconf_basic_[a-z0-9_]+_(\d+)$/;
+	var selectedNodeId = "";
+	if (post_dbus.hasOwnProperty("fss_node_current") && /^\d+$/.test(String(post_dbus["fss_node_current"] || ""))) {
+		selectedNodeId = String(post_dbus["fss_node_current"]);
+	} else if (post_dbus.hasOwnProperty("ssconf_basic_node") && /^\d+$/.test(String(post_dbus["ssconf_basic_node"] || ""))) {
+		selectedNodeId = String(post_dbus["ssconf_basic_node"]);
+	} else if (E("ssconf_basic_node") && /^\d+$/.test(String(E("ssconf_basic_node").value || ""))) {
+		selectedNodeId = String(E("ssconf_basic_node").value);
+	} else if (typeof db_fss !== "undefined" && db_fss && /^\d+$/.test(String(db_fss["fss_node_current"] || ""))) {
+		selectedNodeId = String(db_fss["fss_node_current"]);
+	} else if (/^\d+$/.test(String(db_ss["ssconf_basic_node"] || ""))) {
+		selectedNodeId = String(db_ss["ssconf_basic_node"]);
+	}
 	var scopes = {
 		"node": false,
 		"shunt_hot": false,
@@ -8641,12 +8655,18 @@ function resolve_config_submit_action(post_dbus){
 	var hasNodeSwitchKey = false;
 	var hasShuntDefaultNodeKey = false;
 	var hasShuntRuleEditKey = false;
+	var hasSchema2CurrentNodeEdit = false;
+	var hasSchema2NodeMetaKey = false;
 
 	for (var key in post_dbus) {
 		if (!post_dbus.hasOwnProperty(key)) continue;
 		hasAnyKey = true;
 
 		if (key == "ss_basic_shunt_rule_ts") {
+			continue;
+		}
+		if (key == "fss_node_config_ts" || key == "fss_node_catalog_ts") {
+			hasSchema2NodeMetaKey = true;
 			continue;
 		}
 		hasRealKey = true;
@@ -8663,6 +8683,23 @@ function resolve_config_submit_action(post_dbus){
 			if (!currentMode || currentMode != savedMode) {
 				return "start";
 			}
+			continue;
+		}
+		var schema2BlobMatch = key.match(schema2NodeBlobRegex);
+		if (schema2BlobMatch) {
+			if (!currentMode || currentMode != savedMode || currentMode == "7" || !selectedNodeId || schema2BlobMatch[1] != selectedNodeId) {
+				return "start";
+			}
+			scopes.node = true;
+			hasSchema2CurrentNodeEdit = true;
+			continue;
+		}
+		var schema1FieldMatch = key.match(schema1NodeFieldRegex);
+		if (schema1FieldMatch) {
+			if (!currentMode || currentMode != savedMode || currentMode == "7" || !selectedNodeId || schema1FieldMatch[1] != selectedNodeId) {
+				return "start";
+			}
+			scopes.node = true;
 			continue;
 		}
 		if (shuntHotKeys[key]) {
@@ -8712,6 +8749,10 @@ function resolve_config_submit_action(post_dbus){
 	}
 
 	if (!hasAnyKey || !hasRealKey) {
+		return "start";
+	}
+
+	if (hasSchema2NodeMetaKey && !hasSchema2CurrentNodeEdit) {
 		return "start";
 	}
 
