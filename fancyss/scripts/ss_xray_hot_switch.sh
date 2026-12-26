@@ -13,7 +13,6 @@ HOT_SWITCH_STATE_DIR="${HOT_SWITCH_STATE_DIR:-/tmp/fancyss_xray_hot_switch}"
 HOT_SWITCH_LOCK_FILE="${HOT_SWITCH_LOCK_FILE:-/var/lock/fss_xray_hot_switch.lock}"
 HOT_NEED_DNS_RELOAD_FILE="${HOT_NEED_DNS_RELOAD_FILE:-${HOT_SWITCH_STATE_DIR}/need_dns_reload}"
 HOT_NODE_DOMAINS_FILE="${HOT_NODE_DOMAINS_FILE:-/tmp/ss_node_domains.txt}"
-HOT_WHITE_LIST_FILE="${HOT_WHITE_LIST_FILE:-/tmp/white_list.txt}"
 
 hot_switch_log() {
 	if type echo_date >/dev/null 2>&1; then
@@ -25,12 +24,6 @@ hot_switch_log() {
 
 hot_switch_ensure_state_dir() {
 	mkdir -p "${HOT_SWITCH_STATE_DIR}" >/dev/null 2>&1 || return 1
-}
-
-hot_switch_mark_need_dns_reload() {
-	local reason="${1:-1}"
-	hot_switch_ensure_state_dir >/dev/null 2>&1 || return 1
-	printf '%s\n' "${reason}" > "${HOT_NEED_DNS_RELOAD_FILE}"
 }
 
 hot_switch_mktemp_dir() {
@@ -60,22 +53,54 @@ hot_switch_node_needs_helper() {
 	local start_script=""
 
 	for meta_file in \
-		"${FSS_SHUNT_RUNTIME_ARTIFACT_DIR:-/tmp/fancyss_shunt_runtime}/meta/${node_id}.meta" \
-		"${FSS_WEBTEST_CACHE_DIR:-/tmp/fancyss_webtest_cache}/meta/${node_id}.meta"
+		"${FSS_SHUNT_RUNTIME_ARTIFACT_DIR:-/tmp/fancyss_shunt/runtime_artifacts}/meta/${node_id}.meta" \
+		"${FSS_WEBTEST_CACHE_DIR:-/koolshare/configs/fancyss/webtest_cache}/meta/${node_id}.meta"
 	do
 		if [ -f "${meta_file}" ] && grep -q '^has_start=1$' "${meta_file}" 2>/dev/null; then
 			return 0
 		fi
 	done
 	for start_script in \
-		"${FSS_SHUNT_RUNTIME_ARTIFACT_DIR:-/tmp/fancyss_shunt_runtime}/nodes/${node_id}_start.sh" \
-		"${FSS_WEBTEST_CACHE_NODE_DIR:-/tmp/fancyss_webtest_cache/nodes}/${node_id}_start.sh"
+		"${FSS_SHUNT_RUNTIME_ARTIFACT_DIR:-/tmp/fancyss_shunt/runtime_artifacts}/nodes/${node_id}_start.sh" \
+		"${FSS_WEBTEST_CACHE_NODE_DIR:-/koolshare/configs/fancyss/webtest_cache/nodes}/${node_id}_start.sh"
 	do
 		if [ -f "${start_script}" ]; then
 			return 0
 		fi
 	done
 	return 1
+}
+
+hot_switch_invalidate_runtime_artifacts() {
+	local specs_file="$1"
+	local art_dir="${FSS_SHUNT_RUNTIME_ARTIFACT_DIR:-/tmp/fancyss_shunt/runtime_artifacts}"
+	local locked="0"
+	local id=""
+
+	[ -d "${art_dir}" ] || return 0
+	if type fss_shunt_runtime_artifact_lock_acquire >/dev/null 2>&1; then
+		if fss_shunt_runtime_artifact_lock_acquire; then
+			locked="1"
+		else
+			return 1
+		fi
+	fi
+	rm -f "${art_dir}/cache.meta" >/dev/null 2>&1 || true
+	if [ -f "${specs_file}" ]; then
+		while IFS= read -r id; do
+			[ -n "${id}" ] || continue
+			rm -f \
+				"${art_dir}/nodes/${id}_outbounds.json" \
+				"${art_dir}/nodes/${id}_extra_outbounds.json" \
+				"${art_dir}/nodes/${id}_start.sh" \
+				"${art_dir}/nodes/${id}_stop.sh" \
+				"${art_dir}/meta/${id}.meta" >/dev/null 2>&1 || true
+		done < "${specs_file}"
+	fi
+	if [ "${locked}" = "1" ] && type fss_shunt_runtime_artifact_lock_release >/dev/null 2>&1; then
+		fss_shunt_runtime_artifact_lock_release
+	fi
+	return 0
 }
 
 hot_switch_node_is_custom_json_ineligible() {
@@ -101,13 +126,23 @@ hot_switch_node_is_custom_json_ineligible() {
 	else
 		return 1
 	fi
-	[ -n "${json_text}" ] || return 1
-	printf '%s' "${json_text}" | run jq -e '
-		(type != "object")
-		or (.inbounds != null)
-		or (.dns != null)
-		or (.routing != null)
-		or ((.outbounds | type) == "array" and (.outbounds | length) > 1)
+	[ -n "${json_text}" ] || return 0
+	! printf '%s' "${json_text}" | run jq -e '
+		(type == "object")
+		and (.inbounds == null)
+		and (.dns == null)
+		and (.routing == null)
+		and (.policy == null)
+		and (.stats == null)
+		and (.fakedns == null)
+		and (.observatory == null)
+		and (.burstObservatory == null)
+		and (.reverse == null)
+		and (.metrics == null)
+		and (
+			((.outbounds | type) == "array" and (.outbounds | length) == 1)
+			or ((.outbounds == null) and (.outbound | type) == "object")
+		)
 	' >/dev/null 2>&1
 }
 
@@ -135,9 +170,6 @@ hot_switch_node_eligible() {
 		fi
 	fi
 	if hot_switch_node_is_custom_json_ineligible "${node_id}"; then
-		return 1
-	fi
-	if hot_switch_node_needs_helper "${node_id}"; then
 		return 1
 	fi
 	return 0
@@ -268,12 +300,19 @@ hot_switch_domain_in_runtime_direct() {
 	return 1
 }
 
-hot_switch_bypass_outbound_server() {
+hot_switch_extract_outbound_addr() {
 	local outbound_file="$1"
-	local addr="" resolved_ip="" need_dns="0" node_ipv4_only="" resolved_any="0"
 
 	[ -s "${outbound_file}" ] || return 0
-	addr="$(run jq -r '[.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // empty' "${outbound_file}" 2>/dev/null)"
+	run jq -r '[.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // empty' "${outbound_file}" 2>/dev/null
+}
+
+hot_switch_collect_unlisted_domain() {
+	local outbound_file="$1"
+	local unlisted_file="$2"
+	local addr=""
+
+	addr="$(hot_switch_extract_outbound_addr "${outbound_file}")"
 	[ -n "${addr}" ] || return 0
 	case "${addr}" in
 	127.*|::1|localhost)
@@ -281,32 +320,59 @@ hot_switch_bypass_outbound_server() {
 		;;
 	esac
 	if printf '%s' "${addr}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+		return 0
+	fi
+	if printf '%s' "${addr}" | grep -Fq ':'; then
+		return 0
+	fi
+	if ! hot_switch_domain_in_runtime_direct "${addr}"; then
+		if [ ! -f "${unlisted_file}" ] || ! grep -Fxq "${addr}" "${unlisted_file}" 2>/dev/null; then
+			printf '%s\n' "${addr}" >> "${unlisted_file}" || return 1
+		fi
+	fi
+	return 0
+}
+
+hot_switch_bypass_outbound_server() {
+	local outbound_file="$1"
+	local addr="" resolved_ip="" node_ipv4_only="" resolved_any="0" has_ignlist6="0"
+	local dns_flag="-46"
+
+	[ -s "${outbound_file}" ] || return 0
+	addr="$(hot_switch_extract_outbound_addr "${outbound_file}")"
+	[ -n "${addr}" ] || return 0
+	case "${addr}" in
+	127.*|::1|localhost)
+		return 0
+		;;
+	esac
+	if ipset list -n ignlist6 >/dev/null 2>&1; then
+		has_ignlist6="1"
+	fi
+	if printf '%s' "${addr}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
 		ipset -! add ignlist "${addr}" >/dev/null 2>&1 || return 1
-		ipset -! add white_static "${addr}" >/dev/null 2>&1 || true
 	elif printf '%s' "${addr}" | grep -Fq ':'; then
-		ipset -! add ignlist6 "${addr}" >/dev/null 2>&1 || return 1
-		ipset -! add white_static6 "${addr}" >/dev/null 2>&1 || true
+		if [ "${has_ignlist6}" = "1" ]; then
+			ipset -! add ignlist6 "${addr}" >/dev/null 2>&1 || return 1
+		fi
 	else
-		if ! hot_switch_domain_in_runtime_direct "${addr}"; then
-			printf '%s\n' "${addr}" >> "${HOT_NODE_DOMAINS_FILE}" 2>/dev/null || true
-			need_dns="1"
-		fi
-		if [ ! -f "${HOT_WHITE_LIST_FILE}" ] || ! grep -Fxq "${addr}" "${HOT_WHITE_LIST_FILE}" 2>/dev/null; then
-			printf '%s\n' "${addr}" >> "${HOT_WHITE_LIST_FILE}" 2>/dev/null || true
-			need_dns="1"
-		fi
-		if [ "${need_dns}" = "1" ]; then
-			hot_switch_log "新节点域名 ${addr} 未在直连列表中，热切后将联动刷新 DNS。"
-			hot_switch_mark_need_dns_reload "new_outbound_domain:${addr}" || true
-		fi
 		node_ipv4_only="${ss_basic_node_ipv4_only:-}"
 		if [ -z "${node_ipv4_only}" ] && type dbus >/dev/null 2>&1; then
 			node_ipv4_only="$(dbus get ss_basic_node_ipv4_only 2>/dev/null || true)"
 		fi
-		if [ "${node_ipv4_only}" = "1" ] && [ -x "/koolshare/bin/dnsclient" ]; then
-			for resolved_ip in $(run /koolshare/bin/dnsclient -4 -p 53 -t 1 -i 1 @127.0.0.1 "${addr}" 2>/dev/null | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | grep -v '^127\.'); do
-				ipset -! add ignlist "${resolved_ip}" >/dev/null 2>&1 || true
-				resolved_any="1"
+		[ "${node_ipv4_only}" = "1" ] && dns_flag="-4"
+		if [ -x "${FSS_DNSCLIENT_BIN:-/koolshare/bin/dnsclient}" ]; then
+			for resolved_ip in $(run "${FSS_DNSCLIENT_BIN:-/koolshare/bin/dnsclient}" "${dns_flag}" -p 53 -t 1 -i 1 @127.0.0.1 "${addr}" 2>/dev/null); do
+				case "${resolved_ip}" in
+				127.*|::1|"") continue ;;
+				esac
+				if printf '%s' "${resolved_ip}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+					ipset -! add ignlist "${resolved_ip}" >/dev/null 2>&1 || true
+					resolved_any="1"
+				elif [ "${node_ipv4_only}" != "1" ] && [ "${has_ignlist6}" = "1" ] && printf '%s' "${resolved_ip}" | grep -Fq ':'; then
+					ipset -! add ignlist6 "${resolved_ip}" >/dev/null 2>&1 || true
+					resolved_any="1"
+				fi
 			done
 		fi
 		if type nslookup >/dev/null 2>&1; then
@@ -327,11 +393,12 @@ hot_switch_normalize_outbound_file() {
 	local dst_file="$2"
 	local dialer_tag="${3:-}"
 	local strip_tfo="0"
+	local ss_proto="" ss_method="" ss_pass="" decoded_pass=""
 
 	[ -s "${src_file}" ] || return 1
 	[ -n "${LINUX_VER:-}" ] || LINUX_VER="$(uname -r 2>/dev/null | awk -F'.' '{print $1$2}' || true)"
 	[ "${LINUX_VER:-}" = "26" ] && strip_tfo="1"
-	run jq --arg dp "${dialer_tag}" --arg strip_tfo "${strip_tfo}" '
+	if ! run jq --arg dp "${dialer_tag}" --arg strip_tfo "${strip_tfo}" '
 		(if ($dp | length) > 0 then
 			.streamSettings = ((.streamSettings // {}) | if type == "object" then . else {} end)
 			| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $dp})
@@ -365,7 +432,37 @@ hot_switch_normalize_outbound_file() {
 		else
 			.
 		end)
-	' "${src_file}" > "${dst_file}" 2>/dev/null
+	' "${src_file}" > "${dst_file}" 2>/dev/null; then
+		return 1
+	fi
+
+	# Parity with normalize_ss2022_password() in ssconfig.sh for base64-wrapped 2022-* passwords
+	ss_proto="$(run jq -r '.protocol // empty' "${dst_file}" 2>/dev/null || true)"
+	if [ "${ss_proto}" = "shadowsocks" ]; then
+		ss_method="$(run jq -r '.settings.servers[0].method // empty' "${dst_file}" 2>/dev/null || true)"
+		case "${ss_method}" in
+		2022-*)
+			ss_pass="$(run jq -r '.settings.servers[0].password // empty' "${dst_file}" 2>/dev/null || true)"
+			case "${ss_pass}" in
+			""|*":"*) ;;
+			*)
+				if type base64_decode >/dev/null 2>&1; then
+					decoded_pass="$(printf '%s' "${ss_pass}" | base64_decode 2>/dev/null || true)"
+				elif type base64 >/dev/null 2>&1; then
+					decoded_pass="$(printf '%s' "${ss_pass}" | base64 -d 2>/dev/null || true)"
+				fi
+				case "${decoded_pass}" in
+				*":"*)
+					run jq --arg pw "${decoded_pass}" '.settings.servers[0].password = $pw' "${dst_file}" > "${dst_file}.ss2022" 2>/dev/null &&
+						mv -f "${dst_file}.ss2022" "${dst_file}" || rm -f "${dst_file}.ss2022" >/dev/null 2>&1 || true
+					;;
+				esac
+				;;
+			esac
+			;;
+		esac
+	fi
+	return 0
 }
 
 hot_switch_pick_tag_and_action() {
@@ -517,6 +614,11 @@ EOF
 
 		specs_file="${work}/specs.txt"
 		printf '%s\n' "${reversed}" | awk '!seen[$0]++' > "${specs_file}" || exit 1
+		# Invalidate stale node-tool shunt runtime artifacts for target hops so in-place edits & sub updates always rebuild fresh outbounds
+		hot_switch_invalidate_runtime_artifacts "${specs_file}" || {
+			hot_switch_log "清理目标节点旧运行产物缓存失败，降级重载。"
+			exit 1
+		}
 		if ! fss_shunt_try_prepare_webtest_outbounds "${specs_file}" "${specs_file}"; then
 			hot_switch_log "生成目标节点 #${target_id} 出站片段失败，降级重载。"
 			exit 1
@@ -526,6 +628,7 @@ EOF
 		printf '[]\n' > "${work}/added_obs.json" || exit 1
 		: > "${work}/add_plan.tsv" || exit 1
 		: > "${work}/added_tags.txt" || exit 1
+		: > "${work}/unlisted_domains.txt" || exit 1
 		prev_tag=""
 		reserved_tags=""
 		target_tag=""
@@ -549,6 +652,7 @@ EOF
 				hot_switch_log "规范化节点 #${hop_id} 出站片段失败，降级重载。"
 				exit 1
 			fi
+			hot_switch_collect_unlisted_domain "${norm_file}" "${work}/unlisted_domains.txt" || exit 1
 			pick="$(hot_switch_pick_tag_and_action "${work}/previous.json" "${norm_file}" "${hop_id}" "${gen_ts}" "${reserved_tags}")" || exit 1
 			action="${pick%%|*}"
 			assigned_tag="${pick#*|}"
@@ -558,10 +662,6 @@ EOF
 			if [ "${action}" = "add" ]; then
 				tagged_file="${work}/add_${hop_seq}.json"
 				run jq --arg tag "${assigned_tag}" '. + {"tag": $tag}' "${norm_file}" > "${tagged_file}" 2>/dev/null || exit 1
-				if ! hot_switch_bypass_outbound_server "${tagged_file}"; then
-					hot_switch_log "写入节点 #${hop_id} 绕过规则失败，降级重载。"
-					exit 1
-				fi
 				printf '%s|%s|%s\n' "${hop_seq}" "${assigned_tag}" "${tagged_file}" >> "${work}/add_plan.tsv" || exit 1
 				run jq --slurpfile ob "${tagged_file}" '. + [$ob[0]]' "${work}/added_obs.json" > "${work}/added_obs.tmp" 2>/dev/null || exit 1
 				mv -f "${work}/added_obs.tmp" "${work}/added_obs.json" || exit 1
@@ -573,6 +673,26 @@ ${reversed}
 EOF
 		[ -n "${target_tag}" ] || exit 1
 
+		# If any target/chain domain is not yet in runtime direct DNS lists, return exit code 2
+		# WITHOUT mutating HOT_NODE_DOMAINS_FILE, ipset, or Xray state so caller refreshes DNS first.
+		if [ -s "${work}/unlisted_domains.txt" ]; then
+			mkdir -p "$(dirname "${HOT_NEED_DNS_RELOAD_FILE}")" >/dev/null 2>&1 || exit 1
+			cp -f "${work}/unlisted_domains.txt" "${HOT_NEED_DNS_RELOAD_FILE}" || exit 1
+			hot_switch_log "检测到未收录节点域名，需先由上层刷新 DNS 后再执行无重启热切。"
+			exit 2
+		fi
+
+		# Step 3: Write Fail-Closed bypass rules for every outbound to be injected before any API write
+		if [ -s "${work}/add_plan.tsv" ]; then
+			while IFS='|' read -r plan_seq plan_tag plan_file; do
+				[ -n "${plan_tag}" ] || continue
+				if ! hot_switch_bypass_outbound_server "${plan_file}"; then
+					hot_switch_log "写入出站 ${plan_tag} 绕过规则失败，降级重载。"
+					exit 1
+				fi
+			done < "${work}/add_plan.tsv"
+		fi
+
 		apply_routes() {
 			run "${XRAY_BIN}" api adrules --server="${XRAY_API_SERVER}" "${XRAY_RUNTIME_CONF}" >/dev/null 2>&1 &&
 				hot_switch_routes_match_runtime "${XRAY_RUNTIME_CONF}" "${work}/live.json"
@@ -580,7 +700,7 @@ EOF
 
 		rollback_switch() {
 			trap '' INT TERM
-			if [ -f "${work}/moved" ]; then
+			if [ -f "${work}/next_ready" ] && [ ! -f "${work}/next.json" ]; then
 				if mv -f "${work}/previous.json" "${XRAY_RUNTIME_CONF}" 2>/dev/null; then
 					if ! apply_routes; then
 						hot_switch_log "无法确认 Xray 已恢复旧路由表，交由代理重载恢复。"
@@ -635,9 +755,8 @@ EOF
 			exit 1
 		fi
 
-		: > "${work}/moved" || exit 1
+		: > "${work}/next_ready" || exit 1
 		if ! mv -f "${work}/next.json" "${XRAY_RUNTIME_CONF}"; then
-			rm -f "${work}/moved" >/dev/null 2>&1 || true
 			hot_switch_log "原子写入 ${XRAY_RUNTIME_CONF} 失败，回滚本次新增出站。"
 			exit 1
 		fi
@@ -685,11 +804,11 @@ if [ -z "${FSS_XRAY_HOT_SWITCH_LIB_ONLY:-}" ]; then
 	trap 'exit 1' INT TERM
 
 	case "$1" in
-	stage|switch)
+	stage)
 		hot_switch_single_node "$2"
 		;;
 	*)
-		echo "Usage: $0 [stage|switch] <node_id>"
+		echo "Usage: $0 stage <node_id>"
 		exit 1
 		;;
 	esac
