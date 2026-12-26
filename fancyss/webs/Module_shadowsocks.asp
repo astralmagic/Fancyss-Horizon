@@ -16012,7 +16012,7 @@ function is_latency_transient_state(value){
 }
 function is_latency_terminal_state(value){
 	value = String(value || "");
-	return $.isNumeric(value) || value == "failed" || value == "timeout" || value == "ns" || value == "stopped" || value == "canceled";
+	return $.isNumeric(value) || value == "failed" || value == "timeout" || value == "ns" || value == "process_not_ready" || value == "stopped" || value == "canceled";
 }
 function update_latency_action_links() {
 	if (!is_latency_feature_enabled()) {
@@ -16912,6 +16912,8 @@ function write_webtest(ps){
 		}else{
 			if(lag == "failed"){
 				test_result = '<font color="#FF0000">failed!</font>';
+			}else if(lag == "process_not_ready"){
+				test_result = '<font color="#FFAA33">测速进程未就绪</font>';
 			}else if(lag == "timeout"){
 				test_result = '<font color="#FF0000">timeout!</font>';
 			}else if(lag == "ns"){
