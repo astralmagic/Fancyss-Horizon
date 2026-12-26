@@ -510,9 +510,8 @@ wt_try_webtest_tool_batch() {
 	local live_stream_file="${TMP2}/webtest_tool_${batch_tag}.legacy.stream"
 	local webtest_tool=""
 	local daemon_pid=""
-	local follower_pid=""
-	local follower_script="${TMP2}/webtest_tool_${batch_tag}.follow.sh"
-	local follower_stop="${TMP2}/webtest_tool_${batch_tag}.follow.stop"
+	local owner_pid="$3" owner_generation="$4" owner_binary="$5"
+	local elapsed=0 last_lines=0 current_lines=0 line="" node_id=""
 	local target_count=0
 	local timeout_secs=0
 
@@ -520,88 +519,39 @@ wt_try_webtest_tool_batch() {
 	[ -f "${pairs_file}" ] || return 1
 	target_count=$(wc -l < "${pairs_file}" | tr -d ' ')
 	[ -n "${target_count}" ] || target_count=0
-	rm -f "${output_json}" "${output_stream}" "${job_file}" "${live_result_file}" "${live_stream_file}" "${follower_script}" "${follower_stop}"
+	rm -f "${output_json}" "${output_stream}" "${job_file}" "${live_result_file}" "${live_stream_file}"
 	: > "${live_stream_file}"
 	: > "${live_result_file}"
 	wt_webtest_tool_build_job "${pairs_file}" "${job_file}" "${output_json}" "${output_stream}" "${WT_XRAY_THREADS}" "${batch_tag}" "${live_result_file}" "${live_stream_file}" || return 1
 	timeout_secs=$(wt_calc_batch_timeout_secs "${target_count}" "${WT_XRAY_THREADS}" 0 3000 1 2)
-	cat > "${follower_script}" <<-EOF
-		#!/bin/sh
-		last_lines=0
-		while [ ! -f "${follower_stop}" ]
-		do
-			[ -f "${live_stream_file}" ] || {
-				sleep 1
-				continue
-			}
-			current_lines=\$(wc -l < "${live_stream_file}" 2>/dev/null)
-			[ -n "\${current_lines}" ] || current_lines=0
-			if [ "\${current_lines}" -gt "\${last_lines}" ]; then
-				sed -n "$((last_lines + 1)),\${current_lines}p" "${live_stream_file}" 2>/dev/null | while IFS= read -r line
-				do
-					[ -n "\${line}" ] || continue
-					[ "\${line}" = "__FSS_WEBTEST_FOLLOWER_STOP__" ] && continue
-					nu="\${line%%>*}"
-					state="\${line#*>}"
-					[ -n "\${nu}" ] || continue
-					[ -f "${WT_WEBTEST_STATE_FILE}" ] || continue
-					current=\$(awk -F '>' -v node="\${nu}" '\$1 == node { print \$2; exit }' "${WT_WEBTEST_STATE_FILE}" 2>/dev/null)
-					if [ "\${current}" != "\${state}" ]; then
-						tmp_state_file="${WT_WEBTEST_STATE_FILE}.tmp.\$\$"
-						awk -F '>' -v node="\${nu}" -v state="\${state}" '
-							BEGIN { updated = 0 }
-							\$1 == node {
-								print node ">" state
-								updated = 1
-								next
-							}
-							{ print }
-							END {
-								if (updated == 0) {
-									print node ">" state
-								}
-							}
-						' "${WT_WEBTEST_STATE_FILE}" > "\${tmp_state_file}" 2>/dev/null && mv -f "\${tmp_state_file}" "${WT_WEBTEST_STATE_FILE}"
-						printf '%s\n' "\${line}" >> "${WT_WEBTEST_FILE}"
-						printf '%s\n' "\${line}" >> "${WT_WEBTEST_STREAM}"
-					fi
-				done
-				last_lines="\${current_lines}"
-			fi
-			sleep 1
-		done
-	EOF
-	chmod +x "${follower_script}"
-	"${follower_script}" >/dev/null 2>&1 &
-	follower_pid="$!"
+	# Keep progress and final import under the same ownership and stop checks.
+	[ ! -f "${WT_WEBTEST_STOP_FLAG}" ] && wt_xray_owned "${owner_pid}" "${owner_generation}" "${owner_binary}" "${pairs_file}" || return 1
 	"${webtest_tool}" run --config "${job_file}" >/dev/null 2>&1 &
 	daemon_pid="$!"
-	if ! wt_wait_pid_with_timeout "${daemon_pid}" "${timeout_secs}"; then
-		kill -9 "${daemon_pid}" >/dev/null 2>&1 || true
-		: > "${follower_stop}"
-		printf '%s\n' "__FSS_WEBTEST_FOLLOWER_STOP__" >> "${live_stream_file}"
+	while kill -0 "${daemon_pid}" 2>/dev/null; do
+		if [ "${elapsed}" -ge "${timeout_secs}" ] || [ -f "${WT_WEBTEST_STOP_FLAG}" ] ||
+			! wt_xray_owned "${owner_pid}" "${owner_generation}" "${owner_binary}" "${pairs_file}"; then
+			kill -9 "${daemon_pid}" >/dev/null 2>&1 || true
+			wait "${daemon_pid}" 2>/dev/null || true
+			return 1
+		fi
+		current_lines=$(wc -l < "${live_stream_file}" 2>/dev/null)
+		if [ "${current_lines:-0}" -gt "${last_lines}" ]; then
+			sed -n "$((last_lines + 1)),${current_lines}p" "${live_stream_file}" | while IFS= read -r line; do
+				[ ! -f "${WT_WEBTEST_STOP_FLAG}" ] || break
+				node_id="${line%%>*}"
+				case "${node_id}" in ""|*[!0-9]*) continue ;; esac
+				wt_set_batch_state "${node_id}" "${line#*>}"
+			done
+			last_lines="${current_lines}"
+		fi
 		sleep 1
-		[ -n "${follower_pid}" ] && kill "${follower_pid}" >/dev/null 2>&1 || true
-		return 1
-	fi
-	wait "${daemon_pid}" >/dev/null 2>&1 || true
-	: > "${follower_stop}"
-	printf '%s\n' "__FSS_WEBTEST_FOLLOWER_STOP__" >> "${live_stream_file}"
-	sleep 1
-	if [ -n "${follower_pid}" ]; then
-		kill "${follower_pid}" >/dev/null 2>&1 || true
-	fi
-	[ -f "${output_json}" ] || return 1
-	if [ "${WT_SINGLE}" = "1" ]; then
-		wt_webtest_tool_import_results "${output_json}" || return 1
-		rm -f "${follower_script}" "${follower_stop}"
-		return 0
-	fi
-	wt_webtest_tool_import_results "${output_json}" || return 1
-	rm -f "${follower_script}" "${follower_stop}"
-	return 0
+		elapsed=$((elapsed + 1))
+	done
+	wait "${daemon_pid}" 2>/dev/null || return 1
+	[ ! -f "${WT_WEBTEST_STOP_FLAG}" ] && wt_xray_owned "${owner_pid}" "${owner_generation}" "${owner_binary}" "${pairs_file}" || return 1
+	wt_webtest_tool_import_results "${output_json}"
 }
-
 wt_webtest_group_label() {
 	case "$1" in
 	xg*) printf '%s\n' "xray-like" ;;
@@ -1411,7 +1361,7 @@ wt_latency_state_is_transient() {
 
 wt_latency_state_is_terminal() {
 	case "$1" in
-	failed|timeout|ns|stopped|canceled)
+	failed|timeout|ns|stopped|canceled|process_not_ready)
 		return 0
 		;;
 	esac
@@ -1626,7 +1576,7 @@ wt_abort_batch_run() {
 		cp -f "${WT_WEBTEST_STATE_FILE}" "${old_state}"
 		awk -F '>' -v reason="${reason}" '
 			function terminal(v) {
-				return (v ~ /^[0-9]+$/ || v == "failed" || v == "timeout" || v == "ns" || v == "stopped" || v == "canceled")
+				return (v ~ /^[0-9]+$/ || v == "failed" || v == "timeout" || v == "ns" || v == "process_not_ready" || v == "stopped" || v == "canceled")
 			}
 			{
 				val = $2
@@ -1685,7 +1635,7 @@ wt_request_stop_batch() {
 		cp -f "${WT_WEBTEST_STATE_FILE}" "${old_state}"
 		awk -F '>' '
 			function terminal(v) {
-				return (v ~ /^[0-9]+$/ || v == "failed" || v == "timeout" || v == "ns" || v == "stopped" || v == "canceled")
+				return (v ~ /^[0-9]+$/ || v == "failed" || v == "timeout" || v == "ns" || v == "process_not_ready" || v == "stopped" || v == "canceled")
 			}
 			{
 				val = $2
@@ -2980,11 +2930,69 @@ wt_mark_failed_from_nodes_file() {
 	done < "${file_path}"
 }
 
-wt_cleanup_xray_group_runtime() {
-	local xray_pid="$1"
+# After removing pid and (comm), the start time in /proc/PID/stat is field 20.
+wt_xray_generation() {
+	case "$1" in ""|0|*[!0-9]*) return 1 ;; esac
+	awk '{ sub(/^.*[)] /, ""); if ($1 != "Z" && $20 ~ /^[0-9]+$/) print $20 }' "/proc/$1/stat" 2>/dev/null
+}
 
-	[ -n "${xray_pid}" ] && kill "${xray_pid}" >/dev/null 2>&1
-	killall wt-xray >/dev/null 2>&1
+wt_xray_owned() {
+	local pid="$1" generation="$2" binary="$3" pairs="$4"
+	[ -n "${generation}" ] && [ -n "${binary}" ] && [ -s "${pairs}" ] || return 1
+	[ "$(wt_xray_generation "${pid}")" = "${generation}" ] || return 1
+	[ "$(readlink "/proc/${pid}/exe" 2>/dev/null)" = "${binary}" ] || return 1
+	# Snapshot socket inodes once per group. Every SOCKS port must be bound
+	# on IPv4 loopback by this PID. A different listener is never sufficient.
+	ls -l "/proc/${pid}/fd" 2>/dev/null | awk -v pairs_file="${pairs}" '
+		FILENAME != pairs_file && FILENAME != "/proc/net/tcp" {
+			if ($NF ~ /^socket:\[[0-9]+\]$/) owned[$NF] = 1
+			next
+		}
+		FILENAME == "/proc/net/tcp" {
+			if ($4 == "0A" && ($2 in wanted)) {
+				if (!(("socket:[" $10 "]") in owned)) invalid = 1
+				else seen[$2] = 1
+			}
+			next
+		}
+		{
+			if (split($0, pair, "[|]") != 2 || pair[1] !~ /^[0-9]+$/ ||
+			    pair[2] !~ /^[0-9]+$/ || pair[2] < 1 || pair[2] > 65535) {
+				invalid = 1
+				next
+			}
+			addr = sprintf("0100007F:%04X", pair[2])
+			if (addr in wanted) invalid = 1
+			wanted[addr] = 1
+			count++
+		}
+		END {
+			if (invalid || !count) exit 1
+			for (addr in wanted) if (!(addr in seen)) exit 1
+		}
+	' - "${pairs}" /proc/net/tcp 2>/dev/null || return 1
+	[ "$(wt_xray_generation "${pid}")" = "${generation}" ]
+}
+
+wt_wait_xray_owned() {
+	local pid="$1" generation="$2" binary="$3" pairs="$4" tries=60
+	[ -n "${generation}" ] && [ -n "${binary}" ] || return 1
+	while [ "${tries}" -gt 0 ]; do
+		[ ! -f "${WT_WEBTEST_STOP_FLAG}" ] || return 1
+		wt_xray_owned "${pid}" "${generation}" "${binary}" "${pairs}" && return 0
+		[ "$(wt_xray_generation "${pid}")" = "${generation}" ] || return 1
+		tries=$((tries - 1))
+		usleep 100000
+	done
+	return 1
+}
+
+wt_cleanup_xray_group_runtime() {
+	local xray_pid="$1" generation="${2:-}"
+
+	if [ -n "${generation}" ] && [ "$(wt_xray_generation "${xray_pid}")" = "${generation}" ]; then
+		kill "${xray_pid}" >/dev/null 2>&1 || true
+	fi
 	killall wt-obfs >/dev/null 2>&1
 	rm -rf ${TMP2}/wt-xray
 	rm -rf ${TMP2}/wt-obfs
@@ -3171,7 +3179,7 @@ get_webtest_usable_count(){
 		return 0
 	}
 	awk -F '>' '
-		$1 != "stop" && ($2 == "failed" || $2 == "timeout" || $2 == "ns" || $2 == "stopped" || $2 == "canceled" || $2 ~ /^[0-9]+$/) {count++}
+		$1 != "stop" && ($2 == "failed" || $2 == "timeout" || $2 == "ns" || $2 == "process_not_ready" || $2 == "stopped" || $2 == "canceled" || $2 ~ /^[0-9]+$/) {count++}
 		END {print count + 0}
 	' "${webtest_file}" 2>/dev/null
 }
@@ -3425,7 +3433,7 @@ test_xray_group(){
 	local logs_dir=""
 	local valid_nodes_file=""
 	local valid_pairs_file=""
-	local first_port=""
+	local xray_generation="" xray_binary=""
 	local xray_pid=""
 	[ -z "${WT_XRAY_THREADS}" ] && WT_XRAY_THREADS=1
 	if wt_pick_webtest_tool >/dev/null 2>&1; then
@@ -3446,7 +3454,6 @@ test_xray_group(){
 	wt_set_batch_state_from_file "${file_path}" "loading..." ""
 
 	# prepare
-	killall wt-xray >/dev/null 2>&1
 	killall wt-obfs >/dev/null 2>&1
 	ln -sf /koolshare/bin/xray ${TMP2}/wt-xray
 	ln -sf /koolshare/bin/obfs-local ${TMP2}/wt-obfs
@@ -3461,31 +3468,30 @@ test_xray_group(){
 	valid_nodes_file="${runtime_info%%|*}"
 	valid_pairs_file="${runtime_info##*|}"
 
-	# now we can start xray to host multiple outbounds
-	first_port=$(awk -F '|' 'NR == 1 {print $2; exit}' "${valid_pairs_file}" 2>/dev/null)
+	# exec preserves $! across the environment reset. Do not background the run() shell wrapper.
 	wt_set_batch_state_from_file "${valid_nodes_file}" "booting..." ""
-	run ${TMP2}/wt-xray run -confdir "${json_dir}/" >"${logs_dir}/log.txt" 2>&1 &
+	xray_binary="$(readlink -f "${TMP2}/wt-xray" 2>/dev/null)"
+	if [ ! -x "${xray_binary}" ] || [ -z "$(wt_xray_generation "$$")" ]; then
+		wt_set_batch_state_from_file "${valid_nodes_file}" "process_not_ready" ""
+		wt_cleanup_xray_group_runtime ""
+		return 0
+	fi
+	(exec env -i PATH="${PATH}" "${TMP2}/wt-xray" run -confdir "${json_dir}/") >"${logs_dir}/log.txt" 2>&1 &
 	xray_pid=$!
-
-	# make sure xray is runing, otherwise output error
-	wait_local_port "${first_port}" 30 100000 || wait_program2 wt-xray "${logs_dir}/log.txt" started
-	if ! pidof wt-xray >/dev/null 2>&1;then
-		wt_mark_failed_from_nodes_file "${valid_nodes_file}"
-		wt_cleanup_xray_group_runtime "${xray_pid}"
-		return 0
+	xray_generation="$(wt_xray_generation "${xray_pid}")"
+	if wt_wait_xray_owned "${xray_pid}" "${xray_generation}" "${xray_binary}" "${valid_pairs_file}"; then
+		if [ "${webtest_tool_ready}" = "1" ]; then
+			wt_set_batch_state_from_file "${valid_nodes_file}" "queued..." ""
+		fi
+		if [ ! -f "${WT_WEBTEST_STOP_FLAG}" ] && wt_try_webtest_tool_batch "${valid_pairs_file}" "${mark}" "${xray_pid}" "${xray_generation}" "${xray_binary}"; then
+			wt_cleanup_xray_group_runtime "${xray_pid}" "${xray_generation}"
+			return 0
+		fi
 	fi
-
-	if [ "${webtest_tool_ready}" = "1" ]; then
-		wt_set_batch_state_from_file "${valid_nodes_file}" "queued..." ""
+	if [ ! -f "${WT_WEBTEST_STOP_FLAG}" ]; then
+		wt_set_batch_state_from_file "${valid_nodes_file}" "process_not_ready" ""
 	fi
-
-	if wt_try_webtest_tool_batch "${valid_pairs_file}" "${mark}"; then
-		wt_cleanup_xray_group_runtime "${xray_pid}"
-		return 0
-	fi
-
-	wt_mark_failed_from_nodes_file "${valid_nodes_file}"
-	wt_cleanup_xray_group_runtime "${xray_pid}"
+	wt_cleanup_xray_group_runtime "${xray_pid}" "${xray_generation}"
 	return 0
 }
 
