@@ -23,9 +23,10 @@ def run_sh(script: str, env: dict | None = None, shell: str = "sh") -> subproces
     merged = os.environ.copy()
     if env:
         merged.update(env)
+    preamble = 'assert_fail() { if "$@"; then echo "UNEXPECTED_PASS: $*" >&2; exit 1; fi; }\n'
     return subprocess.run(
         [shell, "-e"],
-        input=script,
+        input=preamble + script,
         text=True,
         capture_output=True,
         env=merged,
@@ -611,32 +612,32 @@ ss_basic_mode=2
 ss_basic_type=4
 ss_basic_xray_node_hot_switch=1
 fss_node_is_custom_json_ineligible 50
-! fss_node_is_custom_json_ineligible 51
+assert_fail fss_node_is_custom_json_ineligible 51
 fss_node_is_custom_json_ineligible 52
 fss_node_is_custom_json_ineligible 53
-! fss_node_is_custom_json_ineligible 54
+assert_fail fss_node_is_custom_json_ineligible 54
 
 cp "{plain_cfg}" "{root}/c50.json"
 fss_xray_attach_hot_switch_skeleton "{root}/c50.json" 50
-! grep -q '"api-in"' "{root}/c50.json"
+assert_fail grep -q '"api-in"' "{root}/c50.json"
 
 cp "{plain_cfg}" "{root}/c52.json"
 fss_xray_attach_hot_switch_skeleton "{root}/c52.json" 52
-! grep -q '"api-in"' "{root}/c52.json"
+assert_fail grep -q '"api-in"' "{root}/c52.json"
 
 # Multi-outbound structural guard also skips even without DBus custom flag
 cp "{multi_cfg}" "{root}/multi_out.json"
 fss_xray_attach_hot_switch_skeleton "{root}/multi_out.json" 51
-! grep -q '"api-in"' "{root}/multi_out.json"
+assert_fail grep -q '"api-in"' "{root}/multi_out.json"
 
 # 2. can_reuse_wan_xray_config enforces skeleton parity with ss_basic_xray_node_hot_switch
 WAN_ACTION=1
 ss_basic_xray_node_hot_switch=1
-! can_reuse_wan_xray_config "{plain_cfg}" 5
+assert_fail can_reuse_wan_xray_config "{plain_cfg}" 5
 can_reuse_wan_xray_config "{api_cfg}" 5
 ss_basic_xray_node_hot_switch=0
 can_reuse_wan_xray_config "{plain_cfg}" 5
-! can_reuse_wan_xray_config "{api_cfg}" 5
+assert_fail can_reuse_wan_xray_config "{api_cfg}" 5
 
 # 3. fss_fp_xray_ports_ok checks port 10085 ONLY when api-in inbound is configured (not remote server port 10085)
 pidof() {{ [ "$1" = "xray" ] && echo 4321; }}
@@ -655,7 +656,7 @@ XRAY_RUNTIME_CONF="{root}/remote_10085.json"
 fss_fp_xray_ports_ok
 
 XRAY_RUNTIME_CONF="{api_cfg}"
-! fss_fp_xray_ports_ok
+assert_fail fss_fp_xray_ports_ok
 PORT_10085=1
 fss_fp_xray_ports_ok
 
@@ -761,7 +762,11 @@ fss_shunt_try_prepare_webtest_outbounds() {{
     local specs="$1" id=""
     while IFS= read -r id; do
         [ -n "$id" ] || continue
-        jq -e --arg id "$id" '.[$id].outbound' "{nodes_json_file}" > "{out_dir}/${{id}}_outbounds.json" || return 1
+        if jq -e --arg id "$id" '.[$id] | has("raw_outbound_text")' "{nodes_json_file}" >/dev/null 2>&1; then
+            jq -j --arg id "$id" '.[$id].raw_outbound_text' "{nodes_json_file}" > "{out_dir}/${{id}}_outbounds.json" || return 1
+        else
+            jq -e --arg id "$id" '.[$id].outbound' "{nodes_json_file}" > "{out_dir}/${{id}}_outbounds.json" || return 1
+        fi
         if jq -e --arg id "$id" '.[$id].has_helper == true' "{nodes_json_file}" >/dev/null 2>&1; then
             mkdir -p "{root}/artifacts/meta"
             printf 'has_start=1\\n' > "{root}/artifacts/meta/${{id}}.meta"
@@ -820,7 +825,7 @@ rc=0
 hot_switch_single_node 3 || rc=$?
 [ "$rc" = "2" ]
 grep -Fxq "new-hy2.example.com" "${{HOT_NEED_DNS_RELOAD_FILE}}"
-! grep -Fxq "new-hy2.example.com" "${{HOT_NODE_DOMAINS_FILE}}"
+assert_fail grep -Fxq "new-hy2.example.com" "${{HOT_NODE_DOMAINS_FILE}}"
 
 # Simulate caller (reload_node_only) updating ss_node_domains.txt & refreshing DNS, then re-invoking stage
 cat "${{HOT_NEED_DNS_RELOAD_FILE}}" >> "${{HOT_NODE_DOMAINS_FILE}}"
@@ -1092,10 +1097,10 @@ hot_switch_single_node 10
                 nodes,
                 hops,
                 """
-! hot_switch_single_node 30
-! hot_switch_single_node 31
-! hot_switch_single_node 32
-! hot_switch_single_node 33
+assert_fail hot_switch_single_node 30
+assert_fail hot_switch_single_node 31
+assert_fail hot_switch_single_node 32
+assert_fail hot_switch_single_node 33
 """,
             )
             self.assertEqual(ctx5["res"].returncode, 0, ctx5["res"].stdout + ctx5["res"].stderr)
@@ -1149,36 +1154,90 @@ hot_switch_single_node 10
             self.assertEqual(len(rule_tags), 3)
             self.assertEqual(final_conf["routing"]["rules"][-1]["outboundTag"], "proxy22")
 
-            # Verify both can_reuse_wan_xray_config() and fss_xray_attach_hot_switch_skeleton() accept post-GC config
-            non_chain_conf = root / "non_chain_gen_rule.json"
-            single_conf = json.loads(ctx["xray_conf"].read_text(encoding="utf-8"))
-            single_conf["outbounds"] = [
-                make_outbound("vless", "203.0.113.22", 462, "proxy22"),
-                {"tag": "api", "protocol": "freedom", "settings": {}},
-            ]
-            single_conf["routing"]["rules"] = [
-                {"type": "field", "inboundTag": ["api-in"], "outboundTag": "api"},
-                {"type": "field", "ruleTag": rule_tags[2], "network": "tcp,udp", "outboundTag": "proxy22"},
-            ]
-            non_chain_conf.write_text(json.dumps(single_conf), encoding="utf-8")
-            reuse_fn = extract_fns(SSCONFIG_PATH, "can_reuse_wan_xray_config", "fss_xray_attach_hot_switch_skeleton")
+            # L2: Real consecutive single-node switches (NO manual JSON mutation!) generate a post-GC
+            # config with fss_default__g* and proxy4_g* to test unmodified WAN reuse & skeleton rebuild
+            single_dir = root / "real_single_switches"
+            single_dir.mkdir()
+            single_initial = make_initial_runtime_conf("proxy1", make_outbound("vless", "203.0.113.1", 443, "proxy1"))
+            single_nodes = {
+                "2": {"type": "5", "ss_obfs": "", "outbound": make_outbound("trojan", "203.0.113.2", 443, "proxy2")},
+                "3": {"type": "8", "ss_obfs": "", "outbound": make_outbound("hysteria", "203.0.113.3", 8443, "proxy3")},
+                "4": {"type": "4", "ss_obfs": "", "outbound": make_outbound("vless", "203.0.113.4", 443, "proxy4")},
+            }
+            single_cmds = f"""
+hot_switch_single_node 2
+hot_switch_single_node 3
+hot_switch_single_node 4
+jq '.["4"].outbound.settings.vnext[0].port = 9443' "{single_dir}/nodes.json" > "{single_dir}/nodes.tmp" && mv "{single_dir}/nodes.tmp" "{single_dir}/nodes.json"
+hot_switch_single_node 4
+"""
+            ctx_single = self._run_hot_switch_harness(single_dir, single_initial, single_nodes, {}, single_cmds)
+            self.assertEqual(ctx_single["res"].returncode, 0, ctx_single["res"].stdout + ctx_single["res"].stderr)
+            before_single = json.loads(ctx_single["xray_conf"].read_text(encoding="utf-8"))
+            self.assertRegex(before_single["outbounds"][0]["tag"], r"^proxy4_g\d+(_\d+)?$")
+            self.assertEqual(before_single["outbounds"][-1]["tag"], "api")
+            self.assertEqual(len(before_single["outbounds"]), 2)
+            self.assertRegex(before_single["routing"]["rules"][-1]["ruleTag"], r"^fss_default__g\d+(_\d+)?$")
+            self.assertEqual(
+                before_single["routing"]["rules"][-1]["outboundTag"],
+                before_single["outbounds"][0]["tag"],
+            )
+
+            reuse_fn = extract_fns(
+                SSCONFIG_PATH,
+                "fss_node_is_custom_json_ineligible",
+                "can_reuse_wan_xray_config",
+                "fss_xray_attach_hot_switch_skeleton",
+            )
             reuse_res = run_sh(
                 f"""
 run() {{ "$@"; }}
+fss_get_node_field_plain() {{ echo ""; }}
 {reuse_fn}
 WAN_ACTION=1
-ssconf_basic_node=22
 ss_basic_mode=2
 ss_basic_type=4
 ss_basic_xray_node_hot_switch=1
-can_reuse_wan_xray_config "{non_chain_conf}" 22
-fss_xray_attach_hot_switch_skeleton "{non_chain_conf}" 22
+
+# 1. Real chained post-20-switch config MUST still be rejected by can_reuse_wan_xray_config
+ssconf_basic_node=22
+assert_fail can_reuse_wan_xray_config "{ctx['xray_conf']}" 22
+
+# 2. Real unmodified post-consecutive-switch single-node config MUST be accepted by WAN reuse
+ssconf_basic_node=4
+can_reuse_wan_xray_config "{ctx_single['xray_conf']}" 4
+
+# 3. With hot switch disabled, WAN reuse MUST reject the api-in config
+ss_basic_xray_node_hot_switch=0
+assert_fail can_reuse_wan_xray_config "{ctx_single['xray_conf']}" 4
+ss_basic_xray_node_hot_switch=1
+
+# 4. Skeleton rebuild MUST genuinely transform both the real single-node and real chained post-GC configs
+fss_xray_attach_hot_switch_skeleton "{ctx_single['xray_conf']}" 4
+ssconf_basic_node=22
+fss_xray_attach_hot_switch_skeleton "{ctx['xray_conf']}" 22
 """
             )
             self.assertEqual(reuse_res.returncode, 0, reuse_res.stdout + reuse_res.stderr)
-            reattached = json.loads(non_chain_conf.read_text(encoding="utf-8"))
-            self.assertEqual(reattached["outbounds"][0]["tag"], "proxy22")
-            self.assertEqual(reattached["outbounds"][-1]["tag"], "api")
+
+            rebuilt_single = json.loads(ctx_single["xray_conf"].read_text(encoding="utf-8"))
+            self.assertNotEqual(before_single["routing"]["rules"][-1]["ruleTag"], "fss_default")
+            self.assertEqual(rebuilt_single["routing"]["rules"][-1]["ruleTag"], "fss_default")
+            self.assertNotEqual(before_single["outbounds"][0]["tag"], "proxy4")
+            self.assertEqual(rebuilt_single["outbounds"][0]["tag"], "proxy4")
+            self.assertEqual(rebuilt_single["routing"]["rules"][-1]["outboundTag"], "proxy4")
+            self.assertEqual(rebuilt_single["outbounds"][-1]["tag"], "api")
+
+            rebuilt_chained = json.loads(ctx["xray_conf"].read_text(encoding="utf-8"))
+            self.assertNotEqual(final_conf["routing"]["rules"][-1]["ruleTag"], "fss_default")
+            self.assertEqual(rebuilt_chained["routing"]["rules"][-1]["ruleTag"], "fss_default")
+            self.assertEqual(rebuilt_chained["outbounds"][0]["tag"], "proxy22")
+            self.assertEqual(rebuilt_chained["outbounds"][-1]["tag"], "api")
+            self.assertEqual(sorted(o["tag"] for o in rebuilt_chained["outbounds"]), expected_tags)
+            self.assertEqual(
+                [r.get("ruleTag", "api") for r in rebuilt_chained["routing"]["rules"]],
+                ["api", "fss_in_ipv6_exit", "fss_default"],
+            )
 
     def test_p2a_xapi_routing_silent_noop_adrules_fallback_and_noop_shortcut(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1348,13 +1407,196 @@ fss_xray_attach_hot_switch_skeleton "{non_chain_conf}" 22
                 f"""
 run() {{ "$@"; }}
 FSS_XRAY_HOT_SWITCH_SKIP_SOURCE=1 FSS_XRAY_HOT_SWITCH_LIB_ONLY=1 . "{HOT_SWITCH_PATH}"
-! hot_switch_normalize_outbound_file "{bad_ob}" "{root}/out_bad.json" "" "{root}/addr_bad.txt"
-! hot_switch_normalize_outbound_file "{good_ob}" "{root}/out_good.json" "" "{root}/no_such_dir/addr.txt"
-! hot_switch_config_skeleton_ok "{degen_skel}"
-! hot_switch_config_skeleton_ok "{misord_skel}"
+assert_fail hot_switch_normalize_outbound_file "{bad_ob}" "{root}/out_bad.json" "" "{root}/addr_bad.txt"
+assert_fail hot_switch_normalize_outbound_file "{good_ob}" "{root}/out_good.json" "" "{root}/no_such_dir/addr.txt"
+assert_fail hot_switch_config_skeleton_ok "{degen_skel}"
+assert_fail hot_switch_config_skeleton_ok "{misord_skel}"
 """
             )
             self.assertEqual(m1_res.returncode, 0, m1_res.stdout + m1_res.stderr)
+
+    def test_p2a_review_regressions_h1_m2_and_three_hop_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ob1 = make_outbound("vless", "203.0.113.1", 443, "proxy1")
+            initial = make_initial_runtime_conf("proxy1", ob1)
+
+            # 1. H1 end-to-end: 2-hop chain proxy4 -> proxy5 where front hop #5 is a 1-byte newline "\n"
+            # MUST abort before any ado/route/GC mutation, keeping proxy1 intact on disk and in live state.
+            h1_dir = root / "h1_blank_hop"
+            h1_dir.mkdir()
+            h1_nodes = {
+                "4": {"type": "4", "outbound": make_outbound("vless", "203.0.113.4", 443, "proxy4")},
+                "5": {"type": "5", "raw_outbound_text": "\n"},
+            }
+            ctx_h1 = self._run_hot_switch_harness(
+                h1_dir, initial, h1_nodes, {"4": ["4", "5"]}, "hot_switch_single_node 4"
+            )
+            self.assertNotEqual(ctx_h1["res"].returncode, 0)
+            self.assertFalse(ctx_h1["xray_log"].exists())
+            s_h1 = json.loads(ctx_h1["xray_state"].read_text(encoding="utf-8"))
+            self.assertEqual(sorted(o["tag"] for o in s_h1["outbounds"]), ["api", "proxy1"])
+            self.assertEqual(
+                s_h1["rules"],
+                [{"rule_tag": "", "tag": "api"}, {"rule_tag": "fss_default", "tag": "proxy1"}],
+            )
+            disk_h1 = json.loads(ctx_h1["xray_conf"].read_text(encoding="utf-8"))
+            self.assertEqual(disk_h1, initial)
+
+            # 2. H1 unit checks: normalize, slurp, and pre-ado batch integrity validation
+            u_dir = root / "h1_units"
+            u_dir.mkdir()
+            prev_conf = u_dir / "prev.json"
+            prev_conf.write_text(json.dumps(initial), encoding="utf-8")
+            blank_ob = u_dir / "blank.json"
+            blank_ob.write_text("\n", encoding="utf-8")
+            multi_ob = u_dir / "multi.json"
+            multi_ob.write_text(
+                json.dumps(make_outbound("vless", "203.0.113.4", 443, "proxy4"))
+                + "\n"
+                + json.dumps(make_outbound("trojan", "203.0.113.5", 443, "proxy5"))
+                + "\n",
+                encoding="utf-8",
+            )
+            arr_ob = u_dir / "arr.json"
+            arr_ob.write_text("[]\n", encoding="utf-8")
+            noproto_ob = u_dir / "noproto.json"
+            noproto_ob.write_text('{"tag":"proxy4","settings":{}}\n', encoding="utf-8")
+            p5_ob = make_outbound("trojan", "198.51.100.5", 443, "proxy5")
+            p4_ob = make_outbound("vless", "203.0.113.4", 443, "proxy4")
+            p4_ob["streamSettings"]["sockopt"]["dialerProxy"] = "proxy5"
+            p5_file = u_dir / "p5.json"
+            p4_file = u_dir / "p4.json"
+            p5_file.write_text(json.dumps(p5_ob), encoding="utf-8")
+            p4_file.write_text(json.dumps(p4_ob), encoding="utf-8")
+
+            plan_blank = u_dir / "plan_blank.tsv"
+            plan_blank.write_text(f"1|proxy5|{blank_ob}|198.51.100.5\n2|proxy4|{p4_file}|203.0.113.4\n", encoding="utf-8")
+            plan_wrong_order = u_dir / "plan_wrong_order.tsv"
+            plan_wrong_order.write_text(f"1|proxy4|{p5_file}|198.51.100.5\n2|proxy5|{p4_file}|203.0.113.4\n", encoding="utf-8")
+            plan_ok = u_dir / "plan_ok.tsv"
+            plan_ok.write_text(f"1|proxy5|{p5_file}|198.51.100.5\n2|proxy4|{p4_file}|203.0.113.4\n", encoding="utf-8")
+
+            batch_dangling = u_dir / "batch_dangling.json"
+            batch_dangling.write_text(json.dumps([p4_ob]), encoding="utf-8")
+            batch_reversed = u_dir / "batch_reversed.json"
+            batch_reversed.write_text(json.dumps([p4_ob, p5_ob]), encoding="utf-8")
+            batch_dup = u_dir / "batch_dup.json"
+            batch_dup.write_text(json.dumps([p5_ob, p5_ob]), encoding="utf-8")
+            batch_ok = u_dir / "batch_ok.json"
+            batch_ok.write_text(json.dumps([p5_ob, p4_ob]), encoding="utf-8")
+
+            h1_unit_res = run_sh(
+                f"""
+run() {{ "$@"; }}
+FSS_XRAY_HOT_SWITCH_SKIP_SOURCE=1 FSS_XRAY_HOT_SWITCH_LIB_ONLY=1 . "{HOT_SWITCH_PATH}"
+assert_fail hot_switch_normalize_outbound_file "{blank_ob}" "{u_dir}/n1.json" "" "{u_dir}/a1.txt"
+assert_fail hot_switch_normalize_outbound_file "{multi_ob}" "{u_dir}/n2.json" "" "{u_dir}/a2.txt"
+assert_fail hot_switch_normalize_outbound_file "{arr_ob}" "{u_dir}/n3.json" "" "{u_dir}/a3.txt"
+assert_fail hot_switch_normalize_outbound_file "{noproto_ob}" "{u_dir}/n4.json" "" "{u_dir}/a4.txt"
+assert_fail hot_switch_slurp_planned_outbounds "{plan_blank}" "{u_dir}/s_blank.json"
+assert_fail hot_switch_slurp_planned_outbounds "{plan_wrong_order}" "{u_dir}/s_order.json"
+hot_switch_slurp_planned_outbounds "{plan_ok}" "{u_dir}/s_ok.json"
+assert_fail hot_switch_validate_planned_batch "{prev_conf}" "{batch_dangling}" "proxy4"
+assert_fail hot_switch_validate_planned_batch "{prev_conf}" "{batch_reversed}" "proxy4"
+assert_fail hot_switch_validate_planned_batch "{prev_conf}" "{batch_dup}" "proxy5"
+assert_fail hot_switch_validate_planned_batch "{prev_conf}" "{batch_ok}" "proxy_missing"
+hot_switch_validate_planned_batch "{prev_conf}" "{batch_ok}" "proxy4"
+"""
+            )
+            self.assertEqual(h1_unit_res.returncode, 0, h1_unit_res.stdout + h1_unit_res.stderr)
+
+            # 3. M2a: Single node edited in-place (proxy4 -> proxy4_g<ts>) then re-submitted identically
+            # MUST hit zero-write no-op shortcut: 0 ado, 0 routing writes, 0 GC removals, ignlist refreshed.
+            m2a_dir = root / "m2_single"
+            m2a_dir.mkdir()
+            m2a_nodes = {
+                "4": {"type": "0", "ss_obfs": "", "outbound": make_outbound("shadowsocks", "203.0.113.4", 8388, "proxy4")},
+            }
+            m2a_calls = f"""
+hot_switch_single_node 4
+jq '.["4"].outbound.settings.servers[0].port = 9388' "{m2a_dir}/nodes.json" > "{m2a_dir}/nodes.tmp" && mv "{m2a_dir}/nodes.tmp" "{m2a_dir}/nodes.json"
+hot_switch_single_node 4
+cp -f "{m2a_dir}/xray.json" "{m2a_dir}/before_resubmit.json"
+: > "{m2a_dir}/xray_api.log"
+: > "{m2a_dir}/ipset.log"
+hot_switch_single_node 4
+"""
+            ctx_m2a = self._run_hot_switch_harness(m2a_dir, initial, m2a_nodes, {}, m2a_calls)
+            self.assertEqual(ctx_m2a["res"].returncode, 0, ctx_m2a["res"].stdout + ctx_m2a["res"].stderr)
+            self.assertEqual(ctx_m2a["xray_log"].read_text(encoding="utf-8").strip(), "")
+            self.assertIn("-! add ignlist 203.0.113.4", ctx_m2a["ipset_log"].read_text(encoding="utf-8").splitlines())
+            before_m2a = json.loads((m2a_dir / "before_resubmit.json").read_text(encoding="utf-8"))
+            after_m2a = json.loads(ctx_m2a["xray_conf"].read_text(encoding="utf-8"))
+            self.assertRegex(before_m2a["outbounds"][0]["tag"], r"^proxy4_g\d+(_\d+)?$")
+            self.assertEqual(after_m2a, before_m2a)
+
+            # 4. M2b: 2-hop chain edited in-place (proxy10_g<ts> -> proxy20_g<ts>) then re-submitted identically
+            # MUST hit zero-write no-op shortcut: 0 ado, 0 routing writes, ignlist refreshed for both hops.
+            m2b_dir = root / "m2_chain"
+            m2b_dir.mkdir()
+            m2b_nodes = {
+                "10": {"type": "4", "outbound": make_outbound("vless", "203.0.113.10", 443, "proxy10")},
+                "20": {"type": "5", "outbound": make_outbound("trojan", "198.51.100.20", 443, "proxy20")},
+            }
+            m2b_calls = f"""
+hot_switch_single_node 10
+jq '.["10"].outbound.settings.vnext[0].port = 8443 | .["20"].outbound.settings.servers[0].port = 9443' "{m2b_dir}/nodes.json" > "{m2b_dir}/nodes.tmp" && mv "{m2b_dir}/nodes.tmp" "{m2b_dir}/nodes.json"
+hot_switch_single_node 10
+cp -f "{m2b_dir}/xray.json" "{m2b_dir}/before_resubmit.json"
+: > "{m2b_dir}/xray_api.log"
+: > "{m2b_dir}/ipset.log"
+hot_switch_single_node 10
+"""
+            ctx_m2b = self._run_hot_switch_harness(m2b_dir, initial, m2b_nodes, {"10": ["10", "20"]}, m2b_calls)
+            self.assertEqual(ctx_m2b["res"].returncode, 0, ctx_m2b["res"].stdout + ctx_m2b["res"].stderr)
+            self.assertEqual(ctx_m2b["xray_log"].read_text(encoding="utf-8").strip(), "")
+            ipset_m2b = ctx_m2b["ipset_log"].read_text(encoding="utf-8").splitlines()
+            self.assertIn("-! add ignlist 198.51.100.20", ipset_m2b)
+            self.assertIn("-! add ignlist 203.0.113.10", ipset_m2b)
+            before_m2b = json.loads((m2b_dir / "before_resubmit.json").read_text(encoding="utf-8"))
+            after_m2b = json.loads(ctx_m2b["xray_conf"].read_text(encoding="utf-8"))
+            self.assertRegex(before_m2b["outbounds"][0]["tag"], r"^proxy10_g\d+(_\d+)?$")
+            self.assertRegex(
+                before_m2b["outbounds"][0]["streamSettings"]["sockopt"]["dialerProxy"],
+                r"^proxy20_g\d+(_\d+)?$",
+            )
+            self.assertEqual(after_m2b, before_m2b)
+
+            # 5. L2: 3-hop chain (#30 -> #20 -> #10) injected in a SINGLE dialer-first batch ado call
+            h3_dir = root / "three_hop_batch"
+            h3_dir.mkdir()
+            h3_nodes = {
+                "10": {"type": "0", "ss_obfs": "", "outbound": make_outbound("shadowsocks", "198.51.100.10", 8388, "proxy10")},
+                "20": {"type": "5", "outbound": make_outbound("trojan", "198.51.100.20", 443, "proxy20")},
+                "30": {"type": "4", "outbound": make_outbound("vless", "203.0.113.30", 443, "proxy30")},
+            }
+            ctx_h3 = self._run_hot_switch_harness(
+                h3_dir, initial, h3_nodes, {"30": ["30", "20", "10"]}, "hot_switch_single_node 30"
+            )
+            self.assertEqual(ctx_h3["res"].returncode, 0, ctx_h3["res"].stdout + ctx_h3["res"].stderr)
+            log_h3 = ctx_h3["xray_log"].read_text(encoding="utf-8").splitlines()
+            ado_h3 = [l for l in log_h3 if l.startswith("XRAY_ADO:")]
+            self.assertEqual(ado_h3, ["XRAY_ADO:proxy10,proxy20,proxy30"], log_h3)
+            self.assertFalse(any(l.startswith("XRAY_ADRULES:") for l in log_h3), log_h3)
+            self.assertIn("XAPI_RM:proxy1", log_h3)
+            ipset_h3 = ctx_h3["ipset_log"].read_text(encoding="utf-8").splitlines()
+            self.assertIn("-! add ignlist 198.51.100.10", ipset_h3)
+            self.assertIn("-! add ignlist 198.51.100.20", ipset_h3)
+            self.assertIn("-! add ignlist 203.0.113.30", ipset_h3)
+
+            conf_h3 = json.loads(ctx_h3["xray_conf"].read_text(encoding="utf-8"))
+            state_h3 = json.loads(ctx_h3["xray_state"].read_text(encoding="utf-8"))
+            self.assertEqual(sorted(o["tag"] for o in conf_h3["outbounds"]), ["api", "proxy10", "proxy20", "proxy30"])
+            self.assertEqual(sorted(o["tag"] for o in state_h3["outbounds"]), ["api", "proxy10", "proxy20", "proxy30"])
+            self.assertEqual(conf_h3["outbounds"][0]["tag"], "proxy30")
+            self.assertEqual(conf_h3["outbounds"][-1]["tag"], "api")
+            obs_by_tag = {o["tag"]: o for o in conf_h3["outbounds"]}
+            self.assertEqual(obs_by_tag["proxy30"]["streamSettings"]["sockopt"]["dialerProxy"], "proxy20")
+            self.assertEqual(obs_by_tag["proxy20"]["streamSettings"]["sockopt"]["dialerProxy"], "proxy10")
+            self.assertNotIn("dialerProxy", obs_by_tag["proxy10"]["streamSettings"]["sockopt"])
+            self.assertRegex(conf_h3["routing"]["rules"][-1]["ruleTag"], r"^fss_default__g\d+(_\d+)?$")
+            self.assertEqual(conf_h3["routing"]["rules"][-1]["outboundTag"], "proxy30")
 
 
 class ReloadNodeOnlyP1IntegrationTests(unittest.TestCase):
@@ -1535,11 +1777,11 @@ ip6tables() {{ [ "${{HAS_GUARD6:-0}}" = "1" ] && [ "$4" = FSS_FC_GUARD6 ]; }}
 
 # Default call (allow_ipv6_node_hot=0) MUST reject outbound=node (protects Tier 2 light)
 ss_basic_xray_node_hot_switch=1
-! firewall_profile_matches
+assert_fail firewall_profile_matches
 
 # Hot switch disabled -> still rejects even with arg 1
 ss_basic_xray_node_hot_switch=0
-! firewall_profile_matches 1
+assert_fail firewall_profile_matches 1
 
 # Non-Mode-7 + hot switch enabled + active/target both tproxy_v6 (primary 18 != ipv6 exit 9) -> ALLOW
 ss_basic_xray_node_hot_switch=1
@@ -1547,17 +1789,17 @@ firewall_profile_matches 1
 
 # Switching primary to match IPv6 exit node (18 == 18 -> target becomes tproxy != active tproxy_v6) -> REJECT
 V6_EXIT_NODE=18
-! firewall_profile_matches 1
+assert_fail firewall_profile_matches 1
 
 # Residual FSS_FC_GUARD6 -> REJECT even when profiles match
 V6_EXIT_NODE=9
 HAS_GUARD6=1
-! firewall_profile_matches 1
+assert_fail firewall_profile_matches 1
 
 # Mode 7 -> REJECT even with arg 1
 HAS_GUARD6=0
 ss_basic_mode=7
-! firewall_profile_matches 1
+assert_fail firewall_profile_matches 1
 """
             res = run_sh(script)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -1671,45 +1913,139 @@ const profiles = {
     reload_node: get_backend_action_profile("ss_config.sh", undefined, "reload_node"),
     reload_combo: get_backend_action_profile("ss_config.sh", undefined, "reload_node-status"),
     shunt_hot: get_backend_action_profile("ss_config.sh", undefined, "start_shunt_hot"),
+    save_only: get_backend_action_profile("ss_config.sh", undefined, "save_only"),
     full_start: get_backend_action_profile("ss_config.sh", undefined, "start"),
+    stop_action: get_backend_action_profile("ss_config.sh", undefined, "stop"),
     legacy_two_arg: get_backend_action_profile("ss_config.sh"),
     conf_backup: get_backend_action_profile("ss_conf.sh"),
+    update_action: get_backend_action_profile("ss_update.sh"),
     flag_silent: get_backend_action_profile("ss_config.sh", "1", "reload_node"),
     should_rt: should_use_realtime_log("ss_config.sh", undefined, "reload_node"),
 };
 
-// Scenario A: ss_config.sh reload_node early http_response ack cancels 1500ms fallback and starts log immediately
+// Scenario A1: ss_config.sh reload_node early http_response ack cancels 1500ms fallback and starts log immediately
 events.length = 0;
 timers.clear();
 push_data("ss_config.sh", "reload_node", { fss_node_current: "5" });
 lastAjax.beforeSend();
-const reqA = JSON.parse(lastAjax.data);
-const beforeAckEvents = events.slice();
-lastAjax.success({ result: reqA.id });
-const afterAckEvents = events.slice();
+const reqA1 = JSON.parse(lastAjax.data);
+const beforeAckA1 = events.slice();
+lastAjax.success({ result: reqA1.id });
+const afterAckA1 = events.slice();
 
-// Scenario B: slow httpdb where 1500ms fallback timer fires BEFORE success -> success must NOT double-start log
+// Scenario A2: ss_config.sh save_only early ack also cancels 1500ms fallback and starts log immediately
 events.length = 0;
 timers.clear();
-push_data("ss_config.sh", "start", { ss_basic_mode: "2" });
+push_data("ss_config.sh", "save_only", { fss_node_current: "5" });
+lastAjax.beforeSend();
+const reqA2 = JSON.parse(lastAjax.data);
+lastAjax.success({ result: reqA2.id });
+const afterAckA2 = events.slice();
+
+// Scenario B: reload_node with delayed/missing ACK -> 1500ms fallback fires first; late ACK must NOT double-start
+events.length = 0;
+timers.clear();
+push_data("ss_config.sh", "reload_node", { fss_node_current: "6" });
 lastAjax.beforeSend();
 const reqB = JSON.parse(lastAjax.data);
 const [tidB, entryB] = [...timers.entries()][0];
 timers.delete(tidB);
 entryB.fn();
+const afterFallbackB = events.slice();
 lastAjax.success({ result: reqB.id });
-const lateAckEvents = events.slice();
+const afterLateAckB = events.slice();
 
-// Scenario C: ss_conf.sh (does NOT truncate before ack) keeps 1800ms timer and does NOT early-start on success
+// Scenario C1: ss_config.sh start keeps 1500ms timer even when ACK arrives early
+events.length = 0;
+timers.clear();
+push_data("ss_config.sh", "start", { ss_basic_mode: "2" });
+lastAjax.beforeSend();
+const reqC1 = JSON.parse(lastAjax.data);
+lastAjax.success({ result: reqC1.id });
+const startAckEvents = events.slice();
+const startTimersRemaining = [...timers.values()].map(t => t.ms);
+
+// Scenario C2: ss_config.sh stop keeps 1500ms timer even when ACK arrives early
+events.length = 0;
+timers.clear();
+push_data("ss_config.sh", "stop", { ss_basic_enable: "0" });
+lastAjax.beforeSend();
+const reqC2 = JSON.parse(lastAjax.data);
+lastAjax.success({ result: reqC2.id });
+const stopAckEvents = events.slice();
+const stopTimersRemaining = [...timers.values()].map(t => t.ms);
+
+// Scenario D: ss_conf.sh keeps 1800ms timer and does NOT early-start on success
 events.length = 0;
 timers.clear();
 push_data("ss_conf.sh", "4", "");
 lastAjax.beforeSend();
-const reqC = JSON.parse(lastAjax.data);
-lastAjax.success({ result: reqC.id });
+const reqD = JSON.parse(lastAjax.data);
+lastAjax.success({ result: reqD.id });
 const confAckEvents = events.slice();
 
-process.stdout.write(JSON.stringify({ profiles, beforeAckEvents, afterAckEvents, lateAckEvents, confAckEvents }));
+// Scenario E (M1 regression): A starts reload_node, B starts ss_conf.sh (1800ms), then A's late ACK arrives.
+// A's late ACK MUST NOT cancel B's 1800ms timer or call get_realtime_log(); B's timer fires later and starts log once.
+events.length = 0;
+timers.clear();
+push_data("ss_config.sh", "reload_node", { fss_node_current: "7" });
+const ajaxE_A = lastAjax;
+ajaxE_A.beforeSend();
+const reqE_A = JSON.parse(ajaxE_A.data);
+push_data("ss_conf.sh", "4", "");
+const ajaxE_B = lastAjax;
+ajaxE_B.beforeSend();
+const reqE_B = JSON.parse(ajaxE_B.data);
+const timerBId = [...timers.keys()][0];
+// Late ACK from A arrives while B's 1800ms timer is pending
+ajaxE_A.success({ result: reqE_A.id });
+const afterLateAckA_Events = events.slice();
+const timerBStillPendingAfterA = timers.has(timerBId);
+// ACK from B arrives (ss_conf.sh does not early-start)
+ajaxE_B.success({ result: reqE_B.id });
+const timerBStillPendingAfterB = timers.has(timerBId);
+// Finally B's 1800ms timer fires
+const entryE_B = timers.get(timerBId);
+timers.delete(timerBId);
+entryE_B.fn();
+const finalE_Events = events.slice();
+
+// Scenario F (M1 extra): Two interleaved reload_node requests -> A's late ACK must NOT hijack B's timer; B's ACK does.
+events.length = 0;
+timers.clear();
+push_data("ss_config.sh", "reload_node", { fss_node_current: "8" });
+const ajaxF_A = lastAjax;
+ajaxF_A.beforeSend();
+const reqF_A = JSON.parse(ajaxF_A.data);
+push_data("ss_config.sh", "reload_node", { fss_node_current: "9" });
+const ajaxF_B = lastAjax;
+ajaxF_B.beforeSend();
+const reqF_B = JSON.parse(ajaxF_B.data);
+const timerFBId = [...timers.keys()][0];
+ajaxF_A.success({ result: reqF_A.id });
+const fAfterA = { events: events.slice(), pending: timers.has(timerFBId) };
+ajaxF_B.success({ result: reqF_B.id });
+const fAfterB = { events: events.slice(), pending: timers.has(timerFBId) };
+
+process.stdout.write(JSON.stringify({
+    profiles,
+    beforeAckA1,
+    afterAckA1,
+    afterAckA2,
+    afterFallbackB,
+    afterLateAckB,
+    startAckEvents,
+    startTimersRemaining,
+    stopAckEvents,
+    stopTimersRemaining,
+    confAckEvents,
+    afterLateAckA_Events,
+    timerBStillPendingAfterA,
+    timerBStillPendingAfterB,
+    finalE_Events,
+    fAfterA,
+    fAfterB,
+}));
 """
         )
         res = subprocess.run(["node", "-e", node_script], text=True, capture_output=True, check=True, timeout=15)
@@ -1718,24 +2054,48 @@ process.stdout.write(JSON.stringify({ profiles, beforeAckEvents, afterAckEvents,
         self.assertEqual(p["reload_node"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
         self.assertEqual(p["reload_combo"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
         self.assertEqual(p["shunt_hot"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
-        self.assertEqual(p["full_start"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
-        self.assertEqual(p["legacy_two_arg"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
+        self.assertEqual(p["save_only"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
+        self.assertEqual(p["full_start"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": False})
+        self.assertEqual(p["stop_action"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": False})
+        self.assertEqual(p["legacy_two_arg"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": False})
         self.assertEqual(p["conf_backup"], {"logMode": "realtime", "logDelay": 1800, "startLogOnAck": False})
+        self.assertEqual(p["update_action"], {"logMode": "realtime", "logDelay": 1800, "startLogOnAck": False})
         self.assertEqual(p["flag_silent"], {"logMode": "none", "logDelay": 1500, "startLogOnAck": False})
         self.assertTrue(p["should_rt"])
 
-        # Scenario A: beforeSend schedules safe 1500ms (never 300ms); ack cancels it and immediately starts log
-        self.assertTrue(any(e.endswith(":1500") for e in out["beforeAckEvents"]), out["beforeAckEvents"])
-        self.assertNotIn("START_LOG", out["beforeAckEvents"])
-        self.assertEqual(out["afterAckEvents"].count("START_LOG"), 1, out["afterAckEvents"])
-        self.assertTrue(any(e.startswith("CLEAR_TIMER:") for e in out["afterAckEvents"]), out["afterAckEvents"])
+        # Scenario A1 & A2: reload_node and save_only start polling immediately on matching ACK
+        self.assertTrue(any(e.endswith(":1500") for e in out["beforeAckA1"]), out["beforeAckA1"])
+        self.assertNotIn("START_LOG", out["beforeAckA1"])
+        self.assertEqual(out["afterAckA1"].count("START_LOG"), 1, out["afterAckA1"])
+        self.assertTrue(any(e.startswith("CLEAR_TIMER:") for e in out["afterAckA1"]), out["afterAckA1"])
+        self.assertEqual(out["afterAckA2"].count("START_LOG"), 1, out["afterAckA2"])
+        self.assertTrue(any(e.startswith("CLEAR_TIMER:") for e in out["afterAckA2"]), out["afterAckA2"])
 
-        # Scenario B: timer already started log -> late ack does not double-start
-        self.assertEqual(out["lateAckEvents"].count("START_LOG"), 1, out["lateAckEvents"])
+        # Scenario B: missing/delayed ACK falls back safely at 1500ms, and late ACK does not double-start
+        self.assertEqual(out["afterFallbackB"].count("START_LOG"), 1, out["afterFallbackB"])
+        self.assertEqual(out["afterLateAckB"].count("START_LOG"), 1, out["afterLateAckB"])
 
-        # Scenario C: ss_conf.sh keeps 1800ms delay and does not early-start on ack
+        # Scenario C1 & C2: start and stop keep 1500ms timer intact on early ACK
+        self.assertNotIn("START_LOG", out["startAckEvents"])
+        self.assertEqual(out["startTimersRemaining"], [1500])
+        self.assertNotIn("START_LOG", out["stopAckEvents"])
+        self.assertEqual(out["stopTimersRemaining"], [1500])
+
+        # Scenario D: ss_conf.sh keeps 1800ms delay and does not early-start on ack
         self.assertTrue(any(e.endswith(":1800") for e in out["confAckEvents"]), out["confAckEvents"])
         self.assertNotIn("START_LOG", out["confAckEvents"])
+
+        # Scenario E (M1): late ACK from reload_node MUST NOT cancel ss_conf.sh's 1800ms timer or start log early
+        self.assertNotIn("START_LOG", out["afterLateAckA_Events"])
+        self.assertTrue(out["timerBStillPendingAfterA"])
+        self.assertTrue(out["timerBStillPendingAfterB"])
+        self.assertEqual(out["finalE_Events"].count("START_LOG"), 1, out["finalE_Events"])
+
+        # Scenario F (M1): late ACK from older reload_node must not clear newer reload_node's timer
+        self.assertNotIn("START_LOG", out["fAfterA"]["events"])
+        self.assertTrue(out["fAfterA"]["pending"])
+        self.assertEqual(out["fAfterB"]["events"].count("START_LOG"), 1, out["fAfterB"]["events"])
+        self.assertFalse(out["fAfterB"]["pending"])
 
 
 if __name__ == "__main__":
