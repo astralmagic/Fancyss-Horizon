@@ -22289,6 +22289,11 @@ function toggleKeyMask(o, show){
 		var cfgEl = doc.getElementById("fss4-node-editor-config");
 		if (!cfgEl) return null;
 		var sopts = buildStoreOptions(mergePlain(state.options, {initialStagedNodes: options.initialStagedNodes}));
+		/* Preserve private edit snapshots only on the same page's DBus refresh. */
+		if (!options.initialStagedNodes || !options.initialStagedNodes.length || !state.stagedEdits) {
+			state.stagedEdits = Object.create(null);
+		}
+		sopts.stagedEdits = state.stagedEdits;
 		state.handle = win.Fss4NodeEditor.mountNodeEditor(cfgEl, {document: doc, storeOptions: sopts});
 		state.initialized = true;
 		installNavHooks();
@@ -22352,6 +22357,7 @@ function toggleKeyMask(o, show){
 	function unmount() {
 		unwrapNavHooks();
 		if (!state.handle) return false;
+		state.stagedEdits = null;
 		state.handle.unmount();
 		hideStandalone();
 		state.initialized = false;

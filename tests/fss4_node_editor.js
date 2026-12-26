@@ -562,6 +562,34 @@ function makeVerifiedEpochAndEvidence(kv, rev) {
 	assert.equal(draftSess.getDiffModel().items.some(i => i.field === 'ss_basic_dns_plan' && i.modifiedValue === '2'), true,
 		'canceling node edit MUST preserve unrelated DNS draft');
 
+	// Reopen by UID, cancel locally, then replace the intent while retaining its original baseline.
+	{
+		const edited = Editor.createNodeEditorStore({edition: 'full', kv: kvR12, draftSession: draftSess});
+		edited.openEdit('A:u2');
+		const original = edited.getViewModel().fields.name;
+		edited.setField('name', 'Review-A');
+		const first = edited.stageToDraft();
+		assert.ok(first.ok);
+		edited.openEdit('A:u8');
+		edited.openEdit('A:u2');
+		assert.equal(edited.getViewModel().fields.name, 'Review-A');
+		edited.setField('name', 'Cancel');
+		edited.cancel();
+		assert.equal(edited.getViewModel().fields.name, 'Review-A');
+		edited.setField('name', 'Review-B');
+		const second = edited.stageToDraft();
+		assert.equal(second.entry.stagedId, first.entry.stagedId);
+		assert.equal(edited.getStagedNodes().length, 1);
+		const changes = draftSess.listDrafts().filter(d => d.field === 'fss4_node_draft_2');
+		assert.equal(changes.length, 1);
+		assert.equal(changes[0].before, original);
+		assert.ok(changes[0].after.includes('Review-B'));
+		assert.ok(!JSON.stringify(edited.getStagedNodes()).includes('REAL_SECRET_UUID_2'));
+		edited.setField('name', original);
+		assert.equal(edited.stageToDraft().stagedCount, 0);
+		assert.deepEqual(draftSess.listDrafts().map(d => d.field), ['ss_basic_dns_plan']);
+	}
+
 	// Subscription-sourced connection param edit -> requires saveAsCopy, default migrateRoles=false!
 	st.setField('server', 'hk-new-conn.invalid');
 	const blockedSub = st.stageToDraft();
@@ -686,6 +714,12 @@ function makeVerifiedEpochAndEvidence(kv, rev) {
 	const edS1 = stS1.openEdit('subS1:u5');
 	assert.equal(edS1.ok, true);
 	assert.equal(edS1.decodeAudit.password, 1, 'Schema 1 password decoded once');
+	stS1.setField('name', 'Legacy-A');
+	assert.equal(stS1.stageToDraft().ok, true);
+	stS1.openEdit('subS1:u5');
+	assert.equal(stS1.getViewModel().fields.name, 'Legacy-A');
+	stS1.setField('name', 'Legacy-B');
+	assert.equal(stS1.stageToDraft().stagedCount, 1);
 	assert.ok(!JSON.stringify(stS1.getViewModel()).includes('S1_SECRET_PW_5'));
 
 	// Secret redaction covers Bearer tokens, proxy URIs, HTTP URLs, inline JSON secrets
@@ -780,10 +814,14 @@ function makeVerifiedEpochAndEvidence(kv, rev) {
 	stHid.openEdit('local:u2');
 	stHid.setField('server', 'ss-stage1.invalid');
 	assert.equal(stHid.stageToDraft().ok, true);
+	stHid.openEdit('local:u2');
+	assert.equal(stHid.getViewModel().fields.server, 'ss-stage1.invalid');
 	stHid.setField('name', 'SS-Stage2-Alias');
 	const stgAlias2 = stHid.stageToDraft();
 	assert.equal(stgAlias2.ok, true);
 	assert.equal(stgAlias2.entry.diff.aliasOnly, true);
+	assert.ok(stgAlias2.entry.payloadsRedacted.changedKeysSchema1.includes('ssconf_basic_server_2'));
+	assert.ok(stgAlias2.entry.payloadsRedacted.changedKeysSchema1.includes('ssconf_basic_name_2'));
 	assert.equal(stgAlias2.entry.payloadsRedacted.schema2Redacted.fss_node_2.server, 'ss-stage1.invalid', 'second alias edit keeps staged server');
 	assert.equal(stgAlias2.entry.payloadsRedacted.schema2Redacted.fss_node_2.name, 'SS-Stage2-Alias');
 
