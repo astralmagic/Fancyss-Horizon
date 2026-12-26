@@ -671,6 +671,18 @@ function makePageSandbox({pkgType = 'full', hash = '', navEnabled = false, dbSs 
 	assert.equal(vmSw.uid, 'local:u8', 'must open latest pre-DBus deep link local:u8, NOT stale A:u1');
 
 	// 8c. Transient initialStagedNodes is NOT leaked into state.options across later recreates!
+	const pReopen = makePageSandbox({pkgType: 'full', hash: '#config?uid=A:u2', navEnabled: true});
+	pReopen.doc.emit('DOMContentLoaded');
+	pReopen.sandbox.fss4_node_editor_sync_from_dbus();
+	const reopenStore = () => pReopen.sandbox.Fss4NodeEditorPage.getStore();
+	reopenStore().setField('name', 'Staged-before-refresh');
+	assert.ok(reopenStore().stageToDraft().ok);
+	pReopen.sandbox.fss4_node_editor_sync_from_dbus();
+	assert.equal(reopenStore().getViewModel().fields.name, 'Staged-before-refresh');
+	assert.equal(reopenStore().getStagedNodes().length, 1);
+	assert.ok(!JSON.stringify(reopenStore().getStagedNodes()).includes(SECRET_UUID));
+	assert.equal(pReopen.getLegacyCalls(), 0);
+
 	const pHygiene = makePageSandbox({pkgType: 'full', hash: '#config', navEnabled: true});
 	pHygiene.doc.emit('DOMContentLoaded');
 	pHygiene.sandbox.fss4_node_editor_sync_from_dbus();
