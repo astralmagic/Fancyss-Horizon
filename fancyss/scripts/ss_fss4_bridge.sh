@@ -1099,45 +1099,57 @@ fss4_br_validate_ip_answer() {
 	local mode="$1"
 	awk -v mode="${mode}" '
 	function is_real_v4(s,    a, n, i, v) {
-		n = split(s, a, ".")
+		n = split(s, a, "[.]")
 		if (n != 4) return 0
 		for (i = 1; i <= 4; i++) {
-			if (a[i] !~ /^[0-9]+$/) return 0
+			if (a[i] !~ /^[0-9]+$/ || length(a[i]) > 3 || a[i] ~ /^0[0-9]/) return 0
 			v = a[i] + 0
 			if (v > 255) return 0
 		}
 		if ((a[1] + 0) == 0 || (a[1] + 0) == 127) return 0
 		return 1
 	}
-	function is_real_v6(s,    norm) {
-		if (index(s, ":") == 0) return 0
-		if (s !~ /^[0-9A-Fa-f:]+$/) return 0
-		norm = tolower(s)
-		if (norm ~ /^[0:]+$/ || norm ~ /^[0:]+1$/) return 0
-		return 1
+	function is_real_v6(s,    a, n, i, count, compressed) {
+		if (s !~ /^[0-9A-Fa-f:]+$/ || s ~ /:::/) return 0
+		if (s ~ /^:[^:]/ || s ~ /[^:]:$/ || s ~ /::.*::/) return 0
+		if (s ~ /^[0:]+$/ || s ~ /^[0:]+1$/) return 0
+		compressed = index(s, "::") > 0
+		n = split(s, a, ":")
+		count = 0
+		for (i = 1; i <= n; i++) {
+			if (length(a[i]) > 4) return 0
+			if (a[i] != "") count++
+		}
+		return compressed ? (count < 8) : (count == 8)
 	}
-	BEGIN { in_answer = (mode == "nslookup" ? 0 : 1); ok = 0 }
+	BEGIN { in_answer = 0; ok = 0 }
 	{
 		gsub(/\r/, "", $0)
 		if (mode == "nslookup") {
-			if ($0 ~ /^Name:/) { in_answer = 1; next }
+			if ($1 == "Name:") { in_answer = 1; next }
 			if (!in_answer) next
-			if ($0 ~ /^Address/) {
-				for (i = 2; i <= NF; i++) {
-					tok = $i
-					sub(/#.*$/, "", tok)
-					if (is_real_v4(tok) || is_real_v6(tok)) { ok = 1; exit 0 }
-				}
-			}
-			next
-		}
-		for (i = 1; i <= NF; i++) {
-			tok = $i
-			if (is_real_v4(tok) || is_real_v6(tok)) { ok = 1; exit 0 }
+			# BusyBox prints Address 1: IP. The numeric index is not an address.
+			if ($1 == "Address:") tok = $2
+			else if ($1 == "Address" && $2 ~ /^[0-9]+:$/) tok = $3
+			else next
+			sub(/#.*$/, "", tok)
+			if (is_real_v4(tok) || is_real_v6(tok)) ok = 1
+		} else if (mode == "raw" && NF == 1 && is_real_v4($1)) {
+			# dnsclient -4 -q and dig +short A each emit one IPv4 answer per line.
+			ok = 1
 		}
 	}
 	END { exit (ok ? 0 : 1) }
 	'
+}
+
+# POSIX pipelines only report the last command status. Reject failed clients
+# even when they printed a partial answer before exiting.
+fss4_br_run_dns_query() {
+	local mode="$1" answer=""
+	shift
+	answer="$("$@" 2>/dev/null 9>&-)" || return 1
+	printf '%s\n' "${answer}" | fss4_br_validate_ip_answer "${mode}"
 }
 
 fss4_br_check_dns_query() {
@@ -1152,25 +1164,25 @@ fss4_br_check_dns_query() {
 		dc_bin="$(fss4_which dnsclient 2>/dev/null || true)"
 	fi
 	if [ -n "${dc_bin}" ] && [ -x "${dc_bin}" ]; then
-		"${dc_bin}" -4 -q -p "${port}" -t 2 -i 1 "@127.0.0.1" "${domain}" 2>/dev/null 9>&- | fss4_br_validate_ip_answer "raw"
+		fss4_br_run_dns_query raw "${dc_bin}" -4 -q -p "${port}" -t 2 -i 1 "@127.0.0.1" "${domain}"
 		return $?
 	fi
 	dig_bin="$(fss4_which dig 2>/dev/null || true)"
 	if [ -n "${dig_bin}" ] && [ -x "${dig_bin}" ]; then
-		"${dig_bin}" +short +time=2 +tries=1 -p "${port}" "@127.0.0.1" "${domain}" A 2>/dev/null 9>&- | fss4_br_validate_ip_answer "raw"
+		fss4_br_run_dns_query raw "${dig_bin}" +short +time=2 +tries=1 -p "${port}" "@127.0.0.1" "${domain}" A
 		return $?
 	fi
 	ns_bin="$(fss4_which nslookup 2>/dev/null || true)"
 	if [ -n "${ns_bin}" ] && [ -x "${ns_bin}" ]; then
 		if [ "${port}" = "53" ]; then
-			"${ns_bin}" "${domain}" 127.0.0.1 2>/dev/null 9>&- | fss4_br_validate_ip_answer "nslookup"
+			fss4_br_run_dns_query nslookup "${ns_bin}" "${domain}" 127.0.0.1
 			return $?
 		fi
 		ns_help="$("${ns_bin}" -h 2>&1 9>&- || true)"
 		if printf '%s' "${ns_help}" | grep -qi 'BusyBox' && ! printf '%s' "${ns_help}" | grep -qi 'port'; then
 			return 1
 		fi
-		"${ns_bin}" "-port=${port}" "${domain}" 127.0.0.1 2>/dev/null 9>&- | fss4_br_validate_ip_answer "nslookup"
+		fss4_br_run_dns_query nslookup "${ns_bin}" "-port=${port}" "${domain}" 127.0.0.1
 		return $?
 	fi
 	return 1
