@@ -2518,10 +2518,18 @@
 		var draftKvPatch = {};
 		var draftMeta = {
 			webrtcTargetUid: undefined,
-			webrtcTargetIdentity: undefined,
-			aclRows: undefined,
-			aclDefaults: undefined
+			webrtcTargetIdentity: undefined
 		};
+		/* #100 owns this preview. Resetting #90 must only discard #90's own edits. */
+		var aclPreview = null;
+		function setAclPreview(payload) {
+			aclPreview = payload ? {
+				rows: deepClone(payload.aclRows),
+				defaults: deepClone(payload.aclDefaults)
+			} : null;
+			lastAclTransitionPreview = null;
+			notify();
+		}
 		var lastAclTransitionPreview = null;
 		var lastProbeResults = [];
 		var lastDiagHandoff = null;
@@ -2545,8 +2553,11 @@
 			var st = mergeObj(saved, {kv: mergeObj(saved.kv, draftKvPatch), view: Object.keys(draftKvPatch).length > 0 ? 'draft' : 'saved'});
 			if (draftMeta.webrtcTargetUid !== undefined) st.webrtcTargetUid = draftMeta.webrtcTargetUid;
 			if (draftMeta.webrtcTargetIdentity !== undefined) st.webrtcTargetIdentity = draftMeta.webrtcTargetIdentity;
-			if (draftMeta.aclRows !== undefined) st.aclRows = deepClone(draftMeta.aclRows);
-			if (draftMeta.aclDefaults !== undefined) st.aclDefaults = deepClone(draftMeta.aclDefaults);
+			if (aclPreview) {
+				st.aclRows = deepClone(aclPreview.rows);
+				st.aclDefaults = deepClone(aclPreview.defaults);
+				st.view = 'draft';
+			}
 			st.secrets = activeSecrets();
 			return st;
 		}
@@ -2652,7 +2663,7 @@
 
 		function resetDraft() {
 			draftKvPatch = {};
-			draftMeta = {webrtcTargetUid: undefined, webrtcTargetIdentity: undefined, aclRows: undefined, aclDefaults: undefined};
+			draftMeta = {webrtcTargetUid: undefined, webrtcTargetIdentity: undefined};
 			lastAclTransitionPreview = null;
 			notify();
 			return {reset: true, writes: 0};
@@ -2794,6 +2805,7 @@
 			setDraftMainMode: setDraftMainMode,
 			setDraftShuntIngressMode: setDraftShuntIngressMode,
 			setDraftWebrtc: setDraftWebrtc,
+			setAclPreview: setAclPreview,
 			resetDraft: resetDraft,
 			evaluateProbe: evaluateProbe,
 			previewAclTransition: previewAclTransition,
