@@ -254,7 +254,7 @@ if not st.get("query_ok", True):
     bogus = os.environ.get("FSS4_TEST_QUERY_BOGUS_LOOPBACK", "")
     if bogus:
         print("127.0.0.2" if bogus == "1" else bogus)
-        sys.exit(0)
+        sys.exit(int(os.environ.get("FSS4_TEST_QUERY_EXIT", "0")))
     sys.exit(1)
 print("110.242.68.66")
 """,
@@ -279,7 +279,7 @@ if not st.get("query_ok", True):
     bogus = os.environ.get("FSS4_TEST_QUERY_BOGUS_LOOPBACK", "")
     if bogus:
         print("127.0.0.2" if bogus == "1" else bogus)
-        sys.exit(0)
+        sys.exit(int(os.environ.get("FSS4_TEST_QUERY_EXIT", "0")))
     sys.exit(1)
 print("110.242.68.66")
 """,
@@ -299,7 +299,9 @@ st = json.loads(dns_p.read_text(encoding="utf-8"))
 if not st.get("query_ok", True):
     print("Server:    127.0.0.1")
     print("Address 1: 127.0.0.1 localhost")
-    sys.exit(1)
+    print("Name:      www.baidu.com")
+    print("Address 1: 127.0.0.2")
+    sys.exit(0)
 print("Server:    127.0.0.1")
 print("Address 1: 127.0.0.1 localhost")
 print("")
@@ -950,9 +952,20 @@ class Fss4DnsRealTransportTests(unittest.TestCase):
             ("tcp_fail", {"FSS4_TEST_FAIL_TCP_PLANS": "2"}, "DNS_TCP_FAILED", "tcp"),
             ("query_fail", {"FSS4_TEST_FAIL_QUERY_PLANS": "2", "FSS4_TEST_QUERY_BOGUS_LOOPBACK": "1"}, "DNS_QUERY_FAILED", "query"),
         ]
+        for label, answer, status in (
+            ("timestamp", "12:34:56", "0"),
+            ("diagnostic", "failed querying 192.0.2.1", "0"),
+            ("client_failed", "192.0.2.1", "1"),
+            ("nslookup_index", "127.0.0.2", "0"),
+        ):
+            cases.append((label, {"FSS4_TEST_FAIL_QUERY_PLANS": "2", "FSS4_TEST_QUERY_BOGUS_LOOPBACK": answer,
+                                  "FSS4_TEST_QUERY_EXIT": status}, "DNS_QUERY_FAILED", "query"))
         for label, f_env, exp_code, exp_path in cases:
             with self.subTest(case=label):
                 sb = self.make_sandbox(f"rb_{label}")
+                if label == "nslookup_index":
+                    sb.dnsclient_bin.unlink()
+                    sb.hide_host_command("dig")
                 # Establish verified loaded baseline for plan "1" first (fresh router starts with loadedDns=None).
                 _, pr0 = sb.http_probe("500")
                 tok0 = pr0["data"]["sessionToken"]
