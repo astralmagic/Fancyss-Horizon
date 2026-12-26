@@ -14766,6 +14766,8 @@ reload_node_only() {
 
 	FSS_CURRENT_NODE_ENV_LOADED=0
 	fss_base_load_current_node_env || return 1
+	target_id="${ssconf_basic_node:-}"
+	[ -n "${target_id}" ] || target_id="$(fss_get_current_node_id 2>/dev/null || true)"
 	refresh_runtime_context
 	init_protocol_config_paths
 	if type validate_chain_proxy_preflight >/dev/null 2>&1 && ! validate_chain_proxy_preflight; then
@@ -14791,8 +14793,6 @@ reload_node_only() {
 	# Tier 1 (hot): Mode 7 Xray API zero-restart default node switch
 	# Only use stage_default_node when fallback is synced to target_id (never overwrite DIRECT/custom fallback).
 	if [ "${ss_basic_mode}" = "7" ] && [ "${ss_basic_shunt_hot_reload:-0}" = "1" ] && [ -x "${hot}" ]; then
-		target_id="${ssconf_basic_node:-}"
-		[ -n "${target_id}" ] || target_id="$(fss_get_current_node_id 2>/dev/null || true)"
 		shunt_default_raw="${ss_basic_shunt_default_node:-}"
 		[ -n "${shunt_default_raw}" ] || shunt_default_raw="$(dbus get ss_basic_shunt_default_node 2>/dev/null || true)"
 		case "${target_id}" in
@@ -14826,8 +14826,6 @@ reload_node_only() {
 
 	# Tier 1b (hot): Non-Mode-7 Xray API zero-restart single-node outbound switch (opt-in via ss_basic_xray_node_hot_switch=1)
 	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_xray_node_hot_switch:-0}" = "1" ] && [ -x "${hot_single}" ]; then
-		target_id="${ssconf_basic_node:-}"
-		[ -n "${target_id}" ] || target_id="$(fss_get_current_node_id 2>/dev/null || true)"
 		case "${target_id}" in
 		''|*[!0-9]*)
 			;;
@@ -14924,7 +14922,11 @@ reload_node_only() {
 	if ( unset_lock() { :; }; reload_proxy_only ); then
 		rm -f "${hot_single_desync_file}" >/dev/null 2>&1 || true
 		dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
-		echo_date "[reload-node] 节点轻量切换完成（light，已复用防火墙、ipset 与 DNS 服务）。"
+		if [ -n "${target_id}" ]; then
+			echo_date "[reload-node] 节点轻量切换完成（节点 #${target_id}，light，已复用防火墙、ipset 与 DNS 服务）。"
+		else
+			echo_date "[reload-node] 节点轻量切换完成（light，已复用防火墙、ipset 与 DNS 服务）。"
+		fi
 		return 0
 	fi
 
