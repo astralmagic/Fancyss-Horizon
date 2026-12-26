@@ -285,6 +285,36 @@ function testClassicScenarioAndCrossColumnIsolation() {
 		unrelatedDrafts: {ss_basic_dns_plan: {before: '1', after: '2'}},
 	});
 
+	/* #87 and #88 share staged rules by stable ID. A reorder may not drop an
+	 * in-progress column edit, but a delete or disable must invalidate it. */
+	{
+		const list = SR.createShuntRulesManager({manifest, nodes, rules, onRuleDraft: d => dual.acceptRuleDraft(d)});
+		const dual = DS.createDualstackManager({manifest, nodes, rules, entry6: true,
+			fallback: {binding: 'fixed', locator: 1, targetUid: 'HK:u1', identity: 'u1'},
+			onRuleDraft: d => list.acceptRuleDraft(d)});
+		dual.openRuleEditor('netflix');
+		dual.setEditorIpv4({target_node_id: '6'});
+		list.moveRuleDown('netflix');
+		assert.equal(dual.stageRuleToDraft().ok, true);
+		assert.deepEqual(list.getRuleOrderIds(), dual.getRules().map(r => r.id));
+		assert.equal(list.getRules()[1].target_node_id, '6');
+		assert.equal(list.getRules()[1].ipv6_node_id, '4');
+		assert.equal(list.getRules()[1].dialer_node_id, '3');
+		list.toggleRuleEnabled('netflix', false);
+		assert.equal(dual.stageRuleToDraft().code, 'RULE_DRAFT_CONFLICT');
+		dual.cancelRuleEditor();
+		assert.equal(dual.getRules()[1].enabled, false);
+		dual.openRuleEditor('netflix');
+		list.deleteRule('netflix');
+		assert.equal(dual.stageRuleToDraft().code, 'RULE_DRAFT_CONFLICT');
+		assert.equal(dual.openRuleEditor('netflix').code, 'RULE_NOT_FOUND');
+		dual.cancelRuleEditor();
+		assert.ok(!dual.getRules().some(r => r.id === 'netflix'));
+		list.discardAllShuntDrafts();
+		assert.deepEqual(dual.getRules().map(r => r.id), rules.map(r => r.id));
+		assert.equal(dual.getRules()[0].target_node_id, '2');
+	}
+
 	/* 2a. Verify classic #88 Global IPv6 override vs fallback vs follow via unified #108 engine */
 	const matOverride = mgr.getServicePathMatrix();
 	assert.equal(matOverride.available, true);

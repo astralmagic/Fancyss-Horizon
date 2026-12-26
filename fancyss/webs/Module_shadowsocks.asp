@@ -21917,6 +21917,10 @@ function toggleKeyMask(o, show){
 		wrapHistory();
 		state.options = mergePlain(state.options, options);
 		var mopts = buildManagerOptions(state.options);
+		mopts.onRuleDraft = function(delta) {
+			var peer = win.Fss4DualstackPage;
+			if (peer && peer.acceptRuleDraft) peer.acceptRuleDraft(delta);
+		};
 		state.routes = win.Fss4ShuntRules.mountShuntRulesRoutes({
 			document: doc,
 			managerOptions: mopts,
@@ -21929,6 +21933,16 @@ function toggleKeyMask(o, show){
 				}
 			}
 		});
+		/* On a late mount, adopt staged changes without replacing the DBus baseline. */
+		var peerPage = win.Fss4DualstackPage;
+		var peerManager = peerPage && peerPage.getManager && peerPage.getManager();
+		if (peerManager && peerManager.getRuleDraft) {
+			var delta = peerManager.getRuleDraft();
+			if (delta.rules || delta.customPresets) {
+				state.routes.manager.acceptRuleDraft(delta);
+				state.routes.syncAll();
+			}
+		}
 		state.initialized = true;
 		if (isNavEnabled() && attachNavHosts() && state.routes) {
 			if (state.routes.rules) state.routes.rules.show();
@@ -22012,6 +22026,11 @@ function toggleKeyMask(o, show){
 
 	win.fss4_shunt_rules_sync_from_dbus = syncFromDbus;
 	win.Fss4ShuntRulesPage = {
+		acceptRuleDraft: function(delta) {
+			if (!state.routes) return;
+			state.routes.manager.acceptRuleDraft(delta);
+			state.routes.syncAll();
+		},
 		init: init,
 		show: show,
 		unmount: unmount,
@@ -23715,6 +23734,10 @@ function toggleKeyMask(o, show){
 		wrapHistory();
 		state.options = mergePlain(state.options, options);
 		var mopts = buildManagerOptions(state.options);
+		mopts.onRuleDraft = function(delta) {
+			var peer = win.Fss4ShuntRulesPage;
+			if (peer && peer.acceptRuleDraft) peer.acceptRuleDraft(delta);
+		};
 		state.routes = win.Fss4Dualstack.mountDualstackRoutes({
 			document: doc,
 			managerOptions: mopts,
@@ -23730,6 +23753,16 @@ function toggleKeyMask(o, show){
 				}
 			}
 		});
+		/* On a late mount, adopt staged changes without replacing the DBus baseline. */
+		var peerPage = win.Fss4ShuntRulesPage;
+		var peerManager = peerPage && peerPage.getManager && peerPage.getManager();
+		if (peerManager && peerManager.getRuleDraft) {
+			var delta = peerManager.getRuleDraft();
+			if (delta.rules || delta.customPresets) {
+				state.routes.manager.acceptRuleDraft(delta);
+				state.routes.syncAll();
+			}
+		}
 		state.initialized = true;
 		state.unmounted = false;
 		if (isNavEnabled() && attachNavHosts() && state.routes) {
@@ -23757,17 +23790,6 @@ function toggleKeyMask(o, show){
 	function openEditor(ruleIdOrSpec, entryOpts) {
 		if (!state.initialized) init({});
 		if (!state.routes || !state.routes.manager) return null;
-		/* If #87 ShuntRulesPage is mounted and dualstack has no dirty edits yet, refresh read-only rule list from #87 when needed */
-		if (win.Fss4ShuntRulesPage && typeof win.Fss4ShuntRulesPage.getManager === "function") {
-			var srMgr = win.Fss4ShuntRulesPage.getManager();
-			var dsDiff = state.routes.manager.getDraftDiff();
-			if (srMgr && typeof srMgr.getRules === "function" && (!dsDiff || !dsDiff.dirty)) {
-				var srRules = srMgr.getRules();
-				if (Array.isArray(srRules) && srRules.length > 0 && state.routes.manager.getRules().length === 0) {
-					init(mergePlain(state.options, {rules: srRules, recreate: true}));
-				}
-			}
-		}
 		var prev = state.routes.manager.openRuleEditor(ruleIdOrSpec, entryOpts || {sourceEntry: "rules"});
 		state.routes.syncAll();
 		if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.navigateHash === "function") {
@@ -23849,6 +23871,11 @@ function toggleKeyMask(o, show){
 
 	win.fss4_dualstack_sync_from_dbus = syncFromDbus;
 	win.Fss4DualstackPage = {
+		acceptRuleDraft: function(delta) {
+			if (!state.routes) return;
+			state.routes.manager.acceptRuleDraft(delta);
+			state.routes.syncAll();
+		},
 		init: init,
 		show: show,
 		openEditor: openEditor,
