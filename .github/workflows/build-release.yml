@@ -287,6 +287,7 @@ jobs:
               "shadowsocks/res/fss4-acl-editor.js",
               "shadowsocks/res/fss4-subscribe.js",
               "shadowsocks/res/fss4-dualstack.js",
+              "shadowsocks/res/fss4-wblist.js",
               "shadowsocks/scripts/ss_fss4_common.sh",
               "shadowsocks/scripts/ss_fss4_snapshot.sh",
               "shadowsocks/scripts/ss_fss4_refs.sh",
@@ -314,7 +315,7 @@ jobs:
                       assert not (keep - names), (pkg, sorted(keep - names))
                       assert not (forbidden & names), (pkg, sorted(forbidden & names))
                       asp = tf.extractfile("shadowsocks/webs/Module_shadowsocks.asp").read().decode("utf-8-sig")
-                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js", "/res/fss4-refs.js", "/res/fss4-acl.js", "/res/fss4-routes.js", "/res/fss4-reference.js", "/res/fss4-maintenance.js", "/res/fss4-transport.js", "/res/fss4-latency.js", "/res/fss4-network.js", "/res/fss4-health.js", "/res/fss4-nodes.js", "/res/fss4-shunt-rules.js", "/res/fss4-node-editor.js", "/res/fss4-acl-editor.js", "/res/fss4-subscribe.js", "/res/fss4-dualstack.js"):
+                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js", "/res/fss4-refs.js", "/res/fss4-acl.js", "/res/fss4-routes.js", "/res/fss4-reference.js", "/res/fss4-maintenance.js", "/res/fss4-transport.js", "/res/fss4-latency.js", "/res/fss4-network.js", "/res/fss4-health.js", "/res/fss4-nodes.js", "/res/fss4-shunt-rules.js", "/res/fss4-node-editor.js", "/res/fss4-acl-editor.js", "/res/fss4-subscribe.js", "/res/fss4-dualstack.js", "/res/fss4-wblist.js"):
                           assert tag in asp, (pkg, tag)
           print("Phase 1 packaged fss4 assets verified in all four packages")
           PY
@@ -467,6 +468,7 @@ jobs:
           - maintenance
           - phase2-batch1
           - phase2-batch2
+          - phase2-batch3
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -649,6 +651,10 @@ jobs:
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DUALSTACK_JS_BUSYBOX=1 node tests/fss4_dualstack.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DUALSTACK_JS_BUSYBOX=1 node tests/fss4_dualstack.js
               node tests/fss4_page_dualstack.js
+              ;;
+            phase2-batch3)
+              node tests/fss4_wblist.js
+              node tests/fss4_page_wblist.js
               ;;
             *)
               echo "Unknown fss4 suite: ${{ matrix.suite }}" >&2
