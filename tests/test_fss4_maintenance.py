@@ -255,14 +255,15 @@ class Fss4MaintenanceTests(unittest.TestCase):
         self.assertIn("node tests/fss4_maintenance.js", wf)
         self.assertIn("node tests/fss4_page_maintenance.js", wf)
         self.assertIn("python3 tests/test_fss4_maintenance.py -v", wf)
-        # Count PR jobs: build(1) + fss4-tests matrix shards + ss-obfs-protocol(1) <= 20 (expected 15).
+        # Count PR jobs: build(1) + fss4-tests matrix shards + ss-obfs-protocol(1) <= 20 (expected 16).
         matrix_block = re.search(r"matrix:\s*\n\s*suite:\s*\n((?:\s*-\s+[A-Za-z0-9_-]+\s*\n)+)", wf)
         self.assertIsNotNone(matrix_block, "fss4-tests matrix.suite block missing")
         shards = re.findall(r"-\s+([A-Za-z0-9_-]+)", matrix_block.group(1))
-        self.assertEqual(len(shards), 13, f"expected 13 fss4-tests shards, got {shards}")
+        self.assertIn("phase2-batch1", shards)
+        self.assertEqual(len(shards), 14, f"expected 14 fss4-tests shards, got {shards}")
         total_pr_jobs = 1 + len(shards) + 1
         self.assertLessEqual(total_pr_jobs, 20)
-        self.assertEqual(total_pr_jobs, 15)
+        self.assertEqual(total_pr_jobs, 16)
 
     def test_02_s107_05_backup_half_commit_guard_restored_real_shell(self) -> None:
         sc, plan, env, gf = self.make_backup_sandbox("s05", fault="mid_write")
@@ -599,11 +600,14 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         build_src = BUILD_SH.read_text(encoding="utf-8")
         self.assertIn("fss4-maintenance.js", build_src)
         self.assertIn("fss4-transport.js", build_src)
+        self.assertIn("fss4-latency.js", build_src)
         self.assertIn("ss_fss4_bridge.sh", build_src)
-        self.assertIn("fss4-nav.js|fss4-change.js|fss4-txn.js|fss4-roles.js|fss4-drafts.js|fss4-refs.js|fss4-routes.js|fss4-reference.js|fss4-maintenance.js|fss4-transport.js", build_src)
-        self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
-
-        expected_fss4_js = sorted([
+        js_case = re.search(r'for fss4_js in \./shadowsocks/res/fss4-\*\.js;[\s\S]*?case "\$\{fss4_js##\*/\}" in\s*\n\s*([A-Za-z0-9_.|-]+)\)', build_src)
+        self.assertIsNotNone(js_case, "build.sh fss4-*.js allowlist case missing")
+        allowlisted_js = sorted(f"shadowsocks/res/{name}" for name in js_case.group(1).split("|"))
+        source_asp_js = sorted({f"shadowsocks/res/{m}" for m in re.findall(r'src="/res/(fss4-[^"]+\.js)"', MODULE_ASP.read_text(encoding="utf-8-sig"))})
+        self.assertEqual(allowlisted_js, source_asp_js, "build.sh fss4-*.js allowlist must match source ASP script tags")
+        for req_js in (
             "shadowsocks/res/fss4-nav.js",
             "shadowsocks/res/fss4-change.js",
             "shadowsocks/res/fss4-txn.js",
@@ -614,7 +618,12 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-reference.js",
             "shadowsocks/res/fss4-maintenance.js",
             "shadowsocks/res/fss4-transport.js",
-        ])
+            "shadowsocks/res/fss4-latency.js",
+        ):
+            self.assertIn(req_js, allowlisted_js)
+        self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
+
+        expected_fss4_js = source_asp_js
         expected_ro_sh = sorted([
             "shadowsocks/scripts/ss_fss4_common.sh",
             "shadowsocks/scripts/ss_fss4_snapshot.sh",

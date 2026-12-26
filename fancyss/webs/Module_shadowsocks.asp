@@ -693,6 +693,19 @@ body[skin="TS"] select option {
 	.fss4-maint-mount .fss4-maint-resource-grid{grid-template-columns:1fr !important;}
 	.fss4-maint-mount .fss4-maint-row-actions{display:flex;flex-wrap:wrap;gap:6px;}
 }
+.fss4-latency-root,.fss4-latency-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
+.fss4-latency-mount{margin-top:10px;padding:8px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-latency-mount .fss4-latency-card{background:rgba(20,30,42,0.92);border:1px solid rgba(107,143,163,0.45);border-radius:6px;padding:10px;margin-bottom:10px;min-width:0;box-sizing:border-box;}
+.fss4-latency-mount .fss4-latency-title{font-weight:bold;margin-bottom:6px;font-size:13px;}
+.fss4-latency-mount .fss4-latency-line,.fss4-latency-mount .fss4-latency-row,.fss4-latency-mount .fss4-latency-node-row{margin:4px 0;font-size:12px;line-height:1.45;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-latency-mount .fss4-latency-actions{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;}
+.fss4-latency-mount .fss4-latency-btn{margin:2px 6px 2px 0;padding:4px 10px;cursor:pointer;}
+.fss4-latency-mount .fss4-latency-select{max-width:100%;}
+.fss4-latency-mount .fss4-latency-notice{margin-top:6px;padding:6px 8px;border-radius:4px;background:rgba(16,80,104,0.45);border:1px solid rgba(107,196,232,0.45);font-size:12px;}
+@media (max-width: 760px){
+	.fss4-latency-mount,.fss4-latency-mount .fss4-latency-view{max-width:100%;width:100%;padding:6px;}
+	.fss4-latency-mount .fss4-latency-node-row{display:flex;flex-direction:column;gap:4px;}
+}
 </style>
 <script language="JavaScript" type="text/javascript" src="/js/jquery.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/layer/layer.js"></script>
@@ -715,6 +728,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-reference.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-maintenance.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-transport.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-latency.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -995,6 +1009,9 @@ function init() {
 			window.Fss4Nav.start();
 			if (typeof fss4_maint_sync_from_dbus === "function") {
 				fss4_maint_sync_from_dbus();
+			}
+			if (typeof fss4_latency_sync_from_dbus === "function") {
+				fss4_latency_sync_from_dbus();
 			}
 		} else {
 			check_node_migration_notice();
@@ -7479,6 +7496,9 @@ function get_dbus_data(cb) {
 					}
 					if (typeof fss4_maint_sync_from_dbus === "function") {
 						fss4_maint_sync_from_dbus();
+					}
+					if (typeof fss4_latency_sync_from_dbus === "function") {
+						fss4_latency_sync_from_dbus();
 					}
 					if (typeof cb === "function") {
 						cb(true);
@@ -20142,6 +20162,354 @@ function toggleKeyMask(o, show){
 	}
 }(window, document));
 </script>
+<script type="text/javascript" id="fss4-latency-page-script">
+(function(win, doc) {
+	"use strict";
+	var state = {initialized: false, handle: null, options: {}, syncedFromDbus: false, unsubUrl: null, navHooksInstalled: false};
+	var hasOwn = Object.prototype.hasOwnProperty;
+
+	function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+	function own(o, k) { return hasOwn.call(o, k); }
+	function mergePlain(a, b) {
+		var out = {}, k;
+		a = isObj(a) ? a : {};
+		b = isObj(b) ? b : {};
+		for (k in a) if (own(a, k)) out[k] = a[k];
+		for (k in b) if (own(b, k) && b[k] !== undefined) out[k] = b[k];
+		return out;
+	}
+	function stripTransientOptionKeys(opts) {
+		var out = {}, k;
+		opts = isObj(opts) ? opts : {};
+		for (k in opts) {
+			if (own(opts, k) && k !== "recreate" && opts[k] !== undefined) out[k] = opts[k];
+		}
+		return out;
+	}
+	function isNavEnabled() {
+		if (typeof win.is_fss4_nav_enabled === "function") {
+			try { return Boolean(win.is_fss4_nav_enabled()); } catch (e) {}
+		}
+		return Boolean(win.Fss4Nav && typeof win.Fss4Nav.isEnabled === "function" && win.Fss4Nav.isEnabled());
+	}
+	function getActiveNavApi() {
+		if (state.options && state.options.navController) return state.options.navController;
+		if (win.Fss4Nav && typeof win.Fss4Nav.getDefaultController === "function") {
+			try {
+				var dc = win.Fss4Nav.getDefaultController();
+				if (dc) return dc;
+			} catch (e1) {}
+		}
+		return win.Fss4Nav || null;
+	}
+	function isSpeedHash(h) {
+		var s = String(h || "").replace(/^#/, "").replace(/^!/, "").replace(/^\/+/, "");
+		var qIdx = s.indexOf("?");
+		var pathPart = qIdx === -1 ? s : s.slice(0, qIdx);
+		var low = pathPart.toLowerCase();
+		if (low === "speed" || low === "latency-test") return true;
+		if (/^(?:p|page|view|route)[=\/](?:speed|latency-test)$/.test(low)) return true;
+		if (win.Fss4Nav && typeof win.Fss4Nav.resolveRoute === "function") {
+			try { return win.Fss4Nav.resolveRoute(String(h || "")).pageId === "latency-test"; } catch (e1) {}
+		}
+		return false;
+	}
+	function isLatencyPageCurrentlyActive() {
+		if (isNavEnabled()) {
+			var navApi = getActiveNavApi();
+			if (navApi && typeof navApi.getDiagnostics === "function" && typeof navApi.isPageActive === "function") {
+				try {
+					var diag = navApi.getDiagnostics();
+					if (diag && diag.started) {
+						return Boolean(navApi.isPageActive("latency-test"));
+					}
+				} catch (e1) {}
+			}
+		}
+		return Boolean(win.location && isSpeedHash(win.location.hash));
+	}
+	function findNavCardHost(pageEl) {
+		if (!pageEl) return null;
+		var kids = pageEl.childNodes || [];
+		for (var i = 0; i < kids.length; i++) {
+			var c = kids[i];
+			if (c && typeof c.className === "string" && c.className.indexOf("fss4-page-card") !== -1) return c;
+		}
+		return pageEl;
+	}
+	function attachNavHost() {
+		if (!isNavEnabled()) return false;
+		var pageEl = doc.getElementById("fss4-page-latency-test");
+		var speedEl = doc.getElementById("fss4-latency-speed");
+		var rootWrap = doc.getElementById("fss4-latency-root");
+		if (pageEl && speedEl) {
+			var host = findNavCardHost(pageEl);
+			if (speedEl.parentNode !== host) host.appendChild(speedEl);
+			speedEl.style.display = "block";
+			if (rootWrap && rootWrap.style) rootWrap.style.display = "none";
+			return true;
+		}
+		return false;
+	}
+	function syncNavRouteState() {
+		if (!state.initialized || !state.handle || !state.handle.controller) return false;
+		var onSpeed = isLatencyPageCurrentlyActive();
+		if (isNavEnabled()) {
+			attachNavHost();
+			state.handle.controller.setPageActive(onSpeed);
+			if (onSpeed) state.handle.render();
+			return onSpeed;
+		}
+		if (onSpeed) show();
+		else hideStandalone();
+		return onSpeed;
+	}
+	function installNavLifecycleHooks() {
+		if (state.navHooksInstalled) return;
+		state.navHooksInstalled = true;
+		var origStop = typeof win.stop_node_latency_live_runtime === "function" ? win.stop_node_latency_live_runtime : null;
+		if (!origStop || !origStop.__fss4LatencyWrapped) {
+			var wrappedStop = function() {
+				var ret = origStop ? origStop.apply(this, arguments) : undefined;
+				if (state.handle && state.handle.controller) {
+					state.handle.controller.setPageActive(false);
+				}
+				return ret;
+			};
+			wrappedStop.__fss4LatencyWrapped = true;
+			win.stop_node_latency_live_runtime = wrappedStop;
+		}
+		var origLoad = typeof win.load_latency_cache === "function" ? win.load_latency_cache : null;
+		if (!origLoad || !origLoad.__fss4LatencyWrapped) {
+			var wrappedLoad = function() {
+				var ret = origLoad ? origLoad.apply(this, arguments) : undefined;
+				if (state.initialized && state.handle && state.handle.controller) {
+					if (isNavEnabled()) attachNavHost();
+					if (isLatencyPageCurrentlyActive()) {
+						state.handle.controller.setPageActive(true);
+						state.handle.render();
+					}
+				}
+				return ret;
+			};
+			wrappedLoad.__fss4LatencyWrapped = true;
+			win.load_latency_cache = wrappedLoad;
+		}
+	}
+	function hideLegacyPanels() {
+		for (var i = 0; i <= 10; i++) {
+			var t = doc.getElementById("tablet_" + i);
+			if (t && t.style) t.style.display = "none";
+		}
+		var ap = doc.getElementById("apply_button");
+		if (ap && ap.style) ap.style.display = "none";
+		var fs = doc.getElementById("ss_failover_save");
+		if (fs && fs.style) fs.style.display = "none";
+	}
+	function hideStandalone() {
+		if (state.handle && state.handle.controller) {
+			state.handle.controller.setPageActive(false);
+		}
+		if (isNavEnabled()) return false;
+		var rootWrap = doc.getElementById("fss4-latency-root");
+		var speedEl = doc.getElementById("fss4-latency-speed");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "none";
+		if (speedEl && speedEl.style) speedEl.style.display = "none";
+		return true;
+	}
+	function reflectUrlsToChecksDom(payload) {
+		if (!isObj(payload)) return;
+		var L = win.Fss4Latency;
+		if (payload.furl) {
+			var furlText = doc.getElementById("ssf_test_url");
+			if (furlText) furlText.textContent = L && typeof L.redactUrlForDisplay === "function" ? L.redactUrlForDisplay(payload.furl) : String(payload.furl);
+			var furlSel = doc.getElementById("ss_basic_furl");
+			if (furlSel && "value" in furlSel) furlSel.value = String(payload.furl);
+		}
+		if (payload.curl) {
+			var curlText = doc.getElementById("ssc_test_url");
+			if (curlText) curlText.textContent = L && typeof L.redactUrlForDisplay === "function" ? L.redactUrlForDisplay(payload.curl) : String(payload.curl);
+			var curlSel = doc.getElementById("ss_basic_curl");
+			if (curlSel && "value" in curlSel) curlSel.value = String(payload.curl);
+		}
+	}
+	function buildControllerOptions(options) {
+		var L = win.Fss4Latency;
+		options = isObj(options) ? options : {};
+		var dbSs = isObj(win.db_ss) ? win.db_ss : {};
+		var dbFss = isObj(win.db_fss) ? win.db_fss : {};
+		var pkgType = options.pkgType || (String(win.PKG_TYPE || dbSs.ss_basic_pkg_type || "").toLowerCase() === "lite" ? "lite" : "full");
+		var liveKv = mergePlain(mergePlain(dbSs, dbFss), options.kv || {});
+		var schema = options.storageSchema !== undefined ? Number(options.storageSchema)
+			: (String(dbFss.fss_data_schema || dbSs.fss_data_schema || "") === "2" ? 2 : 1);
+		var savedRev = options.savedRevision !== undefined ? Number(options.savedRevision)
+			: (Number(dbSs.fss4_saved_revision || 1) || 1);
+		var nodes = Array.isArray(options.nodes)
+			? options.nodes
+			: L.extractNodesFromLegacyDbus(dbSs, dbFss, win.confs, win.ss_nodes, pkgType, savedRev);
+		var copts = {
+			pkgType: pkgType,
+			storageSchema: schema,
+			kv: liveKv,
+			nodes: nodes,
+			savedRevision: savedRev,
+			serviceEnabled: options.serviceEnabled !== undefined ? Boolean(options.serviceEnabled) : (String(liveKv.ss_basic_enable || "0") === "1"),
+			pageActive: isLatencyPageCurrentlyActive(),
+			documentVisible: doc.visibilityState !== "hidden",
+			draftsApi: options.draftsApi || win.Fss4Drafts || null
+		};
+		if (options.epoch !== undefined) copts.epoch = options.epoch;
+		if (options.loadedRevision !== undefined) copts.loadedRevision = options.loadedRevision;
+		if (options.featureEnabled !== undefined) copts.featureEnabled = options.featureEnabled;
+		if (options.scheduler !== undefined) copts.scheduler = options.scheduler;
+		if (options.pollIntervalMs !== undefined) copts.pollIntervalMs = options.pollIntervalMs;
+		if (options.onPollTick !== undefined) copts.onPollTick = options.onPollTick;
+		if (options.onAutoRefreshRead !== undefined) copts.onAutoRefreshRead = options.onAutoRefreshRead;
+		if (options.onSettingsSave !== undefined) copts.onSettingsSave = options.onSettingsSave;
+		if (options.runner !== undefined) copts.runner = options.runner;
+		if (options.nowSec !== undefined) copts.nowSec = options.nowSec;
+		if (options.secrets !== undefined) copts.secrets = options.secrets;
+		return copts;
+	}
+	function init(options) {
+		if (typeof win.Fss4Latency === "undefined") return null;
+		options = isObj(options) ? options : {};
+		var recreate = options.recreate === true;
+		var cleanOpts = stripTransientOptionKeys(options);
+		installNavLifecycleHooks();
+		if (state.initialized && !recreate) {
+			if (Object.keys(cleanOpts).length > 0) {
+				state.options = mergePlain(state.options, cleanOpts);
+			}
+			if (isNavEnabled() && attachNavHost() && state.handle) {
+				state.handle.controller.setPageActive(isLatencyPageCurrentlyActive());
+				state.handle.render();
+			}
+			return state.handle;
+		}
+		if (state.unsubUrl) {
+			try { state.unsubUrl(); } catch (e0) {}
+			state.unsubUrl = null;
+		}
+		if (state.handle) {
+			state.handle.unmount();
+			state.handle.controller.destroy();
+			state.handle = null;
+		}
+		state.options = mergePlain(state.options, cleanOpts);
+		var speedEl = doc.getElementById("fss4-latency-speed");
+		if (!speedEl) return null;
+		var copts = buildControllerOptions(state.options);
+		state.handle = win.Fss4Latency.mountLatencyPage(speedEl, {document: doc, controllerOptions: copts});
+		state.unsubUrl = state.handle.controller.subscribeUrlSync(function(payload) {
+			reflectUrlsToChecksDom(payload);
+			if (typeof state.options.onUrlSync === "function") {
+				try { state.options.onUrlSync(payload); } catch (e2) {}
+			}
+		});
+		state.initialized = true;
+		if (isNavEnabled() && attachNavHost()) {
+			state.handle.controller.setPageActive(isLatencyPageCurrentlyActive());
+			state.handle.render();
+		}
+		return state.handle;
+	}
+	function show(options) {
+		if (typeof win.Fss4Latency === "undefined") return null;
+		var cleanOpts = stripTransientOptionKeys(options);
+		if (!state.initialized) init(cleanOpts);
+		else if (Object.keys(cleanOpts).length > 0) init(mergePlain(cleanOpts, {recreate: true}));
+		if (!state.handle) return null;
+		if (isNavEnabled() && attachNavHost()) {
+			state.handle.show();
+			return state.handle;
+		}
+		hideLegacyPanels();
+		var rootWrap = doc.getElementById("fss4-latency-root");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "block";
+		state.handle.show();
+		return state.handle;
+	}
+	function unmount() {
+		if (state.unsubUrl) {
+			try { state.unsubUrl(); } catch (e0) {}
+			state.unsubUrl = null;
+		}
+		if (!state.handle) return false;
+		state.handle.unmount();
+		state.handle.controller.destroy();
+		state.handle = null;
+		hideStandalone();
+		state.initialized = false;
+		return true;
+	}
+	function syncFromDbus() {
+		state.syncedFromDbus = true;
+		if (typeof win.Fss4Latency === "undefined") return false;
+		if (state.initialized && state.handle && state.handle.controller) {
+			var bp = state.handle.controller.getBatchProgress();
+			var vm = state.handle.controller.getViewModel();
+			if (bp.status === "running" || (vm.single && vm.single.running)) {
+				if (isNavEnabled()) attachNavHost();
+				state.handle.render();
+				return false;
+			}
+		}
+		init(mergePlain(state.options, {recreate: true}));
+		return true;
+	}
+	function syncUrlsFromChecks(payload) {
+		if (!state.handle || !state.handle.controller) return null;
+		var res = state.handle.controller.syncUrlsFromChecks(payload);
+		reflectUrlsToChecksDom({furl: res.furl, curl: res.curl});
+		state.handle.render();
+		return res;
+	}
+	function handleVisibilityChange() {
+		if (!state.handle || !state.handle.controller) return;
+		var vis = doc.visibilityState !== "hidden";
+		state.handle.controller.setDocumentVisible(vis);
+		if (vis && isLatencyPageCurrentlyActive()) {
+			state.handle.controller.setPageActive(true);
+			state.handle.render();
+		}
+	}
+
+	win.fss4_latency_sync_from_dbus = syncFromDbus;
+	win.Fss4LatencyPage = {
+		init: init,
+		show: show,
+		unmount: unmount,
+		hideStandalone: hideStandalone,
+		syncFromDbus: syncFromDbus,
+		syncNavRouteState: syncNavRouteState,
+		syncUrlsFromChecks: syncUrlsFromChecks,
+		getHandle: function() { return state.handle; },
+		getController: function() { return state.handle ? state.handle.controller : null; },
+		getNodesProjection: function(nowSec) {
+			return state.handle ? state.handle.controller.getNodesProjection(nowSec) : null;
+		},
+		isNavHosted: function() { return isNavEnabled() && Boolean(doc.getElementById("fss4-page-latency-test")); }
+	};
+
+	if (doc && typeof doc.addEventListener === "function") {
+		doc.addEventListener("DOMContentLoaded", function() {
+			if (typeof win.Fss4Latency === "undefined") return;
+			init({});
+			if (!isNavEnabled() && win.location && isSpeedHash(win.location.hash)) show();
+		}, false);
+		doc.addEventListener("visibilitychange", handleVisibilityChange, false);
+	}
+	if (win && typeof win.addEventListener === "function") {
+		win.addEventListener("hashchange", syncNavRouteState, false);
+		win.addEventListener("popstate", syncNavRouteState, false);
+		win.addEventListener("pageshow", syncNavRouteState, false);
+		win.addEventListener("pagehide", function() {
+			if (state.handle && state.handle.controller) state.handle.controller.setPageActive(false);
+		}, false);
+	}
+}(window, document));
+</script>
 </head>
 <body id="app" skin='<% nvram_get("sc_skin"); %>' onload="init();">
 	<div id="TopBanner"></div>
@@ -21489,6 +21857,9 @@ function toggleKeyMask(o, show){
 											<div id="fss4-maintenance-root" class="fss4-maint-root" style="display: none;">
 												<div id="fss4-maint-main" class="fss4-maint-mount" data-fss4-maint-route="main" style="display: none;"></div>
 												<div id="fss4-maint-update" class="fss4-maint-mount" data-fss4-maint-route="update" style="display: none;"></div>
+											</div>
+											<div id="fss4-latency-root" class="fss4-latency-root" style="display: none;">
+												<div id="fss4-latency-speed" class="fss4-latency-mount" data-fss4-latency-route="speed" style="display: none;"></div>
 											</div>
 											<div class="apply_gen" id="log_switch_panel" style="display:none;padding-top:10px;">
 												<div class="log-switch-bar">
