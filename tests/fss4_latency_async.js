@@ -9,7 +9,54 @@ const success = {
 };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+async function checkPageRefresh() {
+	const fs = require('node:fs');
+	const vm = require('node:vm');
+	const page = fs.readFileSync(require.resolve('../fancyss/webs/Module_shadowsocks.asp'), 'utf8');
+	const script = page.match(/id="fss4-latency-page-script">([\s\S]*?)<\/script>/);
+	assert.ok(script);
+	const db = {fss_data_schema: '1', ssconf_basic_type_1: '4', ssconf_basic__identity_1: 'A:u1',
+		ssconf_basic_name_1: 'original', ssconf_basic_server_1: 'node.invalid', ssconf_basic_port_1: '443'};
+	const ctx = {db_ss: db, document: {getElementById: () => ({})}, location: {hash: '#nodes'},
+		Fss4Latency: {...L, mountLatencyPage(el, opts) {
+			return {controller: L.createLatencyController(opts.controllerOptions), render() {}, unmount() {}};
+		}}};
+	ctx.window = ctx;
+	vm.runInNewContext(script[1], ctx);
+	const api = ctx.Fss4LatencyPage;
+	let finish;
+	api.init({featureEnabled: true, nowSec: () => 1000, runner: () => new Promise(resolve => { finish = resolve; })});
+	const ctrl = api.getController();
+	ctrl.setSettingsDraft({ss_basic_lt_cru_time: '60'});
+	assert.ok(ctrl.startSingleTest('A:u1').ok);
+	db.ssconf_basic_name_1 = 'renamed';
+	api.syncFromDbus();
+	finish(success);
+	await tick();
+	api.syncFromDbus();
+	assert.equal(api.getController(), ctrl);
+	assert.equal(ctrl.getNodeSampleView('A:u1').latencyMs, 0);
+	assert.equal(ctrl.getSettingsView().values.ss_basic_lt_cru_time, '60');
+	assert.ok(ctrl.startSingleTest('A:u1').ok);
+	db.ssconf_basic__identity_1 = 'B:replacement';
+	api.syncFromDbus();
+	finish({...success, latencyMs: 77});
+	await tick();
+	assert.equal(ctrl.getViewModel().single.running, false);
+	assert.equal(ctrl.getNodeSampleView('B:replacement').state, 'untested');
+	assert.equal(ctrl.getSampleCount(), 1);
+	delete db.ssconf_basic__identity_1;
+	api.syncFromDbus();
+	assert.equal(ctrl.startSingleTest('loc:1').ok, false);
+	db.ss_basic_furl = 'https://new.invalid/';
+	api.syncFromDbus();
+	assert.notEqual(api.getController(), ctrl);
+	assert.equal(api.getController().getSampleCount(), 0);
+	api.unmount();
+}
+
 async function run() {
+	await checkPageRefresh();
 	const legacy = L.extractNodesFromLegacyDbus({
 		fss_data_schema: '1', ssconf_basic_type_2: '4', ssconf_basic__identity_2: 'old'
 	}, {fss_node_order: '8', fss_node_2: {type: '4', _identity: 'wrong'}}, null, null, 'full', 1);
