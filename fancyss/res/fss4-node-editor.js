@@ -2358,8 +2358,15 @@
 		function findNodeRecord(target) {
 			if (!target) return null;
 			if (isObj(target)) {
-				if (target.uid && own(parsed.byUid, target.uid)) return parsed.byUid[target.uid];
 				var tl = posLoc(target.locator);
+				/* A recycled locator cannot stand in for a missing or different UID.
+				 * Keep locator-only links for the legacy editor. */
+				if (target.uid !== undefined && target.uid !== null) {
+					if (typeof target.uid !== 'string' || !target.uid || !own(parsed.byUid, target.uid)) return null;
+					var matched = parsed.byUid[target.uid];
+					if (target.locator !== undefined && target.locator !== null && matched.locator !== tl) return null;
+					return matched;
+				}
 				if (tl !== null && own(parsed.byLoc, String(tl))) return parsed.byLoc[String(tl)];
 				return null;
 			}
@@ -2377,6 +2384,9 @@
 				currentUid = null;
 				currentLocator = null;
 				currentNodeRecord = null;
+				currentBaselineDoc = null;
+				resetDraftState(4);
+				localSnapshot = null;
 				notFoundTarget = isObj(target) ? (target.uid || ('#' + nstr(target.locator))) : nstr(target);
 				lastValidation = null;
 				lastNotice = {level: 'warn', text: '未找到指定节点（' + notFoundTarget + '），未自动回退到首节点。'};
