@@ -277,6 +277,7 @@ jobs:
               "shadowsocks/res/fss4-reference.js",
               "shadowsocks/res/fss4-maintenance.js",
               "shadowsocks/res/fss4-transport.js",
+              "shadowsocks/res/fss4-latency.js",
               "shadowsocks/scripts/ss_fss4_common.sh",
               "shadowsocks/scripts/ss_fss4_snapshot.sh",
               "shadowsocks/scripts/ss_fss4_refs.sh",
@@ -304,7 +305,7 @@ jobs:
                       assert not (keep - names), (pkg, sorted(keep - names))
                       assert not (forbidden & names), (pkg, sorted(forbidden & names))
                       asp = tf.extractfile("shadowsocks/webs/Module_shadowsocks.asp").read().decode("utf-8-sig")
-                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js", "/res/fss4-refs.js", "/res/fss4-routes.js", "/res/fss4-reference.js", "/res/fss4-maintenance.js", "/res/fss4-transport.js"):
+                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js", "/res/fss4-refs.js", "/res/fss4-routes.js", "/res/fss4-reference.js", "/res/fss4-maintenance.js", "/res/fss4-transport.js", "/res/fss4-latency.js"):
                           assert tag in asp, (pkg, tag)
           print("Phase 1 packaged fss4 assets verified in all four packages")
           PY
@@ -455,6 +456,7 @@ jobs:
           - roles
           - ref-lifecycle
           - maintenance
+          - phase2-batch1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -609,6 +611,12 @@ jobs:
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_maintenance.py -v
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_maintenance.py -v
               python3 tests/test_fss4_acceptance_baseline.py -v
+              ;;
+            phase2-batch1)
+              node tests/fss4_latency.js
+              FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_LATENCY_JS_BUSYBOX=1 node tests/fss4_latency.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_LATENCY_JS_BUSYBOX=1 node tests/fss4_latency.js
+              node tests/fss4_page_latency.js
               ;;
             *)
               echo "Unknown fss4 suite: ${{ matrix.suite }}" >&2
