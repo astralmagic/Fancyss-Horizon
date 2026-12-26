@@ -255,15 +255,16 @@ class Fss4MaintenanceTests(unittest.TestCase):
         self.assertIn("node tests/fss4_maintenance.js", wf)
         self.assertIn("node tests/fss4_page_maintenance.js", wf)
         self.assertIn("python3 tests/test_fss4_maintenance.py -v", wf)
-        # Count PR jobs: build(1) + fss4-tests matrix shards + ss-obfs-protocol(1) <= 20 (expected 16).
+        # Count PR jobs: build(1) + fss4-tests matrix shards + ss-obfs-protocol(1) <= 20 (expected 17).
         matrix_block = re.search(r"matrix:\s*\n\s*suite:\s*\n((?:\s*-\s+[A-Za-z0-9_-]+\s*\n)+)", wf)
         self.assertIsNotNone(matrix_block, "fss4-tests matrix.suite block missing")
         shards = re.findall(r"-\s+([A-Za-z0-9_-]+)", matrix_block.group(1))
         self.assertIn("phase2-batch1", shards)
-        self.assertEqual(len(shards), 14, f"expected 14 fss4-tests shards, got {shards}")
+        self.assertIn("phase2-batch2", shards)
+        self.assertEqual(len(shards), 15, f"expected 15 fss4-tests shards, got {shards}")
         total_pr_jobs = 1 + len(shards) + 1
         self.assertLessEqual(total_pr_jobs, 20)
-        self.assertEqual(total_pr_jobs, 16)
+        self.assertEqual(total_pr_jobs, 17)
 
     def test_02_s107_05_backup_half_commit_guard_restored_real_shell(self) -> None:
         sc, plan, env, gf = self.make_backup_sandbox("s05", fault="mid_write")
@@ -606,6 +607,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         self.assertIn("fss4-health.js", build_src)
         self.assertIn("fss4-nodes.js", build_src)
         self.assertIn("fss4-shunt-rules.js", build_src)
+        self.assertIn("fss4-node-editor.js", build_src)
         self.assertIn("ss_fss4_bridge.sh", build_src)
         js_case = re.search(r'for fss4_js in \./shadowsocks/res/fss4-\*\.js;[\s\S]*?case "\$\{fss4_js##\*/\}" in\s*\n\s*([A-Za-z0-9_.|-]+)\)', build_src)
         self.assertIsNotNone(js_case, "build.sh fss4-*.js allowlist case missing")
@@ -629,6 +631,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-health.js",
             "shadowsocks/res/fss4-nodes.js",
             "shadowsocks/res/fss4-shunt-rules.js",
+            "shadowsocks/res/fss4-node-editor.js",
         ):
             self.assertIn(req_js, allowlisted_js)
         self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
