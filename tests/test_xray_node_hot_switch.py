@@ -517,7 +517,7 @@ echo_date() {{ :; }}
 SMARTDNS_RELAY_PORT_BASE=1055
 SMARTDNS_RELAY_PORT_MAX=1055
 
-# 1. Custom JSON with routing/dns/inbounds or multi-outbounds is ineligible and left untouched
+# 1. Custom JSON allowlist: routing/policy/corrupt JSON is ineligible; clean single-outbound JSON is eligible
 fss_get_node_field_plain() {{
     case "$1:$2" in
     50:type) echo 4 ;;
@@ -525,6 +525,15 @@ fss_get_node_field_plain() {{
     50:xray_json) printf '{{"routing":{{"rules":[]}},"outbounds":[{{"protocol":"vless"}}]}}' ;;
     51:type) echo 4 ;;
     51:xray_use_json) echo 0 ;;
+    52:type) echo 4 ;;
+    52:xray_use_json) echo 1 ;;
+    52:xray_json) printf '{{not valid json' ;;
+    53:type) echo 4 ;;
+    53:xray_use_json) echo 1 ;;
+    53:xray_json) printf '{{"policy":{{}},"outbounds":[{{"protocol":"vless"}}]}}' ;;
+    54:type) echo 4 ;;
+    54:xray_use_json) echo 1 ;;
+    54:xray_json) printf '{{"outbounds":[{{"protocol":"vless"}}]}}' ;;
     esac
 }}
 ss_basic_mode=2
@@ -532,10 +541,17 @@ ss_basic_type=4
 ss_basic_xray_node_hot_switch=1
 fss_node_is_custom_json_ineligible 50
 ! fss_node_is_custom_json_ineligible 51
+fss_node_is_custom_json_ineligible 52
+fss_node_is_custom_json_ineligible 53
+! fss_node_is_custom_json_ineligible 54
 
 cp "{plain_cfg}" "{root}/c50.json"
 fss_xray_attach_hot_switch_skeleton "{root}/c50.json" 50
 ! grep -q '"api-in"' "{root}/c50.json"
+
+cp "{plain_cfg}" "{root}/c52.json"
+fss_xray_attach_hot_switch_skeleton "{root}/c52.json" 52
+! grep -q '"api-in"' "{root}/c52.json"
 
 # Multi-outbound structural guard also skips even without DBus custom flag
 cp "{multi_cfg}" "{root}/multi_out.json"
@@ -551,9 +567,8 @@ ss_basic_xray_node_hot_switch=0
 can_reuse_wan_xray_config "{plain_cfg}" 5
 ! can_reuse_wan_xray_config "{api_cfg}" 5
 
-# 3. fss_fp_xray_ports_ok checks port 10085 when xray.json configures api-in
+# 3. fss_fp_xray_ports_ok checks port 10085 ONLY when api-in inbound is configured (not remote server port 10085)
 pidof() {{ [ "$1" = "xray" ] && echo 4321; }}
-XRAY_RUNTIME_CONF="{api_cfg}"
 PORT_10085=0
 detect_running_status3() {{
     case "$2" in
@@ -562,6 +577,13 @@ detect_running_status3() {{
     *) return 1 ;;
     esac
 }}
+cat > "{root}/remote_10085.json" <<'EOF'
+{{"inbounds":[{{"port":23456,"protocol":"socks"}},{{"port":3333,"protocol":"dokodemo-door"}}],"outbounds":[{{"protocol":"vless","settings":{{"vnext":[{{"address":"203.0.113.1","port":10085}}]}}}}]}}
+EOF
+XRAY_RUNTIME_CONF="{root}/remote_10085.json"
+fss_fp_xray_ports_ok
+
+XRAY_RUNTIME_CONF="{api_cfg}"
 ! fss_fp_xray_ports_ok
 PORT_10085=1
 fss_fp_xray_ports_ok
@@ -599,10 +621,23 @@ class XrayNodeHotSwitchTransactionTests(unittest.TestCase):
         node_domains = root / "ss_node_domains.txt"
         white_list = root / "white_list.txt"
         node_domains.write_text("known.example.com\n", encoding="utf-8")
-        white_list.write_text("known.example.com\n", encoding="utf-8")
+        # Deliberately omit known.example.com from white_list.txt to assert zero white_list dependency/pollution
+        white_list.write_text("user-white.example.com\n", encoding="utf-8")
         xray_conf.write_text(json.dumps(initial_conf), encoding="utf-8")
         init_fake_xray_state(xray_state, initial_conf)
         fake_xray, fake_xapi = write_fake_xray_stack(bin_dir, xray_state, xray_log)
+        fake_dnsclient = bin_dir / "dnsclient"
+        fake_dnsclient.write_text(
+            """#!/bin/sh
+flag="$1"
+case "$flag" in
+-4) printf '198.51.100.70\\n' ;;
+-46) printf '198.51.100.70\\n2001:db8::70\\n' ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        fake_dnsclient.chmod(0o755)
 
         nodes_json_file = root / "nodes.json"
         nodes_json_file.write_text(json.dumps(nodes), encoding="utf-8")
@@ -619,20 +654,26 @@ export XRAY_RUNTIME_CONF="{xray_conf}"
 export HOT_SWITCH_STATE_DIR="{state_dir}"
 export HOT_NEED_DNS_RELOAD_FILE="{state_dir}/need_dns_reload"
 export HOT_NODE_DOMAINS_FILE="{node_domains}"
-export HOT_WHITE_LIST_FILE="{white_list}"
+export FSS_DNSCLIENT_BIN="{fake_dnsclient}"
 export FSS_SHUNT_RUNTIME_OUTBOUND_DIR="{out_dir}"
 export FSS_SHUNT_RUNTIME_ARTIFACT_DIR="{root}/artifacts"
 export FSS_WEBTEST_CACHE_DIR="{root}/webtest_cache"
 export FSS_WEBTEST_CACHE_NODE_DIR="{root}/webtest_cache/nodes"
 ss_basic_mode=2
-ss_basic_node_ipv4_only=0
+ss_basic_node_ipv4_only="${{ss_basic_node_ipv4_only:-0}}"
 LINUX_VER="${{LINUX_VER:-41}}"
 
 run() {{ "$@"; }}
 echo_date() {{ printf '%s\\n' "$*"; }}
 pidof() {{ [ "$1" = "xray" ] && echo 5555; }}
 fss_port_listened_by_bins() {{ [ "$2" = "xray" ]; }}
-ipset() {{ printf '%s\\n' "$*" >> "{ipset_log}"; return "${{IPSET_FAIL_RC:-0}}"; }}
+ipset() {{
+    if [ "$1" = "list" ] && [ "$2" = "-n" ] && [ "$3" = "ignlist6" ]; then
+        [ "${{HAS_IGNLIST6:-1}}" = "1" ] && return 0 || return 1
+    fi
+    printf '%s\\n' "$*" >> "{ipset_log}"
+    return "${{IPSET_FAIL_RC:-0}}"
+}}
 nslookup() {{ :; }}
 dbus() {{ :; }}
 
@@ -669,6 +710,7 @@ fss_shunt_try_prepare_webtest_outbounds() {{
             "xray_log": xray_log,
             "ipset_log": ipset_log,
             "node_domains": node_domains,
+            "white_list": white_list,
             "dns_flag": state_dir / "need_dns_reload",
         }
 
@@ -681,13 +723,10 @@ fss_shunt_try_prepare_webtest_outbounds() {{
             v6_hop = make_outbound("trojan", "198.51.100.90", 443, "proxy90")
             initial = make_initial_runtime_conf("proxy1", ob1, with_ipv6_exit=True, extra_outbounds=[v6_ob, v6_hop])
 
-            ob2_trojan = make_outbound("trojan", "198.51.100.2", 443, "proxy2")
+            ob2_trojan = make_outbound("trojan", "known.example.com", 443, "proxy2")
             ob3_hy2 = make_outbound("hysteria", "new-hy2.example.com", 8443, "proxy3")
             ob4_ss_neg_ka = make_outbound("shadowsocks", "203.0.113.4", 8388, "proxy4")
             ob4_ss_neg_ka["streamSettings"]["sockopt"]["tcpKeepAliveIdle"] = -1
-            # Same node #4 edited port 8388 -> 9388 (generation tag test)
-            ob4_edited = make_outbound("shadowsocks", "203.0.113.4", 9388, "proxy4")
-            # Chained node #10 -> #20 (reusing hop #90 if chained, or fresh hop #20)
             ob20_hop = make_outbound("trojan", "198.51.100.20", 443, "proxy20")
             ob10_exit = make_outbound("vless", "203.0.113.10", 443, "proxy10")
 
@@ -701,16 +740,35 @@ fss_shunt_try_prepare_webtest_outbounds() {{
             hops = {"10": ["10", "20"]}
 
             calls = f"""
-# 1. VLESS (#1) -> Trojan (#2)
+# 1. VLESS (#1) -> Trojan (#2, listed in ss_node_domains.txt but NOT white_list.txt) succeeds directly with rc=0
 hot_switch_single_node 2
-# 2. Trojan (#2) -> Hysteria2 (#3) with unlisted domain
+[ ! -f "${{HOT_NEED_DNS_RELOAD_FILE}}" ]
+
+# 2. Trojan (#2) -> Hysteria2 (#3, unlisted domain) returns rc=2 BEFORE any ado/adrules/domain-file mutation
+rc=0
+hot_switch_single_node 3 || rc=$?
+[ "$rc" = "2" ]
+grep -Fxq "new-hy2.example.com" "${{HOT_NEED_DNS_RELOAD_FILE}}"
+! grep -Fxq "new-hy2.example.com" "${{HOT_NODE_DOMAINS_FILE}}"
+
+# Simulate caller (reload_node_only) updating ss_node_domains.txt & refreshing DNS, then re-invoking stage
+cat "${{HOT_NEED_DNS_RELOAD_FILE}}" >> "${{HOT_NODE_DOMAINS_FILE}}"
 hot_switch_single_node 3
-[ -f "${{HOT_NEED_DNS_RELOAD_FILE}}" ]
+[ ! -f "${{HOT_NEED_DNS_RELOAD_FILE}}" ]
+
 # 3. Hysteria2 (#3) -> SS (#4, with explicit negative tcpKeepAliveIdle=-1)
 hot_switch_single_node 4
-# 4. Edit #4 in-place (port 8388 -> 9388) -> must allocate generation tag proxy4_g* and GC old proxy4
+
+# 4. Seed stale runtime_artifacts cache & stale has_start=1 meta for #4, edit #4 in-place (8388 -> 9388)
+mkdir -p "{root}/artifacts/nodes" "{root}/artifacts/meta"
+printf 'config_ts=old\\n' > "{root}/artifacts/cache.meta"
+printf '{{"stale":true}}\\n' > "{root}/artifacts/nodes/4_outbounds.json"
+printf 'has_start=1\\n' > "{root}/artifacts/meta/4.meta"
 jq '.["4"].outbound.settings.servers[0].port = 9388' "{root}/nodes.json" > "{root}/nodes.tmp" && mv "{root}/nodes.tmp" "{root}/nodes.json"
 hot_switch_single_node 4
+[ ! -f "{root}/artifacts/cache.meta" ]
+[ ! -f "{root}/artifacts/nodes/4_outbounds.json" ]
+
 # 5. Switch to chained node #10 -> #20
 hot_switch_single_node 10
 """
@@ -722,12 +780,16 @@ hot_switch_single_node 10
             log_lines = ctx["xray_log"].read_text(encoding="utf-8").splitlines()
             ipset_lines = ctx["ipset_log"].read_text(encoding="utf-8").splitlines()
 
-            # Bypass for Trojan (#2), SS (#4), chain hop (#20), and exit (#10)
-            self.assertIn("-! add ignlist 198.51.100.2", ipset_lines)
+            # white_list.txt and white_static* must NEVER be touched in non-Mode-7
+            self.assertEqual(ctx["white_list"].read_text(encoding="utf-8"), "user-white.example.com\n")
+            self.assertFalse(any("white_static" in l for l in ipset_lines), ipset_lines)
+
+            # Dual-stack bypass for known.example.com (#2) + IP bypass for SS (#4), chain hop (#20), and exit (#10)
+            self.assertIn("-! add ignlist 198.51.100.70", ipset_lines)
+            self.assertIn("-! add ignlist6 2001:db8::70", ipset_lines)
             self.assertIn("-! add ignlist 203.0.113.4", ipset_lines)
             self.assertIn("-! add ignlist 198.51.100.20", ipset_lines)
             self.assertIn("-! add ignlist 203.0.113.10", ipset_lines)
-            self.assertIn("new-hy2.example.com", ctx["node_domains"].read_text(encoding="utf-8").splitlines())
 
             # Generation tag was used for same-node #4 edit and old proxy4 was GC'd
             gen_ados = [l for l in log_lines if l.startswith("XRAY_ADO:proxy4_g")]
@@ -756,20 +818,25 @@ hot_switch_single_node 10
             )
             self.assertEqual(final_conf["routing"]["rules"][-1]["outboundTag"], "proxy10")
 
-    def test_kernel26_tfo_negative_keepalive_ipset_fail_closed_gc_partial_fail_and_lock(self):
+    def test_kernel26_tfo_negative_keepalive_ss2022_ignlist6_guard_ipset_fail_closed_gc_and_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ob1 = make_outbound("vless", "203.0.113.1", 443, "proxy1")
             initial = make_initial_runtime_conf("proxy1", ob1)
             ob2 = make_outbound("shadowsocks", "203.0.113.2", 8388, "proxy2")
+            ob2["settings"]["servers"][0]["method"] = "2022-blake3-aes-128-gcm"
+            # Base64-wrapped "srvkey:usrkey" (c3J2a2V5OnVzcmtleQ==)
+            ob2["settings"]["servers"][0]["password"] = "c3J2a2V5OnVzcmtleQ=="
             ob2["streamSettings"]["sockopt"]["tcpKeepAliveIdle"] = -1
             ob3 = make_outbound("trojan", "198.51.100.3", 443, "proxy3")
+            ob5_v6 = make_outbound("vless", "2001:db8::55", 443, "proxy5")
             nodes = {
                 "2": {"type": "0", "ss_obfs": "", "outbound": ob2},
                 "3": {"type": "5", "outbound": ob3},
+                "5": {"type": "4", "outbound": ob5_v6},
             }
 
-            # 1. LINUX_VER=26 strips tcpFastOpen AND preserves negative tcpKeepAliveIdle without injecting positive interval
+            # 1. LINUX_VER=26 strips tcpFastOpen, preserves negative tcpKeepAliveIdle, AND decodes wrapped SS-2022 password
             c1 = root / "k26"
             c1.mkdir()
             ctx1 = self._run_hot_switch_harness(
@@ -781,8 +848,18 @@ hot_switch_single_node 10
             self.assertNotIn("tcpFastOpen", p2["streamSettings"]["sockopt"])
             self.assertEqual(p2["streamSettings"]["sockopt"]["tcpKeepAliveIdle"], -1)
             self.assertNotIn("tcpKeepAliveInterval", p2["streamSettings"]["sockopt"])
+            self.assertEqual(p2["settings"]["servers"][0]["password"], "srvkey:usrkey")
 
-            # 2. ipset failure aborts Fail-Closed BEFORE any xray api ado call
+            # 2. Pure IPv6 server succeeds cleanly when ignlist6 does NOT exist (IPv6 proxy disabled)
+            c_v6 = root / "no_ignlist6"
+            c_v6.mkdir()
+            ctx_v6 = self._run_hot_switch_harness(
+                c_v6, initial, nodes, {}, "hot_switch_single_node 5", extra_env={"HAS_IGNLIST6": "0"}
+            )
+            self.assertEqual(ctx_v6["res"].returncode, 0, ctx_v6["res"].stdout + ctx_v6["res"].stderr)
+            self.assertFalse(ctx_v6["ipset_log"].exists())
+
+            # 3. ipset failure aborts Fail-Closed BEFORE any xray api ado call
             c2 = root / "ipset_fail"
             c2.mkdir()
             ctx2 = self._run_hot_switch_harness(
@@ -791,7 +868,7 @@ hot_switch_single_node 10
             self.assertNotEqual(ctx2["res"].returncode, 0)
             self.assertFalse(ctx2["xray_log"].exists())
 
-            # 3. Partial GC handler-remove-outbound failure keeps unremoved tag in xray.json (disk == live consistency)
+            # 4. Partial GC handler-remove-outbound failure keeps unremoved tag in xray.json (disk == live consistency)
             c3 = root / "gc_fail"
             c3.mkdir()
             ctx3 = self._run_hot_switch_harness(
@@ -807,7 +884,7 @@ hot_switch_single_node 10
             self.assertIn("proxy1", [o["tag"] for o in conf3["outbounds"]])
             self.assertEqual(conf3["routing"]["rules"][-1]["outboundTag"], "proxy3")
 
-            # 4. CLI flock contention fails fast without touching runtime
+            # 5. CLI flock contention fails fast & unsupported subcommand ("switch") is rejected
             lock_file = root / "hot_switch.lock"
             cli_res = run_sh(
                 f"""
@@ -818,6 +895,12 @@ FSS_XRAY_HOT_SWITCH_SKIP_SOURCE=1 HOT_SWITCH_LOCK_FILE="{lock_file}" sh "{HOT_SW
             )
             self.assertNotEqual(cli_res.returncode, 0)
             self.assertIn("已有单节点热切任务在执行", cli_res.stdout + cli_res.stderr)
+
+            bad_cmd = run_sh(
+                f'FSS_XRAY_HOT_SWITCH_SKIP_SOURCE=1 HOT_SWITCH_LOCK_FILE="{root}/bad.lock" sh "{HOT_SWITCH_PATH}" switch 3'
+            )
+            self.assertNotEqual(bad_cmd.returncode, 0)
+            self.assertIn("Usage:", bad_cmd.stdout + bad_cmd.stderr)
 
     def test_fault_injection_rollbacks_and_ineligible_nodes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -981,14 +1064,19 @@ class ReloadNodeOnlyP1IntegrationTests(unittest.TestCase):
             tfo_file = root / "tcp_fastopen"
             tfo_file.write_text("1\n", encoding="utf-8")
             dns_flag = root / "need_dns_reload"
+            node_domains = root / "ss_node_domains.txt"
+            node_domains.write_text("existing.example.com\n", encoding="utf-8")
             xray_conf = root / "xray.json"
             xray_conf.write_text('{"hot":"v2"}\n', encoding="utf-8")
             hot_script = root / "ss_xray_hot_switch.sh"
             hot_script.write_text(
                 f"""#!/bin/sh
 echo "HOT_SINGLE:$*" >> '{events}'
-if [ "${{SET_DNS_FLAG:-0}}" = "1" ]; then
-    echo "new_domain" > "${{HOT_NEED_DNS_RELOAD_FILE}}"
+if [ "${{REQUIRE_DOMAIN_PRE_DNS:-0}}" = "1" ]; then
+    if ! grep -Fxq "new.example.com" "${{HOT_NODE_DOMAINS_FILE}}" 2>/dev/null; then
+        printf 'new.example.com\\nhop.example.com\\n' > "${{HOT_NEED_DNS_RELOAD_FILE}}"
+        exit 2
+    fi
 fi
 exit "${{HOT_SINGLE_RC:-0}}"
 """,
@@ -999,6 +1087,7 @@ exit "${{HOT_SINGLE_RC:-0}}"
             base = f"""
 FSS_XRAY_HOT_SWITCH_SCRIPT='{hot_script}'
 HOT_SINGLE_NEED_DNS_RELOAD_FILE='{dns_flag}'
+FSS_NODE_DIRECT_RUNTIME_FILE='{node_domains}'
 FSS_TCP_FASTOPEN_FILE='{tfo_file}'
 FSS_IPV6_RUNTIME_STATE_FILE='{root}/ipv6.state'
 XRAY_RUNTIME_CONF='{xray_conf}'
@@ -1019,9 +1108,6 @@ validate_chain_proxy_preflight() {{ return 0; }}
 preflight_ipv6_runtime_state() {{ return 0; }}
 firewall_profile_matches() {{ return 0; }}
 runtime_node_profile_matches() {{ return 0; }}
-is_domain() {{ return 0; }}
-refresh_current_node_server_ip_runtime() {{ CURRENT_NODE_SERVER_RESOLVED_IP="198.51.100.88"; }}
-add_current_server_ip_to_ignlist() {{ echo "IGNLIST:$1" >> '{events}'; }}
 reload_dns_process() {{ echo "DNS_RELOAD" >> '{events}'; return "${{DNS_RC:-0}}"; }}
 reload_proxy_only() {{ echo "LIGHT_PROXY" >> '{events}'; return 0; }}
 pidof() {{ [ "$1" = "xray" ] && echo 4321; }}
@@ -1029,20 +1115,20 @@ fss_fp_xray_input_sig() {{ echo "sig_hot_18"; }}
 fss_fp_file_sig() {{ echo "jsig_hot_18"; }}
 fss_fp_proc_identity() {{ echo "proc_$1"; }}
 fss_fp_publish() {{ echo "FP_PUB:$1=$2" >> '{events}'; }}
+fss_fp_clear_xray() {{ echo "FP_CLEAR" >> '{events}'; }}
 get_proxy_server_ip() {{ echo "GET_PROXY_IP" >> '{events}'; }}
 write_numbers() {{ echo "WRITE_NUMBERS" >> '{events}'; }}
 fss_record_node_name_snapshot() {{ echo "NAME_SNAP" >> '{events}'; }}
 dbus() {{ echo "DBUS:$*" >> '{events}'; }}
 {fn}
 """
-            # Case 1: Switch enabled -> Tier 1b hot succeeds, syncs DNS + ignlist + TFO=3 + 67-C fp, skips light
+            # Case 1: Exit-2 unlisted domains -> updates ss_node_domains.txt & runs DNS_RELOAD BEFORE 2nd stage switch
             events.write_text("", encoding="utf-8")
-            res1 = run_sh(base + "\nss_basic_xray_node_hot_switch=1\nSET_DNS_FLAG=1 reload_node_only\n")
+            node_domains.write_text("existing.example.com\n", encoding="utf-8")
+            res1 = run_sh(base + "\nss_basic_xray_node_hot_switch=1\nREQUIRE_DOMAIN_PRE_DNS=1 reload_node_only\n")
             self.assertEqual(res1.returncode, 0, res1.stderr)
             ev1 = events.read_text(encoding="utf-8").splitlines()
-            self.assertIn("HOT_SINGLE:stage 18", ev1)
-            self.assertIn("DNS_RELOAD", ev1)
-            self.assertIn("IGNLIST:198.51.100.88", ev1)
+            self.assertEqual(ev1[:3], ["HOT_SINGLE:stage 18", "DNS_RELOAD", "HOT_SINGLE:stage 18"])
             self.assertIn("FP_PUB:xray=sig_hot_18", ev1)
             self.assertIn("FP_PUB:xray_json=jsig_hot_18", ev1)
             self.assertIn("FP_PUB:xray_proc_id=proc_4321", ev1)
@@ -1050,8 +1136,23 @@ dbus() {{ echo "DBUS:$*" >> '{events}'; }}
             self.assertNotIn("LIGHT_PROXY", ev1)
             self.assertEqual(tfo_file.read_text(encoding="utf-8").strip(), "3")
             self.assertFalse(dns_flag.exists())
+            dom_lines = node_domains.read_text(encoding="utf-8").splitlines()
+            self.assertIn("new.example.com", dom_lines)
+            self.assertIn("hop.example.com", dom_lines)
 
-            # Case 2: Switch disabled (default 0) -> skips hot_single, goes straight to Tier 2 light
+            # Case 2: Pre-switch DNS_RELOAD failure restores ss_node_domains.txt (zero pollution) and falls back to light
+            events.write_text("", encoding="utf-8")
+            node_domains.write_text("existing.example.com\n", encoding="utf-8")
+            res_dns_fail = run_sh(
+                base + "\nss_basic_xray_node_hot_switch=1\nREQUIRE_DOMAIN_PRE_DNS=1 DNS_RC=1 reload_node_only\n"
+            )
+            self.assertEqual(res_dns_fail.returncode, 0, res_dns_fail.stderr)
+            ev_df = events.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(ev_df[:3], ["HOT_SINGLE:stage 18", "DNS_RELOAD", "LIGHT_PROXY"])
+            self.assertEqual(node_domains.read_text(encoding="utf-8"), "existing.example.com\n")
+            self.assertFalse(dns_flag.exists())
+
+            # Case 3: Switch disabled (default 0) -> skips hot_single, goes straight to Tier 2 light
             events.write_text("", encoding="utf-8")
             res2 = run_sh(base + "\nss_basic_xray_node_hot_switch=0\nreload_node_only\n")
             self.assertEqual(res2.returncode, 0, res2.stderr)
@@ -1059,7 +1160,7 @@ dbus() {{ echo "DBUS:$*" >> '{events}'; }}
             self.assertNotIn("HOT_SINGLE:stage 18", ev2)
             self.assertIn("LIGHT_PROXY", ev2)
 
-            # Case 3: Switch enabled but hot_single returns non-zero -> smoothly degrades to Tier 2 light
+            # Case 4: Switch enabled but hot_single returns rc=1 -> smoothly degrades to Tier 2 light
             events.write_text("", encoding="utf-8")
             res3 = run_sh(base + "\nss_basic_xray_node_hot_switch=1\nHOT_SINGLE_RC=1 reload_node_only\n")
             self.assertEqual(res3.returncode, 0, res3.stderr)

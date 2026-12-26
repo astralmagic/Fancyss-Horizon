@@ -3753,8 +3753,14 @@ fss_fp_xray_ports_ok() {
 	if type detect_running_status3 >/dev/null 2>&1; then
 		detect_running_status3 xray 23456 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
 		detect_running_status3 xray 3333 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
-		if [ -s "${_fp_x_conf}" ] && grep -q '"port"[[:space:]]*:[[:space:]]*10085' "${_fp_x_conf}" 2>/dev/null; then
-			detect_running_status3 xray 10085 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
+		if [ -s "${_fp_x_conf}" ] && grep -q '"tag"[[:space:]]*:[[:space:]]*"api-in"' "${_fp_x_conf}" 2>/dev/null; then
+			local _fp_api_check_ok="1"
+			if type jq >/dev/null 2>&1; then
+				jq -e 'any(.inbounds[]?; .tag == "api-in" and .port == 10085)' "${_fp_x_conf}" >/dev/null 2>&1 || _fp_api_check_ok="0"
+			fi
+			if [ "${_fp_api_check_ok}" = "1" ]; then
+				detect_running_status3 xray 10085 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
+			fi
 		fi
 		if type ipv6_proxy_uses_dedicated_port >/dev/null 2>&1 && ipv6_proxy_uses_dedicated_port; then
 			detect_running_status3 xray 3334 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
@@ -6416,13 +6422,23 @@ fss_node_is_custom_json_ineligible() {
 			return 1
 		fi
 	fi
-	[ -n "${json_text}" ] || return 1
-	printf '%s' "${json_text}" | run jq -e '
-		(type != "object")
-		or (.inbounds != null)
-		or (.dns != null)
-		or (.routing != null)
-		or ((.outbounds | type) == "array" and (.outbounds | length) > 1)
+	[ -n "${json_text}" ] || return 0
+	! printf '%s' "${json_text}" | run jq -e '
+		(type == "object")
+		and (.inbounds == null)
+		and (.dns == null)
+		and (.routing == null)
+		and (.policy == null)
+		and (.stats == null)
+		and (.fakedns == null)
+		and (.observatory == null)
+		and (.burstObservatory == null)
+		and (.reverse == null)
+		and (.metrics == null)
+		and (
+			((.outbounds | type) == "array" and (.outbounds | length) == 1)
+			or ((.outbounds == null) and (.outbound | type) == "object")
+		)
 	' >/dev/null 2>&1
 }
 
@@ -14799,50 +14815,75 @@ reload_node_only() {
 			case "${ss_basic_type}" in
 			0|3|4|5|8)
 				if [ "${ss_basic_type}" != "0" ] || [ "${ss_basic_ss_obfs}" != "tls" ]; then
-					if HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" sh "${hot_single}" stage "${target_id}"; then
-						if [ ! -f "${hot_single_dns_flag}" ] || ( unset_lock() { :; }; reload_dns_process ); then
-							if [ -f "${hot_single_dns_flag}" ]; then
-								rm -f "${hot_single_dns_flag}" >/dev/null 2>&1 || true
-								if [ -n "${ss_basic_server:-}" ] && type is_domain >/dev/null 2>&1 && is_domain "${ss_basic_server}" >/dev/null 2>&1; then
-									type refresh_current_node_server_ip_runtime >/dev/null 2>&1 && refresh_current_node_server_ip_runtime >/dev/null 2>&1 || true
-									type add_current_server_ip_to_ignlist >/dev/null 2>&1 && add_current_server_ip_to_ignlist "${CURRENT_NODE_SERVER_RESOLVED_IP:-${ss_basic_server_ip:-}}"
-								fi
-							fi
-							if [ "${LINUX_VER:-}" != "26" ] && [ -w "${FSS_TCP_FASTOPEN_FILE:-/proc/sys/net/ipv4/tcp_fastopen}" ]; then
-								case "${ss_basic_type}" in
-								5) _hot_tfo="${ss_basic_trojan_tfo:-0}" ;;
-								8) _hot_tfo="${ss_basic_hy2_tfo:-0}" ;;
-								*) _hot_tfo="${ss_basic_tfo:-0}" ;;
-								esac
-								if [ "${_hot_tfo}" = "1" ]; then
-									echo 3 > "${FSS_TCP_FASTOPEN_FILE:-/proc/sys/net/ipv4/tcp_fastopen}" 2>/dev/null || true
-								else
-									echo 1 > "${FSS_TCP_FASTOPEN_FILE:-/proc/sys/net/ipv4/tcp_fastopen}" 2>/dev/null || true
-								fi
-							fi
-							if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
-								_fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
-								_fp_x_sig="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
-								_fp_x_jsig="$(fss_fp_file_sig "${_fp_x_conf}" 2>/dev/null || true)"
-								_fp_x_pid="$(pidof xray 2>/dev/null | awk 'NF == 1 {print $1}')"
-								[ -n "${_fp_x_pid}" ] && _fp_x_proc="$(fss_fp_proc_identity "${_fp_x_pid}" 2>/dev/null || true)"
-								if [ -n "${_fp_x_sig}" ] && [ -n "${_fp_x_jsig}" ] && [ -n "${_fp_x_proc}" ]; then
-									fss_fp_publish xray "${_fp_x_sig}" >/dev/null 2>&1 || true
-									fss_fp_publish xray_json "${_fp_x_jsig}" >/dev/null 2>&1 || true
-									fss_fp_publish xray_proc_id "${_fp_x_proc}" >/dev/null 2>&1 || true
-								fi
-							fi
-							type get_proxy_server_ip >/dev/null 2>&1 && get_proxy_server_ip >/dev/null 2>&1 || true
-							write_numbers >/dev/null 2>&1 || true
-							type fss_record_node_name_snapshot >/dev/null 2>&1 && fss_record_node_name_snapshot
-							dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
-							echo_date "[reload-node] 已通过 Xray API 无重启热切换至节点 #${target_id}（hot，未重启代理与防火墙）。"
-							return 0
+					local _hot_rc=0
+					local _node_domains_file="${FSS_NODE_DIRECT_RUNTIME_FILE:-/tmp/ss_node_domains.txt}"
+					local _domains_bak="" _domains_existed="0" _unlisted_d=""
+					rm -f "${hot_single_dns_flag}" >/dev/null 2>&1 || true
+					HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
+					if [ "${_hot_rc}" = "2" ] && [ -s "${hot_single_dns_flag}" ]; then
+						echo_date "[reload-node] 检测到未收录节点域名，先联动刷新 DNS 解析服务再执行无重启热切..."
+						_domains_bak="${_node_domains_file}.hotbak.$$"
+						if [ -f "${_node_domains_file}" ]; then
+							_domains_existed="1"
+							cp -p "${_node_domains_file}" "${_domains_bak}" >/dev/null 2>&1 || true
 						fi
-						echo_date "[reload-node] 单节点热切换后联动刷新 DNS 失败，降级尝试轻量重载代理..."
-					else
-						echo_date "[reload-node] 单节点热切换未命中条件，降级尝试轻量重载代理..."
+						while IFS= read -r _unlisted_d; do
+							[ -n "${_unlisted_d}" ] || continue
+							if [ ! -f "${_node_domains_file}" ] || ! grep -Fxq "${_unlisted_d}" "${_node_domains_file}" 2>/dev/null; then
+								printf '%s\n' "${_unlisted_d}" >> "${_node_domains_file}" 2>/dev/null || true
+							fi
+						done < "${hot_single_dns_flag}"
+						rm -f "${hot_single_dns_flag}" >/dev/null 2>&1 || true
+						if ( unset_lock() { :; }; reload_dns_process ); then
+							rm -f "${_domains_bak}" >/dev/null 2>&1 || true
+							_hot_rc=0
+							HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
+						else
+							if [ "${_domains_existed}" = "1" ] && [ -f "${_domains_bak}" ]; then
+								mv -f "${_domains_bak}" "${_node_domains_file}" >/dev/null 2>&1 || true
+							else
+								rm -f "${_node_domains_file}" "${_domains_bak}" >/dev/null 2>&1 || true
+							fi
+							echo_date "[reload-node] 切换前联动刷新 DNS 失败，已恢复节点域名列表并降级尝试轻量重载代理..."
+							_hot_rc=1
+						fi
 					fi
+					rm -f "${hot_single_dns_flag}" >/dev/null 2>&1 || true
+					if [ "${_hot_rc}" = "0" ]; then
+						if [ "${LINUX_VER:-}" != "26" ] && [ -w "${FSS_TCP_FASTOPEN_FILE:-/proc/sys/net/ipv4/tcp_fastopen}" ]; then
+							case "${ss_basic_type}" in
+							5) _hot_tfo="${ss_basic_trojan_tfo:-0}" ;;
+							8) _hot_tfo="${ss_basic_hy2_tfo:-0}" ;;
+							*) _hot_tfo="${ss_basic_tfo:-0}" ;;
+							esac
+							if [ "${_hot_tfo}" = "1" ]; then
+								echo 3 > "${FSS_TCP_FASTOPEN_FILE:-/proc/sys/net/ipv4/tcp_fastopen}" 2>/dev/null || true
+							else
+								echo 1 > "${FSS_TCP_FASTOPEN_FILE:-/proc/sys/net/ipv4/tcp_fastopen}" 2>/dev/null || true
+							fi
+						fi
+						if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
+							_fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
+							_fp_x_sig="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
+							_fp_x_jsig="$(fss_fp_file_sig "${_fp_x_conf}" 2>/dev/null || true)"
+							_fp_x_pid="$(pidof xray 2>/dev/null | awk 'NF == 1 {print $1}')"
+							[ -n "${_fp_x_pid}" ] && _fp_x_proc="$(fss_fp_proc_identity "${_fp_x_pid}" 2>/dev/null || true)"
+							if [ -n "${_fp_x_sig}" ] && [ -n "${_fp_x_jsig}" ] && [ -n "${_fp_x_proc}" ]; then
+								fss_fp_publish xray "${_fp_x_sig}" >/dev/null 2>&1 || true
+								fss_fp_publish xray_json "${_fp_x_jsig}" >/dev/null 2>&1 || true
+								fss_fp_publish xray_proc_id "${_fp_x_proc}" >/dev/null 2>&1 || true
+							else
+								type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
+							fi
+						fi
+						type get_proxy_server_ip >/dev/null 2>&1 && get_proxy_server_ip >/dev/null 2>&1 || true
+						write_numbers >/dev/null 2>&1 || true
+						type fss_record_node_name_snapshot >/dev/null 2>&1 && fss_record_node_name_snapshot
+						dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
+						echo_date "[reload-node] 已通过 Xray API 无重启热切换至节点 #${target_id}（hot，未重启代理与防火墙）。"
+						return 0
+					fi
+					echo_date "[reload-node] 单节点热切换未命中条件，降级尝试轻量重载代理..."
 				fi
 				;;
 			esac
