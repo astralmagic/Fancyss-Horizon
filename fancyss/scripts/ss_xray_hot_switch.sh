@@ -12,6 +12,7 @@ XRAY_RUNTIME_CONF="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
 HOT_SWITCH_STATE_DIR="${HOT_SWITCH_STATE_DIR:-/tmp/fancyss_xray_hot_switch}"
 HOT_SWITCH_LOCK_FILE="${HOT_SWITCH_LOCK_FILE:-/var/lock/fss_xray_hot_switch.lock}"
 HOT_NEED_DNS_RELOAD_FILE="${HOT_NEED_DNS_RELOAD_FILE:-${HOT_SWITCH_STATE_DIR}/need_dns_reload}"
+HOT_SWITCH_DESYNC_FILE="${HOT_SWITCH_DESYNC_FILE:-${HOT_SWITCH_STATE_DIR}/desync}"
 HOT_NODE_DOMAINS_FILE="${HOT_NODE_DOMAINS_FILE:-/tmp/ss_node_domains.txt}"
 
 hot_switch_log() {
@@ -24,6 +25,58 @@ hot_switch_log() {
 
 hot_switch_ensure_state_dir() {
 	mkdir -p "${HOT_SWITCH_STATE_DIR}" >/dev/null 2>&1 || return 1
+}
+
+hot_switch_pid_identity() {
+	local pid="$1" start_t=""
+	case "${pid}" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	if [ -r "/proc/${pid}/stat" ]; then
+		start_t="$(awk -F')' '{split($NF, a, " "); print a[20]}' "/proc/${pid}/stat" 2>/dev/null || true)"
+	fi
+	printf '%s|%s\n' "${pid}" "${start_t}"
+}
+
+hot_switch_runtime_identity() {
+	local pids="" pid="" match_pid="" match_count=0
+	pids="$(pidof xray 2>/dev/null || true)"
+	[ -n "${pids}" ] || return 1
+	for pid in ${pids}; do
+		case "${pid}" in
+		''|*[!0-9]*) continue ;;
+		esac
+		if [ -r "/proc/${pid}/cmdline" ] && tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -Fq "${XRAY_RUNTIME_CONF}"; then
+			match_pid="${pid}"
+			match_count=$((match_count + 1))
+		fi
+	done
+	if [ "${match_count}" -eq 1 ]; then
+		pid="${match_pid}"
+	elif [ "${match_count}" -eq 0 ]; then
+		pid="$(printf '%s\n' "${pids}" | awk 'NF == 1 {print $1}')"
+		[ -n "${pid}" ] || return 1
+	else
+		return 1
+	fi
+	hot_switch_pid_identity "${pid}"
+}
+
+hot_switch_record_desync() {
+	local desync_id="" pids="" pid="" any="0"
+	if desync_id="$(hot_switch_runtime_identity)"; then
+		printf '%s\n' "${desync_id}" > "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null || true
+		return 0
+	fi
+	pids="$(pidof xray 2>/dev/null || true)"
+	{
+		for pid in ${pids}; do
+			if hot_switch_pid_identity "${pid}"; then
+				any="1"
+			fi
+		done
+		[ "${any}" = "1" ] || printf 'unknown\n'
+	} > "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null || true
 }
 
 hot_switch_mktemp_dir() {
@@ -181,25 +234,131 @@ hot_switch_remove_outbound() {
 	run "${XAPI_TOOL_BIN}" handler-remove-outbound --server "${XRAY_API_SERVER}" --tag "${tag}" >/dev/null 2>&1 || return 1
 }
 
-hot_switch_add_outbound_from_file() {
-	local outbound_file="$1"
+hot_switch_add_rule() {
+	local rule_tag="$1"
+	local target_tag="$2"
+	[ -n "${rule_tag}" ] && [ -n "${target_tag}" ] || return 1
+	run "${XAPI_TOOL_BIN}" routing-add-rule --server "${XRAY_API_SERVER}" \
+		--rule-tag "${rule_tag}" --target-tag "${target_tag}" --network tcp,udp >/dev/null 2>&1 || return 1
+}
+
+hot_switch_remove_rule() {
+	local rule_tag="$1"
+	[ -n "${rule_tag}" ] || return 1
+	run "${XAPI_TOOL_BIN}" routing-remove-rule --server "${XRAY_API_SERVER}" \
+		--rule-tag "${rule_tag}" >/dev/null 2>&1 || return 1
+}
+
+hot_switch_add_outbounds_batch() {
+	local outbounds_json_file="$1"
 	local work_dir="$2"
-	local seq="$3"
-	local ado_file="${work_dir}/ado_${seq}.json"
+	local ado_file="${work_dir}/ado_batch.json"
 	local ret=0
 
 	[ -x "${XRAY_BIN}" ] || return 1
-	[ -s "${outbound_file}" ] || return 1
+	[ -s "${outbounds_json_file}" ] || return 1
 	{
-		printf '{"outbounds":[\n'
-		cat "${outbound_file}"
-		printf '\n]}\n'
+		printf '{"outbounds":'
+		cat "${outbounds_json_file}"
+		printf '}\n'
 	} > "${ado_file}" || return 1
 
 	run "${XRAY_BIN}" api ado --server="${XRAY_API_SERVER}" "${ado_file}" >/dev/null 2>&1
 	ret=$?
 	rm -f "${ado_file}" >/dev/null 2>&1 || true
 	return "${ret}"
+}
+
+hot_switch_slurp_planned_outbounds() {
+	local plan_file="$1"
+	local out_file="$2"
+	local plan_seq="" plan_tag="" plan_json="" plan_addr=""
+	local expected_tags=""
+
+	set --
+	if [ -s "${plan_file}" ]; then
+		while IFS='|' read -r plan_seq plan_tag plan_json plan_addr; do
+			[ -n "${plan_tag}" ] && [ -s "${plan_json}" ] || return 1
+			set -- "$@" "${plan_json}"
+			if [ -n "${expected_tags}" ]; then
+				expected_tags="${expected_tags}
+${plan_tag}"
+			else
+				expected_tags="${plan_tag}"
+			fi
+		done < "${plan_file}"
+	fi
+	if [ "$#" -eq 0 ]; then
+		printf '[]\n' > "${out_file}"
+		return $?
+	fi
+	run jq -e -s --arg exp "${expected_tags}" '
+		($exp | split("\n")) as $expected
+		| select(
+			length == ($expected | length)
+			and all(.[]; type == "object" and ((.protocol // "") | type == "string" and length > 0))
+			and (map(.tag // "") == $expected)
+		)
+	' -- "$@" > "${out_file}" 2>/dev/null && [ -s "${out_file}" ]
+}
+
+hot_switch_validate_planned_batch() {
+	local prev_conf="$1"
+	local added_json="$2"
+	local target="$3"
+
+	[ -s "${prev_conf}" ] && [ -s "${added_json}" ] && [ -n "${target}" ] || return 1
+	run jq -e --arg target "${target}" --slurpfile added "${added_json}" '
+		($added | length) == 1
+		and ($added[0] | type == "array")
+		and all($added[0][]; type == "object" and ((.tag // "") | type == "string" and length > 0) and ((.protocol // "") | type == "string" and length > 0))
+		and (
+			($added[0] | map(.tag)) as $add_tags
+			| ((.outbounds // []) | map(.tag // "") | map(select(length > 0))) as $prev_tags
+			| (($add_tags | unique | length) == ($add_tags | length))
+			and all($add_tags[]; . as $t | ($prev_tags | index($t)) == null)
+			and (
+				(.outbounds // []) as $kept
+				| $prev_tags as $kept_tags
+				| ($kept + $added[0]) as $merged
+				| ($merged | map(.tag // "") | map(select(length > 0))) as $all_tags
+				| any($merged[]; .tag == $target)
+				and (
+					reduce range(0; ($added[0] | length)) as $i (
+						{ok: true, seen: $kept_tags};
+						($added[0][$i]) as $ob
+						| (($ob.streamSettings.sockopt.dialerProxy // "") as $dp
+						   | ($ob.proxySettings.tag // "") as $pt
+						   | {
+								ok: (.ok
+									and ($dp == "" or ((.seen | index($dp)) != null))
+									and ($pt == "" or ((.seen | index($pt)) != null))),
+								seen: (.seen + [$ob.tag])
+							})
+					) | .ok
+				)
+				and (
+					([$target] | until(
+						. as $cur
+						| ($cur + [
+							$merged[]
+							| select((.tag // "") as $t | ($cur | index($t)) != null)
+							| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+							| select(type == "string" and length > 0)
+						]) | unique | length == ($cur | length);
+						. as $cur
+						| ($cur + [
+							$merged[]
+							| select((.tag // "") as $t | ($cur | index($t)) != null)
+							| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+							| select(type == "string" and length > 0)
+						]) | unique
+					)) as $reach
+					| all($reach[]; . as $t | ($all_tags | index($t)) != null)
+				)
+			)
+		)
+	' "${prev_conf}" >/dev/null 2>&1
 }
 
 hot_switch_routes_match_runtime() {
@@ -226,11 +385,14 @@ hot_switch_config_skeleton_ok() {
 		and (((.inbounds // []) | map(select(.protocol == "dokodemo-door" and .port == 3333)) | length) >= 1)
 		and (((.outbounds // []) | map(select(.tag == "api")) | length) == 1)
 		and ((.routing.rules // []) | type == "array")
-		and (((.routing.rules // []) | map(select(.inboundTag == ["api-in"] and .outboundTag == "api")) | length) == 1)
-		and (((.routing.rules // []) | map(select((.ruleTag // "") == "fss_default")) | length) == 1)
+		and ((.routing.rules | length) >= 2)
+		and ((.routing.rules[0].inboundTag // []) == ["api-in"] and (.routing.rules[0].outboundTag // "") == "api" and ((.routing.rules[0].ruleTag // "") == ""))
+		and (((.routing.rules[-1].ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$")))
+		and (((.routing.rules // []) | map(select(.inboundTag == ["api-in"] and .outboundTag == "api" and ((.ruleTag // "") == ""))) | length) == 1)
+		and (((.routing.rules // []) | map(select(((.ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$")))) | length) == 1)
 		and (((.routing.rules // []) | map(select(
 			(.inboundTag != ["api-in"])
-			and ((.ruleTag // "") != "fss_default")
+			and ((((.ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$")) | not))
 			and ((.ruleTag // "") != "fss_in_ipv6_exit")
 		)) | length) == 0)
 	' "${config}" >/dev/null 2>&1
@@ -259,6 +421,15 @@ hot_switch_require_ready() {
 		hot_switch_log "Xray 主进程未运行，无法执行无重启热切。"
 		return 1
 	}
+	if [ -f "${HOT_SWITCH_DESYNC_FILE}" ]; then
+		local cur_xray_id=""
+		cur_xray_id="$(hot_switch_runtime_identity || true)"
+		if [ -z "${cur_xray_id}" ] || [ ! -s "${HOT_SWITCH_DESYNC_FILE}" ] || grep -Fxq "unknown" "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null || grep -Fxq "${cur_xray_id}" "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null; then
+			hot_switch_log "检测到此前热切 GC 写回失败导致磁盘与运行态失同步，拒绝继续热切并降级重载。"
+			return 1
+		fi
+		rm -f "${HOT_SWITCH_DESYNC_FILE}" >/dev/null 2>&1 || true
+	fi
 	if type fss_port_listened_by_bins >/dev/null 2>&1; then
 		fss_port_listened_by_bins 10085 xray || {
 			hot_switch_log "Xray 未监听本地 API 端口 10085，降级重载。"
@@ -312,7 +483,11 @@ hot_switch_collect_unlisted_domain() {
 	local unlisted_file="$2"
 	local addr=""
 
-	addr="$(hot_switch_extract_outbound_addr "${outbound_file}")"
+	if [ "$#" -ge 3 ]; then
+		addr="$3"
+	else
+		addr="$(hot_switch_extract_outbound_addr "${outbound_file}")"
+	fi
 	[ -n "${addr}" ] || return 0
 	case "${addr}" in
 	127.*|::1|localhost)
@@ -338,8 +513,12 @@ hot_switch_bypass_outbound_server() {
 	local addr="" resolved_ip="" node_ipv4_only="" resolved_any="0" has_ignlist6="0"
 	local dns_flag="-46"
 
-	[ -s "${outbound_file}" ] || return 0
-	addr="$(hot_switch_extract_outbound_addr "${outbound_file}")"
+	if [ "$#" -ge 2 ]; then
+		addr="$2"
+	else
+		[ -s "${outbound_file}" ] || return 0
+		addr="$(hot_switch_extract_outbound_addr "${outbound_file}")"
+	fi
 	[ -n "${addr}" ] || return 0
 	case "${addr}" in
 	127.*|::1|localhost)
@@ -392,14 +571,17 @@ hot_switch_normalize_outbound_file() {
 	local src_file="$1"
 	local dst_file="$2"
 	local dialer_tag="${3:-}"
+	local addr_out_file="${4:-}"
 	local strip_tfo="0"
-	local ss_proto="" ss_method="" ss_pass="" decoded_pass=""
+	local meta_raw="" ob_addr="" ss_proto="" ss_method="" ss_pass="" decoded_pass=""
 
 	[ -s "${src_file}" ] || return 1
 	[ -n "${LINUX_VER:-}" ] || LINUX_VER="$(uname -r 2>/dev/null | awk -F'.' '{print $1$2}' || true)"
 	[ "${LINUX_VER:-}" = "26" ] && strip_tfo="1"
-	if ! run jq --arg dp "${dialer_tag}" --arg strip_tfo "${strip_tfo}" '
-		(if ($dp | length) > 0 then
+	if ! run jq -e -s --arg dp "${dialer_tag}" --arg strip_tfo "${strip_tfo}" '
+		select(length == 1 and (.[0] | type == "object" and ((.protocol // "") | type == "string" and length > 0)))
+		| .[0]
+		| (if ($dp | length) > 0 then
 			.streamSettings = ((.streamSettings // {}) | if type == "object" then . else {} end)
 			| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $dp})
 			| (if (.proxySettings | type) == "object" and ((.proxySettings.tag // "") == "") then del(.proxySettings.tag) else . end)
@@ -432,17 +614,38 @@ hot_switch_normalize_outbound_file() {
 		else
 			.
 		end)
-	' "${src_file}" > "${dst_file}" 2>/dev/null; then
+	' "${src_file}" > "${dst_file}" 2>/dev/null || [ ! -s "${dst_file}" ]; then
+		rm -f "${dst_file}" >/dev/null 2>&1 || true
 		return 1
 	fi
 
+	# Single jq read for outbound server address + SS-2022 password normalization metadata (fail-closed)
+	if ! meta_raw="$(run jq -e -r -s '
+		select(length == 1 and (.[0] | type == "object" and ((.protocol // "") | type == "string" and length > 0)))
+		| .[0]
+		| ([.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // ""),
+		  (.protocol // ""),
+		  (if (.protocol // "") == "shadowsocks" and ((.settings.servers? | type) == "array") then (.settings.servers[0].method // "") else "" end),
+		  (if (.protocol // "") == "shadowsocks" and ((.settings.servers? | type) == "array") then (.settings.servers[0].password // "") else "" end)
+	' "${dst_file}" 2>/dev/null)"; then
+		return 1
+	fi
+	{
+		IFS= read -r ob_addr || true
+		IFS= read -r ss_proto || true
+		IFS= read -r ss_method || true
+		IFS= read -r ss_pass || true
+	} <<EOF
+${meta_raw}
+EOF
+	if [ -n "${addr_out_file}" ]; then
+		printf '%s\n' "${ob_addr}" > "${addr_out_file}" 2>/dev/null || return 1
+	fi
+
 	# Parity with normalize_ss2022_password() in ssconfig.sh for base64-wrapped 2022-* passwords
-	ss_proto="$(run jq -r '.protocol // empty' "${dst_file}" 2>/dev/null || true)"
 	if [ "${ss_proto}" = "shadowsocks" ]; then
-		ss_method="$(run jq -r '.settings.servers[0].method // empty' "${dst_file}" 2>/dev/null || true)"
 		case "${ss_method}" in
 		2022-*)
-			ss_pass="$(run jq -r '.settings.servers[0].password // empty' "${dst_file}" 2>/dev/null || true)"
 			case "${ss_pass}" in
 			""|*":"*) ;;
 			*)
@@ -465,45 +668,120 @@ hot_switch_normalize_outbound_file() {
 	return 0
 }
 
+hot_switch_active_chain_tags() {
+	local config="$1"
+	local root_tag="$2"
+
+	[ -s "${config}" ] && [ -n "${root_tag}" ] || return 0
+	run jq -r --arg root "${root_tag}" '
+		(.outbounds // []) as $obs
+		| ([$root] | until(
+			. as $cur
+			| ($cur + [
+				$obs[]
+				| select((.tag // "") as $t | ($cur | index($t)) != null)
+				| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+				| select(type == "string" and length > 0)
+			]) | unique | length == ($cur | length);
+			. as $cur
+			| ($cur + [
+				$obs[]
+				| select((.tag // "") as $t | ($cur | index($t)) != null)
+				| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+				| select(type == "string" and length > 0)
+			]) | unique
+		))
+		| .[]
+	' "${config}" 2>/dev/null
+}
+
 hot_switch_pick_tag_and_action() {
 	local runtime_conf="$1"
 	local cand_file="$2"
 	local hop_id="$3"
 	local gen_ts="$4"
 	local reserved_tags="$5"
+	local active_chain_tags="${6:-}"
 	local base_tag="proxy${hop_id}"
-	local state="" gen_tag="" seq=0
+	local tag_regex="^proxy${hop_id}(_g[0-9]+(_[0-9]+)?)?$"
+	local pick_out="" gen_tag="" seq=0 probe_rc=0
 
-	state="$(run jq -r --arg tag "${base_tag}" --slurpfile cand "${cand_file}" '
-		(.outbounds // []) | map(select(.tag == $tag)) as $hits
-		| if ($hits | length) == 0 then
-			"missing"
-		  elif ($hits | length) == 1 and ($hits[0] == ($cand[0] + {"tag": $tag})) then
-			"match"
+	pick_out="$(run jq -r -e \
+		--arg base "${base_tag}" \
+		--arg re "${tag_regex}" \
+		--arg active "${active_chain_tags}" \
+		--arg reserved "${reserved_tags}" \
+		--slurpfile cand "${cand_file}" '
+		select(($cand | length) == 1 and ($cand[0] | type == "object" and ((.protocol // "") | type == "string" and length > 0)))
+		| ($cand[0] | del(.tag)) as $want
+		| ($active | split("\n") | map(select(length > 0))) as $active_list
+		| ($reserved | split(" ") | map(select(length > 0))) as $reserved_list
+		| (.outbounds // []) as $obs
+		| (
+			[(.routing.rules // [])[]?.outboundTag | select(type == "string" and length > 0)]
+			| unique
+		) as $route_roots
+		| ($route_roots | until(
+			. as $cur
+			| ($cur + [
+				$obs[]
+				| select((.tag // "") as $t | ($cur | index($t)) != null)
+				| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+				| select(type == "string" and length > 0)
+			]) | unique | length == ($cur | length);
+			. as $cur
+			| ($cur + [
+				$obs[]
+				| select((.tag // "") as $t | ($cur | index($t)) != null)
+				| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+				| select(type == "string" and length > 0)
+			]) | unique
+		)) as $live_reachable
+		| [
+			$obs[]
+			| select(
+				((.tag // "") | test($re))
+				and ((.tag // "") as $t | ($live_reachable | index($t)) != null)
+				and ((. | del(.tag)) == $want)
+				and ((.tag // "") as $t | ($reserved_list | index($t)) == null)
+			)
+			| .tag
+		] as $matches
+		| ([ $matches[] | select(. as $t | ($active_list | index($t)) != null) ]) as $active_matches
+		| ([ $matches[] | select(. == $base) ]) as $base_matches
+		| if ($active_matches | length) > 0 then
+			"reuse|" + $active_matches[0]
+		  elif ($base_matches | length) > 0 then
+			"reuse|" + $base_matches[0]
+		  elif ($matches | length) > 0 then
+			"reuse|" + $matches[0]
+		  elif (any($obs[]; .tag == $base) | not) and (($reserved_list | index($base)) == null) then
+			"add|" + $base
 		  else
-			"conflict"
+			"alloc|"
 		  end
 	' "${runtime_conf}" 2>/dev/null)" || return 1
 
-	case "${state}" in
-	match)
-		printf 'reuse|%s\n' "${base_tag}"
+	case "${pick_out}" in
+	reuse\|*|add\|*)
+		printf '%s\n' "${pick_out}"
 		return 0
 		;;
-	missing)
-		case " ${reserved_tags} " in
-		*" ${base_tag} "*) ;;
-		*)
-			printf 'add|%s\n' "${base_tag}"
-			return 0
-			;;
-		esac
+	alloc\|)
+		;;
+	*)
+		return 1
 		;;
 	esac
 
 	gen_tag="proxy${hop_id}_g${gen_ts}"
-	while :; do
-		if ! run jq -e --arg tag "${gen_tag}" 'any(.outbounds[]?; .tag == $tag)' "${runtime_conf}" >/dev/null 2>&1; then
+	while [ "${seq}" -lt 1000 ]; do
+		probe_rc=0
+		run jq -e --arg tag "${gen_tag}" 'any(.outbounds[]?; .tag == $tag)' "${runtime_conf}" >/dev/null 2>&1 || probe_rc=$?
+		case "${probe_rc}" in
+		0)
+			;;
+		1)
 			case " ${reserved_tags} " in
 			*" ${gen_tag} "*) ;;
 			*)
@@ -511,10 +789,15 @@ hot_switch_pick_tag_and_action() {
 				return 0
 				;;
 			esac
-		fi
+			;;
+		*)
+			return 1
+			;;
+		esac
 		seq=$((seq + 1))
 		gen_tag="proxy${hop_id}_g${gen_ts}_${seq}"
 	done
+	return 1
 }
 
 hot_switch_list_gc_candidates() {
@@ -591,6 +874,16 @@ hot_switch_single_node() {
 			exit 1
 		fi
 
+		old_default_pair="$(run jq -r '
+			(.routing.rules // [])
+			| map(select(((.ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$"))))
+			| if length == 1 then (.[0].ruleTag + "|" + (.[0].outboundTag // "")) else empty end
+		' "${work}/previous.json" 2>/dev/null)" || exit 1
+		old_default_tag="${old_default_pair%%|*}"
+		old_outbound_tag="${old_default_pair#*|}"
+		[ -n "${old_default_tag}" ] && [ -n "${old_outbound_tag}" ] || exit 1
+		active_chain_tags="$(hot_switch_active_chain_tags "${work}/previous.json" "${old_outbound_tag}" || true)"
+
 		if type fss_chain_resolve_node_hops >/dev/null 2>&1; then
 			hops="$(fss_chain_resolve_node_hops "${target_id}")" || {
 				hot_switch_log "目标节点 #${target_id} 链式代理校验失败，降级重载。"
@@ -625,8 +918,8 @@ EOF
 		fi
 
 		gen_ts="$(date +%s 2>/dev/null || echo 0)"
-		printf '[]\n' > "${work}/added_obs.json" || exit 1
 		: > "${work}/add_plan.tsv" || exit 1
+		: > "${work}/bypass_plan.tsv" || exit 1
 		: > "${work}/added_tags.txt" || exit 1
 		: > "${work}/unlisted_domains.txt" || exit 1
 		prev_tag=""
@@ -648,23 +941,32 @@ EOF
 				exit 1
 			fi
 			norm_file="${work}/norm_${hop_seq}.json"
-			if ! hot_switch_normalize_outbound_file "${src_out}" "${norm_file}" "${prev_tag}"; then
+			addr_file="${work}/addr_${hop_seq}.txt"
+			if ! hot_switch_normalize_outbound_file "${src_out}" "${norm_file}" "${prev_tag}" "${addr_file}"; then
 				hot_switch_log "规范化节点 #${hop_id} 出站片段失败，降级重载。"
 				exit 1
 			fi
-			hot_switch_collect_unlisted_domain "${norm_file}" "${work}/unlisted_domains.txt" || exit 1
-			pick="$(hot_switch_pick_tag_and_action "${work}/previous.json" "${norm_file}" "${hop_id}" "${gen_ts}" "${reserved_tags}")" || exit 1
+			hop_addr=""
+			[ -r "${addr_file}" ] || exit 1
+			IFS= read -r hop_addr < "${addr_file}" || true
+			hot_switch_collect_unlisted_domain "${norm_file}" "${work}/unlisted_domains.txt" "${hop_addr}" || exit 1
+			pick="$(hot_switch_pick_tag_and_action "${work}/previous.json" "${norm_file}" "${hop_id}" "${gen_ts}" "${reserved_tags}" "${active_chain_tags}")" || exit 1
 			action="${pick%%|*}"
 			assigned_tag="${pick#*|}"
 			[ -n "${assigned_tag}" ] || exit 1
 			reserved_tags="${reserved_tags} ${assigned_tag}"
 
+			printf '%s|%s|%s\n' "${assigned_tag}" "${norm_file}" "${hop_addr}" >> "${work}/bypass_plan.tsv" || exit 1
 			if [ "${action}" = "add" ]; then
 				tagged_file="${work}/add_${hop_seq}.json"
-				run jq --arg tag "${assigned_tag}" '. + {"tag": $tag}' "${norm_file}" > "${tagged_file}" 2>/dev/null || exit 1
-				printf '%s|%s|%s\n' "${hop_seq}" "${assigned_tag}" "${tagged_file}" >> "${work}/add_plan.tsv" || exit 1
-				run jq --slurpfile ob "${tagged_file}" '. + [$ob[0]]' "${work}/added_obs.json" > "${work}/added_obs.tmp" 2>/dev/null || exit 1
-				mv -f "${work}/added_obs.tmp" "${work}/added_obs.json" || exit 1
+				if ! run jq -e -s --arg tag "${assigned_tag}" '
+					select(length == 1 and (.[0] | type == "object" and ((.protocol // "") | type == "string" and length > 0)))
+					| .[0] + {"tag": $tag}
+				' "${norm_file}" > "${tagged_file}" 2>/dev/null || [ ! -s "${tagged_file}" ]; then
+					hot_switch_log "构造节点 #${hop_id} 注入出站片段失败，降级重载。"
+					exit 1
+				fi
+				printf '%s|%s|%s|%s\n' "${hop_seq}" "${assigned_tag}" "${tagged_file}" "${hop_addr}" >> "${work}/add_plan.tsv" || exit 1
 			fi
 			prev_tag="${assigned_tag}"
 			target_tag="${assigned_tag}"
@@ -682,110 +984,239 @@ EOF
 			exit 2
 		fi
 
-		# Step 3: Write Fail-Closed bypass rules for every outbound to be injected before any API write
-		if [ -s "${work}/add_plan.tsv" ]; then
-			while IFS='|' read -r plan_seq plan_tag plan_file; do
-				[ -n "${plan_tag}" ] || continue
-				if ! hot_switch_bypass_outbound_server "${plan_file}"; then
-					hot_switch_log "写入出站 ${plan_tag} 绕过规则失败，降级重载。"
+		# Step 3: Write/refresh Fail-Closed bypass rules for every target/chain hop before any API write
+		if [ -s "${work}/bypass_plan.tsv" ]; then
+			while IFS='|' read -r bp_tag bp_file bp_addr; do
+				[ -n "${bp_tag}" ] || continue
+				if ! hot_switch_bypass_outbound_server "${bp_file}" "${bp_addr}"; then
+					hot_switch_log "写入出站 ${bp_tag} 绕过规则失败，降级重载。"
 					exit 1
 				fi
-			done < "${work}/add_plan.tsv"
+			done < "${work}/bypass_plan.tsv"
 		fi
 
-		apply_routes() {
-			run "${XRAY_BIN}" api adrules --server="${XRAY_API_SERVER}" "${XRAY_RUNTIME_CONF}" >/dev/null 2>&1 &&
-				hot_switch_routes_match_runtime "${XRAY_RUNTIME_CONF}" "${work}/live.json"
-		}
+		if [ ! -s "${work}/add_plan.tsv" ] && [ "${target_tag}" = "${old_outbound_tag}" ]; then
+			hot_switch_log "目标节点 #${target_id}（${target_tag}）与当前运行态出站一致，跳过出站与路由变更。"
+		else
+			if ! hot_switch_slurp_planned_outbounds "${work}/add_plan.tsv" "${work}/added_obs.json"; then
+				hot_switch_log "聚合待注入出站配置失败，降级重载。"
+				exit 1
+			fi
+			if ! hot_switch_validate_planned_batch "${work}/previous.json" "${work}/added_obs.json" "${target_tag}"; then
+				hot_switch_log "待注入出站链路完整性校验未通过，中止热切并降级重载。"
+				exit 1
+			fi
 
-		rollback_switch() {
-			trap '' INT TERM
-			if [ -f "${work}/next_ready" ] && [ ! -f "${work}/next.json" ]; then
-				if mv -f "${work}/previous.json" "${XRAY_RUNTIME_CONF}" 2>/dev/null; then
-					if ! apply_routes; then
-						hot_switch_log "无法确认 Xray 已恢复旧路由表，交由代理重载恢复。"
-					fi
-				else
-					hot_switch_log "恢复磁盘 xray.json 失败，备份保留在 ${work}/previous.json。"
+			new_default_tag="fss_default__g${gen_ts}"
+			rule_seq=0
+			while [ "${new_default_tag}" = "${old_default_tag}" ]; do
+				rule_seq=$((rule_seq + 1))
+				new_default_tag="fss_default__g${gen_ts}_${rule_seq}"
+			done
+
+			apply_routes_adrules_fallback() {
+				run "${XRAY_BIN}" api adrules --server="${XRAY_API_SERVER}" "${XRAY_RUNTIME_CONF}" >/dev/null 2>&1 &&
+					hot_switch_routes_match_runtime "${XRAY_RUNTIME_CONF}" "${work}/live.json"
+			}
+
+			apply_routes_xapi() {
+				if ! hot_switch_add_rule "${new_default_tag}" "${target_tag}"; then
 					return 1
 				fi
-			fi
-			if [ -s "${work}/added_tags.txt" ]; then
-				awk '{lines[NR]=$0} END {for (i=NR; i>=1; i--) print lines[i]}' "${work}/added_tags.txt" | while IFS= read -r rb_tag; do
-					[ -n "${rb_tag}" ] || continue
-					hot_switch_remove_outbound "${rb_tag}" >/dev/null 2>&1 || true
-				done
-			fi
-			rm -rf "${work}"
-		}
+				# xapi-tool v0.2.2 exits 0 even on gRPC errors; confirm new catch-all is live BEFORE deleting old_default_tag.
+				if ! run "${XAPI_TOOL_BIN}" routing-list-rule --server "${XRAY_API_SERVER}" > "${work}/live.json" 2>/dev/null; then
+					return 1
+				fi
+				if ! run jq -e --arg new_t "${new_default_tag}" --arg target "${target_tag}" --arg old_t "${old_default_tag}" '
+					any(.rules[]?; .rule_tag == $new_t and .tag == $target)
+					and any(.rules[]?; .rule_tag == $old_t)
+				' "${work}/live.json" >/dev/null 2>&1; then
+					return 1
+				fi
+				if ! hot_switch_remove_rule "${old_default_tag}"; then
+					return 1
+				fi
+				hot_switch_routes_match_runtime "${XRAY_RUNTIME_CONF}" "${work}/live.json"
+			}
 
-		trap 'rollback_switch' EXIT
+			restore_routes_rollback() {
+				local rb_flags="" has_old="0" has_new="0"
 
-		# Step 4: Add new outbounds in dialer-first order
-		if [ -s "${work}/add_plan.tsv" ]; then
-			while IFS='|' read -r plan_seq plan_tag plan_file; do
-				[ -n "${plan_tag}" ] || continue
-				hot_switch_log "动态注入出站：${plan_tag}"
-				if ! hot_switch_add_outbound_from_file "${plan_file}" "${work}" "${plan_seq}"; then
-					hot_switch_log "动态注入出站 ${plan_tag} 失败，回滚本次新增出站。"
+				if hot_switch_routes_match_runtime "${XRAY_RUNTIME_CONF}" "${work}/live.json"; then
+					return 0
+				fi
+				if [ -s "${work}/live.json" ]; then
+					rb_flags="$(run jq -r --arg old_t "${old_default_tag}" --arg old_ob "${old_outbound_tag}" --arg new_t "${new_default_tag}" '
+						(if any(.rules[]?; .rule_tag == $old_t and .tag == $old_ob) then "1" else "0" end) + "|" +
+						(if any(.rules[]?; .rule_tag == $new_t) then "1" else "0" end)
+					' "${work}/live.json" 2>/dev/null || printf '0|0')"
+					has_old="${rb_flags%%|*}"
+					has_new="${rb_flags#*|}"
+					# Zero-gap rollback: restore and live-confirm old default catch-all BEFORE removing staged rule
+					if [ "${has_old}" != "1" ]; then
+						if hot_switch_add_rule "${old_default_tag}" "${old_outbound_tag}" >/dev/null 2>&1 &&
+							run "${XAPI_TOOL_BIN}" routing-list-rule --server "${XRAY_API_SERVER}" > "${work}/live.json" 2>/dev/null &&
+							run jq -e --arg old_t "${old_default_tag}" --arg old_ob "${old_outbound_tag}" '
+								any(.rules[]?; .rule_tag == $old_t and .tag == $old_ob)
+							' "${work}/live.json" >/dev/null 2>&1; then
+							has_old="1"
+						fi
+					fi
+					if [ "${has_old}" = "1" ] && [ "${has_new}" = "1" ]; then
+						hot_switch_remove_rule "${new_default_tag}" >/dev/null 2>&1 || true
+					fi
+					if hot_switch_routes_match_runtime "${XRAY_RUNTIME_CONF}" "${work}/live.json"; then
+						return 0
+					fi
+				fi
+				hot_switch_log "xapi-tool 路由回滚后仍未与旧配置一致，尝试使用 xray api adrules 兜底恢复。"
+				apply_routes_adrules_fallback
+			}
+
+			run jq -r '(.outbounds // [])[]?.tag | select(type == "string" and length > 0)' "${work}/previous.json" > "${work}/prev_tags.txt" 2>/dev/null || exit 1
+			[ -s "${work}/prev_tags.txt" ] || exit 1
+
+			rollback_switch() {
+				local routes_ok="1"
+				trap '' INT TERM
+				if [ -f "${work}/next_ready" ] && [ ! -f "${work}/next.json" ]; then
+					if mv -f "${work}/previous.json" "${XRAY_RUNTIME_CONF}" 2>/dev/null; then
+						if ! restore_routes_rollback; then
+							routes_ok="0"
+							hot_switch_log "无法确认 Xray 已恢复旧路由表，交由代理重载恢复。"
+						fi
+					else
+						routes_ok="0"
+						hot_switch_log "恢复磁盘 xray.json 失败，备份保留在 ${work}/previous.json。"
+						return 1
+					fi
+				fi
+				if [ "${routes_ok}" = "1" ] && [ -s "${work}/added_tags.txt" ] && [ -s "${work}/prev_tags.txt" ]; then
+					awk '{lines[NR]=$0} END {for (i=NR; i>=1; i--) print lines[i]}' "${work}/added_tags.txt" | while IFS= read -r rb_tag; do
+						[ -n "${rb_tag}" ] || continue
+						if grep -Fxq "${rb_tag}" "${work}/prev_tags.txt" 2>/dev/null; then
+							hot_switch_log "跳过回滚删除切换前已存在的出站 ${rb_tag}。"
+							continue
+						fi
+						hot_switch_remove_outbound "${rb_tag}" >/dev/null 2>&1 || true
+					done
+				fi
+				rm -rf "${work}"
+			}
+
+			trap 'rollback_switch' EXIT
+
+			# Step 4: Batch-add new outbounds in dialer-first order via a single xray api ado call
+			if [ -s "${work}/add_plan.tsv" ]; then
+				plan_tags_csv=""
+				while IFS='|' read -r plan_seq plan_tag plan_file plan_addr; do
+					[ -n "${plan_tag}" ] || continue
+					if grep -Fxq "${plan_tag}" "${work}/prev_tags.txt" 2>/dev/null; then
+						hot_switch_log "待注入出站标签 ${plan_tag} 与现有运行态出站冲突，中止热切并降级重载。"
+						exit 1
+					fi
+					printf '%s\n' "${plan_tag}" >> "${work}/added_tags.txt" || exit 1
+					if [ -n "${plan_tags_csv}" ]; then
+						plan_tags_csv="${plan_tags_csv},${plan_tag}"
+					else
+						plan_tags_csv="${plan_tag}"
+					fi
+				done < "${work}/add_plan.tsv"
+				hot_switch_log "批量动态注入出站：${plan_tags_csv}"
+				if ! hot_switch_add_outbounds_batch "${work}/added_obs.json" "${work}"; then
+					hot_switch_log "批量动态注入出站（${plan_tags_csv}）失败，回滚本次新增出站。"
 					exit 1
 				fi
-				printf '%s\n' "${plan_tag}" >> "${work}/added_tags.txt"
-			done < "${work}/add_plan.tsv"
-		fi
+			fi
 
-		# Step 5: Construct next.json, atomically persist, switch routing table and verify readback
-		if ! run jq -e --arg target "${target_tag}" --slurpfile added "${work}/added_obs.json" '
-			($added[0] | map(.tag)) as $add_tags
-			| (((.outbounds // []) | map(select((.tag // "") as $t | ($add_tags | index($t)) == null))) + $added[0]) as $merged_obs
-			| select(any($merged_obs[]; .tag == $target))
-			| (.routing.rules // []) as $rules
-			| ($rules | map(select(.inboundTag == ["api-in"] and .outboundTag == "api"))) as $api_rules
-			| ($rules | map(select((.ruleTag // "") == "fss_in_ipv6_exit"))) as $ipv6_rules
-			| ($rules | map(select((.ruleTag // "") == "fss_default"))) as $default_rules
-			| select(($api_rules | length) == 1 and ($default_rules | length) == 1)
-			| .outbounds = $merged_obs
-			| .routing.rules = (
-				$api_rules
-				+ $ipv6_rules
-				+ ($default_rules | map(.outboundTag = $target))
-			)
-		' "${work}/previous.json" > "${work}/next.json" 2>/dev/null; then
-			hot_switch_log "构造目标路由配置失败，回滚本次新增出站。"
-			exit 1
-		fi
+			# Step 5: Construct next.json (keeping $target at outbounds[0] and api last), persist, switch via xapi-tool and verify readback
+			if ! run jq -e --arg target "${target_tag}" --arg new_rule_tag "${new_default_tag}" --slurpfile added "${work}/added_obs.json" '
+				($added[0] | map(.tag)) as $add_tags
+				| ((.outbounds // []) | map(.tag // "") | map(select(length > 0))) as $prev_tags
+				| select(all($add_tags[]; . as $t | ($prev_tags | index($t)) == null))
+				| ((.outbounds // []) + $added[0]) as $merged_obs
+				| ($merged_obs | map(.tag // "") | map(select(length > 0))) as $all_tags
+				| select(any($merged_obs[]; .tag == $target))
+				| select(all($added[0][]; (
+					((.streamSettings.sockopt.dialerProxy // "") as $dp | ($dp == "" or (($all_tags | index($dp)) != null)))
+					and ((.proxySettings.tag // "") as $pt | ($pt == "" or (($all_tags | index($pt)) != null)))
+				)))
+				| ([$target] | until(
+					. as $cur
+					| ($cur + [
+						$merged_obs[]
+						| select((.tag // "") as $t | ($cur | index($t)) != null)
+						| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+						| select(type == "string" and length > 0)
+					]) | unique | length == ($cur | length);
+					. as $cur
+					| ($cur + [
+						$merged_obs[]
+						| select((.tag // "") as $t | ($cur | index($t)) != null)
+						| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+						| select(type == "string" and length > 0)
+					]) | unique
+				)) as $reach
+				| select(all($reach[]; . as $t | ($all_tags | index($t)) != null))
+				| (.routing.rules // []) as $rules
+				| ($rules | map(select(.inboundTag == ["api-in"] and .outboundTag == "api" and ((.ruleTag // "") == "")))) as $api_rules
+				| ($rules | map(select((.ruleTag // "") == "fss_in_ipv6_exit"))) as $ipv6_rules
+				| ($rules | map(select(((.ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$"))))) as $default_rules
+				| select(($api_rules | length) == 1 and ($default_rules | length) == 1)
+				| .outbounds = (
+					($merged_obs | map(select(.tag == $target)))
+					+ ($merged_obs | map(select(.tag != $target and .tag != "api")))
+					+ ($merged_obs | map(select(.tag == "api")))
+				)
+				| .routing.rules = (
+					$api_rules
+					+ $ipv6_rules
+					+ ($default_rules | map(.ruleTag = $new_rule_tag | .network = "tcp,udp" | .outboundTag = $target))
+				)
+			' "${work}/previous.json" > "${work}/next.json" 2>/dev/null; then
+				hot_switch_log "构造目标路由配置失败，回滚本次新增出站。"
+				exit 1
+			fi
 
-		: > "${work}/next_ready" || exit 1
-		if ! mv -f "${work}/next.json" "${XRAY_RUNTIME_CONF}"; then
-			hot_switch_log "原子写入 ${XRAY_RUNTIME_CONF} 失败，回滚本次新增出站。"
-			exit 1
-		fi
-		if ! apply_routes; then
-			hot_switch_log "原子切换路由或回读校验失败，自动回滚至切换前配置。"
-			exit 1
-		fi
+			: > "${work}/next_ready" || exit 1
+			if ! mv -f "${work}/next.json" "${XRAY_RUNTIME_CONF}"; then
+				hot_switch_log "原子写入 ${XRAY_RUNTIME_CONF} 失败，回滚本次新增出站。"
+				exit 1
+			fi
+			if ! apply_routes_xapi; then
+				hot_switch_log "xapi-tool 切换路由或回读校验失败，自动回滚至切换前配置。"
+				exit 1
+			fi
 
-		# Commit point reached: disarm rollback trap before GC phase
-		trap 'rm -rf "${work}"' EXIT
+			# Commit point reached: disarm rollback trap before GC phase
+			trap 'rm -rf "${work}"' EXIT
+		fi
 
 		# Step 6: Garbage-collect unreachable old proxy* outbounds (protecting api & fss_ipv6_out closure)
 		gc_list="$(hot_switch_list_gc_candidates "${XRAY_RUNTIME_CONF}" || true)"
 		if [ -n "${gc_list}" ]; then
-			: > "${work}/gc_removed.txt"
+			gc_rm_lines=""
 			while IFS= read -r gc_tag; do
 				[ -n "${gc_tag}" ] || continue
 				if hot_switch_remove_outbound "${gc_tag}"; then
-					printf '%s\n' "${gc_tag}" >> "${work}/gc_removed.txt"
+					if [ -n "${gc_rm_lines}" ]; then
+						gc_rm_lines="${gc_rm_lines}
+${gc_tag}"
+					else
+						gc_rm_lines="${gc_tag}"
+					fi
 				fi
 			done <<-EOF
 ${gc_list}
 EOF
-			if [ -s "${work}/gc_removed.txt" ]; then
-				run jq -R -s 'split("\n") | map(select(length > 0))' "${work}/gc_removed.txt" > "${work}/gc_removed.json" 2>/dev/null || true
-				if [ -s "${work}/gc_removed.json" ] && run jq --slurpfile rm "${work}/gc_removed.json" '
-					.outbounds = ((.outbounds // []) | map(select((.tag // "") as $t | ($rm[0] | index($t)) == null)))
-				' "${XRAY_RUNTIME_CONF}" > "${work}/pruned.json" 2>/dev/null; then
-					mv -f "${work}/pruned.json" "${XRAY_RUNTIME_CONF}" >/dev/null 2>&1 || true
+			if [ -n "${gc_rm_lines}" ]; then
+				if ! run jq --arg rm_lines "${gc_rm_lines}" '
+					($rm_lines | split("\n") | map(select(length > 0))) as $rm
+					| .outbounds = ((.outbounds // []) | map(select((.tag // "") as $t | ($rm | index($t)) == null)))
+				' "${XRAY_RUNTIME_CONF}" > "${work}/pruned.json" 2>/dev/null || [ ! -s "${work}/pruned.json" ] || ! mv -f "${work}/pruned.json" "${XRAY_RUNTIME_CONF}" >/dev/null 2>&1; then
+					hot_switch_record_desync
+					hot_switch_log "GC 已删除运行态出站但写回 ${XRAY_RUNTIME_CONF} 失败，标记运行态失同步并降级重载。"
+					exit 1
 				fi
 			fi
 		fi

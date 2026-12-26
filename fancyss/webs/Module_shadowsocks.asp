@@ -8801,11 +8801,13 @@ function should_use_shunt_hot_reload(post_dbus){
 	return resolve_config_submit_action(post_dbus) == "start_shunt_hot";
 }
 var realtimeLogStartTimer = null;
+var realtimeLogStartOwner = null;
 var textFilePollStates = {};
-function get_backend_action_profile(script, flag){
+function get_backend_action_profile(script, flag, arg){
 	var profile = {
 		logMode: "none",
-		logDelay: 1500
+		logDelay: 1500,
+		startLogOnAck: false
 	};
 	if(flag && (flag == "1" || flag == "2")){
 		return profile;
@@ -8814,19 +8816,29 @@ function get_backend_action_profile(script, flag){
 		profile.logMode = "realtime";
 		if (script == "ss_conf.sh" || script == "ss_update.sh") {
 			profile.logDelay = 1800;
+		} else if (script == "ss_config.sh") {
+			var actionArg = String(arg || "");
+			if (actionArg == "reload_node" || /^reload_node-/.test(actionArg) || actionArg == "start_shunt_hot" || actionArg == "save_only") {
+				// ss_config.sh truncates /tmp/upload/ss_log.txt before http_response, so fast actions
+				// can start polling immediately on matching request ACK while keeping 1500ms fallback
+				// when ACK is delayed or missing (avoiding stale XU6J03M6 reads).
+				profile.startLogOnAck = true;
+			}
 		}
 	}
 	return profile;
 }
-function should_use_realtime_log(script, flag){
-	return get_backend_action_profile(script, flag).logMode == "realtime";
+function should_use_realtime_log(script, flag, arg){
+	return get_backend_action_profile(script, flag, arg).logMode == "realtime";
 }
-function schedule_realtime_log_start(delayMs){
+function schedule_realtime_log_start(delayMs, ownerToken){
 	if (realtimeLogStartTimer){
 		clearTimeout(realtimeLogStartTimer);
 	}
+	realtimeLogStartOwner = (typeof ownerToken !== "undefined") ? ownerToken : null;
 	realtimeLogStartTimer = setTimeout(function() {
 		realtimeLogStartTimer = null;
+		realtimeLogStartOwner = null;
 		get_realtime_log();
 	}, delayMs || 1500);
 }
@@ -8917,7 +8929,8 @@ function poll_text_file(opts){
 function push_data(script, arg, obj, flag){
 	if (!flag) showSSLoadingBar();
 	var id = parseInt(Math.random() * 100000000);
-	var actionProfile = get_backend_action_profile(script, flag);
+	var reqToken = { id: id };
+	var actionProfile = get_backend_action_profile(script, flag, arg);
 	if (script == "ss_config.sh") {
 		attach_schema2_postsave_marker(obj);
 	}
@@ -8931,7 +8944,7 @@ function push_data(script, arg, obj, flag){
 		beforeSend: function() {
 			if (actionProfile.logMode == "realtime") {
 				E('log_content3').value = "";
-				schedule_realtime_log_start(actionProfile.logDelay);
+				schedule_realtime_log_start(actionProfile.logDelay, reqToken);
 			}
 		},
 		success: function(response){
@@ -8943,6 +8956,11 @@ function push_data(script, arg, obj, flag){
 					//do nothing
 				}else{
 					if (actionProfile.logMode != "realtime") {
+						get_realtime_log();
+					} else if (actionProfile.startLogOnAck && realtimeLogStartTimer && realtimeLogStartOwner === reqToken) {
+						clearTimeout(realtimeLogStartTimer);
+						realtimeLogStartTimer = null;
+						realtimeLogStartOwner = null;
 						get_realtime_log();
 					}
 				}
