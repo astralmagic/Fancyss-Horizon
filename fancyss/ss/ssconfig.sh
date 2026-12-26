@@ -1621,6 +1621,7 @@ prepare_system() {
 	set_default "ss_basic_fp_reuse_chnroute" "0"
 	set_default "ss_basic_fp_reuse_xray" "0"
 	set_default "ss_basic_fp_reuse_airport_dns" "0"
+	set_default "ss_basic_xray_node_hot_switch" "0"
 	normalize_server_resolv_mode
 	
 	# 0. set skin, 不管是否能启动成功，都检测下皮肤是否正确，如果不对，则设置下皮肤
@@ -3738,11 +3739,13 @@ fss_fp_xray_input_sig() {
 		printf 'relays=%s\n' "${relays}"
 		printf 'memlim=%s\n' "${memlim}"
 		printf 'asset_dir=%s\n' "${asset_dir}"
+		printf 'hot_switch=%s\n' "${ss_basic_xray_node_hot_switch:-0}"
 		printf 'json_sig=%s\n' "${s_json}"
 	} | fss_fp_hash_stdin
 }
 
 fss_fp_xray_ports_ok() {
+	local _fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
 	[ -n "$(pidof xray 2>/dev/null || true)" ] || return 1
 	if [ "${ss_basic_mode:-2}" != "7" ] && [ "${ss_basic_type:-4}" = "0" ] && [ "${ss_basic_ss_obfs:-0}" = "tls" ]; then
 		[ -n "$(pidof obfs-local 2>/dev/null)" ] || return 1
@@ -3750,6 +3753,9 @@ fss_fp_xray_ports_ok() {
 	if type detect_running_status3 >/dev/null 2>&1; then
 		detect_running_status3 xray 23456 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
 		detect_running_status3 xray 3333 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
+		if [ -s "${_fp_x_conf}" ] && grep -q '"port"[[:space:]]*:[[:space:]]*10085' "${_fp_x_conf}" 2>/dev/null; then
+			detect_running_status3 xray 10085 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
+		fi
 		if type ipv6_proxy_uses_dedicated_port >/dev/null 2>&1 && ipv6_proxy_uses_dedicated_port; then
 			detect_running_status3 xray 3334 0 1 tcp "" "return" >/dev/null 2>&1 || return 1
 		fi
@@ -6029,6 +6035,23 @@ can_reuse_wan_xray_config() {
 	' "${config_file}" >/dev/null 2>&1; then
 		return 1
 	fi
+	if [ "${ss_basic_mode:-2}" != "7" ]; then
+		if [ "${ss_basic_xray_node_hot_switch:-0}" = "1" ]; then
+			if [ "${ss_basic_type:-}" != "0" ] || [ "${ss_basic_ss_obfs:-}" != "tls" ]; then
+				if ! run jq -e '
+					(.api.tag // "") == "api"
+					and any(.inbounds[]?; .tag == "api-in" and .port == 10085)
+					and any(.routing.rules[]?; .ruleTag == "fss_default")
+				' "${config_file}" >/dev/null 2>&1; then
+					return 1
+				fi
+			fi
+		else
+			if run jq -e 'any(.inbounds[]?; .tag == "api-in" or .port == 10085)' "${config_file}" >/dev/null 2>&1; then
+				return 1
+			fi
+		fi
+	fi
 	return 0
 }
 
@@ -6360,6 +6383,164 @@ append_xray_ipv6_tproxy_inbound() {
 		return 1
 	fi
 	mv "${tmp_file}" "${config_file}"
+}
+
+fss_node_is_custom_json_ineligible() {
+	local node_id="$1"
+	local node_type="" use_json="" json_text=""
+
+	[ -n "${node_id}" ] || return 1
+	if type fss_node_has_custom_multi_outbounds >/dev/null 2>&1 && fss_node_has_custom_multi_outbounds "${node_id}"; then
+		return 0
+	fi
+	if type fss_get_node_field_plain >/dev/null 2>&1; then
+		node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null || true)"
+		if [ "${node_type}" = "3" ]; then
+			use_json="$(fss_get_node_field_plain "${node_id}" "v2ray_use_json" 2>/dev/null || true)"
+			[ "${use_json}" = "1" ] || return 1
+			json_text="$(fss_get_node_field_plain "${node_id}" "v2ray_json" 2>/dev/null || true)"
+		elif [ "${node_type}" = "4" ]; then
+			use_json="$(fss_get_node_field_plain "${node_id}" "xray_use_json" 2>/dev/null || true)"
+			[ "${use_json}" = "1" ] || return 1
+			json_text="$(fss_get_node_field_plain "${node_id}" "xray_json" 2>/dev/null || true)"
+		else
+			return 1
+		fi
+	else
+		node_type="${ss_basic_type:-}"
+		if [ "${node_type}" = "3" ] && [ "${ss_basic_v2ray_use_json:-0}" = "1" ]; then
+			json_text="$(printf '%s' "${ss_basic_v2ray_json:-}" | base64_decode 2>/dev/null || true)"
+		elif [ "${node_type}" = "4" ] && [ "${ss_basic_xray_use_json:-0}" = "1" ]; then
+			json_text="$(printf '%s' "${ss_basic_xray_json:-}" | base64_decode 2>/dev/null || true)"
+		else
+			return 1
+		fi
+	fi
+	[ -n "${json_text}" ] || return 1
+	printf '%s' "${json_text}" | run jq -e '
+		(type != "object")
+		or (.inbounds != null)
+		or (.dns != null)
+		or (.routing != null)
+		or ((.outbounds | type) == "array" and (.outbounds | length) > 1)
+	' >/dev/null 2>&1
+}
+
+fss_xray_attach_hot_switch_skeleton() {
+	local config_file="$1"
+	local node_id="${2:-${ssconf_basic_node:-}}"
+	local tmp_file="${config_file}.hotskel.$$"
+	local primary_tag=""
+
+	[ -f "${config_file}" ] || return 1
+	[ "${ss_basic_mode:-2}" != "7" ] || return 0
+	[ "${ss_basic_xray_node_hot_switch:-0}" = "1" ] || return 0
+	if [ "${ss_basic_type:-}" = "0" ] && [ "${ss_basic_ss_obfs:-}" = "tls" ]; then
+		return 0
+	fi
+	[ -n "${node_id}" ] || {
+		type fss_get_current_node_id >/dev/null 2>&1 && node_id="$(fss_get_current_node_id 2>/dev/null || true)"
+	}
+	case "${node_id}" in
+	''|*[!0-9]*)
+		return 0
+		;;
+	esac
+	if fss_node_is_custom_json_ineligible "${node_id}"; then
+		return 0
+	fi
+	primary_tag="proxy${node_id}"
+
+	if ! run jq --arg primary_tag "${primary_tag}" '
+		(.outbounds // []) as $obs
+		| (.routing.rules // []) as $rules
+		| ($obs | map((.streamSettings.sockopt.dialerProxy // ""), (.proxySettings.tag // "")) | map(select(type == "string" and length > 0))) as $ref_tags
+		| (if ($obs | type == "array" and length >= 1) then ($obs[0].tag // "") else "" end) as $orig0
+		| (if ($obs | type == "array" and length >= 1) then ($obs[0].protocol // "") else "" end) as $proto0
+		| (
+			($obs | type == "array" and length >= 1)
+			and ($proto0 != "freedom" and $proto0 != "blackhole" and $proto0 != "dns" and $proto0 != "")
+			and (
+				($orig0 == "" or $orig0 == "proxy" or $orig0 == $primary_tag)
+				or (($ref_tags | index($orig0)) == null)
+			)
+			and (
+				(($obs[1:] // []) | map(select(
+					(.tag // "") as $t
+					| ($t != "fss_ipv6_out")
+					and ($t != "api")
+					and (($t == "") or (($ref_tags | index($t)) == null))
+				)) | length) == 0
+			)
+			and (
+				(($obs[1:] // []) | map(select((.tag // "") == $primary_tag)) | length) == 0
+			)
+			and (
+				($rules | map(select(
+					(.inboundTag != ["api-in"])
+					and ((.ruleTag // "") != "fss_in_ipv6_exit")
+					and ((.ruleTag // "") != "fss_default")
+				)) | length) == 0
+			)
+		) as $eligible
+		| if ($eligible | not) then
+			.
+		  else
+			($rules | map(select((.ruleTag // "") == "fss_in_ipv6_exit"))) as $ipv6_rules
+			| .api = {
+				"tag": "api",
+				"services": ["HandlerService", "RoutingService"]
+			}
+			| .inbounds = (
+				((.inbounds // [])
+					| map(select((.tag // "") != "api-in" and .port != 10085))
+					| map(
+						if (.protocol == "socks" and .port == 23456) then .tag = "socks-in"
+						elif (.protocol == "dokodemo-door" and .port == 3333) then .tag = "tproxy-in"
+						else .
+						end
+					)
+				) + [{
+					"tag": "api-in",
+					"listen": "127.0.0.1",
+					"port": 10085,
+					"protocol": "dokodemo-door",
+					"settings": {
+						"address": "127.0.0.1"
+					}
+				}]
+			)
+			| .outbounds = (
+				[($obs[0] + {"tag": $primary_tag})]
+				+ (($obs[1:] // []) | map(select((.tag // "") != "api")))
+				+ [{
+					"tag": "api",
+					"protocol": "freedom",
+					"settings": {}
+				}]
+			)
+			| .routing = (.routing // {})
+			| .routing.domainStrategy = (.routing.domainStrategy // "AsIs")
+			| .routing.rules = (
+				[{
+					"type": "field",
+					"inboundTag": ["api-in"],
+					"outboundTag": "api"
+				}]
+				+ $ipv6_rules
+				+ [{
+					"type": "field",
+					"ruleTag": "fss_default",
+					"network": "tcp,udp",
+					"outboundTag": $primary_tag
+				}]
+			)
+		  end
+	' "${config_file}" > "${tmp_file}" 2>/dev/null; then
+		rm -f "${tmp_file}" >/dev/null 2>&1 || true
+		return 1
+	fi
+	mv -f "${tmp_file}" "${config_file}"
 }
 
 get_dns(){
@@ -7326,6 +7507,7 @@ creat_vmess_json() {
 			echo_date "错误：追加IPv6透明代理入口到${VCORE_NAME}配置文件失败！"
 			close_in_five flag
 		fi
+		type fss_xray_attach_hot_switch_skeleton >/dev/null 2>&1 && { fss_xray_attach_hot_switch_skeleton "${VMESS_CONFIG_FILE}" "${ssconf_basic_node}" || true; }
 		fss_xray_apply_longrun_tuning "${VMESS_CONFIG_FILE}" || true
 	else
 		echo_date "使用自定义的${VCORE_NAME} json配置文件..."
@@ -7410,6 +7592,7 @@ creat_vmess_json() {
 			echo_date "错误：追加IPv6透明代理入口到${VCORE_NAME}配置文件失败！"
 			close_in_five flag
 		fi
+		type fss_xray_attach_hot_switch_skeleton >/dev/null 2>&1 && { fss_xray_attach_hot_switch_skeleton "${VMESS_CONFIG_FILE}" "${ssconf_basic_node}" || true; }
 		fss_xray_apply_longrun_tuning "${VMESS_CONFIG_FILE}" || true
 
 		if [ -n "${ss_basic_server_orig}" ]; then
@@ -7667,6 +7850,7 @@ creat_xray_ss_json() {
 		echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 		close_in_five flag
 	fi
+	type fss_xray_attach_hot_switch_skeleton >/dev/null 2>&1 && { fss_xray_attach_hot_switch_skeleton "${SS_CONFIG_FILE}" "${ssconf_basic_node}" || true; }
 	fss_xray_apply_longrun_tuning "${SS_CONFIG_FILE}" || true
 }
 
@@ -7983,6 +8167,7 @@ ${xray_user_json}
 			echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 			close_in_five flag
 		fi
+		type fss_xray_attach_hot_switch_skeleton >/dev/null 2>&1 && { fss_xray_attach_hot_switch_skeleton "${VLESS_CONFIG_FILE}" "${ssconf_basic_node}" || true; }
 		fss_xray_apply_longrun_tuning "${VLESS_CONFIG_FILE}" || true
 	else
 		echo_date "使用自定义的Xray json配置文件..."
@@ -8068,6 +8253,7 @@ ${xray_user_json}
 			echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 			close_in_five flag
 		fi
+		type fss_xray_attach_hot_switch_skeleton >/dev/null 2>&1 && { fss_xray_attach_hot_switch_skeleton "${VLESS_CONFIG_FILE}" "${ssconf_basic_node}" || true; }
 		fss_xray_apply_longrun_tuning "${VLESS_CONFIG_FILE}" || true
 
 		if [ -n "${ss_basic_server_orig}" ]; then
@@ -8332,6 +8518,7 @@ creat_trojan_json(){
 		echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 		close_in_five flag
 	fi
+	type fss_xray_attach_hot_switch_skeleton >/dev/null 2>&1 && { fss_xray_attach_hot_switch_skeleton "${TROJAN_CONFIG_FILE}" "${ssconf_basic_node}" || true; }
 	fss_xray_apply_longrun_tuning "${TROJAN_CONFIG_FILE}" || true
 }
 
@@ -8512,6 +8699,7 @@ creat_hy2_json(){
 		echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
 		close_in_five flag
 	fi
+	type fss_xray_attach_hot_switch_skeleton >/dev/null 2>&1 && { fss_xray_attach_hot_switch_skeleton "${HY2_CONFIG_FILE}" "${ssconf_basic_node}" || true; }
 	fss_xray_apply_longrun_tuning "${HY2_CONFIG_FILE}" || true
 }
 
@@ -13526,6 +13714,7 @@ reload_iptables_only() {
 	set_default "ss_basic_fp_reuse_chnroute" "0"
 	set_default "ss_basic_fp_reuse_xray" "0"
 	set_default "ss_basic_fp_reuse_airport_dns" "0"
+	set_default "ss_basic_xray_node_hot_switch" "0"
 	if [ "${ss_basic_udpoff}" != "1" -a "${ss_basic_udpall}" != "1" ]; then
 		ss_basic_udpoff=1
 		ss_basic_udpall=0
@@ -14518,11 +14707,15 @@ reload_node_only() {
 	local FSS_PARTIAL_RELOAD=1
 	local FSS_FAIL_CLOSED_RESTART=1
 	local hot="${FSS_SHUNT_HOT_SCRIPT:-/koolshare/scripts/ss_shunt_hot_reload.sh}"
+	local hot_single="${FSS_XRAY_HOT_SWITCH_SCRIPT:-/koolshare/scripts/ss_xray_hot_switch.sh}"
 	local dns_flag="${HOT_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_shunt_hot_reload/need_dns_reload}"
+	local hot_single_dns_flag="${HOT_SINGLE_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_xray_hot_switch/need_dns_reload}"
 	local applied_ts_file="${HOT_APPLIED_RULE_TS_FILE:-${HOT_STATE_DIR:-/tmp/fancyss_shunt_hot_reload}/applied_rule_ts}"
 	local target_id=""
 	local shunt_default_raw=""
 	local cur_rule_ts=""
+	local _hot_tfo="0"
+	local _fp_x_conf="" _fp_x_sig="" _fp_x_jsig="" _fp_x_pid="" _fp_x_proc=""
 
 	echo_date "-------------------- [fast-switch] 轻量切换节点 --------------------"
 	if [ "${ss_basic_status}" != "1" ] || [ -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ]; then
@@ -14591,6 +14784,68 @@ reload_node_only() {
 			else
 				echo_date "[reload-node] 模式 7 兜底出站（${shunt_default_raw}）与主节点 #${target_id} 独立，降级轻量重载代理以保留兜底策略。"
 			fi
+			;;
+		esac
+	fi
+
+	# Tier 1b (hot): Non-Mode-7 Xray API zero-restart single-node outbound switch (opt-in via ss_basic_xray_node_hot_switch=1)
+	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_xray_node_hot_switch:-0}" = "1" ] && [ -x "${hot_single}" ]; then
+		target_id="${ssconf_basic_node:-}"
+		[ -n "${target_id}" ] || target_id="$(fss_get_current_node_id 2>/dev/null || true)"
+		case "${target_id}" in
+		''|*[!0-9]*)
+			;;
+		*)
+			case "${ss_basic_type}" in
+			0|3|4|5|8)
+				if [ "${ss_basic_type}" != "0" ] || [ "${ss_basic_ss_obfs}" != "tls" ]; then
+					if HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" sh "${hot_single}" stage "${target_id}"; then
+						if [ ! -f "${hot_single_dns_flag}" ] || ( unset_lock() { :; }; reload_dns_process ); then
+							if [ -f "${hot_single_dns_flag}" ]; then
+								rm -f "${hot_single_dns_flag}" >/dev/null 2>&1 || true
+								if [ -n "${ss_basic_server:-}" ] && type is_domain >/dev/null 2>&1 && is_domain "${ss_basic_server}" >/dev/null 2>&1; then
+									type refresh_current_node_server_ip_runtime >/dev/null 2>&1 && refresh_current_node_server_ip_runtime >/dev/null 2>&1 || true
+									type add_current_server_ip_to_ignlist >/dev/null 2>&1 && add_current_server_ip_to_ignlist "${CURRENT_NODE_SERVER_RESOLVED_IP:-${ss_basic_server_ip:-}}"
+								fi
+							fi
+							if [ "${LINUX_VER:-}" != "26" ] && [ -w "${FSS_TCP_FASTOPEN_FILE:-/proc/sys/net/ipv4/tcp_fastopen}" ]; then
+								case "${ss_basic_type}" in
+								5) _hot_tfo="${ss_basic_trojan_tfo:-0}" ;;
+								8) _hot_tfo="${ss_basic_hy2_tfo:-0}" ;;
+								*) _hot_tfo="${ss_basic_tfo:-0}" ;;
+								esac
+								if [ "${_hot_tfo}" = "1" ]; then
+									echo 3 > "${FSS_TCP_FASTOPEN_FILE:-/proc/sys/net/ipv4/tcp_fastopen}" 2>/dev/null || true
+								else
+									echo 1 > "${FSS_TCP_FASTOPEN_FILE:-/proc/sys/net/ipv4/tcp_fastopen}" 2>/dev/null || true
+								fi
+							fi
+							if [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
+								_fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
+								_fp_x_sig="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
+								_fp_x_jsig="$(fss_fp_file_sig "${_fp_x_conf}" 2>/dev/null || true)"
+								_fp_x_pid="$(pidof xray 2>/dev/null | awk 'NF == 1 {print $1}')"
+								[ -n "${_fp_x_pid}" ] && _fp_x_proc="$(fss_fp_proc_identity "${_fp_x_pid}" 2>/dev/null || true)"
+								if [ -n "${_fp_x_sig}" ] && [ -n "${_fp_x_jsig}" ] && [ -n "${_fp_x_proc}" ]; then
+									fss_fp_publish xray "${_fp_x_sig}" >/dev/null 2>&1 || true
+									fss_fp_publish xray_json "${_fp_x_jsig}" >/dev/null 2>&1 || true
+									fss_fp_publish xray_proc_id "${_fp_x_proc}" >/dev/null 2>&1 || true
+								fi
+							fi
+							type get_proxy_server_ip >/dev/null 2>&1 && get_proxy_server_ip >/dev/null 2>&1 || true
+							write_numbers >/dev/null 2>&1 || true
+							type fss_record_node_name_snapshot >/dev/null 2>&1 && fss_record_node_name_snapshot
+							dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
+							echo_date "[reload-node] 已通过 Xray API 无重启热切换至节点 #${target_id}（hot，未重启代理与防火墙）。"
+							return 0
+						fi
+						echo_date "[reload-node] 单节点热切换后联动刷新 DNS 失败，降级尝试轻量重载代理..."
+					else
+						echo_date "[reload-node] 单节点热切换未命中条件，降级尝试轻量重载代理..."
+					fi
+				fi
+				;;
+			esac
 			;;
 		esac
 	fi
