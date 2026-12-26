@@ -2279,6 +2279,21 @@
 		var lastNotice = null;
 		var nextTempId = stagedNodes.length + 1;
 		var stagedSeq = stagedNodes.length;
+		/* This private cache never enters getStagedNodes(), the VM or #82.
+		 * Keep the original baseline separate from the latest cancel point. */
+		var stagedEdits = opts.stagedEdits || Object.create(null);
+		stagedNodes.forEach(function(entry) {
+			var seq = /^node_draft_(\d+)$/.exec(entry.stagedId);
+			if (seq) stagedSeq = Math.max(stagedSeq, Number(seq[1]));
+		});
+		nextTempId = stagedSeq + 1;
+		function stagedIndex(uid, locator) {
+			for (var i = 0; i < stagedNodes.length; i++) {
+				var e = stagedNodes[i];
+				if (e.op === 'edit' && e.uid === uid && e.locator === locator) return i;
+			}
+			return -1;
+		}
 
 		function collectActiveSecrets() {
 			var list = extraSecrets.slice();
@@ -2383,12 +2398,19 @@
 				return {ok: false, code: 'NODE_NOT_FOUND', target: notFoundTarget, fallbackToFirst: false};
 			}
 			// Clear previous node transient state completely -> ZERO cross-writing between nodes!
+			var idx = stagedIndex(rec.uid, rec.locator);
+			var edit = idx < 0 ? null : stagedEdits[stagedNodes[idx].stagedId];
 			var hyd = hydrateNodeFields(rec, parsed.schema);
+			if (edit && edit.uid === rec.uid && edit.locator === rec.locator) {
+				hyd.fields = edit.snapshot.fields;
+				hyd.preservedHidden = edit.snapshot.preservedHidden;
+				hyd.secrets = edit.snapshot.secrets;
+			} else edit = null;
 			mode = 'edit';
 			currentUid = rec.uid;
 			currentLocator = rec.locator;
 			currentNodeRecord = rec;
-			currentBaselineDoc = deepClone(isObj(rec._doc) ? rec._doc : {});
+			currentBaselineDoc = deepClone(edit ? edit.doc : (isObj(rec._doc) ? rec._doc : {}));
 			notFoundTarget = null;
 			continueAdd = false; // Never active in edit mode!
 			saveAsCopyChoice = false;
@@ -2522,15 +2544,16 @@
 		}
 
 		/* Compute field-level diff between localSnapshot and current draft (NEVER exposes raw secrets!) */
-		function computeLocalDiff() {
-			if (!localSnapshot || mode === 'empty' || mode === 'not_found') {
+		function computeLocalDiff(baseline) {
+			baseline = baseline || localSnapshot;
+			if (!baseline || mode === 'empty' || mode === 'not_found') {
 				return {dirty: false, aliasOnly: false, connectionChanged: false, changedFields: [], entries: [], untouched: []};
 			}
 			var vis = computeFieldVisibility(draftFields, edition, mode);
 			var entries = [];
 			var changedFields = [];
 			var connectionChanged = false;
-			var origType = localSnapshot.fields.type;
+			var origType = baseline.fields.type;
 			var curType = draftFields.type;
 
 			if (mode === 'edit' && curType !== origType) {
@@ -2548,7 +2571,7 @@
 				var k = fd.canonical;
 				if (!vis.visible[k] && mode === 'add') continue;
 				if (fd.sensitive) {
-					var bSec = nstr(localSnapshot.secrets[k]);
+					var bSec = nstr(baseline.secrets[k]);
 					var aSec = nstr(secretVaultDraft[k]);
 					if (aSec !== bSec) {
 						changedFields.push(k);
@@ -2559,7 +2582,7 @@
 						});
 					}
 				} else {
-					var bVal = nstr(localSnapshot.fields[k]);
+					var bVal = nstr(baseline.fields[k]);
 					var aVal = nstr(draftFields[k]);
 					if (k === 'hy2_port' && vis.visible.hy2_port) {
 						var nh = normalizeHy2PortSpec(aVal);
@@ -2795,7 +2818,11 @@
 		/* Build Schema 1 & Schema 2 commit records (internal real payload + strictly redacted public preview!) */
 		function buildNodeStoragePayloads(targetLocator, isCopy) {
 			var vis = computeFieldVisibility(draftFields, edition, mode);
-			var diff = computeLocalDiff();
+			/* Schema 1 carries deltas, so the second edit must also include fields
+			 * staged by the first, even though the local cancel point has advanced. */
+			var idx = mode === 'edit' && !isCopy ? stagedIndex(currentUid, currentLocator) : -1;
+			var edit = idx >= 0 ? stagedEdits[stagedNodes[idx].stagedId] : null;
+			var diff = computeLocalDiff(edit && edit.original);
 			var tn = normType(draftFields.type);
 			var activeSec = collectActiveSecrets();
 			var baseDoc = (mode === 'edit' && isObj(currentBaselineDoc)) ? deepClone(currentBaselineDoc) : {};
@@ -2984,7 +3011,6 @@
 				return {ok: false, code: 'SUBSCRIPTION_COPY_REQUIRED', requiresLocalCopy: true, defaultMigrateRoles: false, preview: pv};
 			}
 
-			stagedSeq += 1;
 			var isCopy = pv.requiresLocalCopy && pv.saveAsCopy;
 			var assignedLoc = pv.targetLocator;
 			var assignedUid = mode === 'add'
@@ -3007,11 +3033,17 @@
 				}
 			}
 
+			var editing = mode === 'edit' && !isCopy;
+			var idx = editing ? stagedIndex(assignedUid, assignedLoc) : -1;
+			var previous = idx >= 0 ? stagedNodes[idx] : null;
+			var stagedId = previous ? previous.stagedId : 'node_draft_' + String(++stagedSeq);
+			var original = previous && stagedEdits[stagedId] ? stagedEdits[stagedId].original : localSnapshot;
+			var totalDiff = previous ? computeLocalDiff(original) : pv.diff;
 			var safeName = sanitizeForLog(trimStr(normDraft.name), activeSec);
-			var safeBeforeName = sanitizeForLog(mode === 'edit' && !isCopy ? nstr(localSnapshot.fields.name) : '', activeSec);
+			var safeBeforeName = sanitizeForLog(editing ? nstr(original.fields.name) : '', activeSec);
 
 			var entry = {
-				stagedId: 'node_draft_' + String(stagedSeq),
+				stagedId: stagedId,
 				op: mode === 'add' ? 'add' : (isCopy ? 'save_as_copy' : 'edit'),
 				uid: assignedUid,
 				originalUid: isCopy ? currentUid : null,
@@ -3027,7 +3059,15 @@
 				affectedServices: pv.affectedServices.slice(),
 				payloadsRedacted: pv.payloadsRedacted
 			};
-			stagedNodes.push(entry);
+			/* Return this edit's delta to the caller, but present one net change in the review list. */
+			var pending = extendObj({}, entry, {diff: totalDiff});
+			var reverted = previous && !totalDiff.dirty;
+			if (reverted) {
+				stagedNodes.splice(idx, 1);
+				delete stagedEdits[stagedId];
+			} else if (previous) {
+				stagedNodes[idx] = pending;
+			} else stagedNodes.push(pending);
 
 			// Push strictly redacted draft intent into #82 cross-page draftSession without touching unrelated intents (e.g. DNS)
 			if (draftSession && typeof draftSession.setIntent === 'function') {
@@ -3043,9 +3083,9 @@
 						scope: 'node.config',
 						sensitive: false,
 						before: safeBeforeName,
-						after: sanitizeForLog(safeName + ' [type=' + entry.type + ', changed=' + pv.diff.changedFields.join(',') + ']', activeSec),
+						after: reverted ? safeBeforeName : sanitizeForLog(safeName + ' [type=' + entry.type + ', changed=' + totalDiff.changedFields.join(',') + ']', activeSec),
 						affected: pv.affectedServices.length ? pv.affectedServices.slice() : ['node.' + assignedUid],
-						unchanged: pv.untouched.slice()
+						unchanged: totalDiff.untouched.slice()
 					});
 				} catch (eD) {}
 			}
@@ -3071,6 +3111,10 @@
 						preservedHidden: deepClone(preservedHidden),
 						secrets: deepClone(secretVaultDraft)
 					};
+					if (!reverted) stagedEdits[stagedId] = {
+						uid: assignedUid, locator: assignedLoc, original: original,
+						snapshot: localSnapshot, doc: currentBaselineDoc
+					};
 					secretVaultBaseline = deepClone(secretVaultDraft);
 					Object.keys(secretModified).forEach(function(k) { secretModified[k] = false; });
 				}
@@ -3080,6 +3124,7 @@
 				lastNotice = {level: 'info', text: isCopy ? copyMsg : ('已将节点「' + safeName + '」的修改加入草稿（未激活）。')};
 			}
 
+			if (reverted) lastNotice = {level: 'info', text: '节点已恢复原值，已移除该节点的草稿。'};
 			return {
 				ok: true,
 				entry: deepClone(entry),
