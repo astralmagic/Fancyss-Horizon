@@ -8805,7 +8805,8 @@ var textFilePollStates = {};
 function get_backend_action_profile(script, flag, arg){
 	var profile = {
 		logMode: "none",
-		logDelay: 1500
+		logDelay: 1500,
+		startLogOnAck: false
 	};
 	if(flag && (flag == "1" || flag == "2")){
 		return profile;
@@ -8814,8 +8815,10 @@ function get_backend_action_profile(script, flag, arg){
 		profile.logMode = "realtime";
 		if (script == "ss_conf.sh" || script == "ss_update.sh") {
 			profile.logDelay = 1800;
-		} else if (script == "ss_config.sh" && (arg == "reload_node" || arg == "start_shunt_hot" || arg == "save_only")) {
-			profile.logDelay = 300;
+		} else if (script == "ss_config.sh") {
+			// ss_config.sh truncates /tmp/upload/ss_log.txt before http_response, so polling
+			// can start immediately on ack without risking stale XU6J03M6 from a prior run.
+			profile.startLogOnAck = true;
 		}
 	}
 	return profile;
@@ -8945,6 +8948,10 @@ function push_data(script, arg, obj, flag){
 					//do nothing
 				}else{
 					if (actionProfile.logMode != "realtime") {
+						get_realtime_log();
+					} else if (actionProfile.startLogOnAck && realtimeLogStartTimer) {
+						clearTimeout(realtimeLogStartTimer);
+						realtimeLogStartTimer = null;
 						get_realtime_log();
 					}
 				}

@@ -196,27 +196,6 @@ hot_switch_remove_rule() {
 		--rule-tag "${rule_tag}" >/dev/null 2>&1 || return 1
 }
 
-hot_switch_add_outbound_from_file() {
-	local outbound_file="$1"
-	local work_dir="$2"
-	local seq="$3"
-	local ado_file="${work_dir}/ado_${seq}.json"
-	local ret=0
-
-	[ -x "${XRAY_BIN}" ] || return 1
-	[ -s "${outbound_file}" ] || return 1
-	{
-		printf '{"outbounds":[\n'
-		cat "${outbound_file}"
-		printf '\n]}\n'
-	} > "${ado_file}" || return 1
-
-	run "${XRAY_BIN}" api ado --server="${XRAY_API_SERVER}" "${ado_file}" >/dev/null 2>&1
-	ret=$?
-	rm -f "${ado_file}" >/dev/null 2>&1 || true
-	return "${ret}"
-}
-
 hot_switch_add_outbounds_batch() {
 	local outbounds_json_file="$1"
 	local work_dir="$2"
@@ -253,7 +232,7 @@ hot_switch_slurp_planned_outbounds() {
 		printf '[]\n' > "${out_file}"
 		return $?
 	fi
-	run jq -s '.' "$@" > "${out_file}" 2>/dev/null
+	run jq -s '.' -- "$@" > "${out_file}" 2>/dev/null
 }
 
 hot_switch_routes_match_runtime() {
@@ -280,9 +259,10 @@ hot_switch_config_skeleton_ok() {
 		and (((.inbounds // []) | map(select(.protocol == "dokodemo-door" and .port == 3333)) | length) >= 1)
 		and (((.outbounds // []) | map(select(.tag == "api")) | length) == 1)
 		and ((.routing.rules // []) | type == "array")
-		and ((.routing.rules[0].inboundTag // []) == ["api-in"] and (.routing.rules[0].outboundTag // "") == "api")
+		and ((.routing.rules | length) >= 2)
+		and ((.routing.rules[0].inboundTag // []) == ["api-in"] and (.routing.rules[0].outboundTag // "") == "api" and ((.routing.rules[0].ruleTag // "") == ""))
 		and (((.routing.rules[-1].ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$")))
-		and (((.routing.rules // []) | map(select(.inboundTag == ["api-in"] and .outboundTag == "api")) | length) == 1)
+		and (((.routing.rules // []) | map(select(.inboundTag == ["api-in"] and .outboundTag == "api" and ((.ruleTag // "") == ""))) | length) == 1)
 		and (((.routing.rules // []) | map(select(((.ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$")))) | length) == 1)
 		and (((.routing.rules // []) | map(select(
 			(.inboundTag != ["api-in"])
@@ -501,13 +481,15 @@ hot_switch_normalize_outbound_file() {
 		return 1
 	fi
 
-	# Single jq read for outbound server address + SS-2022 password normalization metadata
-	meta_raw="$(run jq -r '
+	# Single jq read for outbound server address + SS-2022 password normalization metadata (fail-closed)
+	if ! meta_raw="$(run jq -r '
 		([.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // ""),
 		(.protocol // ""),
 		(if (.protocol // "") == "shadowsocks" and ((.settings.servers? | type) == "array") then (.settings.servers[0].method // "") else "" end),
 		(if (.protocol // "") == "shadowsocks" and ((.settings.servers? | type) == "array") then (.settings.servers[0].password // "") else "" end)
-	' "${dst_file}" 2>/dev/null || true)"
+	' "${dst_file}" 2>/dev/null)"; then
+		return 1
+	fi
 	{
 		IFS= read -r ob_addr || true
 		IFS= read -r ss_proto || true
@@ -517,7 +499,7 @@ hot_switch_normalize_outbound_file() {
 ${meta_raw}
 EOF
 	if [ -n "${addr_out_file}" ]; then
-		printf '%s\n' "${ob_addr}" > "${addr_out_file}" 2>/dev/null || true
+		printf '%s\n' "${ob_addr}" > "${addr_out_file}" 2>/dev/null || return 1
 	fi
 
 	# Parity with normalize_ss2022_password() in ssconfig.sh for base64-wrapped 2022-* passwords
@@ -716,6 +698,7 @@ EOF
 
 		gen_ts="$(date +%s 2>/dev/null || echo 0)"
 		: > "${work}/add_plan.tsv" || exit 1
+		: > "${work}/bypass_plan.tsv" || exit 1
 		: > "${work}/added_tags.txt" || exit 1
 		: > "${work}/unlisted_domains.txt" || exit 1
 		prev_tag=""
@@ -743,7 +726,8 @@ EOF
 				exit 1
 			fi
 			hop_addr=""
-			[ -r "${addr_file}" ] && IFS= read -r hop_addr < "${addr_file}" || true
+			[ -r "${addr_file}" ] || exit 1
+			IFS= read -r hop_addr < "${addr_file}" || true
 			hot_switch_collect_unlisted_domain "${norm_file}" "${work}/unlisted_domains.txt" "${hop_addr}" || exit 1
 			pick="$(hot_switch_pick_tag_and_action "${work}/previous.json" "${norm_file}" "${hop_id}" "${gen_ts}" "${reserved_tags}")" || exit 1
 			action="${pick%%|*}"
@@ -751,6 +735,7 @@ EOF
 			[ -n "${assigned_tag}" ] || exit 1
 			reserved_tags="${reserved_tags} ${assigned_tag}"
 
+			printf '%s|%s|%s\n' "${assigned_tag}" "${norm_file}" "${hop_addr}" >> "${work}/bypass_plan.tsv" || exit 1
 			if [ "${action}" = "add" ]; then
 				tagged_file="${work}/add_${hop_seq}.json"
 				run jq --arg tag "${assigned_tag}" '. + {"tag": $tag}' "${norm_file}" > "${tagged_file}" 2>/dev/null || exit 1
@@ -772,23 +757,23 @@ EOF
 			exit 2
 		fi
 
+		# Step 3: Write/refresh Fail-Closed bypass rules for every target/chain hop before any API write
+		if [ -s "${work}/bypass_plan.tsv" ]; then
+			while IFS='|' read -r bp_tag bp_file bp_addr; do
+				[ -n "${bp_tag}" ] || continue
+				if ! hot_switch_bypass_outbound_server "${bp_file}" "${bp_addr}"; then
+					hot_switch_log "写入出站 ${bp_tag} 绕过规则失败，降级重载。"
+					exit 1
+				fi
+			done < "${work}/bypass_plan.tsv"
+		fi
+
 		if [ ! -s "${work}/add_plan.tsv" ] && [ "${target_tag}" = "${old_outbound_tag}" ]; then
 			hot_switch_log "目标节点 #${target_id}（${target_tag}）与当前运行态出站一致，跳过出站与路由变更。"
 		else
 			if ! hot_switch_slurp_planned_outbounds "${work}/add_plan.tsv" "${work}/added_obs.json"; then
 				hot_switch_log "聚合待注入出站配置失败，降级重载。"
 				exit 1
-			fi
-
-			# Step 3: Write Fail-Closed bypass rules for every outbound to be injected before any API write
-			if [ -s "${work}/add_plan.tsv" ]; then
-				while IFS='|' read -r plan_seq plan_tag plan_file plan_addr; do
-					[ -n "${plan_tag}" ] || continue
-					if ! hot_switch_bypass_outbound_server "${plan_file}" "${plan_addr}"; then
-						hot_switch_log "写入出站 ${plan_tag} 绕过规则失败，降级重载。"
-						exit 1
-					fi
-				done < "${work}/add_plan.tsv"
 			fi
 
 			new_default_tag="fss_default__g${gen_ts}"
@@ -804,8 +789,17 @@ EOF
 			}
 
 			apply_routes_xapi() {
-				: > "${work}/route_mutated" || true
 				if ! hot_switch_add_rule "${new_default_tag}" "${target_tag}"; then
+					return 1
+				fi
+				# xapi-tool v0.2.2 exits 0 even on gRPC errors; confirm new catch-all is live BEFORE deleting old_default_tag.
+				if ! run "${XAPI_TOOL_BIN}" routing-list-rule --server "${XRAY_API_SERVER}" > "${work}/live.json" 2>/dev/null; then
+					return 1
+				fi
+				if ! run jq -e --arg new_t "${new_default_tag}" --arg target "${target_tag}" --arg old_t "${old_default_tag}" '
+					any(.rules[]?; .rule_tag == $new_t and .tag == $target)
+					and any(.rules[]?; .rule_tag == $old_t)
+				' "${work}/live.json" >/dev/null 2>&1; then
 					return 1
 				fi
 				if ! hot_switch_remove_rule "${old_default_tag}"; then
@@ -821,17 +815,23 @@ EOF
 					return 0
 				fi
 				if [ -s "${work}/live.json" ]; then
-					rb_flags="$(run jq -r --arg old_t "${old_default_tag}" --arg new_t "${new_default_tag}" '
-						(if any(.rules[]?; .rule_tag == $old_t) then "1" else "0" end) + "|" +
+					rb_flags="$(run jq -r --arg old_t "${old_default_tag}" --arg old_ob "${old_outbound_tag}" --arg new_t "${new_default_tag}" '
+						(if any(.rules[]?; .rule_tag == $old_t and .tag == $old_ob) then "1" else "0" end) + "|" +
 						(if any(.rules[]?; .rule_tag == $new_t) then "1" else "0" end)
 					' "${work}/live.json" 2>/dev/null || printf '0|0')"
 					has_old="${rb_flags%%|*}"
 					has_new="${rb_flags#*|}"
-					# Zero-gap rollback: restore old default catch-all BEFORE removing the staged rule
+					# Zero-gap rollback: restore and live-confirm old default catch-all BEFORE removing staged rule
 					if [ "${has_old}" != "1" ]; then
-						hot_switch_add_rule "${old_default_tag}" "${old_outbound_tag}" >/dev/null 2>&1 || true
+						if hot_switch_add_rule "${old_default_tag}" "${old_outbound_tag}" >/dev/null 2>&1 &&
+							run "${XAPI_TOOL_BIN}" routing-list-rule --server "${XRAY_API_SERVER}" > "${work}/live.json" 2>/dev/null &&
+							run jq -e --arg old_t "${old_default_tag}" --arg old_ob "${old_outbound_tag}" '
+								any(.rules[]?; .rule_tag == $old_t and .tag == $old_ob)
+							' "${work}/live.json" >/dev/null 2>&1; then
+							has_old="1"
+						fi
 					fi
-					if [ "${has_new}" = "1" ]; then
+					if [ "${has_old}" = "1" ] && [ "${has_new}" = "1" ]; then
 						hot_switch_remove_rule "${new_default_tag}" >/dev/null 2>&1 || true
 					fi
 					if hot_switch_routes_match_runtime "${XRAY_RUNTIME_CONF}" "${work}/live.json"; then
@@ -847,11 +847,9 @@ EOF
 				trap '' INT TERM
 				if [ -f "${work}/next_ready" ] && [ ! -f "${work}/next.json" ]; then
 					if mv -f "${work}/previous.json" "${XRAY_RUNTIME_CONF}" 2>/dev/null; then
-						if [ -f "${work}/route_mutated" ]; then
-							if ! restore_routes_rollback; then
-								routes_ok="0"
-								hot_switch_log "无法确认 Xray 已恢复旧路由表，交由代理重载恢复。"
-							fi
+						if ! restore_routes_rollback; then
+							routes_ok="0"
+							hot_switch_log "无法确认 Xray 已恢复旧路由表，交由代理重载恢复。"
 						fi
 					else
 						routes_ok="0"
@@ -889,17 +887,21 @@ EOF
 				fi
 			fi
 
-			# Step 5: Construct next.json, atomically persist, switch default rule via xapi-tool and verify readback
+			# Step 5: Construct next.json (keeping $target at outbounds[0] and api last), persist, switch via xapi-tool and verify readback
 			if ! run jq -e --arg target "${target_tag}" --arg new_rule_tag "${new_default_tag}" --slurpfile added "${work}/added_obs.json" '
 				($added[0] | map(.tag)) as $add_tags
 				| (((.outbounds // []) | map(select((.tag // "") as $t | ($add_tags | index($t)) == null))) + $added[0]) as $merged_obs
 				| select(any($merged_obs[]; .tag == $target))
 				| (.routing.rules // []) as $rules
-				| ($rules | map(select(.inboundTag == ["api-in"] and .outboundTag == "api"))) as $api_rules
+				| ($rules | map(select(.inboundTag == ["api-in"] and .outboundTag == "api" and ((.ruleTag // "") == "")))) as $api_rules
 				| ($rules | map(select((.ruleTag // "") == "fss_in_ipv6_exit"))) as $ipv6_rules
 				| ($rules | map(select(((.ruleTag // "") | test("^fss_default(__g[0-9]+(_[0-9]+)?)?$"))))) as $default_rules
 				| select(($api_rules | length) == 1 and ($default_rules | length) == 1)
-				| .outbounds = $merged_obs
+				| .outbounds = (
+					($merged_obs | map(select(.tag == $target)))
+					+ ($merged_obs | map(select(.tag != $target and .tag != "api")))
+					+ ($merged_obs | map(select(.tag == "api")))
+				)
 				| .routing.rules = (
 					$api_rules
 					+ $ipv6_rules

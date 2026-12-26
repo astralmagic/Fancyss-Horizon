@@ -164,11 +164,19 @@ if cmd == "routing-add-rule":
     if os.environ.get("FAKE_XAPI_ADD_RULE_FAIL_PREFIX") and rule_tag.startswith(os.environ["FAKE_XAPI_ADD_RULE_FAIL_PREFIX"]):
         log("XAPI_ADD_RULE_FAIL_PREFIX:" + rule_tag)
         sys.exit(1)
+    if os.environ.get("FAKE_XAPI_ADD_RULE_SILENT_NOOP_PREFIX") and rule_tag.startswith(os.environ["FAKE_XAPI_ADD_RULE_SILENT_NOOP_PREFIX"]):
+        log("XAPI_ADD_RULE_SILENT_NOOP_PREFIX:" + rule_tag)
+        print('{{"ok":1}}')
+        sys.exit(0)
     state = json.loads(state_path.read_text(encoding="utf-8"))
     live_tags = {{o.get("tag") for o in state.get("outbounds", [])}}
     if target_tag not in live_tags:
         log("XAPI_ADD_RULE_MISSING_OUTBOUND:" + target_tag)
         sys.exit(1)
+    if any(r.get("rule_tag") == rule_tag for r in state.get("rules", [])):
+        log("XAPI_ADD_RULE_DUP:" + rule_tag)
+        print('{{"ok":1}}')
+        sys.exit(0)
     state.setdefault("rules", []).append({{"rule_tag": rule_tag, "tag": target_tag}})
     state_path.write_text(json.dumps(state), encoding="utf-8")
     print('{{"ok":1}}')
@@ -873,6 +881,9 @@ hot_switch_single_node 10
             live_tags = sorted(o["tag"] for o in final_state["outbounds"])
             self.assertEqual(disk_tags, ["api", "fss_ipv6_out", "proxy10", "proxy20", "proxy90"])
             self.assertEqual(live_tags, ["api", "fss_ipv6_out", "proxy10", "proxy20", "proxy90"])
+            # M2: primary proxy MUST stay at outbounds[0] and api (freedom) MUST stay last
+            self.assertEqual(final_conf["outbounds"][0]["tag"], "proxy10")
+            self.assertEqual(final_conf["outbounds"][-1]["tag"], "api")
 
             # Verify longrun tuning applied to newly added TCP outbounds
             p10 = next(o for o in final_conf["outbounds"] if o["tag"] == "proxy10")
@@ -1129,13 +1140,16 @@ hot_switch_single_node 10
             expected_tags = ["api", "fss_ipv6_out", "proxy21", "proxy22", "proxy90", "proxy91"]
             self.assertEqual(sorted(o["tag"] for o in final_conf["outbounds"]), expected_tags)
             self.assertEqual(sorted(o["tag"] for o in final_state["outbounds"]), expected_tags)
+            # M2: primary proxy MUST remain outbounds[0] and api last even after 20+ GC cycles
+            self.assertEqual(final_conf["outbounds"][0]["tag"], "proxy22")
+            self.assertEqual(final_conf["outbounds"][-1]["tag"], "api")
             rule_tags = [r.get("ruleTag", "api") for r in final_conf["routing"]["rules"]]
             self.assertEqual(rule_tags[:2], ["api", "fss_in_ipv6_exit"])
             self.assertRegex(rule_tags[2], r"^fss_default__g\d+(_\d+)?$")
             self.assertEqual(len(rule_tags), 3)
             self.assertEqual(final_conf["routing"]["rules"][-1]["outboundTag"], "proxy22")
 
-            # Verify can_reuse_wan_xray_config() accepts generation-tagged fss_default__g* on a non-chained config
+            # Verify both can_reuse_wan_xray_config() and fss_xray_attach_hot_switch_skeleton() accept post-GC config
             non_chain_conf = root / "non_chain_gen_rule.json"
             single_conf = json.loads(ctx["xray_conf"].read_text(encoding="utf-8"))
             single_conf["outbounds"] = [
@@ -1147,7 +1161,7 @@ hot_switch_single_node 10
                 {"type": "field", "ruleTag": rule_tags[2], "network": "tcp,udp", "outboundTag": "proxy22"},
             ]
             non_chain_conf.write_text(json.dumps(single_conf), encoding="utf-8")
-            reuse_fn = extract_fns(SSCONFIG_PATH, "can_reuse_wan_xray_config")
+            reuse_fn = extract_fns(SSCONFIG_PATH, "can_reuse_wan_xray_config", "fss_xray_attach_hot_switch_skeleton")
             reuse_res = run_sh(
                 f"""
 run() {{ "$@"; }}
@@ -1158,9 +1172,13 @@ ss_basic_mode=2
 ss_basic_type=4
 ss_basic_xray_node_hot_switch=1
 can_reuse_wan_xray_config "{non_chain_conf}" 22
+fss_xray_attach_hot_switch_skeleton "{non_chain_conf}" 22
 """
             )
             self.assertEqual(reuse_res.returncode, 0, reuse_res.stdout + reuse_res.stderr)
+            reattached = json.loads(non_chain_conf.read_text(encoding="utf-8"))
+            self.assertEqual(reattached["outbounds"][0]["tag"], "proxy22")
+            self.assertEqual(reattached["outbounds"][-1]["tag"], "api")
 
     def test_p2a_xapi_routing_silent_noop_adrules_fallback_and_noop_shortcut(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1178,14 +1196,15 @@ can_reuse_wan_xray_config "{non_chain_conf}" 22
             }
             hops = {"10": ["10", "20"]}
 
-            # 1. No-op shortcut: re-applying identical active node skips ado and all routing writes
+            # 1. No-op shortcut: re-applying identical active node skips ado & routing writes while refreshing ignlist bypass
             c_noop = root / "noop"
             c_noop.mkdir()
             ctx_noop = self._run_hot_switch_harness(c_noop, initial, nodes, {}, "hot_switch_single_node 1")
             self.assertEqual(ctx_noop["res"].returncode, 0, ctx_noop["res"].stdout + ctx_noop["res"].stderr)
             self.assertFalse(ctx_noop["xray_log"].exists())
+            self.assertIn("-! add ignlist 203.0.113.1", ctx_noop["ipset_log"].read_text(encoding="utf-8").splitlines())
 
-            # 2. routing-add-rule silent no-op (rc=0 without mutating Xray) -> caught by readback, fast rollback, 0 adrules
+            # 2. H1 regression: routing-add-rule silent no-op (rc=0 without mutating Xray) MUST NOT delete old_default_tag
             c_add_noop = root / "add_noop"
             c_add_noop.mkdir()
             add_noop_flag = c_add_noop / "add_noop"
@@ -1201,6 +1220,7 @@ can_reuse_wan_xray_config "{non_chain_conf}" 22
             self.assertNotEqual(ctx_add["res"].returncode, 0)
             log_add = ctx_add["xray_log"].read_text(encoding="utf-8").splitlines()
             self.assertIn("XAPI_ADD_RULE_SILENT_NOOP", log_add)
+            self.assertNotIn("XAPI_RM_RULE:fss_default", log_add)
             self.assertFalse(any(l.startswith("XRAY_ADRULES:") for l in log_add), log_add)
             self.assertIn("XAPI_RM:proxy10", log_add)
             self.assertIn("XAPI_RM:proxy20", log_add)
@@ -1255,7 +1275,7 @@ can_reuse_wan_xray_config "{non_chain_conf}" 22
             self.assertEqual(sorted(o["tag"] for o in s_fb["outbounds"]), ["api", "proxy1"])
             self.assertEqual(s_fb["rules"], [{"rule_tag": "", "tag": "api"}, {"rule_tag": "fss_default", "tag": "proxy1"}])
 
-            # 5. Double rollback failure (both xapi-tool rollback and adrules fail) -> Fail-Closed keeps live outbounds intact
+            # 5. Double rollback failure (both xapi-tool rollback remove and adrules fail) -> Fail-Closed keeps live outbounds intact
             c_dbl = root / "double_rollback_fail"
             c_dbl.mkdir()
             dbl_rb = c_dbl / "rb_mismatch"
@@ -1277,6 +1297,64 @@ can_reuse_wan_xray_config "{non_chain_conf}" 22
             self.assertIn("XRAY_ADRULES_FAIL", log_dbl)
             self.assertNotIn("XAPI_RM:proxy10", log_dbl)
             self.assertNotIn("XAPI_RM:proxy20", log_dbl)
+
+            # 6. H2 regression: rollback routing-add-rule silent no-op + adrules fail MUST NOT delete new_default_tag
+            c_h2 = root / "h2_rollback_add_noop"
+            c_h2.mkdir()
+            h2_initial = json.loads(json.dumps(initial))
+            h2_initial["routing"]["rules"][-1]["ruleTag"] = "fss_default__g100"
+            h2_rb = c_h2 / "rb_mismatch"
+            h2_rb.write_text("1", encoding="utf-8")
+            ctx_h2 = self._run_hot_switch_harness(
+                c_h2,
+                h2_initial,
+                nodes,
+                hops,
+                "hot_switch_single_node 10",
+                extra_env={
+                    "FAKE_READBACK_MISMATCH_ONCE_FILE": str(h2_rb),
+                    "FAKE_XAPI_ADD_RULE_SILENT_NOOP_PREFIX": "fss_default__g100",
+                    "FAKE_ADRULES_FAIL": "1",
+                },
+            )
+            self.assertNotEqual(ctx_h2["res"].returncode, 0)
+            log_h2 = ctx_h2["xray_log"].read_text(encoding="utf-8").splitlines()
+            self.assertIn("XAPI_ADD_RULE_SILENT_NOOP_PREFIX:fss_default__g100", log_h2)
+            # Only the forward removal of fss_default__g100 happened; the staged rule MUST remain live (0 gap!)
+            rm_rules_h2 = [l for l in log_h2 if l.startswith("XAPI_RM_RULE:")]
+            self.assertEqual(rm_rules_h2, ["XAPI_RM_RULE:fss_default__g100"], log_h2)
+            s_h2 = json.loads(ctx_h2["xray_state"].read_text(encoding="utf-8"))
+            self.assertEqual(len(s_h2["rules"]), 2)
+            self.assertEqual(s_h2["rules"][-1]["tag"], "proxy10")
+            self.assertNotIn("XAPI_RM:proxy10", log_h2)
+
+            # 7. M1 & Low #3 regressions: malformed outbound fails closed; degenerate/misordered skeletons rejected
+            bad_ob = root / "bad_ob.json"
+            bad_ob.write_text('{"protocol":"vless","settings":"bad"}\n', encoding="utf-8")
+            good_ob = root / "good_ob.json"
+            good_ob.write_text(json.dumps(ob10), encoding="utf-8")
+            degen_skel = root / "degen_skel.json"
+            degen_cfg = json.loads(json.dumps(initial))
+            degen_cfg["routing"]["rules"] = [
+                {"type": "field", "inboundTag": ["api-in"], "ruleTag": "fss_default", "outboundTag": "api"}
+            ]
+            degen_skel.write_text(json.dumps(degen_cfg), encoding="utf-8")
+            misord_skel = root / "misord_skel.json"
+            misord_cfg = json.loads(json.dumps(initial))
+            misord_cfg["routing"]["rules"] = list(reversed(misord_cfg["routing"]["rules"]))
+            misord_skel.write_text(json.dumps(misord_cfg), encoding="utf-8")
+
+            m1_res = run_sh(
+                f"""
+run() {{ "$@"; }}
+FSS_XRAY_HOT_SWITCH_SKIP_SOURCE=1 FSS_XRAY_HOT_SWITCH_LIB_ONLY=1 . "{HOT_SWITCH_PATH}"
+! hot_switch_normalize_outbound_file "{bad_ob}" "{root}/out_bad.json" "" "{root}/addr_bad.txt"
+! hot_switch_normalize_outbound_file "{good_ob}" "{root}/out_good.json" "" "{root}/no_such_dir/addr.txt"
+! hot_switch_config_skeleton_ok "{degen_skel}"
+! hot_switch_config_skeleton_ok "{misord_skel}"
+"""
+            )
+            self.assertEqual(m1_res.returncode, 0, m1_res.stdout + m1_res.stderr)
 
 
 class ReloadNodeOnlyP1IntegrationTests(unittest.TestCase):
@@ -1560,35 +1638,104 @@ ss_basic_mode=7
     def test_p2a_frontend_fast_action_log_delay(self):
         asp_path = ROOT / "fancyss/webs/Module_shadowsocks.asp"
         text = asp_path.read_text(encoding="utf-8-sig")
-        start = text.index("function get_backend_action_profile(")
-        end = text.index("function schedule_realtime_log_start(", start)
+        start = text.index("var realtimeLogStartTimer = null;")
+        end = text.index("function get_subscription_log_layero()", start)
         snippet = text[start:end]
         node_script = (
-            snippet
+            """
+const events = [];
+let nextTimerId = 1;
+const timers = new Map();
+global.setTimeout = (fn, ms) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, ms });
+    events.push("SET_TIMER:" + id + ":" + ms);
+    return id;
+};
+global.clearTimeout = (id) => {
+    timers.delete(id);
+    events.push("CLEAR_TIMER:" + id);
+};
+let logEl = { value: "stale" };
+global.E = () => logEl;
+global.showSSLoadingBar = () => events.push("SHOW_BAR");
+global.attach_schema2_postsave_marker = () => {};
+global.refreshpage = () => events.push("REFRESH");
+global.get_realtime_log = () => events.push("START_LOG");
+let lastAjax = null;
+global.$ = { ajax: (opts) => { lastAjax = opts; } };
+"""
+            + snippet
             + """
-const out = {
+const profiles = {
     reload_node: get_backend_action_profile("ss_config.sh", undefined, "reload_node"),
+    reload_combo: get_backend_action_profile("ss_config.sh", undefined, "reload_node-status"),
     shunt_hot: get_backend_action_profile("ss_config.sh", undefined, "start_shunt_hot"),
-    save_only: get_backend_action_profile("ss_config.sh", undefined, "save_only"),
     full_start: get_backend_action_profile("ss_config.sh", undefined, "start"),
     legacy_two_arg: get_backend_action_profile("ss_config.sh"),
     conf_backup: get_backend_action_profile("ss_conf.sh"),
     flag_silent: get_backend_action_profile("ss_config.sh", "1", "reload_node"),
     should_rt: should_use_realtime_log("ss_config.sh", undefined, "reload_node"),
 };
-process.stdout.write(JSON.stringify(out));
+
+// Scenario A: ss_config.sh reload_node early http_response ack cancels 1500ms fallback and starts log immediately
+events.length = 0;
+timers.clear();
+push_data("ss_config.sh", "reload_node", { fss_node_current: "5" });
+lastAjax.beforeSend();
+const reqA = JSON.parse(lastAjax.data);
+const beforeAckEvents = events.slice();
+lastAjax.success({ result: reqA.id });
+const afterAckEvents = events.slice();
+
+// Scenario B: slow httpdb where 1500ms fallback timer fires BEFORE success -> success must NOT double-start log
+events.length = 0;
+timers.clear();
+push_data("ss_config.sh", "start", { ss_basic_mode: "2" });
+lastAjax.beforeSend();
+const reqB = JSON.parse(lastAjax.data);
+const [tidB, entryB] = [...timers.entries()][0];
+timers.delete(tidB);
+entryB.fn();
+lastAjax.success({ result: reqB.id });
+const lateAckEvents = events.slice();
+
+// Scenario C: ss_conf.sh (does NOT truncate before ack) keeps 1800ms timer and does NOT early-start on success
+events.length = 0;
+timers.clear();
+push_data("ss_conf.sh", "4", "");
+lastAjax.beforeSend();
+const reqC = JSON.parse(lastAjax.data);
+lastAjax.success({ result: reqC.id });
+const confAckEvents = events.slice();
+
+process.stdout.write(JSON.stringify({ profiles, beforeAckEvents, afterAckEvents, lateAckEvents, confAckEvents }));
 """
         )
         res = subprocess.run(["node", "-e", node_script], text=True, capture_output=True, check=True, timeout=15)
         out = json.loads(res.stdout)
-        self.assertEqual(out["reload_node"], {"logMode": "realtime", "logDelay": 300})
-        self.assertEqual(out["shunt_hot"], {"logMode": "realtime", "logDelay": 300})
-        self.assertEqual(out["save_only"], {"logMode": "realtime", "logDelay": 300})
-        self.assertEqual(out["full_start"], {"logMode": "realtime", "logDelay": 1500})
-        self.assertEqual(out["legacy_two_arg"], {"logMode": "realtime", "logDelay": 1500})
-        self.assertEqual(out["conf_backup"], {"logMode": "realtime", "logDelay": 1800})
-        self.assertEqual(out["flag_silent"], {"logMode": "none", "logDelay": 1500})
-        self.assertTrue(out["should_rt"])
+        p = out["profiles"]
+        self.assertEqual(p["reload_node"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
+        self.assertEqual(p["reload_combo"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
+        self.assertEqual(p["shunt_hot"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
+        self.assertEqual(p["full_start"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
+        self.assertEqual(p["legacy_two_arg"], {"logMode": "realtime", "logDelay": 1500, "startLogOnAck": True})
+        self.assertEqual(p["conf_backup"], {"logMode": "realtime", "logDelay": 1800, "startLogOnAck": False})
+        self.assertEqual(p["flag_silent"], {"logMode": "none", "logDelay": 1500, "startLogOnAck": False})
+        self.assertTrue(p["should_rt"])
+
+        # Scenario A: beforeSend schedules safe 1500ms (never 300ms); ack cancels it and immediately starts log
+        self.assertTrue(any(e.endswith(":1500") for e in out["beforeAckEvents"]), out["beforeAckEvents"])
+        self.assertNotIn("START_LOG", out["beforeAckEvents"])
+        self.assertEqual(out["afterAckEvents"].count("START_LOG"), 1, out["afterAckEvents"])
+        self.assertTrue(any(e.startswith("CLEAR_TIMER:") for e in out["afterAckEvents"]), out["afterAckEvents"])
+
+        # Scenario B: timer already started log -> late ack does not double-start
+        self.assertEqual(out["lateAckEvents"].count("START_LOG"), 1, out["lateAckEvents"])
+
+        # Scenario C: ss_conf.sh keeps 1800ms delay and does not early-start on ack
+        self.assertTrue(any(e.endswith(":1800") for e in out["confAckEvents"]), out["confAckEvents"])
+        self.assertNotIn("START_LOG", out["confAckEvents"])
 
 
 if __name__ == "__main__":
