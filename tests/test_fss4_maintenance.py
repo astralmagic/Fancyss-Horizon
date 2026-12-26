@@ -605,6 +605,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         self.assertIn("fss4-network.js", build_src)
         self.assertIn("fss4-health.js", build_src)
         self.assertIn("fss4-nodes.js", build_src)
+        self.assertIn("fss4-shunt-rules.js", build_src)
         self.assertIn("ss_fss4_bridge.sh", build_src)
         js_case = re.search(r'for fss4_js in \./shadowsocks/res/fss4-\*\.js;[\s\S]*?case "\$\{fss4_js##\*/\}" in\s*\n\s*([A-Za-z0-9_.|-]+)\)', build_src)
         self.assertIsNotNone(js_case, "build.sh fss4-*.js allowlist case missing")
@@ -627,6 +628,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-network.js",
             "shadowsocks/res/fss4-health.js",
             "shadowsocks/res/fss4-nodes.js",
+            "shadowsocks/res/fss4-shunt-rules.js",
         ):
             self.assertIn(req_js, allowlisted_js)
         self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
@@ -707,17 +709,42 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                         asp_js = sorted({f"shadowsocks/res/{m}" for m in re.findall(r'src="/res/(fss4-[^"]+\.js)"', mod_text)})
                         self.assertEqual(asp_js, fss4_js, f"ASP script tags must match packaged res/fss4-*.js in {platform} {pkgtype}")
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-maintenance.js").read(), MAINT_JS.read_bytes())
+                        self.assertEqual(tf.extractfile("shadowsocks/res/fss4-shunt-rules.js").read(), (ROOT / "fancyss/res/fss4-shunt-rules.js").read_bytes())
+                        self.assertIn("shadowsocks/res/shunt_manifest.json.js", names)
+                        packed_manifest_bytes = tf.extractfile("shadowsocks/res/shunt_manifest.json.js").read()
+                        src_manifest_bytes = (ROOT / "fancyss/res/shunt_manifest.json.js").read_bytes()
+                        self.assertEqual(packed_manifest_bytes, src_manifest_bytes, f"shunt_manifest.json.js mismatch in {platform} {pkgtype}")
+                        mchk = subprocess.run(
+                            [self.node_bin, "-e", (
+                                "const vm=require('node:vm');const src=require('node:fs').readFileSync(0,'utf8');"
+                                "const ctx={window:{}};"
+                                "vm.runInNewContext(src,ctx);"
+                                "const arr=ctx.window.SHUNT_PRESET_MANIFEST||ctx.SHUNT_PRESET_MANIFEST;"
+                                "if(!Array.isArray(arr)||arr.length!==40) process.exit(2);"
+                                "process.stdout.write(JSON.stringify(arr.map(x=>x.id)));"
+                            )],
+                            input=packed_manifest_bytes,
+                            capture_output=True,
+                            timeout=20,
+                        )
+                        self.assertEqual(mchk.returncode, 0, f"packed shunt_manifest.json.js invalid in {platform} {pkgtype}: {mchk.stderr.decode()}")
+                        self.assertEqual(len(json.loads(mchk.stdout.decode("utf-8"))), 40, f"expected 40 presets in {platform} {pkgtype}")
 
                     self.assertIn('id="fss4-maint-main"', mod_text)
                     self.assertIn('id="fss4-maint-update"', mod_text)
                     self.assertIn('data-fss4-maint-route="main"', mod_text)
                     self.assertIn('data-fss4-maint-route="update"', mod_text)
                     self.assertNotRegex(mod_text, r'id="fss4-maint-(?:main|update)"[^>]*data-fss4-hash')
-                    sm = re.search(r'<script type="text/javascript" id="fss4-maintenance-page-script">([\s\S]*?)</script>', mod_text)
-                    self.assertIsNotNone(sm, f"bootstrap script removed in {platform} {pkgtype}")
-                    chk = subprocess.run([self.node_bin, "-e", "new (require('vm').Script)(require('fs').readFileSync(0,'utf8'))"],
-                                         input=sm.group(1).encode("utf-8"), capture_output=True, timeout=20)
-                    self.assertEqual(chk.returncode, 0, f"packed {platform} {pkgtype} bootstrap syntax error: {chk.stderr.decode()}")
+                    self.assertIn('data-fss4-shunt-route="rules"', mod_text)
+                    self.assertIn('data-fss4-shunt-route="library"', mod_text)
+                    self.assertIn('data-fss4-shunt-route="custom"', mod_text)
+                    self.assertNotRegex(mod_text, r'id="fss4-shunt-(?:rules|presets|custom)-main"[^>]*data-fss4-hash')
+                    for script_id in ("fss4-maintenance-page-script", "fss4-shunt-rules-page-script"):
+                        sm = re.search(rf'<script type="text/javascript" id="{script_id}">([\s\S]*?)</script>', mod_text)
+                        self.assertIsNotNone(sm, f"{script_id} removed in {platform} {pkgtype}")
+                        chk = subprocess.run([self.node_bin, "-e", "new (require('vm').Script)(require('fs').readFileSync(0,'utf8'))"],
+                                             input=sm.group(1).encode("utf-8"), capture_output=True, timeout=20)
+                        self.assertEqual(chk.returncode, 0, f"packed {platform} {pkgtype} {script_id} syntax error: {chk.stderr.decode()}")
                     if pkgtype == "lite":
                         self.assertNotIn("shadowsocks/ss/rules/chn.acl", names)
                         self.assertNotIn("shadowsocks/ss/rules/gfwlist.acl", names)
