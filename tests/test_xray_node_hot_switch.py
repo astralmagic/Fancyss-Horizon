@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_partial_reload import extract_shell_function
+from test_partial_reload import eval_js_router, extract_shell_function
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1167,6 +1167,171 @@ dbus() {{ echo "DBUS:$*" >> '{events}'; }}
             ev3 = events.read_text(encoding="utf-8").splitlines()
             self.assertIn("HOT_SINGLE:stage 18", ev3)
             self.assertIn("LIGHT_PROXY", ev3)
+
+            # Case 5 (Gap 2): Residual IPv6 FSS_FC_GUARD6 blocks reload_node_only before touching anything
+            events.write_text("", encoding="utf-8")
+            res_g6 = run_sh(
+                base + "\nss_basic_xray_node_hot_switch=1\nip6tables() { [ \"$4\" = FSS_FC_GUARD6 ]; }\nreload_node_only\n"
+            )
+            self.assertNotEqual(res_g6.returncode, 0)
+            self.assertEqual(events.read_text(encoding="utf-8").strip(), "")
+
+            # Case 6 (Gap 1): Dedicated IPv6 node exit allows hot_single ONLY (never falls through to Tier 2 light)
+            events.write_text("", encoding="utf-8")
+            res_v6_ok = run_sh(
+                base
+                + "\nss_basic_xray_node_hot_switch=1\nss_basic_proxy_ipv6=1\nss_basic_proxy_ipv6_outbound=node\n"
+                + 'firewall_profile_matches() { echo "FW_CHECK:$1" >> \'' + str(events) + "'; [ \"$1\" = 1 ]; }\n"
+                + "reload_node_only\n"
+            )
+            self.assertEqual(res_v6_ok.returncode, 0, res_v6_ok.stderr)
+            ev_v6_ok = events.read_text(encoding="utf-8").splitlines()
+            self.assertIn("FW_CHECK:1", ev_v6_ok)
+            self.assertIn("HOT_SINGLE:stage 18", ev_v6_ok)
+            self.assertNotIn("LIGHT_PROXY", ev_v6_ok)
+
+            events.write_text("", encoding="utf-8")
+            res_v6_miss = run_sh(
+                base
+                + "\nss_basic_xray_node_hot_switch=1\nss_basic_proxy_ipv6=1\nss_basic_proxy_ipv6_outbound=node\n"
+                + 'firewall_profile_matches() { echo "FW_CHECK:$1" >> \'' + str(events) + "'; [ \"$1\" = 1 ]; }\n"
+                + "HOT_SINGLE_RC=1 reload_node_only\n"
+            )
+            self.assertNotEqual(res_v6_miss.returncode, 0)
+            ev_v6_miss = events.read_text(encoding="utf-8").splitlines()
+            self.assertIn("HOT_SINGLE:stage 18", ev_v6_miss)
+            self.assertNotIn("LIGHT_PROXY", ev_v6_miss)
+
+    def test_firewall_profile_matches_dedicated_ipv6_node_exit_and_guard6(self):
+        fns = extract_fns(
+            SSCONFIG_PATH,
+            "ipv6_proxy_enabled",
+            "get_ipv6_proxy_outbound_mode",
+            "ipv6_proxy_core_is_xray",
+            "ipv6_proxy_runtime_mode",
+            "firewall_profile",
+            "firewall_profile_matches",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fp_file = root / "fw_profile"
+            fp_file.write_text("2:xray:0:tproxy_v6\n", encoding="utf-8")
+            script = f"""
+{fns}
+FIREWALL_PROFILE="{fp_file}"
+mangle=0
+ss_basic_mode=2
+ss_basic_type=4
+ss_basic_proxy_ipv6=1
+ss_basic_proxy_ipv6_outbound=node
+ssconf_basic_node=18
+ipv6_proxy_has_rule_policy() {{ return 1; }}
+ipv6_rule_policy_requires_restart() {{ return 1; }}
+ipv6_proxy_resolve_node_id() {{ echo "${{V6_EXIT_NODE:-9}}"; }}
+iptables() {{ [ "$2" = nat ]; }}
+ip6tables() {{ [ "${{HAS_GUARD6:-0}}" = "1" ] && [ "$4" = FSS_FC_GUARD6 ]; }}
+
+# Default call (allow_ipv6_node_hot=0) MUST reject outbound=node (protects Tier 2 light)
+ss_basic_xray_node_hot_switch=1
+! firewall_profile_matches
+
+# Hot switch disabled -> still rejects even with arg 1
+ss_basic_xray_node_hot_switch=0
+! firewall_profile_matches 1
+
+# Non-Mode-7 + hot switch enabled + active/target both tproxy_v6 (primary 18 != ipv6 exit 9) -> ALLOW
+ss_basic_xray_node_hot_switch=1
+firewall_profile_matches 1
+
+# Switching primary to match IPv6 exit node (18 == 18 -> target becomes tproxy != active tproxy_v6) -> REJECT
+V6_EXIT_NODE=18
+! firewall_profile_matches 1
+
+# Residual FSS_FC_GUARD6 -> REJECT even when profiles match
+V6_EXIT_NODE=9
+HAS_GUARD6=1
+! firewall_profile_matches 1
+
+# Mode 7 -> REJECT even with arg 1
+HAS_GUARD6=0
+ss_basic_mode=7
+! firewall_profile_matches 1
+"""
+            res = run_sh(script)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_frontend_in_place_current_node_edit_routes_to_reload_node_non_mode7_only(self):
+        # Schema 2 in-place edit of current node #5 in Mode 2 -> reload_node
+        res_s2 = eval_js_router(
+            {
+                "fss_node_5": "eyJwb3J0IjoiOTQ0MyJ9",
+                "fss_node_config_ts": "1700000001",
+                "fss_node_catalog_ts": "1700000001",
+            },
+            dom={"ss_basic_mode": {"value": "2"}, "ssconf_basic_node": {"value": "5"}},
+            db_ss={"ss_basic_mode": "2", "ssconf_basic_node": "5"},
+        )
+        self.assertEqual(res_s2["action"], "reload_node")
+
+        # Schema 1 in-place edit of current node #5 in Mode 2 -> reload_node
+        res_s1 = eval_js_router(
+            {"ssconf_basic_port_5": "9443", "ssconf_basic_trojan_sni_5": "new.example.com"},
+            dom={"ss_basic_mode": {"value": "2"}, "ssconf_basic_node": {"value": "5"}},
+            db_ss={"ss_basic_mode": "2", "ssconf_basic_node": "5"},
+        )
+        self.assertEqual(res_s1["action"], "reload_node")
+
+        # Switch node 5 -> 6 AND edit node 6 in Mode 2 -> reload_node
+        res_sw_edit = eval_js_router(
+            {
+                "fss_node_current": "6",
+                "fss_node_current_identity": "v1:n6",
+                "fss_node_6": "eyJwb3J0IjoiOTQ0MyJ9",
+                "fss_node_config_ts": "1700000002",
+            },
+            dom={"ss_basic_mode": {"value": "2"}, "ssconf_basic_node": {"value": "6"}},
+            db_ss={"ss_basic_mode": "2", "ssconf_basic_node": "5"},
+        )
+        self.assertEqual(res_sw_edit["action"], "reload_node")
+
+        # Editing a NON-current node (#9 while active is #5) -> start
+        res_other_s2 = eval_js_router(
+            {"fss_node_9": "eyJwb3J0IjoiOTQ0MyJ9", "fss_node_config_ts": "1700000003"},
+            dom={"ss_basic_mode": {"value": "2"}, "ssconf_basic_node": {"value": "5"}},
+            db_ss={"ss_basic_mode": "2", "ssconf_basic_node": "5"},
+        )
+        self.assertEqual(res_other_s2["action"], "start")
+
+        res_other_s1 = eval_js_router(
+            {"ssconf_basic_port_9": "9443"},
+            dom={"ss_basic_mode": {"value": "2"}, "ssconf_basic_node": {"value": "5"}},
+            db_ss={"ss_basic_mode": "2", "ssconf_basic_node": "5"},
+        )
+        self.assertEqual(res_other_s1["action"], "start")
+
+        # Mode 7 in-place edit MUST remain full restart ("start")
+        res_m7 = eval_js_router(
+            {"fss_node_5": "eyJwb3J0IjoiOTQ0MyJ9", "fss_node_config_ts": "1700000004"},
+            dom={"ss_basic_mode": {"value": "7"}, "ssconf_basic_node": {"value": "5"}},
+            db_ss={"ss_basic_mode": "7", "ssconf_basic_node": "5"},
+        )
+        self.assertEqual(res_m7["action"], "start")
+
+        # Bare metadata timestamp without matching fss_node_<cur> -> start
+        res_ts_only = eval_js_router(
+            {"fss_node_config_ts": "1700000005"},
+            dom={"ss_basic_mode": {"value": "2"}, "ssconf_basic_node": {"value": "5"}},
+            db_ss={"ss_basic_mode": "2", "ssconf_basic_node": "5"},
+        )
+        self.assertEqual(res_ts_only["action"], "start")
+
+        # In-place edit combined with global ss_basic_tfo or mode change -> start
+        res_tfo = eval_js_router(
+            {"fss_node_5": "eyJwb3J0IjoiOTQ0MyJ9", "fss_node_config_ts": "1700000006", "ss_basic_tfo": "1"},
+            dom={"ss_basic_mode": {"value": "2"}, "ssconf_basic_node": {"value": "5"}},
+            db_ss={"ss_basic_mode": "2", "ssconf_basic_node": "5"},
+        )
+        self.assertEqual(res_tfo["action"], "start")
 
 
 if __name__ == "__main__":
