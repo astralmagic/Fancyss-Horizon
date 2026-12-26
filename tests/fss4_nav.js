@@ -883,7 +883,10 @@ suite('zero-node, stopped-service, single-node and shunt states all avoid dead e
 });
 
 function stagePackages() {
-    const hashInput = ['build.sh', 'fancyss/webs/Module_shadowsocks.asp', 'fancyss/res/ss-menu.js', 'fancyss/res/fss4-nav.js', 'fancyss/res/fss4-nav.css']
+    const assets = fs.readdirSync(path.join(ROOT, 'fancyss/res'))
+        .filter(name => /^fss4-.*\.(js|css)$/.test(name)).sort().map(name => 'fancyss/res/' + name);
+    const hashInput = ['build.sh', 'fancyss/webs/Module_shadowsocks.asp', 'fancyss/res/ss-menu.js',
+        'fancyss/res/shunt_manifest.json.js', ...assets]
         .map(f => fs.readFileSync(path.join(ROOT, f))).join('|');
     const hash = crypto.createHash('sha256').update(hashInput).digest('hex').slice(0, 20);
     const cacheRoot = path.join(os.tmpdir(), 'fss4-nav-stage-cache', hash);

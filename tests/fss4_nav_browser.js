@@ -15,7 +15,7 @@
 //     FSS_BROWSER="$(command -v google-chrome || command -v chromium)" \
 //     FSS4_BROWSER_STRICT=1 FSS4_NAV_EVIDENCE_DIR="$RUNNER_TEMP/fss4-nav-evidence" node tests/fss4_nav_browser.js
 //   Strict mode (FSS4_BROWSER_STRICT=1) fails instead of skipping when browser/puppeteer-core are unavailable,
-//   and writes browser-evidence.json containing exactly 84 named checks per package (4 packages by default).
+//   and writes browser-evidence.json with 84 navigation checks and 9 cross-page scenarios per package.
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -26,6 +26,7 @@ const http = require('node:http');
 const { spawnSync } = require('node:child_process');
 const { createJQueryLite } = require('./fss4_dom_harness.js');
 const { stagePackages } = require('./fss4_nav.js');
+const { runCrossPage } = require('./fss4_cross_page.js');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -1001,7 +1002,9 @@ async function main() {
 
             assert.equal(pkgReport.checks.length, 84, key + ' must keep exactly 84 named evidence checks');
             await page.close();
-            console.log('BROWSER OK', key, pkgReport.checks.length, 'checks');
+            pkgReport.crossPage = await runCrossPage(browser, staged.dirs[key], arch, typ);
+            assert.equal(pkgReport.crossPage.length, 9, key + ' must pass all cross-page scenarios');
+            console.log('BROWSER OK', key, pkgReport.checks.length, 'checks', pkgReport.crossPage.length, 'cross-page scenarios');
         }
         if (!pkgFilter) assert.equal(Object.keys(report.packages).length, 4, 'all four packages must produce browser evidence');
         fs.writeFileSync(path.join(evidenceDir, 'browser-evidence.json'), JSON.stringify(report, null, 2));
