@@ -17,6 +17,7 @@ import base64
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -234,6 +235,9 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
     psl = doc.get("packageSchemaLifecycleMatrix", [])
     if len(psl) != 32:
         errors.append(f"packageSchemaLifecycleMatrix expected 32 entries, got {len(psl)}")
+    psl_ids = {row["id"] for row in F.build_package_schema_lifecycle_matrix()}
+    if {row.get("id") for row in psl} != psl_ids:
+        errors.append("packageSchemaLifecycleMatrix must cover each lifecycle exactly once")
     for entry in psl:
         check_layers(f"psl:{entry.get('id')}", entry)
         for req in PSL_REQUIRED_FIELDS:
@@ -247,6 +251,8 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
     preset_cov = fpc.get("shuntPresetCoverage", [])
     if len(preset_cov) != 40:
         errors.append(f"fieldAndPresetCoverage.shuntPresetCoverage expected 40 entries, got {len(preset_cov)}")
+    if {pc.get("id") for pc in preset_cov} != {row["id"] for row in parse_shunt_manifest_js(SHUNT_MANIFEST_JS)}:
+        errors.append("shuntPresetCoverage IDs must match the installed manifest")
     for pc in preset_cov:
         for k in ("located", "operable", "commit", "recovery"):
             if pc.get(k) not in VALID_STATUSES:
@@ -264,6 +270,9 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
         errors.append(f"performanceBenchmarks.scaleTiers mismatch: {perf.get('scaleTiers')!r}")
     if len(perf.get("matrix", [])) != 16:
         errors.append(f"performanceBenchmarks.matrix expected 16 (4 pkg x 4 scale), got {len(perf.get('matrix', []))}")
+    expected_tiers = {(pkg, n) for pkg in ("hnd_full", "hnd_lite", "hnd_v8_full", "hnd_v8_lite") for n in (0, 1, 50, 500)}
+    if {(row.get("package"), row.get("nodeCount")) for row in perf.get("matrix", [])} != expected_tiers:
+        errors.append("performanceBenchmarks.matrix duplicate or missing package/scale pair")
     for row in perf.get("matrix", []):
         if row.get("status") not in VALID_STATUSES:
             errors.append(f"perf:{row.get('id')}: illegal status {row.get('status')!r}")
@@ -282,6 +291,11 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
 
     if gate.get("releaseReady") is True:
         blockers: list[str] = []
+        if gate.get("blockingReasons") or gate.get("verdict") == "BLOCKED":
+            blockers.append("releaseGate")
+        for pc in preset_cov:
+            if any(pc.get(k) != "pass" for k in ("located", "operable", "commit", "recovery")):
+                blockers.append(f"preset:{pc.get('id')}")
         for it in sub_issues:
             if it.get("issue") == 93:
                 continue
@@ -291,6 +305,13 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
         for c in cases80:
             if not _layer_ready_for_release(c.get("layers") or {}, allow_packaged_na=True):
                 blockers.append(f"case:{c.get('id')}")
+            columns = c.get("verificationColumns") or {}
+            for col in CASE80_VERIFICATION_COLUMNS:
+                if col == "packagedRegression" and c.get("layers", {}).get("packaged") == "not_applicable":
+                    if columns.get(col) == "not_applicable":
+                        continue
+                if columns.get(col) != "pass":
+                    blockers.append(f"case:{c.get('id')}.{col}")
         for s in scenarios:
             if not _layer_ready_for_release(s.get("layers") or {}, allow_packaged_na=False):
                 blockers.append(f"scenario:{s.get('id')}")
@@ -303,16 +324,24 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
         for entry in psl:
             if entry.get("applicable") and not _layer_ready_for_release(entry.get("layers") or {}, allow_packaged_na=False):
                 blockers.append(f"psl:{entry.get('id')}")
-        if (
-            perf.get("status") != "pass"
-            or str(perf.get("device", "")).upper() == "TBD"
-            or str(perf.get("tolerance", "")).upper() == "TBD"
-            or any(
-                row.get("status") != "pass" or int(row.get("runsRecorded", 0)) < int(row.get("minRuns", 5))
-                for row in perf.get("matrix", [])
-            )
-        ):
+        def confirmed(value: Any) -> bool:
+            return isinstance(value, str) and value.strip().upper() not in ("", "TBD")
+
+        if perf.get("status") != "pass" or not all(confirmed(perf.get(k)) for k in ("device", "firmware", "tolerance")):
             blockers.append("performanceBenchmarks")
+        for row in perf.get("matrix", []):
+            runs, minimum = row.get("runsRecorded"), row.get("minRuns")
+            if (row.get("status") != "pass" or type(runs) is not int or type(minimum) is not int
+                    or runs < minimum or minimum < perf.get("minRuns", 5)
+                    or not all(confirmed(row.get(k)) for k in ("device", "firmware", "tolerance", "packageDigest"))):
+                blockers.append(f"performance:{row.get('id')}")
+            for name in perf.get("metrics", []):
+                metric = (row.get("metrics") or {}).get(name) or {}
+                for mid, high in (("median", "max"), ("baseline3610Median", "baseline3610Max")):
+                    values = metric.get(mid), metric.get(high)
+                    if (not all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values)
+                            or values[0] > values[1]):
+                        blockers.append(f"performance:{row.get('id')}.{name}")
         if blockers:
             errors.append(f"anti-inflation violation: releaseReady=true with incomplete gates: {blockers[:10]}")
 
@@ -1165,12 +1194,21 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
                     item["layers"] = {"source": "pass", "packaged": "pass", "runtime_loaded": "pass", "hardware": "pass"}
                     item["runtimeEvidence"] = dict(rt_ev)
                     item["hardwareEvidence"] = dict(hw_ev)
+            for case in g["phase0Cases"]:
+                case["verificationColumns"] = dict.fromkeys(CASE80_VERIFICATION_COLUMNS, "pass")
+            for preset in g["fieldAndPresetCoverage"]["shuntPresetCoverage"]:
+                preset.update(located="pass", operable="pass", commit="pass", recovery="pass")
+            g["releaseGate"].update(verdict="READY", blockingReasons=[])
+            g["performanceBenchmarks"]["firmware"] = "388.8"
             g["performanceBenchmarks"]["status"] = "pass"
             g["performanceBenchmarks"]["device"] = "AX86U"
             g["performanceBenchmarks"]["tolerance"] = "+5%"
             for row in g["performanceBenchmarks"]["matrix"]:
                 row["status"] = "pass"
                 row["runsRecorded"] = 5
+                row.update(device="AX86U", firmware="388.8", tolerance="+5%", packageDigest="0" * 64)
+                for metric in row["metrics"].values():
+                    metric.update(median=1, max=2, baseline3610Median=1, baseline3610Max=2)
             g["releaseGate"]["releaseReady"] = True
             for ln in VALID_LAYERS:
                 g["releaseGate"]["summaryCountsByLayer"][ln] = {"pass": 30, "fail": 0, "untested": 0, "not_applicable": 0}
@@ -1178,6 +1216,30 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
 
         green = make_all_green_clone()
         self.assertEqual(validate_acceptance_matrix(green), [], "synthetic all-green clone must pass baseline validator")
+        for key in ("located", "operable", "commit", "recovery"):
+            incomplete = copy.deepcopy(green)
+            incomplete["fieldAndPresetCoverage"]["shuntPresetCoverage"][-1][key] = "untested"
+            self.assertTrue(validate_acceptance_matrix(incomplete), key)
+        for key in CASE80_VERIFICATION_COLUMNS:
+            incomplete = copy.deepcopy(green)
+            incomplete["phase0Cases"][-1]["verificationColumns"][key] = "fail"
+            self.assertTrue(validate_acceptance_matrix(incomplete), key)
+        for group in ("packageSchemaLifecycleMatrix", "performanceBenchmarks", "fieldAndPresetCoverage"):
+            duplicate = copy.deepcopy(green)
+            rows = duplicate[group]
+            if group == "performanceBenchmarks":
+                rows = rows["matrix"]
+            elif group == "fieldAndPresetCoverage":
+                rows = rows["shuntPresetCoverage"]
+            rows[1] = copy.deepcopy(rows[0])
+            self.assertTrue(validate_acceptance_matrix(duplicate), group)
+        for key, value in (("packageDigest", "TBD"), ("minRuns", 0), ("metrics", {})):
+            incomplete = copy.deepcopy(green)
+            incomplete["performanceBenchmarks"]["matrix"][0][key] = value
+            self.assertTrue(validate_acceptance_matrix(incomplete), key)
+        contradictory = copy.deepcopy(green)
+        contradictory["releaseGate"]["blockingReasons"] = ["hardware_pending"]
+        self.assertTrue(validate_acceptance_matrix(contradictory))
 
         # 1) Single P1 predecessor incomplete blocks releaseReady=True
         p1_inc = make_all_green_clone()
