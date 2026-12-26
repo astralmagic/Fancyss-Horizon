@@ -12,6 +12,7 @@ XRAY_RUNTIME_CONF="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
 HOT_SWITCH_STATE_DIR="${HOT_SWITCH_STATE_DIR:-/tmp/fancyss_xray_hot_switch}"
 HOT_SWITCH_LOCK_FILE="${HOT_SWITCH_LOCK_FILE:-/var/lock/fss_xray_hot_switch.lock}"
 HOT_NEED_DNS_RELOAD_FILE="${HOT_NEED_DNS_RELOAD_FILE:-${HOT_SWITCH_STATE_DIR}/need_dns_reload}"
+HOT_SWITCH_DESYNC_FILE="${HOT_SWITCH_DESYNC_FILE:-${HOT_SWITCH_STATE_DIR}/desync}"
 HOT_NODE_DOMAINS_FILE="${HOT_NODE_DOMAINS_FILE:-/tmp/ss_node_domains.txt}"
 
 hot_switch_log() {
@@ -24,6 +25,33 @@ hot_switch_log() {
 
 hot_switch_ensure_state_dir() {
 	mkdir -p "${HOT_SWITCH_STATE_DIR}" >/dev/null 2>&1 || return 1
+}
+
+hot_switch_runtime_identity() {
+	local pids="" pid="" match_pid="" match_count=0 start_t=""
+	pids="$(pidof xray 2>/dev/null || true)"
+	[ -n "${pids}" ] || return 1
+	for pid in ${pids}; do
+		case "${pid}" in
+		''|*[!0-9]*) continue ;;
+		esac
+		if [ -r "/proc/${pid}/cmdline" ] && tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -Fq "${XRAY_RUNTIME_CONF}"; then
+			match_pid="${pid}"
+			match_count=$((match_count + 1))
+		fi
+	done
+	if [ "${match_count}" -eq 1 ]; then
+		pid="${match_pid}"
+	elif [ "${match_count}" -eq 0 ]; then
+		pid="$(printf '%s\n' "${pids}" | awk 'NF == 1 {print $1}')"
+		[ -n "${pid}" ] || return 1
+	else
+		return 1
+	fi
+	if [ -r "/proc/${pid}/stat" ]; then
+		start_t="$(awk -F')' '{split($NF, a, " "); print a[20]}' "/proc/${pid}/stat" 2>/dev/null || true)"
+	fi
+	printf '%s|%s\n' "${pid}" "${start_t}"
 }
 
 hot_switch_mktemp_dir() {
@@ -261,10 +289,12 @@ hot_switch_validate_planned_batch() {
 		and all($added[0][]; type == "object" and ((.tag // "") | type == "string" and length > 0) and ((.protocol // "") | type == "string" and length > 0))
 		and (
 			($added[0] | map(.tag)) as $add_tags
+			| ((.outbounds // []) | map(.tag // "") | map(select(length > 0))) as $prev_tags
 			| (($add_tags | unique | length) == ($add_tags | length))
+			and all($add_tags[]; . as $t | ($prev_tags | index($t)) == null)
 			and (
-				((.outbounds // []) | map(select((.tag // "") as $t | ($add_tags | index($t)) == null))) as $kept
-				| ($kept | map(.tag // "") | map(select(length > 0))) as $kept_tags
+				(.outbounds // []) as $kept
+				| $prev_tags as $kept_tags
 				| ($kept + $added[0]) as $merged
 				| ($merged | map(.tag // "") | map(select(length > 0))) as $all_tags
 				| any($merged[]; .tag == $target)
@@ -366,6 +396,16 @@ hot_switch_require_ready() {
 		hot_switch_log "Xray 主进程未运行，无法执行无重启热切。"
 		return 1
 	}
+	if [ -f "${HOT_SWITCH_DESYNC_FILE}" ]; then
+		local desync_recorded="" cur_xray_id=""
+		IFS= read -r desync_recorded < "${HOT_SWITCH_DESYNC_FILE}" || true
+		cur_xray_id="$(hot_switch_runtime_identity || true)"
+		if [ -z "${desync_recorded}" ] || [ "${desync_recorded}" = "unknown" ] || [ -z "${cur_xray_id}" ] || [ "${desync_recorded}" = "${cur_xray_id}" ]; then
+			hot_switch_log "检测到此前热切 GC 写回失败导致磁盘与运行态失同步，拒绝继续热切并降级重载。"
+			return 1
+		fi
+		rm -f "${HOT_SWITCH_DESYNC_FILE}" >/dev/null 2>&1 || true
+	fi
 	if type fss_port_listened_by_bins >/dev/null 2>&1; then
 		fss_port_listened_by_bins 10085 xray || {
 			hot_switch_log "Xray 未监听本地 API 端口 10085，降级重载。"
@@ -640,7 +680,7 @@ hot_switch_pick_tag_and_action() {
 	local active_chain_tags="${6:-}"
 	local base_tag="proxy${hop_id}"
 	local tag_regex="^proxy${hop_id}(_g[0-9]+(_[0-9]+)?)?$"
-	local pick_out="" gen_tag="" seq=0
+	local pick_out="" gen_tag="" seq=0 probe_rc=0
 
 	pick_out="$(run jq -r -e \
 		--arg base "${base_tag}" \
@@ -653,10 +693,31 @@ hot_switch_pick_tag_and_action() {
 		| ($active | split("\n") | map(select(length > 0))) as $active_list
 		| ($reserved | split(" ") | map(select(length > 0))) as $reserved_list
 		| (.outbounds // []) as $obs
+		| (
+			[(.routing.rules // [])[]?.outboundTag | select(type == "string" and length > 0)]
+			| unique
+		) as $route_roots
+		| ($route_roots | until(
+			. as $cur
+			| ($cur + [
+				$obs[]
+				| select((.tag // "") as $t | ($cur | index($t)) != null)
+				| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+				| select(type == "string" and length > 0)
+			]) | unique | length == ($cur | length);
+			. as $cur
+			| ($cur + [
+				$obs[]
+				| select((.tag // "") as $t | ($cur | index($t)) != null)
+				| (.streamSettings.sockopt.dialerProxy // empty), (.proxySettings.tag // empty)
+				| select(type == "string" and length > 0)
+			]) | unique
+		)) as $live_reachable
 		| [
 			$obs[]
 			| select(
 				((.tag // "") | test($re))
+				and ((.tag // "") as $t | ($live_reachable | index($t)) != null)
 				and ((. | del(.tag)) == $want)
 				and ((.tag // "") as $t | ($reserved_list | index($t)) == null)
 			)
@@ -682,11 +743,21 @@ hot_switch_pick_tag_and_action() {
 		printf '%s\n' "${pick_out}"
 		return 0
 		;;
+	alloc\|)
+		;;
+	*)
+		return 1
+		;;
 	esac
 
 	gen_tag="proxy${hop_id}_g${gen_ts}"
-	while :; do
-		if ! run jq -e --arg tag "${gen_tag}" 'any(.outbounds[]?; .tag == $tag)' "${runtime_conf}" >/dev/null 2>&1; then
+	while [ "${seq}" -lt 1000 ]; do
+		probe_rc=0
+		run jq -e --arg tag "${gen_tag}" 'any(.outbounds[]?; .tag == $tag)' "${runtime_conf}" >/dev/null 2>&1 || probe_rc=$?
+		case "${probe_rc}" in
+		0)
+			;;
+		1)
 			case " ${reserved_tags} " in
 			*" ${gen_tag} "*) ;;
 			*)
@@ -694,10 +765,15 @@ hot_switch_pick_tag_and_action() {
 				return 0
 				;;
 			esac
-		fi
+			;;
+		*)
+			return 1
+			;;
+		esac
 		seq=$((seq + 1))
 		gen_tag="proxy${hop_id}_g${gen_ts}_${seq}"
 	done
+	return 1
 }
 
 hot_switch_list_gc_candidates() {
@@ -973,6 +1049,9 @@ EOF
 				apply_routes_adrules_fallback
 			}
 
+			run jq -r '(.outbounds // [])[]?.tag | select(type == "string" and length > 0)' "${work}/previous.json" > "${work}/prev_tags.txt" 2>/dev/null || exit 1
+			[ -s "${work}/prev_tags.txt" ] || exit 1
+
 			rollback_switch() {
 				local routes_ok="1"
 				trap '' INT TERM
@@ -988,9 +1067,13 @@ EOF
 						return 1
 					fi
 				fi
-				if [ "${routes_ok}" = "1" ] && [ -s "${work}/added_tags.txt" ]; then
+				if [ "${routes_ok}" = "1" ] && [ -s "${work}/added_tags.txt" ] && [ -s "${work}/prev_tags.txt" ]; then
 					awk '{lines[NR]=$0} END {for (i=NR; i>=1; i--) print lines[i]}' "${work}/added_tags.txt" | while IFS= read -r rb_tag; do
 						[ -n "${rb_tag}" ] || continue
+						if grep -Fxq "${rb_tag}" "${work}/prev_tags.txt" 2>/dev/null; then
+							hot_switch_log "跳过回滚删除切换前已存在的出站 ${rb_tag}。"
+							continue
+						fi
 						hot_switch_remove_outbound "${rb_tag}" >/dev/null 2>&1 || true
 					done
 				fi
@@ -1004,6 +1087,10 @@ EOF
 				plan_tags_csv=""
 				while IFS='|' read -r plan_seq plan_tag plan_file plan_addr; do
 					[ -n "${plan_tag}" ] || continue
+					if grep -Fxq "${plan_tag}" "${work}/prev_tags.txt" 2>/dev/null; then
+						hot_switch_log "待注入出站标签 ${plan_tag} 与现有运行态出站冲突，中止热切并降级重载。"
+						exit 1
+					fi
 					printf '%s\n' "${plan_tag}" >> "${work}/added_tags.txt" || exit 1
 					if [ -n "${plan_tags_csv}" ]; then
 						plan_tags_csv="${plan_tags_csv},${plan_tag}"
@@ -1021,7 +1108,9 @@ EOF
 			# Step 5: Construct next.json (keeping $target at outbounds[0] and api last), persist, switch via xapi-tool and verify readback
 			if ! run jq -e --arg target "${target_tag}" --arg new_rule_tag "${new_default_tag}" --slurpfile added "${work}/added_obs.json" '
 				($added[0] | map(.tag)) as $add_tags
-				| (((.outbounds // []) | map(select((.tag // "") as $t | ($add_tags | index($t)) == null))) + $added[0]) as $merged_obs
+				| ((.outbounds // []) | map(.tag // "") | map(select(length > 0))) as $prev_tags
+				| select(all($add_tags[]; . as $t | ($prev_tags | index($t)) == null))
+				| ((.outbounds // []) + $added[0]) as $merged_obs
 				| ($merged_obs | map(.tag // "") | map(select(length > 0))) as $all_tags
 				| select(any($merged_obs[]; .tag == $target))
 				| select(all($added[0][]; (
@@ -1093,11 +1182,14 @@ ${gc_list}
 EOF
 			if [ -s "${work}/gc_removed.txt" ]; then
 				gc_rm_lines="$(cat "${work}/gc_removed.txt" 2>/dev/null || true)"
-				if [ -n "${gc_rm_lines}" ] && run jq --arg rm_lines "${gc_rm_lines}" '
+				if [ -z "${gc_rm_lines}" ] || ! run jq --arg rm_lines "${gc_rm_lines}" '
 					($rm_lines | split("\n") | map(select(length > 0))) as $rm
 					| .outbounds = ((.outbounds // []) | map(select((.tag // "") as $t | ($rm | index($t)) == null)))
-				' "${XRAY_RUNTIME_CONF}" > "${work}/pruned.json" 2>/dev/null; then
-					mv -f "${work}/pruned.json" "${XRAY_RUNTIME_CONF}" >/dev/null 2>&1 || true
+				' "${XRAY_RUNTIME_CONF}" > "${work}/pruned.json" 2>/dev/null || [ ! -s "${work}/pruned.json" ] || ! mv -f "${work}/pruned.json" "${XRAY_RUNTIME_CONF}" >/dev/null 2>&1; then
+					desync_id="$(hot_switch_runtime_identity || printf 'unknown\n')"
+					printf '%s\n' "${desync_id}" > "${HOT_SWITCH_DESYNC_FILE}" 2>/dev/null || true
+					hot_switch_log "GC 已删除运行态出站但写回 ${XRAY_RUNTIME_CONF} 失败，标记运行态失同步并降级重载。"
+					exit 1
 				fi
 			fi
 		fi

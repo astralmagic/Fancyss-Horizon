@@ -14738,6 +14738,7 @@ reload_node_only() {
 	local hot_single="${FSS_XRAY_HOT_SWITCH_SCRIPT:-/koolshare/scripts/ss_xray_hot_switch.sh}"
 	local dns_flag="${HOT_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_shunt_hot_reload/need_dns_reload}"
 	local hot_single_dns_flag="${HOT_SINGLE_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_xray_hot_switch/need_dns_reload}"
+	local hot_single_desync_file="${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}"
 	local applied_ts_file="${HOT_APPLIED_RULE_TS_FILE:-${HOT_STATE_DIR:-/tmp/fancyss_shunt_hot_reload}/applied_rule_ts}"
 	local target_id=""
 	local shunt_default_raw=""
@@ -14835,7 +14836,7 @@ reload_node_only() {
 					local _node_domains_file="${FSS_NODE_DIRECT_RUNTIME_FILE:-/tmp/ss_node_domains.txt}"
 					local _domains_bak="" _domains_existed="0" _unlisted_d=""
 					rm -f "${hot_single_dns_flag}" >/dev/null 2>&1 || true
-					HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
+					HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_SWITCH_DESYNC_FILE="${hot_single_desync_file}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
 					if [ "${_hot_rc}" = "2" ] && [ -s "${hot_single_dns_flag}" ]; then
 						echo_date "[reload-node] 检测到未收录节点域名，先联动刷新 DNS 解析服务再执行无重启热切..."
 						_domains_bak="${_node_domains_file}.hotbak.$$"
@@ -14853,7 +14854,7 @@ reload_node_only() {
 						if ( unset_lock() { :; }; reload_dns_process ); then
 							rm -f "${_domains_bak}" >/dev/null 2>&1 || true
 							_hot_rc=0
-							HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
+							HOT_NEED_DNS_RELOAD_FILE="${hot_single_dns_flag}" HOT_SWITCH_DESYNC_FILE="${hot_single_desync_file}" HOT_NODE_DOMAINS_FILE="${_node_domains_file}" sh "${hot_single}" stage "${target_id}" || _hot_rc=$?
 						else
 							if [ "${_domains_existed}" = "1" ] && [ -f "${_domains_bak}" ]; then
 								mv -f "${_domains_bak}" "${_node_domains_file}" >/dev/null 2>&1 || true
@@ -14898,6 +14899,9 @@ reload_node_only() {
 						dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
 						echo_date "[reload-node] 已通过 Xray API 无重启热切换至节点 #${target_id}（hot，未重启代理与防火墙）。"
 						return 0
+					fi
+					if [ -f "${hot_single_desync_file}" ]; then
+						type fss_fp_clear_xray >/dev/null 2>&1 && fss_fp_clear_xray
 					fi
 					echo_date "[reload-node] 单节点热切换未命中条件，降级尝试轻量重载代理..."
 				fi

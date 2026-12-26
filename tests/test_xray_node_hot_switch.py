@@ -1598,6 +1598,194 @@ hot_switch_single_node 10
             self.assertRegex(conf_h3["routing"]["rules"][-1]["ruleTag"], r"^fss_default__g\d+(_\d+)?$")
             self.assertEqual(conf_h3["routing"]["rules"][-1]["outboundTag"], "proxy30")
 
+    def test_p2a_round2_regressions_h2_gc_desync_and_m4_tag_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nodes_456 = {
+                str(i): {"type": "4", "outbound": make_outbound("vless", f"203.0.113.{i}", 443, f"proxy{i}")}
+                for i in (4, 5, 6)
+            }
+
+            # 1. H2a (control) & H2b (GC pruned.json mv failure): exact pr166_repro.py coverage
+            for inject, subname in ((False, "h2_control"), (True, "h2_gc_mv_fail")):
+                cdir = root / subname
+                cdir.mkdir()
+                initial = make_initial_runtime_conf("proxy4", make_outbound("vless", "203.0.113.4", 8443, "proxy4"))
+                fault = (
+                    """
+mv() {
+    case "$2" in
+        */pruned.json) echo INJECTED_GC_WRITE_FAILURE > "$HOT_SWITCH_STATE_DIR/fault"; return 1 ;;
+    esac
+    command mv "$@"
+}
+"""
+                    if inject
+                    else ""
+                )
+                commands = (
+                    "hot_switch_single_node 4 || exit 91\n"
+                    + fault
+                    + "hot_switch_single_node 5 || exit 92\n"
+                    + "unset -f mv\n"
+                    + "hot_switch_single_node 6\n"
+                )
+                ctx = self._run_hot_switch_harness(cdir, initial, nodes_456, {"6": ["6", "4"]}, commands)
+                state = json.loads(ctx["xray_state"].read_text(encoding="utf-8"))
+                live = {ob["tag"]: ob for ob in state["outbounds"]}
+                target = state["rules"][-1]["tag"]
+                details = ctx["res"].stdout + ctx["res"].stderr + (
+                    ctx["xray_log"].read_text(encoding="utf-8") if ctx["xray_log"].exists() else ""
+                )
+                if inject:
+                    self.assertTrue((cdir / "hot_state/fault").exists(), details)
+                    self.assertEqual(ctx["res"].returncode, 92, details)
+                    self.assertEqual(target, "proxy5", details)
+                    self.assertIn("proxy5", live, details)
+                    self.assertTrue((cdir / "hot_state/desync").exists(), details)
+                else:
+                    self.assertEqual(ctx["res"].returncode, 0, details)
+                    self.assertEqual(target, "proxy6", details)
+                    self.assertIn("proxy6", live, details)
+                    dialer = live["proxy6"]["streamSettings"]["sockopt"]["dialerProxy"]
+                    self.assertIn(dialer, sorted(live), details)
+                    self.assertEqual(live[dialer]["settings"]["vnext"][0]["port"], 443, details)
+
+            # 2. H2 desync persistence & auto-clear: subsequent hot switch on SAME Xray PID is blocked;
+            # restarting Xray (new PID) clears desync sentinel automatically.
+            d_dir = root / "h2_desync_block_and_clear"
+            d_dir.mkdir()
+            d_initial = make_initial_runtime_conf("proxy4", make_outbound("vless", "203.0.113.4", 8443, "proxy4"))
+            d_commands = f"""
+hot_switch_single_node 4
+mv() {{
+    case "$2" in
+        */pruned.json) return 1 ;;
+    esac
+    command mv "$@"
+}}
+assert_fail hot_switch_single_node 5
+unset -f mv
+[ -f "${{HOT_SWITCH_DESYNC_FILE}}" ]
+: > "{d_dir}/xray_api.log"
+# Same Xray PID (5555) MUST stay blocked by desync sentinel with 0 API writes
+assert_fail hot_switch_single_node 6
+[ ! -s "{d_dir}/xray_api.log" ]
+[ -f "${{HOT_SWITCH_DESYNC_FILE}}" ]
+# Concurrent webtest xray (multiple PIDs: 7777 5555) MUST fail closed and MUST NOT clear desync sentinel
+pidof() {{ [ "$1" = "xray" ] && echo "7777 5555"; }}
+assert_fail hot_switch_single_node 6
+[ ! -s "{d_dir}/xray_api.log" ]
+[ -f "${{HOT_SWITCH_DESYNC_FILE}}" ]
+# Simulate fresh Xray restart (new single PID 6666 + clean synced config) -> sentinel auto-clears
+pidof() {{ [ "$1" = "xray" ] && echo 6666; }}
+jq '.outbounds = (.outbounds | map(select(.tag == "proxy5" or .tag == "api")))' "{d_dir}/xray.json" > "{d_dir}/clean.json" && mv "{d_dir}/clean.json" "{d_dir}/xray.json"
+hot_switch_single_node 6
+[ ! -f "${{HOT_SWITCH_DESYNC_FILE}}" ]
+"""
+            ctx_d = self._run_hot_switch_harness(d_dir, d_initial, nodes_456, {"6": ["6", "4"]}, d_commands)
+            self.assertEqual(ctx_d["res"].returncode, 0, ctx_d["res"].stdout + ctx_d["res"].stderr)
+            d_log = ctx_d["xray_log"].read_text(encoding="utf-8").splitlines()
+            self.assertEqual([l for l in d_log if l.startswith("XRAY_ADO:")], ["XRAY_ADO:proxy4,proxy6"], d_log)
+            d_state = json.loads(ctx_d["xray_state"].read_text(encoding="utf-8"))
+            d_live = {ob["tag"]: ob for ob in d_state["outbounds"]}
+            self.assertEqual(d_state["rules"][-1]["tag"], "proxy6")
+            self.assertEqual(d_live["proxy6"]["streamSettings"]["sockopt"]["dialerProxy"], "proxy4")
+            self.assertIn("proxy4", d_live)
+
+            # 3. H2 Layer-1 standalone: unreachable disk-residual generation tag (absent from live Xray,
+            # NO desync file) MUST NOT be reused; switch injects fresh proxy4 + proxy6 cleanly.
+            u_dir = root / "h2_unreachable_residual"
+            u_dir.mkdir()
+            u_initial = make_initial_runtime_conf(
+                "proxy5",
+                make_outbound("vless", "203.0.113.5", 443, "proxy5"),
+                extra_outbounds=[make_outbound("vless", "203.0.113.4", 443, "proxy4_g1700000000")],
+            )
+            # Remove proxy4_g1700000000 from live Xray state while leaving it on disk xray.json
+            u_commands = f"""
+jq '.outbounds = (.outbounds | map(select(.tag != "proxy4_g1700000000")))' "{u_dir}/xray_state.json" > "{u_dir}/s.tmp" && mv "{u_dir}/s.tmp" "{u_dir}/xray_state.json"
+hot_switch_single_node 6
+"""
+            ctx_u = self._run_hot_switch_harness(u_dir, u_initial, nodes_456, {"6": ["6", "4"]}, u_commands)
+            self.assertEqual(ctx_u["res"].returncode, 0, ctx_u["res"].stdout + ctx_u["res"].stderr)
+            u_log = ctx_u["xray_log"].read_text(encoding="utf-8").splitlines()
+            self.assertIn("XRAY_ADO:proxy4,proxy6", u_log)
+            u_state = json.loads(ctx_u["xray_state"].read_text(encoding="utf-8"))
+            u_live = {ob["tag"]: ob for ob in u_state["outbounds"]}
+            self.assertEqual(u_state["rules"][-1]["tag"], "proxy6")
+            self.assertEqual(u_live["proxy6"]["streamSettings"]["sockopt"]["dialerProxy"], "proxy4")
+            self.assertIn("proxy4", u_live)
+            self.assertEqual(u_live["proxy4"]["settings"]["vnext"][0]["port"], 443)
+
+            # 4. M4a (collision control) & M4b (jq -e exit-2 probe error): exact pr166_repro.py coverage
+            for inject, subname in ((False, "m4_control"), (True, "m4_jq_probe_err")):
+                mdir = root / subname
+                mdir.mkdir()
+                tag = "proxy4_g1700000000"
+                v6 = make_outbound("vless", "2001:db8::9", 443, "fss_ipv6_out")
+                v6["streamSettings"]["sockopt"]["dialerProxy"] = "proxy4"
+                m_initial = make_initial_runtime_conf(
+                    tag,
+                    make_outbound("vless", "203.0.113.4", 9443, tag),
+                    with_ipv6_exit=True,
+                    extra_outbounds=[v6, make_outbound("vless", "203.0.113.4", 8443, "proxy4")],
+                )
+                m_initial["routing"]["rules"][-1]["ruleTag"] = "fss_default__g1700000000"
+                fault = (
+                    """
+run() {
+    if [ "$1" = jq ] && [ "$2" = -e ] && [ "$4" = tag ] &&
+       [ "$5" = proxy4_g1700000000 ]; then
+        echo INJECTED_JQ_ERROR >> "$HOT_SWITCH_STATE_DIR/fault"
+        return 2
+    fi
+    "$@"
+}
+"""
+                    if inject
+                    else ""
+                )
+                commands = "date() { echo 1700000000; }\n" + fault + "\nhot_switch_single_node 4\n"
+                ctx = self._run_hot_switch_harness(mdir, m_initial, nodes_456, {}, commands)
+                state = json.loads(ctx["xray_state"].read_text(encoding="utf-8"))
+                live = {ob["tag"]: ob for ob in state["outbounds"]}
+                target = state["rules"][-1]["tag"]
+                details = ctx["res"].stdout + ctx["res"].stderr + (
+                    ctx["xray_log"].read_text(encoding="utf-8") if ctx["xray_log"].exists() else ""
+                )
+                self.assertIn("proxy4", live, details)
+                self.assertIn(target, sorted(live), details)
+                if inject:
+                    self.assertTrue((mdir / "hot_state/fault").exists(), details)
+                    self.assertNotEqual(ctx["res"].returncode, 0, details)
+                    self.assertFalse(ctx["xray_log"].exists(), details)
+                    self.assertEqual(target, tag, details)
+                    self.assertEqual(live[tag]["settings"]["vnext"][0]["port"], 9443, details)
+                    self.assertEqual(live["proxy4"]["settings"]["vnext"][0]["port"], 8443, details)
+                else:
+                    self.assertEqual(ctx["res"].returncode, 0, details)
+                    self.assertEqual(target, "proxy4_g1700000000_1", details)
+                    self.assertEqual(live[target]["settings"]["vnext"][0]["port"], 443, details)
+                    self.assertEqual(live["proxy4"]["settings"]["vnext"][0]["port"], 8443, details)
+
+            # 5. M4 Layer-2 unit check: hot_switch_validate_planned_batch MUST reject overlap with previous.json
+            ov_dir = root / "m4_overlap_unit"
+            ov_dir.mkdir()
+            prev_conf = ov_dir / "prev.json"
+            prev_ob = make_outbound("vless", "203.0.113.1", 443, "proxy1")
+            prev_conf.write_text(json.dumps(make_initial_runtime_conf("proxy1", prev_ob)), encoding="utf-8")
+            overlap_batch = ov_dir / "overlap.json"
+            overlap_batch.write_text(json.dumps([make_outbound("vless", "203.0.113.1", 9443, "proxy1")]), encoding="utf-8")
+            ov_res = run_sh(
+                f"""
+run() {{ "$@"; }}
+FSS_XRAY_HOT_SWITCH_SKIP_SOURCE=1 FSS_XRAY_HOT_SWITCH_LIB_ONLY=1 . "{HOT_SWITCH_PATH}"
+assert_fail hot_switch_validate_planned_batch "{prev_conf}" "{overlap_batch}" "proxy1"
+"""
+            )
+            self.assertEqual(ov_res.returncode, 0, ov_res.stdout + ov_res.stderr)
+
 
 class ReloadNodeOnlyP1IntegrationTests(unittest.TestCase):
     def test_reload_node_only_non_mode7_hot_switch_tfo_fp_dns_and_fallback(self):
@@ -1711,6 +1899,18 @@ dbus() {{ echo "DBUS:$*" >> '{events}'; }}
             ev3 = events.read_text(encoding="utf-8").splitlines()
             self.assertIn("HOT_SINGLE:stage 18", ev3)
             self.assertIn("LIGHT_PROXY", ev3)
+            self.assertNotIn("FP_CLEAR", ev3)
+
+            # Case 4b (H2): hot_single returns rc=1 with desync sentinel -> clears Xray reuse fp before light fallback
+            desync_flag = root / "desync"
+            desync_flag.write_text("4321|\n", encoding="utf-8")
+            events.write_text("", encoding="utf-8")
+            res3_desync = run_sh(
+                base + f"\nHOT_SINGLE_DESYNC_FILE='{desync_flag}'\nss_basic_xray_node_hot_switch=1\nHOT_SINGLE_RC=1 reload_node_only\n"
+            )
+            self.assertEqual(res3_desync.returncode, 0, res3_desync.stderr)
+            ev3_d = events.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(ev3_d[:3], ["HOT_SINGLE:stage 18", "FP_CLEAR", "LIGHT_PROXY"])
 
             # Case 5 (Gap 2): Residual IPv6 FSS_FC_GUARD6 blocks reload_node_only before touching anything
             events.write_text("", encoding="utf-8")
