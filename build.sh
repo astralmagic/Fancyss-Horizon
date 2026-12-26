@@ -488,7 +488,7 @@ gen_folder(){
 	for fss4_js in ./shadowsocks/res/fss4-*.js; do
 		[ -e "$fss4_js" ] || continue
 		case "${fss4_js##*/}" in
-			fss4-nav.js|fss4-change.js|fss4-txn.js|fss4-roles.js|fss4-drafts.js|fss4-refs.js|fss4-acl.js|fss4-routes.js|fss4-reference.js|fss4-maintenance.js|fss4-transport.js|fss4-latency.js|fss4-network.js)
+			fss4-nav.js|fss4-change.js|fss4-txn.js|fss4-roles.js|fss4-drafts.js|fss4-refs.js|fss4-acl.js|fss4-routes.js|fss4-reference.js|fss4-maintenance.js|fss4-transport.js|fss4-latency.js|fss4-network.js|fss4-health.js|fss4-nodes.js)
 				continue
 				;;
 		esac

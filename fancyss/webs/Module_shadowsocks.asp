@@ -692,6 +692,25 @@ body[skin="TS"] select option {
 	.fss4-net-mount,.fss4-net-mount .fss4-net-view{max-width:100%;width:100%;padding:6px;}
 	.fss4-net-mount .fss4-net-row-actions{display:flex;flex-wrap:wrap;gap:6px;}
 }
+.fss4-nodes-root,.fss4-nodes-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
+.fss4-nodes-mount{margin-top:10px;padding:8px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-nodes-mount .fss4-nodes-card{background:rgba(20,30,42,0.92);border:1px solid rgba(107,143,163,0.45);border-radius:6px;padding:10px;margin-bottom:10px;min-width:0;box-sizing:border-box;}
+.fss4-nodes-mount .fss4-nodes-line{margin:3px 0;font-size:12px;line-height:1.45;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-nodes-mount .fss4-nodes-subhead{font-weight:bold;margin-bottom:6px;font-size:13px;}
+.fss4-nodes-mount .fss4-nodes-btn{margin:2px 6px 2px 0;padding:4px 10px;cursor:pointer;}
+.fss4-nodes-mount .fss4-nodes-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;}
+.fss4-nodes-mount .fss4-nodes-item-card{background:rgba(14,22,33,0.9);border:1px solid rgba(107,143,163,0.4);border-radius:5px;padding:8px;cursor:pointer;min-width:0;}
+.fss4-nodes-mount .fss4-nodes-item-card.is-selected,.fss4-nodes-mount .fss4-nodes-row.is-selected{border-color:#38bdf8;box-shadow:0 0 0 1px #38bdf8;}
+.fss4-nodes-mount .fss4-nodes-table{width:100%;border-collapse:collapse;font-size:12px;}
+.fss4-nodes-mount .fss4-nodes-table th,.fss4-nodes-mount .fss4-nodes-table td{border:1px solid rgba(107,143,163,0.35);padding:4px 6px;text-align:left;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-nodes-mount .fss4-nodes-row-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;}
+.fss4-nodes-mount .fss4-nodes-warn{color:#fca5a5;font-size:12px;margin:4px 0;}
+.fss4-nodes-mount .fss4-nodes-disabled-reason{color:#cbd5e1;font-size:11px;margin-right:6px;}
+@media (max-width: 760px){
+	.fss4-nodes-mount,.fss4-nodes-mount .fss4-nodes-view{max-width:100%;width:100%;padding:6px;}
+	.fss4-nodes-mount .fss4-nodes-grid{grid-template-columns:1fr !important;}
+	.fss4-nodes-mount .fss4-nodes-row-actions{display:flex;flex-wrap:wrap;gap:6px;}
+}
 </style>
 <style type="text/css">
 .fss4-maint-root,.fss4-maint-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
@@ -743,6 +762,8 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-transport.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-latency.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-network.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-health.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-nodes.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -1029,6 +1050,9 @@ function init() {
 			}
 			if (typeof fss4_network_sync_from_dbus === "function") {
 				fss4_network_sync_from_dbus();
+			}
+			if (typeof fss4_nodes_sync_from_dbus === "function") {
+				fss4_nodes_sync_from_dbus();
 			}
 		} else {
 			check_node_migration_notice();
@@ -7519,6 +7543,9 @@ function get_dbus_data(cb) {
 					}
 					if (typeof fss4_network_sync_from_dbus === "function") {
 						fss4_network_sync_from_dbus();
+					}
+					if (typeof fss4_nodes_sync_from_dbus === "function") {
+						fss4_nodes_sync_from_dbus();
 					}
 					if (typeof cb === "function") {
 						cb(true);
@@ -20850,6 +20877,411 @@ function toggleKeyMask(o, show){
 	}
 }(window, document));
 </script>
+<script type="text/javascript" id="fss4-nodes-page-script">
+(function(win, doc) {
+	"use strict";
+	var state = {initialized: false, routes: null, options: {}, syncedFromDbus: false, navWrapped: null, historyWrapped: null};
+	var hasOwn = Object.prototype.hasOwnProperty;
+
+	function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+	function own(o, k) { return o !== null && o !== undefined && hasOwn.call(o, k); }
+	function mergePlain(a, b) {
+		var out = {}, k;
+		a = isObj(a) ? a : {};
+		b = isObj(b) ? b : {};
+		for (k in a) if (own(a, k)) out[k] = a[k];
+		for (k in b) if (own(b, k) && b[k] !== undefined) out[k] = b[k];
+		return out;
+	}
+	function isNavEnabled() {
+		if (typeof win.is_fss4_nav_enabled === "function") {
+			try { return Boolean(win.is_fss4_nav_enabled()); } catch (e) {}
+		}
+		return Boolean(win.Fss4Nav && typeof win.Fss4Nav.isEnabled === "function" && win.Fss4Nav.isEnabled());
+	}
+	function safeDecodeParam(s) {
+		try { return decodeURIComponent(String(s || "").replace(/\+/g, " ")); } catch (e) { return String(s || ""); }
+	}
+	function parseRouteInfo(rawHash) {
+		var raw = String(rawHash || "");
+		var body = raw.replace(/^#/, "");
+		var qIdx = body.indexOf("?");
+		var seg = qIdx === -1 ? body : body.slice(0, qIdx);
+		var qs = qIdx === -1 ? "" : body.slice(qIdx + 1);
+		var params = {};
+		if (qs) {
+			var parts = qs.split("&");
+			for (var i = 0; i < parts.length; i++) {
+				if (!parts[i]) continue;
+				var eq = parts[i].indexOf("=");
+				var k = safeDecodeParam(eq === -1 ? parts[i] : parts[i].slice(0, eq));
+				var v = safeDecodeParam(eq === -1 ? "" : parts[i].slice(eq + 1));
+				if (k) params[k] = v;
+			}
+		}
+		var route = (seg === "nodes" || seg === "prefs") ? seg : null;
+		return {route: route, seg: seg, uid: params.uid || null, locator: params.locator || null, params: params};
+	}
+	function normalizeRoute(route) {
+		return parseRouteInfo(route).route === "prefs" ? "prefs" : "nodes";
+	}
+	function isNodesHash(h) {
+		return parseRouteInfo(h).route !== null;
+	}
+	function findNavCardHost(pageEl) {
+		if (!pageEl) return null;
+		var kids = pageEl.childNodes || [];
+		for (var i = 0; i < kids.length; i++) {
+			var c = kids[i];
+			if (c && typeof c.className === "string" && c.className.indexOf("fss4-page-card") !== -1) return c;
+		}
+		return pageEl;
+	}
+	function attachNavHosts() {
+		if (!isNavEnabled()) return false;
+		var libPage = doc.getElementById("fss4-page-node-library");
+		var prefPage = doc.getElementById("fss4-page-node-display");
+		var mainEl = doc.getElementById("fss4-nodes-main");
+		var prefEl = doc.getElementById("fss4-nodes-prefs");
+		var rootWrap = doc.getElementById("fss4-nodes-root");
+		var attached = false;
+		if (libPage && mainEl) {
+			var libHost = findNavCardHost(libPage);
+			if (mainEl.parentNode !== libHost) libHost.appendChild(mainEl);
+			mainEl.style.display = "block";
+			attached = true;
+		}
+		if (prefPage && prefEl) {
+			var prefHost = findNavCardHost(prefPage);
+			if (prefEl.parentNode !== prefHost) prefHost.appendChild(prefEl);
+			prefEl.style.display = "block";
+			attached = true;
+		}
+		if (attached && rootWrap) rootWrap.style.display = "none";
+		return attached;
+	}
+	function hideLegacyPanels() {
+		for (var i = 0; i <= 10; i++) {
+			var t = doc.getElementById("tablet_" + i);
+			if (t && t.style) t.style.display = "none";
+		}
+		var ap = doc.getElementById("apply_button");
+		if (ap && ap.style) ap.style.display = "none";
+		var fs = doc.getElementById("ss_failover_save");
+		if (fs && fs.style) fs.style.display = "none";
+	}
+	function hideStandalone() {
+		if (isNavEnabled()) return false;
+		if (state.routes && state.routes.store) state.routes.store.clearShareState("leave_nodes");
+		var rootWrap = doc.getElementById("fss4-nodes-root");
+		var mainEl = doc.getElementById("fss4-nodes-main");
+		var prefEl = doc.getElementById("fss4-nodes-prefs");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "none";
+		if (mainEl && mainEl.style) mainEl.style.display = "none";
+		if (prefEl && prefEl.style) prefEl.style.display = "none";
+		return true;
+	}
+	function defaultRenderQrCode(el, uri) {
+		if (!el || !uri) return;
+		var draw = function() {
+			if (!el.parentNode || typeof win.QRCode !== "function") return;
+			while (el.firstChild) el.removeChild(el.firstChild);
+			try {
+				new win.QRCode(el, {
+					text: uri,
+					width: 200,
+					height: 200,
+					colorDark: "#000000",
+					colorLight: "#ffffff",
+					correctLevel: (win.QRCode.CorrectLevel && win.QRCode.CorrectLevel.H !== undefined) ? win.QRCode.CorrectLevel.H : 2
+				});
+			} catch (e) {}
+		};
+		if (typeof win.QRCode === "function") {
+			draw();
+		} else if (typeof win.require === "function") {
+			try { win.require(["/res/qrcode.js"], draw); } catch (e2) {}
+		}
+	}
+	function fallbackCopyClipboard(uri) {
+		if (!doc || typeof doc.createElement !== "function" || !doc.body) return false;
+		var ta = doc.createElement("textarea");
+		ta.value = String(uri);
+		ta.setAttribute("readonly", "readonly");
+		if (ta.style) {
+			ta.style.position = "fixed";
+			ta.style.top = "-1000px";
+			ta.style.left = "-1000px";
+			ta.style.opacity = "0";
+		}
+		var ok = false;
+		try {
+			doc.body.appendChild(ta);
+			if (typeof ta.focus === "function") ta.focus();
+			if (typeof ta.select === "function") ta.select();
+			if (typeof doc.execCommand === "function") ok = Boolean(doc.execCommand("copy"));
+		} catch (e2) {
+			ok = false;
+		} finally {
+			if (ta.parentNode) ta.parentNode.removeChild(ta);
+		}
+		return ok;
+	}
+	function defaultCopyClipboard(uri) {
+		if (!uri) return false;
+		if (win.isSecureContext !== false && win.navigator && win.navigator.clipboard && typeof win.navigator.clipboard.writeText === "function") {
+			try {
+				var p = win.navigator.clipboard.writeText(uri);
+				if (p && typeof p.catch === "function") {
+					p.catch(function() { fallbackCopyClipboard(uri); });
+				}
+				return true;
+			} catch (e1) {}
+		}
+		return fallbackCopyClipboard(uri);
+	}
+	function applyDeepLinkIfPresent(rawHash) {
+		if (!state.routes || !state.routes.store) return false;
+		var info = parseRouteInfo(rawHash);
+		if (info.route === "nodes" && (info.uid || info.locator)) {
+			var res = state.routes.store.jumpToNode({uid: info.uid || undefined, locator: info.locator || undefined}, {fromAlert: true});
+			if (res && res.ok && state.routes.nodes) state.routes.nodes.render();
+			return Boolean(res && res.ok);
+		}
+		return false;
+	}
+	function unwrapNavHooks() {
+		if (state.navWrapped) {
+			var nav = state.navWrapped.nav;
+			var orig = state.navWrapped.orig;
+			for (var k in orig) {
+				if (own(orig, k)) nav[k] = orig[k];
+			}
+			state.navWrapped = null;
+		}
+		if (state.historyWrapped) {
+			var hist = state.historyWrapped.history;
+			if (state.historyWrapped.pushState) hist.pushState = state.historyWrapped.pushState;
+			if (state.historyWrapped.replaceState) hist.replaceState = state.historyWrapped.replaceState;
+			state.historyWrapped = null;
+		}
+	}
+	function installNavHooks() {
+		if (win.history && (!state.historyWrapped || state.historyWrapped.history !== win.history)) {
+			if (state.historyWrapped) {
+				var oldH = state.historyWrapped.history;
+				if (state.historyWrapped.pushState) oldH.pushState = state.historyWrapped.pushState;
+				if (state.historyWrapped.replaceState) oldH.replaceState = state.historyWrapped.replaceState;
+				state.historyWrapped = null;
+			}
+			var hist = win.history;
+			var origPush = typeof hist.pushState === "function" ? hist.pushState : null;
+			var origReplace = typeof hist.replaceState === "function" ? hist.replaceState : null;
+			if (origPush || origReplace) {
+				if (origPush) {
+					hist.pushState = function() {
+						var r = origPush.apply(hist, arguments);
+						handleRouteChange();
+						return r;
+					};
+				}
+				if (origReplace) {
+					hist.replaceState = function() {
+						var r = origReplace.apply(hist, arguments);
+						handleRouteChange();
+						return r;
+					};
+				}
+				state.historyWrapped = {history: hist, pushState: origPush, replaceState: origReplace};
+			}
+		}
+		if (!isNavEnabled() || !win.Fss4Nav) return;
+		if (state.navWrapped && state.navWrapped.nav === win.Fss4Nav) return;
+		var nav = win.Fss4Nav;
+		var orig = {};
+		var methods = ["navigateHash", "openGroup", "openLegacyTab", "goBack", "goForward"];
+		for (var i = 0; i < methods.length; i++) {
+			(function(m) {
+				if (typeof nav[m] !== "function") return;
+				orig[m] = nav[m];
+				nav[m] = function() {
+					var res = orig[m].apply(nav, arguments);
+					handleRouteChange();
+					return res;
+				};
+			}(methods[i]));
+		}
+		state.navWrapped = {nav: nav, orig: orig};
+	}
+	function buildStoreOptions(options) {
+		options = isObj(options) ? options : {};
+		var dbSs = isObj(win.db_ss) ? win.db_ss : {};
+		var dbFss = isObj(win.db_fss) ? win.db_fss : {};
+		var edition = options.edition || (String(win.PKG_TYPE || dbSs.ss_basic_pkg_type || "").toLowerCase() === "lite" ? "lite" : "full");
+		var liveKv = mergePlain(mergePlain(dbSs, dbFss), options.kv || {});
+		var sopts = {
+			edition: edition,
+			kv: liveKv,
+			loadedKv: options.loadedKv !== undefined ? options.loadedKv : (isObj(win.FSS4_PAGE_LOADED_KV) ? win.FSS4_PAGE_LOADED_KV : null),
+			loadedKnown: options.loadedKnown !== undefined ? options.loadedKnown : isObj(win.FSS4_PAGE_LOADED_KV),
+			loadedEvidence: options.loadedEvidence !== undefined ? options.loadedEvidence : (isObj(win.FSS4_PAGE_LOADED_EVIDENCE) ? win.FSS4_PAGE_LOADED_EVIDENCE : null),
+			epoch: options.epoch !== undefined ? options.epoch : (isObj(win.FSS4_PAGE_EPOCH) ? win.FSS4_PAGE_EPOCH : null),
+			metaRaw: options.metaRaw !== undefined ? options.metaRaw : {},
+			metaPresent: options.metaPresent === true,
+			confs: options.confs !== undefined ? options.confs : (isObj(win.confs) ? win.confs : null),
+			ssNodes: options.ssNodes !== undefined ? options.ssNodes : (Array.isArray(win.ss_nodes) ? win.ss_nodes : null),
+			profileNames: options.profileNames || {},
+			latencyByUid: options.latencyByUid || {},
+			latencyByLocator: options.latencyByLocator || {},
+			failoverStrategy: options.failoverStrategy || null
+		};
+		if (options.draftSession !== undefined) {
+			sopts.draftSession = options.draftSession;
+		} else if (state.syncedFromDbus && typeof win.fss4_draft_is_active === "function" && win.fss4_draft_is_active() && typeof win.fss4_draft_get_session === "function") {
+			try { sopts.draftSession = win.fss4_draft_get_session(); } catch (e0) {}
+		}
+		if (typeof options.onNavigate === "function") sopts.onNavigate = options.onNavigate;
+		sopts.onCopyClipboard = typeof options.onCopyClipboard === "function" ? options.onCopyClipboard : defaultCopyClipboard;
+		return sopts;
+	}
+	function init(options) {
+		if (typeof win.Fss4Nodes === "undefined") return null;
+		options = isObj(options) ? options : {};
+		var recreate = options.recreate === true;
+		if (state.initialized && !recreate) {
+			if (isNavEnabled() && attachNavHosts() && state.routes) {
+				installNavHooks();
+				if (state.routes.nodes) state.routes.nodes.render();
+				if (state.routes.prefs) state.routes.prefs.render();
+			}
+			return state.routes;
+		}
+		state.options = mergePlain(state.options, options);
+		var sopts = buildStoreOptions(state.options);
+		var qrFn = typeof state.options.renderQrCode === "function" ? state.options.renderQrCode : defaultRenderQrCode;
+		state.routes = win.Fss4Nodes.mountNodesRoutes({document: doc, storeOptions: sopts, renderQrCode: qrFn});
+		state.initialized = true;
+		installNavHooks();
+		if (isNavEnabled() && attachNavHosts()) {
+			if (state.routes.nodes) state.routes.nodes.show();
+			if (state.routes.prefs) state.routes.prefs.show();
+		}
+		if (win.location && win.location.hash) applyDeepLinkIfPresent(win.location.hash);
+		return state.routes;
+	}
+	function show(route, options) {
+		if (typeof win.Fss4Nodes === "undefined") return null;
+		if (!state.initialized) init(options || {});
+		else if (isObj(options) && Object.keys(options).length > 0) init(mergePlain(options, {recreate: true}));
+		var info = parseRouteInfo(route);
+		var r = info.route === "prefs" ? "prefs" : "nodes";
+		if (r !== "nodes" && state.routes && state.routes.store) {
+			state.routes.store.clearShareState("route_change");
+			if (state.routes.nodes) state.routes.nodes.render();
+		}
+		installNavHooks();
+		if (isNavEnabled() && attachNavHosts()) {
+			var navHandle = r === "prefs" ? state.routes.prefs : state.routes.nodes;
+			if (r === "nodes" && (info.uid || info.locator)) applyDeepLinkIfPresent(route);
+			if (navHandle) {
+				navHandle.show();
+				navHandle.render();
+			}
+			return navHandle;
+		}
+		hideLegacyPanels();
+		var rootWrap = doc.getElementById("fss4-nodes-root");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "block";
+		var shown = state.routes ? state.routes.show(r) : null;
+		if (r === "nodes" && (info.uid || info.locator)) applyDeepLinkIfPresent(route);
+		return shown;
+	}
+	function getHandle(route) {
+		if (!state.routes) return null;
+		return normalizeRoute(route) === "prefs" ? state.routes.prefs : state.routes.nodes;
+	}
+	function mount(target, options) {
+		if (typeof win.Fss4Nodes === "undefined") return null;
+		var sopts = buildStoreOptions(options || {});
+		var qrFn = (isObj(options) && typeof options.renderQrCode === "function") ? options.renderQrCode : defaultRenderQrCode;
+		return win.Fss4Nodes.mountNodes(target, mergePlain(options || {}, {document: doc, storeOptions: sopts, renderQrCode: qrFn}));
+	}
+	function unmount() {
+		unwrapNavHooks();
+		if (!state.routes) return false;
+		if (state.routes.nodes) state.routes.nodes.unmount();
+		if (state.routes.prefs) state.routes.prefs.unmount();
+		hideStandalone();
+		state.initialized = false;
+		state.routes = null;
+		return true;
+	}
+	function syncFromDbus() {
+		state.syncedFromDbus = true;
+		if (typeof win.Fss4Nodes === "undefined") return false;
+		if (state.initialized && state.routes && state.routes.store) {
+			var vm = state.routes.store.getLibraryViewModel();
+			var pvm = state.routes.store.getPrefsViewModel();
+			if (vm.detailOpen || pvm.prefsDirty || pvm.order.dirty || state.routes.store.getPendingIntents().length > 0) {
+				if (isNavEnabled()) { attachNavHosts(); installNavHooks(); }
+				return false;
+			}
+		}
+		init(mergePlain(state.options, {recreate: true}));
+		return true;
+	}
+	function handleRouteChange() {
+		var h = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		var info = parseRouteInfo(h);
+		if (info.route !== "nodes" && state.routes && state.routes.store) {
+			state.routes.store.clearShareState("route_change");
+			if (state.routes.nodes) state.routes.nodes.render();
+		}
+		if (isNavEnabled()) {
+			if (state.initialized && attachNavHosts()) {
+				installNavHooks();
+				if (info.route === "nodes" && state.routes && state.routes.nodes) {
+					applyDeepLinkIfPresent(h);
+					state.routes.nodes.render();
+				} else if (info.route === "prefs" && state.routes && state.routes.prefs) {
+					state.routes.prefs.render();
+				}
+			}
+			return;
+		}
+		if (info.route !== null) show(h);
+		else hideStandalone();
+	}
+
+	win.fss4_nodes_sync_from_dbus = syncFromDbus;
+	win.Fss4NodesPage = {
+		init: init,
+		show: show,
+		mount: mount,
+		unmount: unmount,
+		hideStandalone: hideStandalone,
+		syncFromDbus: syncFromDbus,
+		getHandle: getHandle,
+		getStore: function() { return state.routes ? state.routes.store : null; },
+		isNavHosted: function() { return isNavEnabled() && Boolean(doc.getElementById("fss4-page-node-library") || doc.getElementById("fss4-page-node-display")); }
+	};
+
+	if (doc && typeof doc.addEventListener === "function") {
+		doc.addEventListener("DOMContentLoaded", function() {
+			if (typeof win.Fss4Nodes === "undefined") return;
+			if (isNavEnabled()) {
+				init({});
+			} else if (win.location && isNodesHash(win.location.hash)) {
+				show(win.location.hash);
+			}
+		}, false);
+	}
+	if (win && typeof win.addEventListener === "function") {
+		win.addEventListener("hashchange", handleRouteChange, false);
+		win.addEventListener("popstate", handleRouteChange, false);
+	}
+}(window, document));
+</script>
 </head>
 <body id="app" skin='<% nvram_get("sc_skin"); %>' onload="init();">
 	<div id="TopBanner"></div>
@@ -22204,6 +22636,10 @@ function toggleKeyMask(o, show){
 											<div id="fss4-network-root" class="fss4-net-root" style="display: none;">
 												<div id="fss4-net-devices" class="fss4-net-mount" data-fss4-net-route="devices" style="display: none;"></div>
 												<div id="fss4-net-rtc" class="fss4-net-mount" data-fss4-net-route="rtc" style="display: none;"></div>
+											</div>
+											<div id="fss4-nodes-root" class="fss4-nodes-root" style="display: none;">
+												<div id="fss4-nodes-main" class="fss4-nodes-mount" data-fss4-nodes-route="nodes" style="display: none;"></div>
+												<div id="fss4-nodes-prefs" class="fss4-nodes-mount" data-fss4-nodes-route="prefs" style="display: none;"></div>
 											</div>
 											<div class="apply_gen" id="log_switch_panel" style="display:none;padding-top:10px;">
 												<div class="log-switch-bar">
