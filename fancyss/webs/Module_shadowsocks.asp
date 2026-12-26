@@ -711,6 +711,26 @@ body[skin="TS"] select option {
 	.fss4-nodes-mount .fss4-nodes-grid{grid-template-columns:1fr !important;}
 	.fss4-nodes-mount .fss4-nodes-row-actions{display:flex;flex-wrap:wrap;gap:6px;}
 }
+.fss4-shunt-mount{max-width:100%;box-sizing:border-box;padding:10px;margin-top:10px;border:1px solid rgba(148,163,184,0.35);border-radius:6px;background:rgba(15,23,42,0.45);color:#e2e8f0;font-size:12px;line-height:1.5;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-shunt-mount .fss4-sr-title{margin:0 0 8px 0;font-size:14px;font-weight:700;color:#f8fafc;}
+.fss4-shunt-mount .fss4-sr-subtitle{margin:10px 0 6px 0;font-size:13px;font-weight:600;color:#cbd5e1;}
+.fss4-shunt-mount .fss4-sr-quota,.fss4-shunt-mount .fss4-sr-row-actions,.fss4-shunt-mount .fss4-sr-add-bar,.fss4-shunt-mount .fss4-sr-form-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;}
+.fss4-shunt-mount .fss4-sr-pill{padding:2px 8px;border-radius:4px;background:rgba(30,41,59,0.85);border:1px solid rgba(148,163,184,0.3);}
+.fss4-shunt-mount .fss4-sr-row,.fss4-shunt-mount .fss4-sr-overlap-item,.fss4-shunt-mount .fss4-sr-lib-card,.fss4-shunt-mount .fss4-sr-delete-panel{padding:8px;margin:6px 0;border:1px solid rgba(148,163,184,0.28);border-radius:4px;background:rgba(15,23,42,0.65);}
+.fss4-shunt-mount .fss4-sr-row.is-highlighted{border-color:#38bdf8;box-shadow:0 0 0 1px rgba(56,189,248,0.6);}
+.fss4-shunt-mount .fss4-sr-row.is-disabled{opacity:0.72;}
+.fss4-shunt-mount .fss4-sr-notice,.fss4-shunt-mount .fss4-sr-banner-warn{padding:6px 8px;margin:6px 0;border-radius:4px;background:rgba(30,64,175,0.25);border:1px solid rgba(96,165,250,0.4);}
+.fss4-shunt-mount .fss4-sr-alert,.fss4-shunt-mount .fss4-sr-badge-warn{padding:4px 8px;margin:4px 0;border-radius:4px;background:rgba(153,27,27,0.35);border:1px solid rgba(248,113,113,0.5);color:#fecaca;}
+.fss4-shunt-mount .fss4-sr-input,.fss4-shunt-mount .fss4-sr-select,.fss4-shunt-mount .fss4-sr-textarea{max-width:100%;box-sizing:border-box;padding:4px 6px;border-radius:4px;border:1px solid rgba(148,163,184,0.4);background:#0f172a;color:#f1f5f9;}
+.fss4-shunt-mount .fss4-sr-textarea{width:100%;min-height:84px;font-family:monospace;}
+.fss4-shunt-mount .fss4-sr-btn{padding:4px 10px;border-radius:4px;border:1px solid rgba(148,163,184,0.45);background:#1e293b;color:#f1f5f9;cursor:pointer;}
+.fss4-shunt-mount .fss4-sr-btn-primary{background:#2563eb;border-color:#3b82f6;color:#ffffff;}
+.fss4-shunt-mount .fss4-sr-label{display:block;margin-top:6px;font-weight:600;color:#cbd5e1;}
+.fss4-shunt-mount .fss4-sr-muted{color:#94a3b8;font-size:11px;}
+@media (max-width: 760px){
+	.fss4-shunt-mount,.fss4-shunt-mount .fss4-sr-view{max-width:100%;width:100%;padding:6px;}
+	.fss4-shunt-mount .fss4-sr-quota,.fss4-shunt-mount .fss4-sr-row-actions,.fss4-shunt-mount .fss4-sr-add-bar{flex-direction:column;align-items:stretch;}
+}
 </style>
 <style type="text/css">
 .fss4-maint-root,.fss4-maint-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
@@ -764,6 +784,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-network.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-health.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-nodes.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-shunt-rules.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -1053,6 +1074,9 @@ function init() {
 			}
 			if (typeof fss4_nodes_sync_from_dbus === "function") {
 				fss4_nodes_sync_from_dbus();
+			}
+			if (typeof fss4_shunt_rules_sync_from_dbus === "function") {
+				fss4_shunt_rules_sync_from_dbus();
 			}
 		} else {
 			check_node_migration_notice();
@@ -7546,6 +7570,9 @@ function get_dbus_data(cb) {
 					}
 					if (typeof fss4_nodes_sync_from_dbus === "function") {
 						fss4_nodes_sync_from_dbus();
+					}
+					if (typeof fss4_shunt_rules_sync_from_dbus === "function") {
+						fss4_shunt_rules_sync_from_dbus();
 					}
 					if (typeof cb === "function") {
 						cb(true);
@@ -21282,6 +21309,534 @@ function toggleKeyMask(o, show){
 	}
 }(window, document));
 </script>
+<script type="text/javascript" id="fss4-shunt-rules-page-script">
+(function(win, doc) {
+	"use strict";
+	var state = {
+		initialized: false,
+		routes: null,
+		options: {},
+		syncedFromDbus: false,
+		origPushState: null,
+		origReplaceState: null,
+		historyWrapped: false
+	};
+	var hasOwn = Object.prototype.hasOwnProperty;
+
+	function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+	function own(o, k) { return hasOwn.call(o, k); }
+	function mergePlain(a, b) {
+		var out = {}, k;
+		a = isObj(a) ? a : {};
+		b = isObj(b) ? b : {};
+		for (k in a) if (own(a, k)) out[k] = a[k];
+		for (k in b) if (own(b, k) && b[k] !== undefined) out[k] = b[k];
+		return out;
+	}
+	function trimStr(v) {
+		return String(v === null || v === undefined ? "" : v).replace(/^\s+|\s+$/g, "");
+	}
+	function isNavEnabled() {
+		if (typeof win.is_fss4_nav_enabled === "function") {
+			try { return Boolean(win.is_fss4_nav_enabled()); } catch (e) {}
+		}
+		return Boolean(win.Fss4Nav && typeof win.Fss4Nav.isEnabled === "function" && win.Fss4Nav.isEnabled());
+	}
+	function stripHashQuery(h) {
+		return String(h || "").split("?")[0];
+	}
+	function normalizeRoute(route) {
+		var r = stripHashQuery(route).replace(/^#/, "");
+		if (r === "library" || r === "shunt-presets") return "library";
+		if (r === "custom" || r === "shunt-custom") return "custom";
+		return "rules";
+	}
+	function isShuntHash(h) {
+		var base = stripHashQuery(h);
+		return base === "#rules" || base === "#library" || base === "#custom";
+	}
+	function findNavCardHost(pageEl) {
+		if (!pageEl) return null;
+		var kids = pageEl.childNodes || [];
+		for (var i = 0; i < kids.length; i++) {
+			var c = kids[i];
+			if (c && typeof c.className === "string" && c.className.indexOf("fss4-page-card") !== -1) return c;
+		}
+		return pageEl;
+	}
+	function attachNavHosts() {
+		if (!isNavEnabled()) return false;
+		var pairs = [
+			["fss4-page-shunt-rules", "fss4-shunt-rules-main"],
+			["fss4-page-shunt-presets", "fss4-shunt-presets-main"],
+			["fss4-page-shunt-custom", "fss4-shunt-custom-main"]
+		];
+		var rootWrap = doc.getElementById("fss4-shunt-rules-root");
+		var attached = false;
+		for (var i = 0; i < pairs.length; i++) {
+			var pageEl = doc.getElementById(pairs[i][0]);
+			var mountEl = doc.getElementById(pairs[i][1]);
+			if (pageEl && mountEl) {
+				var host = findNavCardHost(pageEl);
+				if (mountEl.parentNode !== host) host.appendChild(mountEl);
+				mountEl.style.display = "block";
+				attached = true;
+			}
+		}
+		if (attached && rootWrap && rootWrap.style) rootWrap.style.display = "none";
+		return attached;
+	}
+	function hideLegacyPanels() {
+		for (var i = 0; i <= 10; i++) {
+			var t = doc.getElementById("tablet_" + i);
+			if (t && t.style) t.style.display = "none";
+		}
+		var ap = doc.getElementById("apply_button");
+		if (ap && ap.style) ap.style.display = "none";
+		var fs = doc.getElementById("ss_failover_save");
+		if (fs && fs.style) fs.style.display = "none";
+	}
+	function hideStandalone() {
+		if (isNavEnabled()) return false;
+		var ids = ["fss4-shunt-rules-root", "fss4-shunt-rules-main", "fss4-shunt-presets-main", "fss4-shunt-custom-main"];
+		for (var i = 0; i < ids.length; i++) {
+			var el = doc.getElementById(ids[i]);
+			if (el && el.style) el.style.display = "none";
+		}
+		return true;
+	}
+	function parseB64JsonArray(SR, rawB64) {
+		if (!rawB64 || typeof rawB64 !== "string") return null;
+		try {
+			var decoded = SR.base64DecodeUtf8(rawB64);
+			var parsed = decoded ? JSON.parse(decoded) : null;
+			return Array.isArray(parsed) ? parsed : null;
+		} catch (e) {
+			return null;
+		}
+	}
+	function decodeSchema2NodeSafe(SR, locKey, rawVal) {
+		var docObj = null;
+		if (typeof rawVal === "string" && rawVal) {
+			try {
+				var trimmed = trimStr(rawVal);
+				if (trimmed.charAt(0) === "{") {
+					docObj = JSON.parse(trimmed);
+				} else {
+					var dec = SR.base64DecodeUtf8(trimmed);
+					if (dec && dec.charAt(0) === "{") docObj = JSON.parse(dec);
+				}
+			} catch (e) {
+				docObj = null;
+			}
+		} else if (isObj(rawVal)) {
+			docObj = rawVal;
+		}
+		if (!isObj(docObj)) return null;
+		var loc = /^[0-9]+$/.test(locKey) ? Number(locKey) : null;
+		var ident = trimStr(docObj._identity || docObj.identity || "");
+		var srcTag = trimStr(docObj._source || docObj.source || "");
+		var uid = trimStr(docObj._uid || "") || (srcTag && ident ? (srcTag + ":" + ident) : (ident || (loc !== null ? ("loc:" + loc) : locKey)));
+		var safeName = trimStr(docObj.name || ("节点 #" + locKey));
+		var safeType = docObj.type !== undefined && docObj.type !== "" ? Number(docObj.type) : 4;
+		return {
+			locator: loc,
+			uid: uid,
+			identity: ident,
+			source: srcTag,
+			name: safeName,
+			type: isFinite(safeType) ? safeType : 4,
+			state: "ready"
+		};
+	}
+	function readLiveNodes(SR, dbSs, dbFss, schema) {
+		var out = [];
+		var seenLoc = Object.create(null);
+		var k, m;
+		if (schema !== 1 && isObj(dbFss)) {
+			var orderList = trimStr(dbFss.fss_node_order || "").split(",");
+			var orderedKeys = [];
+			for (var o = 0; o < orderList.length; o++) {
+				var oid = trimStr(orderList[o]);
+				if (oid && /^[0-9]+$/.test(oid) && own(dbFss, "fss_node_" + oid)) {
+					orderedKeys.push("fss_node_" + oid);
+				}
+			}
+			var fssKeys = Object.keys(dbFss);
+			for (k = 0; k < fssKeys.length; k++) {
+				if (/^fss_node_\d+$/.test(fssKeys[k]) && orderedKeys.indexOf(fssKeys[k]) === -1) {
+					orderedKeys.push(fssKeys[k]);
+				}
+			}
+			for (k = 0; k < orderedKeys.length; k++) {
+				var fKey = orderedKeys[k];
+				var idStr = fKey.slice("fss_node_".length);
+				var decoded = decodeSchema2NodeSafe(SR, idStr, dbFss[fKey]);
+				if (decoded) {
+					out.push(decoded);
+					seenLoc[idStr] = true;
+				}
+			}
+		}
+		if ((schema === 1 || out.length === 0) && isObj(dbSs)) {
+			var ssKeys = Object.keys(dbSs);
+			var s1Ids = [];
+			for (k = 0; k < ssKeys.length; k++) {
+				m = /^ssconf_basic_(?:name|server|type|_identity)_(\d+)$/.exec(ssKeys[k]);
+				if (m && s1Ids.indexOf(m[1]) === -1) s1Ids.push(m[1]);
+			}
+			s1Ids.sort(function(a, b) { return Number(a) - Number(b); });
+			for (k = 0; k < s1Ids.length; k++) {
+				var sid = s1Ids[k];
+				var sIdent = trimStr(dbSs["ssconf_basic__identity_" + sid] || dbSs["ssconf_basic_identity_" + sid] || "");
+				var sSrc = trimStr(dbSs["ssconf_basic__source_" + sid] || dbSs["ssconf_basic_source_" + sid] || "");
+				var sUid = (sSrc && sIdent) ? (sSrc + ":" + sIdent) : (sIdent || ("loc:" + sid));
+				var rawType = dbSs["ssconf_basic_type_" + sid];
+				var sType = (rawType !== undefined && rawType !== "") ? Number(rawType) : 0;
+				out.push({
+					locator: Number(sid),
+					uid: sUid,
+					identity: sIdent,
+					source: sSrc,
+					name: trimStr(dbSs["ssconf_basic_name_" + sid] || ("节点 #" + sid)),
+					type: isFinite(sType) ? sType : 0,
+					state: "ready"
+				});
+				seenLoc[sid] = true;
+			}
+		}
+		if (schema !== 1 && out.length === 0 && isObj(win.confs)) {
+			var cKeys = Object.keys(win.confs);
+			for (k = 0; k < cKeys.length; k++) {
+				var ck = cKeys[k];
+				if (seenLoc[ck] || !isObj(win.confs[ck])) continue;
+				var cn = win.confs[ck];
+				var cloc = /^[0-9]+$/.test(ck) ? Number(ck) : null;
+				var cIdent = trimStr(cn._identity || cn.identity || "");
+				out.push({
+					locator: cloc,
+					uid: trimStr(cn._uid || "") || cIdent || (cloc !== null ? ("loc:" + cloc) : ck),
+					identity: cIdent,
+					name: trimStr(cn.name || ("节点 #" + ck)),
+					type: cn.type !== undefined ? Number(cn.type) : 4,
+					state: "ready"
+				});
+			}
+		}
+		return out;
+	}
+	function readSystemRefFromDbus(schema, dbSs, dbFss, nodes) {
+		var rawId = schema === 2
+			? trimStr((dbFss && dbFss.fss_node_current) || (dbSs && dbSs.fss_node_current) || "")
+			: trimStr((dbSs && dbSs.ssconf_basic_node) || "");
+		var rawIdent = trimStr((dbFss && dbFss.fss_node_current_identity) || (dbSs && (dbSs.fss_node_current_identity || dbSs.fss_current_node_identity)) || "");
+		if (!rawId && !rawIdent) return null;
+		var matched = null;
+		if (rawIdent) {
+			var idMatches = [];
+			for (var i = 0; i < nodes.length; i++) {
+				if (nodes[i].identity && nodes[i].identity === rawIdent) idMatches.push(nodes[i]);
+			}
+			if (idMatches.length === 1) {
+				matched = idMatches[0];
+			} else {
+				/* Explicit identity missing or ambiguous: NEVER fall back to rawId locator! */
+				return {
+					owner: "sys",
+					role: "system",
+					family: "both",
+					active: true,
+					binding: "fixed",
+					uid: null,
+					locator: null,
+					identity: rawIdent,
+					mismatch: true,
+					ambiguous: idMatches.length > 1,
+					front: "inherit",
+					frontUid: null
+				};
+			}
+		} else if (rawId && /^[0-9]+$/.test(rawId)) {
+			for (var j = 0; j < nodes.length; j++) {
+				if (nodes[j].locator === Number(rawId)) { matched = nodes[j]; break; }
+			}
+		}
+		return {
+			owner: "sys",
+			role: "system",
+			family: "both",
+			active: true,
+			binding: "fixed",
+			uid: matched ? matched.uid : null,
+			locator: matched ? matched.locator : (/^[0-9]+$/.test(rawId) ? Number(rawId) : null),
+			identity: matched && matched.identity ? matched.identity : (rawIdent || ""),
+			front: "inherit",
+			frontUid: null
+		};
+	}
+	function readFallbackFromDbus(dbSs) {
+		var raw = trimStr((dbSs && dbSs.ss_basic_shunt_default_node) || "");
+		var ident = trimStr((dbSs && dbSs.ss_basic_shunt_default_node_identity) || "");
+		var upper = raw.toUpperCase();
+		if (upper === "DIRECT") return {binding: "direct", targetUid: null, locator: null};
+		if (upper === "REJECT" || upper === "BLOCK") return {binding: "reject", targetUid: null, locator: null};
+		if (!raw || upper === "FOLLOW") return {binding: "follow", targetUid: null, locator: null};
+		if (/^[0-9]+$/.test(raw)) return {binding: "fixed", locator: Number(raw), targetUid: null, identity: ident};
+		return {binding: "fixed", targetUid: raw, locator: null, identity: ident};
+	}
+	function readGlobal6FromDbus(dbSs) {
+		var outb = trimStr((dbSs && dbSs.ss_basic_proxy_ipv6_outbound) || "follow").toLowerCase();
+		if (outb !== "node" && outb !== "direct" && outb !== "reject" && outb !== "follow") outb = "follow";
+		var nodeRaw = trimStr((dbSs && dbSs.ss_basic_proxy_ipv6_node) || "");
+		var ident = trimStr((dbSs && dbSs.ss_basic_proxy_ipv6_node_identity) || "");
+		if (outb === "node") {
+			return {
+				mode: "node",
+				locator: /^[0-9]+$/.test(nodeRaw) ? Number(nodeRaw) : null,
+				targetUid: /^[0-9]+$/.test(nodeRaw) ? null : (nodeRaw || null),
+				identity: ident
+			};
+		}
+		return {mode: outb};
+	}
+	function readAclFromDbus(SR, dbSs) {
+		var STRICT_ACL_KEY_RE = /^ss_acl_(?:default_(?:mode|mode_format|ports|udp|quic)|(?:match|ip|mac|name|mode|port|udp|quic)_\d+)$/;
+		var src = isObj(win.db_acl) && Object.keys(win.db_acl).length > 0 ? win.db_acl : dbSs;
+		var aclKv = {};
+		var hasAcl = false;
+		if (isObj(src)) {
+			var keys = Object.keys(src);
+			for (var i = 0; i < keys.length; i++) {
+				if (STRICT_ACL_KEY_RE.test(keys[i])) {
+					var rawV = String(src[keys[i]] === null || src[keys[i]] === undefined ? "" : src[keys[i]]);
+					aclKv[keys[i]] = (SR && typeof SR.redactSensitiveText === "function") ? SR.redactSensitiveText(rawV) : rawV;
+					hasAcl = true;
+				}
+			}
+		}
+		var mainMode = /^[0123567]$/.test(String((dbSs && dbSs.ss_basic_mode) || "")) ? Number(dbSs.ss_basic_mode) : 7;
+		return hasAcl ? {kv: aclKv, mainMode: mainMode} : {rows: [], mainMode: mainMode, dnsHijack: true};
+	}
+	function buildManagerOptions(options) {
+		var SR = win.Fss4ShuntRules;
+		options = isObj(options) ? options : {};
+		var dbSs = isObj(win.db_ss) ? win.db_ss : {};
+		var dbFss = isObj(win.db_fss) ? win.db_fss : {};
+		/* Prefer raw DBus ss_basic_shunt_rules / ss_basic_shunt_custom_presets over legacy-mutated win.shuntRulesState! */
+		var rawRulesArr = parseB64JsonArray(SR, dbSs.ss_basic_shunt_rules || "");
+		var liveRules = Array.isArray(options.rules) ? options.rules
+			: (rawRulesArr !== null ? rawRulesArr : (Array.isArray(win.shuntRulesState) ? win.shuntRulesState : []));
+		var rawCustomArr = parseB64JsonArray(SR, dbSs.ss_basic_shunt_custom_presets || "");
+		var liveCustom = Array.isArray(options.customPresets) ? options.customPresets
+			: (rawCustomArr !== null ? rawCustomArr : (Array.isArray(win.shuntCustomPresetsState) ? win.shuntCustomPresetsState : []));
+		var manifest = Array.isArray(options.manifest) ? options.manifest
+			: (Array.isArray(win.SHUNT_PRESET_MANIFEST) ? win.SHUNT_PRESET_MANIFEST : []);
+		var pkgType = options.edition || options.pkgType || (String(win.PKG_TYPE || dbSs.ss_basic_pkg_type || "").toLowerCase() === "lite" ? "lite" : "full");
+		var rawSchemaStr = trimStr((dbSs && dbSs.fss_data_schema) || (dbFss && dbFss.fss_data_schema) || "");
+		var schema = options.schema !== undefined ? Number(options.schema) : (rawSchemaStr === "2" ? 2 : 1);
+		var nodes = Array.isArray(options.nodes) ? options.nodes : readLiveNodes(SR, dbSs, dbFss, schema);
+		var safeKv = SR.sanitizeKvForShunt(mergePlain(mergePlain(dbSs, dbFss), options.kv || {}));
+		var mopts = {
+			mode: options.mode !== undefined ? String(options.mode) : String(dbSs.ss_basic_mode || "7"),
+			schema: schema,
+			edition: pkgType,
+			manifest: manifest,
+			rules: liveRules,
+			customPresets: liveCustom,
+			nodes: nodes,
+			systemRef: options.systemRef !== undefined ? options.systemRef : readSystemRefFromDbus(schema, dbSs, dbFss, nodes),
+			fallback: isObj(options.fallback) ? options.fallback : readFallbackFromDbus(dbSs),
+			global6: isObj(options.global6) ? options.global6 : readGlobal6FromDbus(dbSs),
+			acl: isObj(options.acl) ? options.acl : readAclFromDbus(SR, dbSs),
+			entry6: options.entry6 !== undefined ? Boolean(options.entry6) : String(dbSs.ss_basic_proxy_ipv6 || "0") === "1",
+			policy6: options.policy6 || (String(dbSs.ss_basic_proxy_ipv6_priority || "") === "override" ? "override" : "fallback"),
+			nodeV4Only: options.nodeV4Only !== undefined ? Boolean(options.nodeV4Only) : String(dbSs.ss_basic_node_ipv4_only || "0") === "1",
+			kv: safeKv
+		};
+		if (options.assetMaterials !== undefined) mopts.assetMaterials = options.assetMaterials;
+		if (options.assetMeta !== undefined) mopts.assetMeta = options.assetMeta;
+		if (options.epoch !== undefined) mopts.epoch = options.epoch;
+		if (options.unrelatedDrafts !== undefined) mopts.unrelatedDrafts = options.unrelatedDrafts;
+		if (options.draftSession !== undefined) mopts.draftSession = options.draftSession;
+		if (options.draftManager !== undefined) mopts.draftManager = options.draftManager;
+		return mopts;
+	}
+	function activeShuntRouteFromNav() {
+		if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.getDiagnostics === "function") {
+			var diag = win.Fss4Nav.getDiagnostics();
+			if (diag && diag.activePageId === "shunt-rules") return "rules";
+			if (diag && diag.activePageId === "shunt-presets") return "library";
+			if (diag && diag.activePageId === "shunt-custom") return "custom";
+		}
+		var h = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		return isShuntHash(h) ? normalizeRoute(h) : null;
+	}
+	function wrapHistory() {
+		if (state.historyWrapped || !win || !win.history) return;
+		var h = win.history;
+		if (typeof h.pushState === "function") {
+			state.origPushState = h.pushState;
+			h.pushState = function() {
+				var ret = state.origPushState.apply(h, arguments);
+				syncRoute();
+				return ret;
+			};
+		}
+		if (typeof h.replaceState === "function") {
+			state.origReplaceState = h.replaceState;
+			h.replaceState = function() {
+				var ret = state.origReplaceState.apply(h, arguments);
+				syncRoute();
+				return ret;
+			};
+		}
+		state.historyWrapped = true;
+	}
+	function unwrapHistory() {
+		if (!state.historyWrapped || !win || !win.history) return;
+		if (state.origPushState) win.history.pushState = state.origPushState;
+		if (state.origReplaceState) win.history.replaceState = state.origReplaceState;
+		state.origPushState = null;
+		state.origReplaceState = null;
+		state.historyWrapped = false;
+	}
+	function init(options) {
+		if (typeof win.Fss4ShuntRules === "undefined") return null;
+		options = isObj(options) ? options : {};
+		var recreate = options.recreate === true;
+		if (state.initialized && !recreate) {
+			if (isNavEnabled() && attachNavHosts() && state.routes) state.routes.syncAll();
+			return state.routes;
+		}
+		wrapHistory();
+		state.options = mergePlain(state.options, options);
+		var mopts = buildManagerOptions(state.options);
+		state.routes = win.Fss4ShuntRules.mountShuntRulesRoutes({
+			document: doc,
+			managerOptions: mopts,
+			onNavigate: function(targetRoute) {
+				if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.navigateHash === "function") {
+					win.Fss4Nav.navigateHash("#" + normalizeRoute(targetRoute));
+					syncRoute();
+				} else if (!isNavEnabled()) {
+					show(targetRoute);
+				}
+			}
+		});
+		state.initialized = true;
+		if (isNavEnabled() && attachNavHosts() && state.routes) {
+			if (state.routes.rules) state.routes.rules.show();
+			if (state.routes.library) state.routes.library.show();
+			if (state.routes.custom) state.routes.custom.show();
+		}
+		return state.routes;
+	}
+	function show(route, options) {
+		if (typeof win.Fss4ShuntRules === "undefined") return null;
+		if (!state.initialized) init(options || {});
+		else if (isObj(options) && Object.keys(options).length > 0) init(mergePlain(options, {recreate: true}));
+		var r = normalizeRoute(route);
+		if (isNavEnabled() && attachNavHosts()) {
+			var navHandle = state.routes ? state.routes[r] : null;
+			if (navHandle) navHandle.show();
+			return navHandle;
+		}
+		hideLegacyPanels();
+		var rootWrap = doc.getElementById("fss4-shunt-rules-root");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "block";
+		return state.routes ? state.routes.show(r) : null;
+	}
+	function getHandle(route) {
+		if (!state.routes) return null;
+		return state.routes[normalizeRoute(route)] || null;
+	}
+	function unmount() {
+		unwrapHistory();
+		if (!state.routes) return false;
+		state.routes.unmount();
+		hideStandalone();
+		state.initialized = false;
+		state.routes = null;
+		return true;
+	}
+	function syncFromDbus() {
+		state.syncedFromDbus = true;
+		if (typeof win.Fss4ShuntRules === "undefined") return false;
+		if (state.initialized && state.routes && state.routes.manager) {
+			var diff = state.routes.manager.getDraftDiff();
+			if (diff && diff.dirty) {
+				if (isNavEnabled()) attachNavHosts();
+				return false;
+			}
+		}
+		init(mergePlain(state.options, {recreate: true}));
+		return true;
+	}
+	function syncRoute() {
+		var h = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		if (isNavEnabled()) {
+			if (state.initialized && attachNavHosts() && state.routes) {
+				var r = activeShuntRouteFromNav();
+				if (r && state.routes[r]) state.routes[r].render();
+			}
+			return true;
+		}
+		if (isShuntHash(h)) {
+			show(h);
+			return true;
+		}
+		hideStandalone();
+		return false;
+	}
+	function handleNavClick(ev) {
+		if (!isNavEnabled() || !state.initialized) return;
+		var cur = ev && ev.target ? ev.target : null;
+		var foundHash = false;
+		while (cur && cur !== doc) {
+			if (typeof cur.getAttribute === "function" && cur.getAttribute("data-fss4-hash")) {
+				foundHash = true;
+				break;
+			}
+			cur = cur.parentNode;
+		}
+		if (!foundHash) return;
+		if (typeof win.setTimeout === "function") win.setTimeout(syncRoute, 0);
+		else syncRoute();
+	}
+
+	win.fss4_shunt_rules_sync_from_dbus = syncFromDbus;
+	win.Fss4ShuntRulesPage = {
+		init: init,
+		show: show,
+		unmount: unmount,
+		hideStandalone: hideStandalone,
+		syncFromDbus: syncFromDbus,
+		syncRoute: syncRoute,
+		getHandle: getHandle,
+		getManager: function() { return state.routes ? state.routes.manager : null; },
+		isNavHosted: function() {
+			return isNavEnabled() && Boolean(
+				doc.getElementById("fss4-page-shunt-rules") ||
+				doc.getElementById("fss4-page-shunt-presets") ||
+				doc.getElementById("fss4-page-shunt-custom")
+			);
+		}
+	};
+
+	if (doc && typeof doc.addEventListener === "function") {
+		doc.addEventListener("DOMContentLoaded", function() {
+			if (typeof win.Fss4ShuntRules === "undefined") return;
+			init({});
+			if (!isNavEnabled() && win.location && isShuntHash(win.location.hash)) show(win.location.hash);
+		}, false);
+		doc.addEventListener("click", handleNavClick, false);
+	}
+	if (win && typeof win.addEventListener === "function") {
+		win.addEventListener("hashchange", syncRoute, false);
+		win.addEventListener("popstate", syncRoute, false);
+	}
+}(window, document));
+</script>
 </head>
 <body id="app" skin='<% nvram_get("sc_skin"); %>' onload="init();">
 	<div id="TopBanner"></div>
@@ -22640,6 +23195,11 @@ function toggleKeyMask(o, show){
 											<div id="fss4-nodes-root" class="fss4-nodes-root" style="display: none;">
 												<div id="fss4-nodes-main" class="fss4-nodes-mount" data-fss4-nodes-route="nodes" style="display: none;"></div>
 												<div id="fss4-nodes-prefs" class="fss4-nodes-mount" data-fss4-nodes-route="prefs" style="display: none;"></div>
+											</div>
+											<div id="fss4-shunt-rules-root" class="fss4-shunt-root" style="display: none;">
+												<div id="fss4-shunt-rules-main" class="fss4-shunt-mount" data-fss4-shunt-route="rules" style="display: none;"></div>
+												<div id="fss4-shunt-presets-main" class="fss4-shunt-mount" data-fss4-shunt-route="library" style="display: none;"></div>
+												<div id="fss4-shunt-custom-main" class="fss4-shunt-mount" data-fss4-shunt-route="custom" style="display: none;"></div>
 											</div>
 											<div class="apply_gen" id="log_switch_panel" style="display:none;padding-top:10px;">
 												<div class="log-switch-bar">
