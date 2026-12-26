@@ -1,5 +1,5 @@
 {
-  "generated_at": 1798240834,
+  "generated_at": 1798324748,
   "source": "geotool",
   "site": {
     "ai": {
@@ -54,7 +54,7 @@
       "total": 49
     },
     "gfw": {
-      "total": 6636
+      "total": 6666
     },
     "github": {
       "total": 60
@@ -533,9 +533,9 @@
         "gfw"
       ],
       "ip_assets": [],
-      "site_count": 6636,
+      "site_count": 6666,
       "ip_count": 0,
-      "total": 6636
+      "total": 6666
     }
   }
 }
