@@ -731,6 +731,27 @@ body[skin="TS"] select option {
 	.fss4-shunt-mount,.fss4-shunt-mount .fss4-sr-view{max-width:100%;width:100%;padding:6px;}
 	.fss4-shunt-mount .fss4-sr-quota,.fss4-shunt-mount .fss4-sr-row-actions,.fss4-shunt-mount .fss4-sr-add-bar{flex-direction:column;align-items:stretch;}
 }
+.fss4-ne-root,.fss4-ne-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
+.fss4-ne-mount{margin-top:10px;padding:8px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-ne-mount .fss4-ne-card{background:rgba(20,30,42,0.92);border:1px solid rgba(107,143,163,0.45);border-radius:6px;padding:10px;margin-bottom:10px;min-width:0;box-sizing:border-box;}
+.fss4-ne-mount .fss4-ne-subhead{font-weight:bold;margin-bottom:6px;font-size:13px;}
+.fss4-ne-mount .fss4-ne-line,.fss4-ne-mount .fss4-ne-note{margin:3px 0;font-size:12px;line-height:1.45;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-ne-mount .fss4-ne-field-row{margin:6px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.fss4-ne-mount .fss4-ne-label{font-size:12px;min-width:150px;}
+.fss4-ne-mount .fss4-ne-input,.fss4-ne-mount .fss4-ne-select,.fss4-ne-mount .fss4-ne-textarea{max-width:100%;box-sizing:border-box;}
+.fss4-ne-mount .fss4-ne-textarea{width:100%;min-height:120px;font-family:monospace;font-size:12px;}
+.fss4-ne-mount .fss4-ne-btn{margin:2px 6px 2px 0;padding:4px 10px;cursor:pointer;}
+.fss4-ne-mount .fss4-ne-btn.is-active{border-color:#38bdf8;box-shadow:0 0 0 1px #38bdf8;}
+.fss4-ne-mount .fss4-ne-row-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;}
+.fss4-ne-mount .fss4-ne-warn,.fss4-ne-mount .fss4-ne-field-error{color:#fca5a5;font-size:12px;margin:4px 0;}
+.fss4-ne-mount .fss4-ne-notice{color:#93c5fd;font-size:12px;margin:4px 0;}
+.fss4-ne-mount .fss4-ne-secret-badge{color:#cbd5e1;font-size:11px;}
+@media (max-width: 760px){
+	.fss4-ne-mount,.fss4-ne-mount .fss4-ne-view{max-width:100%;width:100%;padding:6px;}
+	.fss4-ne-mount .fss4-ne-field-row{flex-direction:column;align-items:stretch;}
+	.fss4-ne-mount .fss4-ne-label{min-width:0;}
+	.fss4-ne-mount .fss4-ne-row-actions{display:flex;flex-wrap:wrap;gap:6px;}
+}
 </style>
 <style type="text/css">
 .fss4-maint-root,.fss4-maint-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
@@ -785,6 +806,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-health.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-nodes.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-shunt-rules.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-node-editor.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -1077,6 +1099,9 @@ function init() {
 			}
 			if (typeof fss4_shunt_rules_sync_from_dbus === "function") {
 				fss4_shunt_rules_sync_from_dbus();
+			}
+			if (typeof fss4_node_editor_sync_from_dbus === "function") {
+				fss4_node_editor_sync_from_dbus();
 			}
 		} else {
 			check_node_migration_notice();
@@ -7573,6 +7598,9 @@ function get_dbus_data(cb) {
 					}
 					if (typeof fss4_shunt_rules_sync_from_dbus === "function") {
 						fss4_shunt_rules_sync_from_dbus();
+					}
+					if (typeof fss4_node_editor_sync_from_dbus === "function") {
+						fss4_node_editor_sync_from_dbus();
 					}
 					if (typeof cb === "function") {
 						cb(true);
@@ -21853,6 +21881,412 @@ function toggleKeyMask(o, show){
 	}
 }(window, document));
 </script>
+<script type="text/javascript" id="fss4-node-editor-page-script">
+(function(win, doc) {
+	"use strict";
+	var state = {
+		initialized: false,
+		handle: null,
+		options: {},
+		syncedFromDbus: false,
+		navWrapped: null,
+		historyWrapped: null,
+		pendingDeepLinkHash: (win && win.location && win.location.hash) ? String(win.location.hash) : ""
+	};
+	var hasOwn = Object.prototype.hasOwnProperty;
+
+	function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+	function own(o, k) { return o !== null && o !== undefined && hasOwn.call(o, k); }
+	function mergePlain(a, b) {
+		var out = {}, k;
+		a = isObj(a) ? a : {};
+		b = isObj(b) ? b : {};
+		for (k in a) if (own(a, k)) out[k] = a[k];
+		for (k in b) if (own(b, k) && b[k] !== undefined) out[k] = b[k];
+		return out;
+	}
+	function isNavEnabled() {
+		if (typeof win.is_fss4_nav_enabled === "function") {
+			try { return Boolean(win.is_fss4_nav_enabled()); } catch (e) {}
+		}
+		return Boolean(win.Fss4Nav && typeof win.Fss4Nav.isEnabled === "function" && win.Fss4Nav.isEnabled());
+	}
+	function safeDecodeParam(s) {
+		try { return decodeURIComponent(String(s || "").replace(/\+/g, " ")); } catch (e) { return String(s || ""); }
+	}
+	function parseRouteInfo(rawHash) {
+		var raw = String(rawHash || "");
+		var body = raw.replace(/^#/, "");
+		var qIdx = body.indexOf("?");
+		var seg = qIdx === -1 ? body : body.slice(0, qIdx);
+		var qs = qIdx === -1 ? "" : body.slice(qIdx + 1);
+		var params = {};
+		if (qs) {
+			var parts = qs.split("&");
+			for (var i = 0; i < parts.length; i++) {
+				if (!parts[i]) continue;
+				var eq = parts[i].indexOf("=");
+				var k = safeDecodeParam(eq === -1 ? parts[i] : parts[i].slice(0, eq));
+				var v = safeDecodeParam(eq === -1 ? "" : parts[i].slice(eq + 1));
+				if (k) params[k] = v;
+			}
+		}
+		var route = seg === "config" ? "config" : null;
+		return {
+			route: route,
+			seg: seg,
+			uid: params.uid || null,
+			locator: params.locator || null,
+			mode: params.mode || null,
+			type: params.type || null,
+			params: params
+		};
+	}
+	function isEditorHash(h) { return parseRouteInfo(h).route === "config"; }
+	function findNavCardHost(pageEl) {
+		if (!pageEl) return null;
+		var kids = pageEl.childNodes || [];
+		for (var i = 0; i < kids.length; i++) {
+			var c = kids[i];
+			if (c && typeof c.className === "string" && c.className.indexOf("fss4-page-card") !== -1) return c;
+		}
+		return pageEl;
+	}
+	function attachNavHost() {
+		if (!isNavEnabled()) return false;
+		var edPage = doc.getElementById("fss4-page-node-editor");
+		var cfgEl = doc.getElementById("fss4-node-editor-config");
+		var rootWrap = doc.getElementById("fss4-node-editor-root");
+		if (edPage && cfgEl) {
+			var host = findNavCardHost(edPage);
+			if (cfgEl.parentNode !== host) host.appendChild(cfgEl);
+			cfgEl.style.display = "block";
+			if (rootWrap && rootWrap.style) rootWrap.style.display = "none";
+			return true;
+		}
+		return false;
+	}
+	function hideLegacyPanels() {
+		for (var i = 0; i <= 10; i++) {
+			var t = doc.getElementById("tablet_" + i);
+			if (t && t.style) t.style.display = "none";
+		}
+		var ap = doc.getElementById("apply_button");
+		if (ap && ap.style) ap.style.display = "none";
+		var fs = doc.getElementById("ss_failover_save");
+		if (fs && fs.style) fs.style.display = "none";
+	}
+	function hideStandalone() {
+		if (isNavEnabled()) return false;
+		var rootWrap = doc.getElementById("fss4-node-editor-root");
+		var cfgEl = doc.getElementById("fss4-node-editor-config");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "none";
+		if (cfgEl && cfgEl.style) cfgEl.style.display = "none";
+		return true;
+	}
+	function applyDeepLinkIfPresent(rawHash) {
+		if (!state.handle || !state.handle.store) return {applied: false, found: false};
+		var info = parseRouteInfo(rawHash);
+		if (info.route !== "config") return {applied: false, found: false};
+		if (info.uid || info.locator) {
+			var res = state.handle.store.openEdit({uid: info.uid || undefined, locator: info.locator || undefined});
+			state.handle.render();
+			return {applied: true, found: Boolean(res && res.ok)};
+		}
+		if (info.mode === "add") {
+			state.handle.store.openAdd(info.type || 4);
+			state.handle.render();
+			return {applied: true, found: true};
+		}
+		return {applied: false, found: false};
+	}
+	function unwrapNavHooks() {
+		if (state.navWrapped) {
+			var nav = state.navWrapped.nav;
+			var orig = state.navWrapped.orig;
+			for (var k in orig) {
+				if (own(orig, k)) nav[k] = orig[k];
+			}
+			state.navWrapped = null;
+		}
+		if (state.historyWrapped) {
+			var hist = state.historyWrapped.history;
+			if (state.historyWrapped.pushState) hist.pushState = state.historyWrapped.pushState;
+			if (state.historyWrapped.replaceState) hist.replaceState = state.historyWrapped.replaceState;
+			state.historyWrapped = null;
+		}
+	}
+	function installNavHooks() {
+		if (win.history && (!state.historyWrapped || state.historyWrapped.history !== win.history)) {
+			if (state.historyWrapped) {
+				var oldH = state.historyWrapped.history;
+				if (state.historyWrapped.pushState) oldH.pushState = state.historyWrapped.pushState;
+				if (state.historyWrapped.replaceState) oldH.replaceState = state.historyWrapped.replaceState;
+				state.historyWrapped = null;
+			}
+			var hist = win.history;
+			var origPush = typeof hist.pushState === "function" ? hist.pushState : null;
+			var origReplace = typeof hist.replaceState === "function" ? hist.replaceState : null;
+			if (origPush || origReplace) {
+				if (origPush) {
+					hist.pushState = function() {
+						var r = origPush.apply(hist, arguments);
+						handleRouteChange();
+						return r;
+					};
+				}
+				if (origReplace) {
+					hist.replaceState = function() {
+						var r = origReplace.apply(hist, arguments);
+						handleRouteChange();
+						return r;
+					};
+				}
+				state.historyWrapped = {history: hist, pushState: origPush, replaceState: origReplace};
+			}
+		}
+		if (!isNavEnabled() || !win.Fss4Nav) return;
+		if (state.navWrapped && state.navWrapped.nav === win.Fss4Nav) return;
+		var nav = win.Fss4Nav;
+		var orig = {};
+		var methods = ["navigateHash", "openGroup", "openLegacyTab", "goBack", "goForward"];
+		for (var i = 0; i < methods.length; i++) {
+			(function(m) {
+				if (typeof nav[m] !== "function") return;
+				orig[m] = nav[m];
+				nav[m] = function() {
+					if (m === "navigateHash" && typeof arguments[0] === "string") {
+						var navArg = arguments[0];
+						if (isEditorHash(navArg) && navArg.indexOf("?") !== -1) {
+							state.pendingDeepLinkHash = navArg;
+						} else if (!isEditorHash(navArg)) {
+							state.pendingDeepLinkHash = "";
+						}
+					} else if (m === "openGroup" || m === "openLegacyTab") {
+						state.pendingDeepLinkHash = "";
+					}
+					var res = orig[m].apply(nav, arguments);
+					handleRouteChange();
+					return res;
+				};
+			}(methods[i]));
+		}
+		state.navWrapped = {nav: nav, orig: orig};
+	}
+	function defaultNavigate(fullHash) {
+		if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.navigateHash === "function") {
+			win.Fss4Nav.navigateHash(fullHash);
+			return true;
+		}
+		if (win.location) {
+			win.location.hash = fullHash;
+			return true;
+		}
+		return false;
+	}
+	function buildStoreOptions(options) {
+		options = isObj(options) ? options : {};
+		var dbSs = isObj(win.db_ss) ? win.db_ss : {};
+		var dbFss = isObj(win.db_fss) ? win.db_fss : {};
+		var edition = options.edition || (String(win.PKG_TYPE || dbSs.ss_basic_pkg_type || "").toLowerCase() === "lite" ? "lite" : "full");
+		var liveKv = mergePlain(mergePlain(dbSs, dbFss), options.kv || {});
+		var sopts = {
+			edition: edition,
+			kv: liveKv,
+			loadedKv: options.loadedKv !== undefined ? options.loadedKv : (isObj(win.FSS4_PAGE_LOADED_KV) ? win.FSS4_PAGE_LOADED_KV : null),
+			loadedEvidence: options.loadedEvidence !== undefined ? options.loadedEvidence : (isObj(win.FSS4_PAGE_LOADED_EVIDENCE) ? win.FSS4_PAGE_LOADED_EVIDENCE : null),
+			epoch: options.epoch !== undefined ? options.epoch : (isObj(win.FSS4_PAGE_EPOCH) ? win.FSS4_PAGE_EPOCH : null),
+			metaRaw: options.metaRaw !== undefined ? options.metaRaw : {},
+			roleBindings: options.roleBindings !== undefined ? options.roleBindings : {},
+			anytlsUdp: options.anytlsUdp !== undefined ? options.anytlsUdp : liveKv.ss_basic_anytls_udp,
+			initialStagedNodes: Array.isArray(options.initialStagedNodes) ? options.initialStagedNodes : undefined,
+			onNavigate: typeof options.onNavigate === "function" ? options.onNavigate : defaultNavigate
+		};
+		if (options.draftSession !== undefined) {
+			sopts.draftSession = options.draftSession;
+		} else if (state.syncedFromDbus && typeof win.fss4_draft_is_active === "function" && win.fss4_draft_is_active() && typeof win.fss4_draft_get_session === "function") {
+			try { sopts.draftSession = win.fss4_draft_get_session(); } catch (e0) {}
+		}
+		return sopts;
+	}
+	function init(options) {
+		if (typeof win.Fss4NodeEditor === "undefined") return null;
+		options = isObj(options) ? options : {};
+		var recreate = options.recreate === true;
+		if (state.initialized && !recreate) {
+			if (isNavEnabled() && attachNavHost() && state.handle) {
+				installNavHooks();
+				state.handle.render();
+			}
+			return state.handle;
+		}
+		var persistOpts = mergePlain({}, options);
+		delete persistOpts.recreate;
+		delete persistOpts.initialStagedNodes;
+		state.options = mergePlain(state.options, persistOpts);
+		var cfgEl = doc.getElementById("fss4-node-editor-config");
+		if (!cfgEl) return null;
+		var sopts = buildStoreOptions(mergePlain(state.options, {initialStagedNodes: options.initialStagedNodes}));
+		state.handle = win.Fss4NodeEditor.mountNodeEditor(cfgEl, {document: doc, storeOptions: sopts});
+		state.initialized = true;
+		installNavHooks();
+		if (isNavEnabled() && attachNavHost()) {
+			state.handle.show();
+		}
+		var curLocHash = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		if (curLocHash && !isEditorHash(curLocHash)) {
+			state.pendingDeepLinkHash = "";
+		} else if (isEditorHash(curLocHash) && curLocHash.indexOf("?") !== -1) {
+			state.pendingDeepLinkHash = curLocHash;
+		}
+		var targetHash = state.pendingDeepLinkHash || curLocHash;
+		if (isEditorHash(targetHash)) {
+			var dlRes = applyDeepLinkIfPresent(targetHash);
+			if (dlRes.applied && !dlRes.found && !state.syncedFromDbus) {
+				state.pendingDeepLinkHash = targetHash;
+			} else if (dlRes.found || state.syncedFromDbus) {
+				state.pendingDeepLinkHash = "";
+			}
+		}
+		return state.handle;
+	}
+	function show(route, options) {
+		if (typeof win.Fss4NodeEditor === "undefined") return null;
+		var wasInit = state.initialized;
+		if (!wasInit) init(options || {});
+		else if (isObj(options) && Object.keys(options).length > 0) init(mergePlain(options, {recreate: true}));
+		installNavHooks();
+		var routeHash = route ? String(route) : "";
+		if (isNavEnabled() && attachNavHost()) {
+			if (routeHash && wasInit) {
+				var dlShowN = applyDeepLinkIfPresent(routeHash);
+				if (dlShowN.applied && !dlShowN.found && !state.syncedFromDbus) state.pendingDeepLinkHash = routeHash;
+				else if (dlShowN.found || state.syncedFromDbus) state.pendingDeepLinkHash = "";
+			}
+			if (state.handle) {
+				state.handle.show();
+				state.handle.render();
+			}
+			return state.handle;
+		}
+		hideLegacyPanels();
+		var rootWrap = doc.getElementById("fss4-node-editor-root");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "block";
+		if (state.handle) {
+			state.handle.show();
+			if (routeHash && wasInit) {
+				var dlShowS = applyDeepLinkIfPresent(routeHash);
+				if (dlShowS.applied && !dlShowS.found && !state.syncedFromDbus) state.pendingDeepLinkHash = routeHash;
+				else if (dlShowS.found || state.syncedFromDbus) state.pendingDeepLinkHash = "";
+			}
+		}
+		return state.handle;
+	}
+	function mount(target, options) {
+		if (typeof win.Fss4NodeEditor === "undefined") return null;
+		var sopts = buildStoreOptions(options || {});
+		return win.Fss4NodeEditor.mountNodeEditor(target, mergePlain(options || {}, {document: doc, storeOptions: sopts}));
+	}
+	function unmount() {
+		unwrapNavHooks();
+		if (!state.handle) return false;
+		state.handle.unmount();
+		hideStandalone();
+		state.initialized = false;
+		state.handle = null;
+		return true;
+	}
+	function syncFromDbus() {
+		state.syncedFromDbus = true;
+		if (typeof win.Fss4NodeEditor === "undefined") return false;
+		var preservedStaged = [];
+		var prevVm = null;
+		if (state.initialized && state.handle && state.handle.store) {
+			if (state.handle.store.isDirty()) {
+				if (isNavEnabled()) { attachNavHost(); installNavHooks(); }
+				return false;
+			}
+			if (typeof state.handle.store.getStagedNodes === "function") {
+				preservedStaged = state.handle.store.getStagedNodes();
+			}
+			if (typeof state.handle.store.getViewModel === "function") {
+				prevVm = state.handle.store.getViewModel();
+			}
+		}
+		init(mergePlain(state.options, {recreate: true, initialStagedNodes: preservedStaged}));
+		if (state.handle && state.handle.store && prevVm && state.handle.store.getViewModel().mode === "empty") {
+			if (prevVm.mode === "add") {
+				state.handle.store.openAdd(prevVm.type !== null ? prevVm.type : 4);
+				if (prevVm.continueAdd) state.handle.store.setContinueAdd(true);
+				state.handle.render();
+			} else if (prevVm.mode === "edit" && prevVm.uid) {
+				var rPrev = state.handle.store.openEdit({uid: prevVm.uid});
+				if (rPrev && rPrev.ok) state.handle.render();
+			}
+		}
+		return true;
+	}
+	function handleRouteChange() {
+		var curHash = (win.location && win.location.hash) ? String(win.location.hash) : "";
+		if (curHash && !isEditorHash(curHash)) {
+			state.pendingDeepLinkHash = "";
+		} else if (isEditorHash(curHash) && curHash.indexOf("?") !== -1) {
+			state.pendingDeepLinkHash = curHash;
+		}
+		var effectiveHash = state.pendingDeepLinkHash || curHash;
+		var info = parseRouteInfo(effectiveHash);
+		if (isNavEnabled()) {
+			if (state.initialized && attachNavHost()) {
+				installNavHooks();
+				if (info.route === "config" && state.handle) {
+					var dlNav = applyDeepLinkIfPresent(effectiveHash);
+					if (dlNav.applied && !dlNav.found && !state.syncedFromDbus) {
+						state.pendingDeepLinkHash = effectiveHash;
+					} else if (dlNav.found || state.syncedFromDbus) {
+						state.pendingDeepLinkHash = "";
+					}
+					state.handle.render();
+				}
+			}
+			return;
+		}
+		if (info.route === "config") {
+			show(effectiveHash);
+		} else {
+			state.pendingDeepLinkHash = "";
+			hideStandalone();
+		}
+	}
+
+	win.fss4_node_editor_sync_from_dbus = syncFromDbus;
+	win.Fss4NodeEditorPage = {
+		init: init,
+		show: show,
+		mount: mount,
+		unmount: unmount,
+		hideStandalone: hideStandalone,
+		syncFromDbus: syncFromDbus,
+		getHandle: function() { return state.handle; },
+		getStore: function() { return state.handle ? state.handle.store : null; },
+		isNavHosted: function() { return isNavEnabled() && Boolean(doc.getElementById("fss4-page-node-editor")); }
+	};
+
+	if (doc && typeof doc.addEventListener === "function") {
+		doc.addEventListener("DOMContentLoaded", function() {
+			if (typeof win.Fss4NodeEditor === "undefined") return;
+			if (isNavEnabled()) {
+				init({});
+			} else if (win.location && isEditorHash(win.location.hash)) {
+				show(win.location.hash);
+			}
+		}, false);
+	}
+	if (win && typeof win.addEventListener === "function") {
+		win.addEventListener("hashchange", handleRouteChange, false);
+		win.addEventListener("popstate", handleRouteChange, false);
+	}
+}(window, document));
+</script>
 </head>
 <body id="app" skin='<% nvram_get("sc_skin"); %>' onload="init();">
 	<div id="TopBanner"></div>
@@ -23216,6 +23650,9 @@ function toggleKeyMask(o, show){
 												<div id="fss4-shunt-rules-main" class="fss4-shunt-mount" data-fss4-shunt-route="rules" style="display: none;"></div>
 												<div id="fss4-shunt-presets-main" class="fss4-shunt-mount" data-fss4-shunt-route="library" style="display: none;"></div>
 												<div id="fss4-shunt-custom-main" class="fss4-shunt-mount" data-fss4-shunt-route="custom" style="display: none;"></div>
+											</div>
+											<div id="fss4-node-editor-root" class="fss4-ne-root" style="display: none;">
+												<div id="fss4-node-editor-config" class="fss4-ne-mount" data-fss4-editor-route="config" style="display: none;"></div>
 											</div>
 											<div class="apply_gen" id="log_switch_panel" style="display:none;padding-top:10px;">
 												<div class="log-switch-bar">
