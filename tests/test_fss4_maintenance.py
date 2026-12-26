@@ -614,6 +614,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         self.assertIn("fss4-dualstack.js", build_src)
         self.assertIn("fss4-wblist.js", build_src)
         self.assertIn("fss4-dns-config.js", build_src)
+        self.assertIn("fss4-imports.js", build_src)
         self.assertIn("ss_fss4_bridge.sh", build_src)
         js_case = re.search(r'for fss4_js in \./shadowsocks/res/fss4-\*\.js;[\s\S]*?case "\$\{fss4_js##\*/\}" in\s*\n\s*([A-Za-z0-9_.|-]+)\)', build_src)
         self.assertIsNotNone(js_case, "build.sh fss4-*.js allowlist case missing")
@@ -643,6 +644,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-dualstack.js",
             "shadowsocks/res/fss4-wblist.js",
             "shadowsocks/res/fss4-dns-config.js",
+            "shadowsocks/res/fss4-imports.js",
         ):
             self.assertIn(req_js, allowlisted_js)
         self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
@@ -767,7 +769,10 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                     self.assertIn('data-fss4-dns-route="china"', mod_text)
                     self.assertIn('data-fss4-dns-route="smart"', mod_text)
                     self.assertNotRegex(mod_text, r'id="fss4-dns-(?:config-root|plan-main|china-main|smart-main)"[^>]*data-fss4-hash')
-                    for script_id in ("fss4-maintenance-page-script", "fss4-shunt-rules-page-script", "fss4-dualstack-page-script", "fss4-wblist-page-script", "fss4-dns-config-page-script"):
+                    self.assertIn('id="fss4-imports-root"', mod_text)
+                    self.assertIn('data-fss4-imp-route="imports"', mod_text)
+                    self.assertNotRegex(mod_text, r'id="fss4-imp-main"[^>]*data-fss4-hash')
+                    for script_id in ("fss4-maintenance-page-script", "fss4-shunt-rules-page-script", "fss4-dualstack-page-script", "fss4-wblist-page-script", "fss4-dns-config-page-script", "fss4-imports-page-script"):
                         sm = re.search(rf'<script type="text/javascript" id="{script_id}">([\s\S]*?)</script>', mod_text)
                         self.assertIsNotNone(sm, f"{script_id} removed in {platform} {pkgtype}")
                         chk = subprocess.run([self.node_bin, "-e", "new (require('vm').Script)(require('fs').readFileSync(0,'utf8'))"],

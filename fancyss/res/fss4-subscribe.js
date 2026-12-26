@@ -279,7 +279,7 @@
 		'type', 'name', 'server', 'hy2_server', 'naive_server', 'anytls_server', '_identity', 'identity'
 	];
 
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_json_\d+$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|api[_-]?key|subscribe[_-]?url|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|trojan_uuid|xray_uuid|v2ray_uuid|input[_-]?handle|grant[_-]?id|credential|(^|[_.-])(pass|auth|private|rss|link|links|rawUrl|raw_url|url|pbk|sid|pwd|pw)($|[_.-]))/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_json_\d+$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|api[_-]?key|subscribe[_-]?url|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|trojan_uuid|xray_uuid|v2ray_uuid|input[_-]?handle|grant[_-]?id|credential|(^|[_.-])(pass|auth|private|rss|link|links|rawUrl|raw_url|url|pbk|sid|pwd|pw)($|[_.-]))/i;
 	var AUTH_HEADER_RE = /\b(Authorization\s*[:=]\s*)(?:Bearer|Basic|Token|Digest)\s+[^\s"',;]+/gi;
 	var BEARER_BARE_RE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 	var CRED_URL_RE = /\b((?:https?|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|naive\+https):\/\/)([^@\s/]+)@/gi;
@@ -626,7 +626,7 @@
 
 	var SAFE_DISPLAY_KEYS = [
 		'urlMasked', 'maskedUrls', 'urlDigest', 'hasUrl',
-		'ss_basic_online_links_proxy',
+		'ss_basic_online_links_proxy', 'ss_subprof_ids',
 		'ss_online_links_summary', 'ss_online_links_count', 'ss_online_links_masked', 'legacyUrlsMasked'
 	];
 
