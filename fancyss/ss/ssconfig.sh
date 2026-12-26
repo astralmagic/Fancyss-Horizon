@@ -14410,6 +14410,8 @@ reload_proxy_only() {
 	fi
 	refresh_runtime_context
 	init_protocol_config_paths
+	type normalize_ss2022_password >/dev/null 2>&1 && normalize_ss2022_password
+	ulimit -n 16384 >/dev/null 2>&1 || true
 
 	# 依赖外部 helper 进程（如 SS TLS obfs-local）的节点回退 Fail-Closed 完整重启，避免 helper 丢失
 	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_type}" = "0" ] && [ "${ss_basic_ss_obfs}" = "tls" ]; then
@@ -14461,6 +14463,21 @@ reload_proxy_only() {
 		echo_date "[reload-proxy] 生成或校验代理配置失败（rc=${gen_rc}），已恢复旧配置并保留当前运行进程。"
 		return 1
 	fi
+
+	if [ "${need_dns_reload}" = "1" ]; then
+		echo_date "[reload-proxy] 新节点域名未在运行态直连列表中，先联动刷新 DNS 解析服务..."
+		if ! ( unset_lock() { :; }; reload_dns_process ); then
+			[ -f "${backup_xray_json}" ] && mv -f "${backup_xray_json}" /koolshare/ss/xray.json >/dev/null 2>&1
+			echo_date "[reload-proxy] 联动刷新 DNS 失败，保留当前运行进程并回退完整重启。"
+			return 1
+		fi
+		if [ -n "${ss_basic_server}" ] && is_domain "${ss_basic_server}" >/dev/null 2>&1; then
+			if type refresh_current_node_server_ip_runtime >/dev/null 2>&1; then
+				refresh_current_node_server_ip_runtime >/dev/null 2>&1 || true
+			fi
+			add_current_server_ip_to_ignlist "${CURRENT_NODE_SERVER_RESOLVED_IP:-${ss_basic_server_ip}}"
+		fi
+	fi
 	rm -f "${backup_xray_json}" >/dev/null 2>&1
 
 	if type record_chain_bypass_addrs_from_config >/dev/null 2>&1 && [ -s /koolshare/ss/xray.json ]; then
@@ -14487,14 +14504,6 @@ reload_proxy_only() {
 		esac
 	fi
 
-	if [ "${need_dns_reload}" = "1" ]; then
-		echo_date "[reload-proxy] 新节点域名未在运行态直连列表中，联动刷新 DNS 解析服务..."
-		if ! ( unset_lock() { :; }; reload_dns_process ); then
-			echo_date "[reload-proxy] 联动刷新 DNS 失败，回退完整重启。"
-			return 1
-		fi
-	fi
-
 	get_proxy_server_ip >/dev/null 2>&1 || true
 	write_numbers >/dev/null 2>&1 || true
 	type fss_record_node_name_snapshot >/dev/null 2>&1 && fss_record_node_name_snapshot
@@ -14510,7 +14519,10 @@ reload_node_only() {
 	local FSS_FAIL_CLOSED_RESTART=1
 	local hot="${FSS_SHUNT_HOT_SCRIPT:-/koolshare/scripts/ss_shunt_hot_reload.sh}"
 	local dns_flag="${HOT_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_shunt_hot_reload/need_dns_reload}"
+	local applied_ts_file="${HOT_APPLIED_RULE_TS_FILE:-${HOT_STATE_DIR:-/tmp/fancyss_shunt_hot_reload}/applied_rule_ts}"
 	local target_id=""
+	local shunt_default_raw=""
+	local cur_rule_ts=""
 
 	echo_date "-------------------- [fast-switch] 轻量切换节点 --------------------"
 	if [ "${ss_basic_status}" != "1" ] || [ -f "${FSS_IPV6_RUNTIME_STATE_FILE}.status_pending" ]; then
@@ -14548,25 +14560,36 @@ reload_node_only() {
 	fi
 
 	# Tier 1 (hot): Mode 7 Xray API zero-restart default node switch
+	# Only use stage_default_node when fallback is synced to target_id (never overwrite DIRECT/custom fallback).
 	if [ "${ss_basic_mode}" = "7" ] && [ "${ss_basic_shunt_hot_reload:-0}" = "1" ] && [ -x "${hot}" ]; then
 		target_id="${ssconf_basic_node:-}"
 		[ -n "${target_id}" ] || target_id="$(fss_get_current_node_id 2>/dev/null || true)"
+		shunt_default_raw="${ss_basic_shunt_default_node:-}"
+		[ -n "${shunt_default_raw}" ] || shunt_default_raw="$(dbus get ss_basic_shunt_default_node 2>/dev/null || true)"
 		case "${target_id}" in
 		''|*[!0-9]*)
 			;;
 		*)
-			if sh "${hot}" stage_default_node "${target_id}"; then
-				if [ ! -f "${dns_flag}" ] || ( unset_lock() { :; }; reload_dns_process ); then
-					rm -f "${dns_flag}" >/dev/null 2>&1 || true
-					write_numbers >/dev/null 2>&1 || true
-					type fss_record_node_name_snapshot >/dev/null 2>&1 && fss_record_node_name_snapshot
-					dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
-					echo_date "[reload-node] 已通过 Xray API 热切换至节点 #${target_id}（hot，未重启代理与防火墙）。"
-					return 0
+			if [ -z "${shunt_default_raw}" ] || [ "${shunt_default_raw}" = "${target_id}" ]; then
+				if sh "${hot}" stage_default_node "${target_id}"; then
+					if [ ! -f "${dns_flag}" ] || ( unset_lock() { :; }; reload_dns_process ); then
+						rm -f "${dns_flag}" >/dev/null 2>&1 || true
+						if [ -f "${applied_ts_file}" ]; then
+							cur_rule_ts="${ss_basic_shunt_rule_ts:-$(dbus get ss_basic_shunt_rule_ts 2>/dev/null || true)}"
+							[ -n "${cur_rule_ts}" ] && printf '%s\n' "${cur_rule_ts}" > "${applied_ts_file}" 2>/dev/null || true
+						fi
+						write_numbers >/dev/null 2>&1 || true
+						type fss_record_node_name_snapshot >/dev/null 2>&1 && fss_record_node_name_snapshot
+						dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
+						echo_date "[reload-node] 已通过 Xray API 热切换至节点 #${target_id}（hot，未重启代理与防火墙）。"
+						return 0
+					fi
+					echo_date "[reload-node] 模式 7 热切换后联动刷新 DNS 失败，降级尝试轻量重载代理..."
+				else
+					echo_date "[reload-node] 模式 7 热切换未命中条件，降级尝试轻量重载代理..."
 				fi
-				echo_date "[reload-node] 模式 7 热切换后联动刷新 DNS 失败，降级尝试轻量重载代理..."
 			else
-				echo_date "[reload-node] 模式 7 热切换未命中条件，降级尝试轻量重载代理..."
+				echo_date "[reload-node] 模式 7 兜底出站（${shunt_default_raw}）与主节点 #${target_id} 独立，降级轻量重载代理以保留兜底策略。"
 			fi
 			;;
 		esac

@@ -402,13 +402,19 @@ exit "${{HOT_RC:-0}}"
             )
             hot_script.chmod(0o755)
 
+            applied_ts = root / "applied_rule_ts"
+            applied_ts.write_text("100\n", encoding="utf-8")
+
             base = f"""
 FSS_SHUNT_HOT_SCRIPT='{hot_script}'
 HOT_NEED_DNS_RELOAD_FILE='{dns_flag}'
+HOT_APPLIED_RULE_TS_FILE='{applied_ts}'
 FSS_IPV6_RUNTIME_STATE_FILE='{root}/ipv6.state'
 ss_basic_status=1
 ss_basic_mode=7
 ss_basic_shunt_hot_reload=1
+ss_basic_shunt_default_node=24
+ss_basic_shunt_rule_ts=200
 ssconf_basic_node=24
 echo_date() {{ :; }}
 iptables() {{ [ "$2" = nat ]; }}
@@ -427,7 +433,7 @@ fss_record_node_name_snapshot() {{ echo "NAME_SNAP" >> '{events}'; }}
 dbus() {{ echo "DBUS:$*" >> '{events}'; }}
 {fn}
 """
-            # Case 1: Mode 7 hot switch succeeds without touching proxy restart or DNS
+            # Case 1: Mode 7 hot switch succeeds without touching proxy restart or DNS, and syncs applied_rule_ts
             events.write_text("")
             res1 = run_sh(base + '\nreload_scopes "node"\n')
             self.assertEqual(res1.returncode, 0, res1.stderr)
@@ -436,6 +442,7 @@ dbus() {{ echo "DBUS:$*" >> '{events}'; }}
             self.assertNotIn("LIGHT_PROXY", ev1)
             self.assertNotIn("DNS_RELOAD", ev1)
             self.assertIn("DBUS:set ss_heart_beat=1", ev1)
+            self.assertEqual(applied_ts.read_text().strip(), "200")
 
             # Case 2: Mode 7 hot switch sets need_dns_reload -> runs in-process reload_dns_process and clears flag
             events.write_text("")
@@ -455,7 +462,15 @@ dbus() {{ echo "DBUS:$*" >> '{events}'; }}
             self.assertIn("HOT:stage_default_node 24", ev3)
             self.assertIn("LIGHT_PROXY", ev3)
 
-            # Case 4: Active FSS_FC_GUARD blocks reload_node_only before touching anything
+            # Case 4: Mode 7 with DIRECT fallback MUST NOT call stage_default_node (preserve DIRECT via Tier 2 light)
+            events.write_text("")
+            res_direct = run_sh(base + '\nss_basic_shunt_default_node=DIRECT\nreload_scopes "node"\n')
+            self.assertEqual(res_direct.returncode, 0, res_direct.stderr)
+            ev_direct = events.read_text().splitlines()
+            self.assertNotIn("HOT:stage_default_node 24", ev_direct)
+            self.assertIn("LIGHT_PROXY", ev_direct)
+
+            # Case 5: Active FSS_FC_GUARD blocks reload_node_only before touching anything
             events.write_text("")
             res4 = run_sh(base + '\niptables() { return 0; }\nreload_scopes "node"\n')
             self.assertNotEqual(res4.returncode, 0)
@@ -501,6 +516,7 @@ firewall_profile_matches() {{ return 0; }}
 runtime_node_profile_matches() {{ return 0; }}
 validate_chain_proxy_preflight() {{ return 0; }}
 refresh_runtime_context() {{ :; }}
+normalize_ss2022_password() {{ echo "normalize_ss2022_password" >> '{events}'; }}
 resolv_server_ip() {{
     clear_current_node_server_ip
     record_current_node_server_ip "198.51.100.10"
@@ -519,7 +535,7 @@ add_wan_bypass_ips_to_ignlist() {{
 }}
 kill_proxy_only() {{ echo "kill_proxy_only" >> '{events}'; }}
 start_trojan() {{ echo "start_trojan" >> '{events}'; return 0; }}
-reload_dns_process() {{ echo "reload_dns_process" >> '{events}'; return 0; }}
+reload_dns_process() {{ echo "reload_dns_process" >> '{events}'; return "${{DNS_FAIL_RC:-0}}"; }}
 get_proxy_server_ip() {{ :; }}
 write_numbers() {{ :; }}
 check_frn_public_ip() {{ echo "BLOCKING_FRN_CHECK_FORBIDDEN" >> '{events}'; }}
@@ -529,14 +545,24 @@ reload_proxy_only
             res = run_sh(script)
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
             ev = events.read_text().splitlines()
+            self.assertIn("normalize_ss2022_password", ev)
             self.assertIn("ipset:-! add ignlist 198.51.100.10", ev)
             self.assertIn("chain_bypass:203.0.113.55", ev)
-            # Chain bypass MUST happen before kill_proxy_only
+            # Both unlisted-domain DNS reload and chain bypass MUST happen before kill_proxy_only
+            self.assertLess(ev.index("reload_dns_process"), ev.index("kill_proxy_only"))
             self.assertLess(ev.index("chain_bypass:203.0.113.55"), ev.index("kill_proxy_only"))
             self.assertIn("start_trojan", ev)
-            self.assertIn("reload_dns_process", ev)
             self.assertNotIn("BLOCKING_FRN_CHECK_FORBIDDEN", ev)
             self.assertIn("brandnew.example.com", node_domains.read_text().splitlines())
+
+            # Fault injection: if pre-kill reload_dns_process fails, old proxy is NOT killed and xray.json is restored
+            events.write_text("")
+            xray_conf.write_text('{"old": true}\n')
+            node_domains.write_text("existing.example.com\n")
+            res_dns_fail = run_sh(script, env={"DNS_FAIL_RC": "1"})
+            self.assertNotEqual(res_dns_fail.returncode, 0)
+            self.assertNotIn("kill_proxy_only", events.read_text())
+            self.assertEqual(xray_conf.read_text(), '{"old": true}\n')
 
     def test_reload_proxy_only_aborts_before_kill_on_profile_or_chain_failure(self):
         fn = functions(SSCONFIG_PATH, "reload_proxy_only")
