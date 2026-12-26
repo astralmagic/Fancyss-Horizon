@@ -609,6 +609,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         self.assertIn("fss4-shunt-rules.js", build_src)
         self.assertIn("fss4-node-editor.js", build_src)
         self.assertIn("fss4-acl-editor.js", build_src)
+        self.assertIn("fss4-subscribe.js", build_src)
         self.assertIn("ss_fss4_bridge.sh", build_src)
         js_case = re.search(r'for fss4_js in \./shadowsocks/res/fss4-\*\.js;[\s\S]*?case "\$\{fss4_js##\*/\}" in\s*\n\s*([A-Za-z0-9_.|-]+)\)', build_src)
         self.assertIsNotNone(js_case, "build.sh fss4-*.js allowlist case missing")
@@ -634,6 +635,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-shunt-rules.js",
             "shadowsocks/res/fss4-node-editor.js",
             "shadowsocks/res/fss4-acl-editor.js",
+            "shadowsocks/res/fss4-subscribe.js",
         ):
             self.assertIn(req_js, allowlisted_js)
         self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
