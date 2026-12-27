@@ -1533,7 +1533,18 @@ fss4_health_status_tick() (
 	if [ "${FSS4_TEST_MODE:-0}" = 1 ]; then status="$3"; fi
 	fss4_health_read_json_file "$jq_bin" "$context" "$work/context" || return 1
 	digest=
-	if [ -f "$status" ] && [ ! -L "$status" ] && [ "$(stat -c %s "$status")" -le 131072 ] &&
+	if [ "${FSS4_TEST_MODE:-0}" != 1 ] || [ -n "${FSS4_TEST_ROOT:-}" ]; then
+		local dir="${FSS4_COMMON_SH%/*}"
+		[ -n "$dir" ] || dir="$FSS4_HEALTH_SCRIPT_DIR"
+		. "$dir/ss_fss4_runtime.sh" || return 1
+		. "$dir/ss_fss4_status_read.sh" || return 1
+		if fss4_status_capture "$work/input" >/dev/null &&
+			fss4_health_read_json_file "$jq_bin" "$work/input" "$work/result"; then
+			digest="$(fss4_sha256_stdin < "$work/input")" || return 1
+		else
+			printf '{}\n' > "$work/result"
+		fi
+	elif [ -f "$status" ] && [ ! -L "$status" ] && [ "$(stat -c %s "$status")" -le 131072 ] &&
 		cp "$status" "$work/input" && fss4_health_read_json_file "$jq_bin" "$work/input" "$work/result"; then
 		digest="$(fss4_sha256_stdin < "$work/input")" || return 1
 	else
@@ -1615,6 +1626,30 @@ JQ
 	sh "$txn" change.query < "$work/query"
 )
 
+# Query the durable transaction before accepting branch readback. A missing
+# reply, changed generation or partial observation cannot retire the claim.
+fss4_health_reconcile_pending() (
+	umask 077
+	local state="$1" context="$2" work lock txn jq_bin
+	[ "${FSS4_TEST_MODE:-0}" = 1 ] && [ -n "${FSS4_MOCK_STORE_FILE:-}" ] || return 1
+	txn="${FSS4_TXN_SH:-}"
+	[ -f "$txn" ] && [ "${txn##*/}" = ss_fss4_txn.sh ] || return 1
+	jq_bin="$(fss4_health_pick_jq)" && lock="$(fss4_pick_flock)" || return 1
+	work="$(fss4_mktemp_dir fss4-reconcile)" || return 1
+	trap 'rm -rf "$work"' EXIT
+	fss4_health_read_json_file "$jq_bin" "$state" "$work/state" || return 1
+	"$jq_bin" -ce 'select(.dispatch.requestId!=null and .pending.requestId==.dispatch.requestId) |
+		{v:1,kind:"request",method:"change.query",data:{requestId:.dispatch.requestId}}' "$work/state" > "$work/query" || return 1
+	sh "$txn" change.query < "$work/query" > "$work/reply" || return 1
+	[ -n "$FSS4_LOCK_FILE" ] && [ ! -L "$FSS4_LOCK_FILE" ] || return 1
+	(
+		"$lock" -n 9 || exit 1
+		fss4_health_read_json_file "$jq_bin" "$state" "$work/locked" &&
+		"$jq_bin" -es '.[0]==.[1]' "$work/state" "$work/locked" >/dev/null &&
+		fss4_health_worker_tick "$state" "$context" "$work/reply"
+	) 9>>"$FSS4_LOCK_FILE"
+)
+
 # One tick per completed server-side sample. This is a sourced helper for
 # the private #109 collector, never a browser RPC or a cron registration.
 # The collector holds #107 fd 9 while refreshing its trusted snapshot,
@@ -1635,6 +1670,11 @@ fss4_health_worker_tick() (
 	else
 		printf 'null\n' > "$work/state"
 	fi
+	if [ -n "${3:-}" ]; then
+		fss4_health_read_json_file "$jq_bin" "$3" "$work/reply" || return 1
+	else
+		printf 'null\n' > "$work/reply"
+	fi
 	printf '%s\n' "$FSS4_HEALTH_PURE_JQ" > "$work/tick.jq" || return 1
 	cat >> "$work/tick.jq" <<'JQ'
 def tick_result($next; $decision; $reason):
@@ -1654,9 +1694,17 @@ def tick_handoff($c; $s; $next; $d):
          any($c.refs[]; .role == "system" and .uid == $c.system and .active == true)
       then tick_result(($next | .pending = $h.plan | .startedAtMs = $c.nowMs); "submitted"; "QUERY_OR_EXECUTE")
       else tick_result($next; "hold"; ($h.fault.code // "PROOF_REQUIRED")) end;
-def tick_reconcile($old; $c):
+def tick_reconcile($old; $c; $reply):
     $c.receipt as $r | $old.pending as $p
-    | if $r.requestId == $p.requestId and $r.planId == ($old.dispatch.planId // $p.planId) and
+    | $reply.data as $q
+  | if ($old.dispatch==null or
+         ($old.dispatch.requestId==$p.requestId and $reply.kind=="response" and $reply.method=="change.query" and
+          $q.requestId==$p.requestId and ($q.guardState=="unchanged" or $q.guardState=="restored") and
+          (($q.state=="loaded" and $r.status=="loaded") or
+           ($q.state=="old_running" and $q.rollback=="restored" and $r.status=="restored")) and
+          $q.bootId==$r.epoch.bootId and $q.wanEpoch==$r.epoch.wanEpoch and $q.runEpoch==$r.epoch.runEpoch and
+          $q.savedRevision==$r.epoch.savedRevision and $q.loadedRevision==$r.epoch.loadedRevision)) and
+       $r.requestId == $p.requestId and $r.planId == ($old.dispatch.planId // $p.planId) and
          $r.inputDigest == ($old.dispatch.inputDigest // $p.inputDigest) and $r.verified == true and
          $r.followPathDigests == $p.followPathDigests and $r.fixedUnchanged == true and
          $r.epoch == $c.currentEpoch and $r.epoch.bootId == $p.epoch.bootId and
@@ -1678,7 +1726,7 @@ def tick_reconcile($old; $c):
      ($p.mode != "off" and (hl_policy_thresholds_valid($p) | not)) or
      ($c.policyVersion | hl_is_uint | not) or $c.policyConfirmed != true
   then error("invalid worker state")
-  elif $old.pending != null then tick_reconcile($old; $c)
+  elif $old.pending != null then tick_reconcile($old; $c; .[2])
   elif $old != null and ($old.policyVersion > $c.policyVersion or
        ($old.policyVersion == $c.policyVersion and $old.policy != $p))
   then error("stale policy")
@@ -1716,7 +1764,7 @@ def tick_reconcile($old; $c):
       end
   end
 JQ
-	"$jq_bin" -ces -f "$work/tick.jq" "$work/state" "$work/context" > "$work/next" 2>/dev/null || return 1
+	"$jq_bin" -ces -f "$work/tick.jq" "$work/state" "$work/context" "$work/reply" > "$work/next" 2>/dev/null || return 1
 	if ! "$jq_bin" -e --slurpfile old "$work/state" '.nextCtx == $old[0]' "$work/next" >/dev/null; then
 		fss4_health_persist_state "$jq_bin" "$work/next" "$state" || return 1
 	fi
