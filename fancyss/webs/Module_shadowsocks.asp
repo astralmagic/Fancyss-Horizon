@@ -7484,9 +7484,9 @@ function init_global_form_options(obj) {
 		E("ss_basic_block_webrtc_ipv6").checked = true;
 	}
 	if (typeof obj["ss_basic_xray_node_hot_switch"] == "undefined") {
-		obj["ss_basic_xray_node_hot_switch"] = "0";
+		obj["ss_basic_xray_node_hot_switch"] = "1";
 		if (E("ss_basic_xray_node_hot_switch")) {
-			E("ss_basic_xray_node_hot_switch").checked = false;
+			E("ss_basic_xray_node_hot_switch").checked = true;
 		}
 	}
 	refresh_webrtc_node_options(obj["ss_basic_block_webrtc_node"] || "");
@@ -8386,7 +8386,7 @@ function save() {
 		strip_legacy_node_fields(dbus, node_sel);
 	}
 	var post_dbus = compfilter(get_compare_store(), dbus);
-	if (typeof db_ss["ss_basic_xray_node_hot_switch"] == "undefined" && post_dbus["ss_basic_xray_node_hot_switch"] == "0") {
+	if (typeof db_ss["ss_basic_xray_node_hot_switch"] == "undefined" && post_dbus["ss_basic_xray_node_hot_switch"] == "1") {
 		delete post_dbus["ss_basic_xray_node_hot_switch"];
 	}
 	if (typeof db_acl !== "undefined" && db_acl) {
@@ -20562,7 +20562,7 @@ function toggleKeyMask(o, show){
 															{ title: 'ssr开启多核心支持', id:'ss_basic_mcore', hint:'108', type:'checkbox', value:true},										//fancyss-hnd
 															{ title: 'ss/v2ray/xray开启tcp fast open', id:'ss_basic_tfo', type:'checkbox', value:false},										//fancyss-hnd
 															{ title: 'Xray 热重载', id:'ss_basic_shunt_hot_reload', type:'checkbox', value:false, suffix:'&nbsp;使用独立 IPv6 入口时，修改分流规则会完整重启插件。'},
-															{ title: 'Xray 节点无重启热切', id:'ss_basic_xray_node_hot_switch', type:'checkbox', value:false, suffix:'&nbsp;非分流模式下切换同为 Xray 节点时通过本地 API 无重启热切（实验性，修改需重启生效）。'},
+															{ title: 'Xray 节点无重启热切', id:'ss_basic_xray_node_hot_switch', type:'checkbox', value:true, suffix:'&nbsp;非分流模式下切换同为 Xray 节点时通过本地 API 无重启热切（修改需重启生效）。'},
 															{ title: '运行状态检测模式', id:'ss_basic_status_mode', type:'select', style:'width:auto', options:option_status_mode, value:'serve'},
 															{ td: '<tr><td class="smth" style="font-weight: bold;" colspan="2">其它</td></tr>'},
 															{ title: '插件开启时 - 跳过网络可用性检测', id:'ss_basic_nonetcheck', hint:'138', type:'checkbox', value:false},
