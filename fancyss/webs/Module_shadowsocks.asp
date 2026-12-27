@@ -872,6 +872,28 @@ body[skin="TS"] select option {
 	.fss4-imp-mount,.fss4-imp-mount .fss4-imp-view{max-width:100%;width:100%;padding:6px;}
 	.fss4-imp-mount .fss4-imp-field-row{display:flex;flex-direction:column;gap:4px;}
 }
+.fss4-cc-root,.fss4-cc-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
+.fss4-cc-mount{margin-top:10px;padding:8px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-cc-mount .fss4-cc-card{background:rgba(20,30,42,0.92);border:1px solid rgba(107,143,163,0.45);border-radius:6px;padding:10px;margin-bottom:10px;min-width:0;box-sizing:border-box;}
+.fss4-cc-mount .fss4-cc-heading{margin:0 0 6px 0;font-size:14px;font-weight:bold;}
+.fss4-cc-mount .fss4-cc-subheading{margin:0 0 6px 0;font-size:13px;font-weight:bold;color:#cbd5e1;}
+.fss4-cc-mount .fss4-cc-line,.fss4-cc-mount .fss4-cc-row,.fss4-cc-mount .fss4-cc-field-row{margin:4px 0;font-size:12px;line-height:1.45;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-cc-mount .fss4-cc-row{padding:6px;border-top:1px solid rgba(107,143,163,0.25);}
+.fss4-cc-mount .fss4-cc-field-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}
+.fss4-cc-mount .fss4-cc-label{font-size:12px;font-weight:600;color:#e2e8f0;}
+.fss4-cc-mount .fss4-cc-muted{color:#94a3b8;font-size:11px;}
+.fss4-cc-mount .fss4-cc-actions{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;}
+.fss4-cc-mount .fss4-cc-btn{margin:2px 6px 2px 0;padding:4px 10px;cursor:pointer;}
+.fss4-cc-mount .fss4-cc-btn-primary{background:#2563eb;border:1px solid #3b82f6;color:#ffffff;border-radius:4px;}
+.fss4-cc-mount .fss4-cc-input,.fss4-cc-mount .fss4-cc-select{max-width:100%;box-sizing:border-box;}
+.fss4-cc-mount .fss4-cc-notice{margin:6px 0;padding:6px 8px;border-radius:4px;background:rgba(16,80,104,0.45);border:1px solid rgba(107,196,232,0.45);font-size:12px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-cc-mount .fss4-cc-warn{margin:6px 0;padding:6px 8px;border-radius:4px;background:rgba(128,74,16,0.38);border:1px solid rgba(235,176,72,0.55);font-size:12px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-cc-mount .fss4-cc-error{margin:4px 0;padding:5px 8px;border-radius:4px;background:rgba(120,28,28,0.45);border:1px solid rgba(232,107,107,0.55);color:#ffd5d5;font-size:12px;overflow-wrap:anywhere;word-break:break-word;}
+.fss4-cc-mount .fss4-cc-pre{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-width:100%;background:rgba(10,16,24,0.75);padding:6px;border-radius:4px;margin:6px 0;font-size:12px;font-family:monospace;}
+@media (max-width: 760px){
+	.fss4-cc-mount,.fss4-cc-mount .fss4-cc-view{max-width:100%;width:100%;padding:6px;}
+	.fss4-cc-mount .fss4-cc-field-row,.fss4-cc-mount .fss4-cc-actions{flex-direction:column;align-items:stretch;}
+}
 </style>
 <style type="text/css">
 .fss4-maint-root,.fss4-maint-mount{max-width:100%;width:100%;box-sizing:border-box;overflow-x:hidden;text-align:left;color:#edf3f9;}
@@ -933,6 +955,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-wblist.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-dns-config.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-imports.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-cron-core.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -1246,6 +1269,9 @@ function init() {
 			}
 			if (typeof fss4_imports_sync_from_dbus === "function") {
 				fss4_imports_sync_from_dbus();
+			}
+			if (typeof fss4_cron_core_sync_from_dbus === "function") {
+				fss4_cron_core_sync_from_dbus();
 			}
 		} else {
 			check_node_migration_notice();
@@ -7763,6 +7789,9 @@ function get_dbus_data(cb) {
 					}
 					if (typeof fss4_imports_sync_from_dbus === "function") {
 						fss4_imports_sync_from_dbus();
+					}
+					if (typeof fss4_cron_core_sync_from_dbus === "function") {
+						fss4_cron_core_sync_from_dbus();
 					}
 					if (typeof cb === "function") {
 						cb(true);
@@ -25078,6 +25107,429 @@ function toggleKeyMask(o, show){
 	}
 }(window, document));
 </script>
+<script type="text/javascript" id="fss4-cron-core-page-script">
+(function(win, doc) {
+	"use strict";
+	var state = {
+		initialized: false,
+		unmounted: false,
+		routes: null,
+		options: {},
+		syncedFromDbus: false,
+		historyWrapped: false,
+		wrapToken: null,
+		windowListenersBound: false,
+		origPushState: null,
+		origReplaceState: null,
+		wrappedPushState: null,
+		wrappedReplaceState: null,
+		boundSyncRoute: null,
+		lastDbusSig: ""
+	};
+	var hasOwn = Object.prototype.hasOwnProperty;
+	var ALLOWED_NAV_KEYS = ["field", "focus", "anchor", "q", "limitation", "return", "notice", "editor", "source"];
+
+	function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+	function own(o, k) { return o !== null && o !== undefined && hasOwn.call(o, k); }
+	function mergePlain(a, b) {
+		var out = {}, k;
+		a = isObj(a) ? a : {};
+		b = isObj(b) ? b : {};
+		for (k in a) if (own(a, k)) out[k] = a[k];
+		for (k in b) if (own(b, k) && b[k] !== undefined) out[k] = b[k];
+		return out;
+	}
+	function stripTransientOptions(opts) {
+		var out = {}, k;
+		opts = isObj(opts) ? opts : {};
+		for (k in opts) {
+			if (own(opts, k) && k !== "recreate" && opts[k] !== undefined) out[k] = opts[k];
+		}
+		return out;
+	}
+	function isNavEnabled() {
+		if (typeof win.is_fss4_nav_enabled === "function") {
+			try { return Boolean(win.is_fss4_nav_enabled()); } catch (e) {}
+		}
+		return Boolean(win.Fss4Nav && typeof win.Fss4Nav.isEnabled === "function" && win.Fss4Nav.isEnabled());
+	}
+	function parseHashState(rawHash) {
+		var h = String(rawHash || "");
+		var qIdx = h.indexOf("?");
+		var base = qIdx === -1 ? h : h.slice(0, qIdx);
+		var qs = qIdx === -1 ? "" : h.slice(qIdx + 1);
+		var params = {};
+		if (qs) {
+			var parts = qs.split("&");
+			for (var i = 0; i < parts.length; i++) {
+				if (!parts[i]) continue;
+				var eq = parts[i].indexOf("=");
+				var k = eq === -1 ? parts[i] : parts[i].slice(0, eq);
+				var v = eq === -1 ? "" : parts[i].slice(eq + 1);
+				try { k = decodeURIComponent(k); } catch (e1) {}
+				try { v = decodeURIComponent(v); } catch (e2) {}
+				if (ALLOWED_NAV_KEYS.indexOf(k) !== -1 && v !== "") params[k] = v;
+			}
+		}
+		return {base: base, params: params};
+	}
+	function appendHashParams(targetHash, params) {
+		var base = String(targetHash || "");
+		if (!base || !isObj(params)) return base;
+		var keys = Object.keys(params).sort();
+		var parts = [];
+		for (var i = 0; i < keys.length; i++) {
+			var k = keys[i], v = params[k];
+			if (ALLOWED_NAV_KEYS.indexOf(k) === -1) continue;
+			if (v === null || v === undefined || v === "" || typeof v === "object" || typeof v === "function") continue;
+			parts.push(encodeURIComponent(k) + "=" + encodeURIComponent(String(v)));
+		}
+		if (!parts.length) return base;
+		return base + (base.indexOf("?") === -1 ? "?" : "&") + parts.join("&");
+	}
+	function routeFromHash(rawHash) {
+		var base = parseHashState(rawHash).base;
+		if (base === "#cron" || base === "#cron-reboot") return "cron";
+		if (base === "#core" || base === "#perf-startup") return "core";
+		return null;
+	}
+	function normalizeRoute(route) {
+		if (route === "core" || route === "#core" || route === "#perf-startup" || route === "perf-startup") return "core";
+		return "cron";
+	}
+	function findNavCardHost(pageEl) {
+		if (!pageEl) return null;
+		var kids = pageEl.childNodes || [];
+		for (var i = 0; i < kids.length; i++) {
+			var c = kids[i];
+			if (c && typeof c.className === "string" && c.className.indexOf("fss4-page-card") !== -1) return c;
+		}
+		return pageEl;
+	}
+	function isNavHosted() {
+		return isNavEnabled() && Boolean(
+			doc.getElementById("fss4-page-cron-reboot") ||
+			doc.getElementById("fss4-page-perf-startup")
+		);
+	}
+	function attachNavHosts() {
+		if (!isNavEnabled()) return false;
+		var attached = false;
+		var cronPage = doc.getElementById("fss4-page-cron-reboot");
+		var cronEl = doc.getElementById("fss4-cron-main");
+		var corePage = doc.getElementById("fss4-page-perf-startup");
+		var coreEl = doc.getElementById("fss4-core-main");
+		var rootWrap = doc.getElementById("fss4-cron-core-root");
+		if (cronPage && cronEl) {
+			var cHost = findNavCardHost(cronPage);
+			if (cronEl.parentNode !== cHost) cHost.appendChild(cronEl);
+			cronEl.style.display = "block";
+			attached = true;
+		}
+		if (corePage && coreEl) {
+			var pHost = findNavCardHost(corePage);
+			if (coreEl.parentNode !== pHost) pHost.appendChild(coreEl);
+			coreEl.style.display = "block";
+			attached = true;
+		}
+		if (attached && rootWrap && rootWrap.style) rootWrap.style.display = "none";
+		return attached;
+	}
+	function hideLegacyPanels() {
+		for (var i = 0; i <= 10; i++) {
+			var t = doc.getElementById("tablet_" + i);
+			if (t && t.style) t.style.display = "none";
+		}
+		var ap = doc.getElementById("apply_button");
+		if (ap && ap.style) ap.style.display = "none";
+		var fs = doc.getElementById("ss_failover_save");
+		if (fs && fs.style) fs.style.display = "none";
+	}
+	function hideStandalone() {
+		if (isNavHosted()) return false;
+		var ids = ["fss4-cron-core-root", "fss4-cron-main", "fss4-core-main"];
+		for (var i = 0; i < ids.length; i++) {
+			var el = doc.getElementById(ids[i]);
+			if (el && el.style) el.style.display = "none";
+		}
+		return true;
+	}
+	function dbusSignature() {
+		var CC = win.Fss4CronCore;
+		var dbSs = isObj(win.db_ss) ? win.db_ss : {};
+		var dbFss = isObj(win.db_fss) ? win.db_fss : {};
+		var watchKeys = ["ss_basic_enable", "ss_basic_status", "ss_basic_mode", "ss_basic_type",
+			"ss_basic_dns_plan", "ss_basic_proxy_ipv6", "ss_basic_proxy_ipv6_outbound",
+			"ss_basic_status_mode", "ss_basic_hy2_tfo_switch", "ss_basic_node_update",
+			"ss_basic_rule_update", "fss_data_schema", "fss_node_current", "ssconf_basic_node"];
+		if (CC) {
+			watchKeys = watchKeys.concat(CC.CRON_FIELDS || [], CC.CORE_PREF_FIELDS || [], CC.INTERNAL_OPT_KEYS || []);
+		}
+		var parts = [];
+		for (var i = 0; i < watchKeys.length; i++) {
+			var k = watchKeys[i];
+			var sv = own(dbSs, k) ? String(dbSs[k]) : "";
+			var fv = own(dbFss, k) ? String(dbFss[k]) : "";
+			parts.push(k + "=" + sv + "|" + fv);
+		}
+		return parts.join("\n");
+	}
+	function readExistingDraftSession() {
+		if (win && win.__fss4UnifiedDraftUi && win.__fss4UnifiedDraftUi.session) {
+			return win.__fss4UnifiedDraftUi.session;
+		}
+		return null;
+	}
+	function buildCenterOptions(options) {
+		var CC = win.Fss4CronCore;
+		options = isObj(options) ? options : {};
+		var dbSs = isObj(win.db_ss) ? win.db_ss : {};
+		var dbFss = isObj(win.db_fss) ? win.db_fss : {};
+		var liveKv = mergePlain(mergePlain(dbSs, dbFss), options.kv || {});
+		var edition = options.edition || options.pkgType || (String(win.PKG_TYPE || dbSs.ss_basic_pkg_type || "").toLowerCase() === "lite" ? "lite" : "full");
+		var arch = options.arch || String(win.PKG_ARCH || dbSs.ss_basic_pkg_arch || "hnd").toLowerCase();
+		var schema = options.schema !== undefined ? Number(options.schema) : CC.detectStorageSchema(liveKv);
+		var copts = {
+			edition: edition,
+			arch: arch,
+			schema: schema,
+			kv: liveKv
+		};
+		var passthrough = [
+			"lifecycle", "routerTimezone", "tz", "nowMs", "savedRevision", "loadedRevision",
+			"activeOutbound", "mode", "protocolType", "dnsPlan", "serviceRunning",
+			"proxyIpv6", "ipv6RuntimeMode", "ipv6Outbound", "hasRejectIpv6Rule", "hasNodeIpv6Rule",
+			"hasPerRuleIpv6", "shuntRules", "runningDedicatedV6",
+			"ipv6WaitState", "helperNodeRequired", "xrayApiReady", "statusMode",
+			"cronJobs", "activeTasks", "startupRuntime", "optSignals",
+			"unrelatedDrafts", "rebootExecutor", "scheduleExecutor", "onNavigate"
+		];
+		for (var i = 0; i < passthrough.length; i++) {
+			var pk = passthrough[i];
+			if (options[pk] !== undefined) copts[pk] = options[pk];
+		}
+		copts.draftSession = options.draftSession !== undefined ? options.draftSession : readExistingDraftSession();
+		if (!copts.onNavigate) {
+			copts.onNavigate = function(targetHash, params) {
+				var fullHash = appendHashParams(targetHash, params);
+				if (win.Fss4Nav && typeof win.Fss4Nav.navigateHash === "function") {
+					try { win.Fss4Nav.navigateHash(fullHash); syncRoute(); return; } catch (e1) {}
+				}
+				if (win.Fss4Nav && typeof win.Fss4Nav.navigate === "function") {
+					try { win.Fss4Nav.navigate(fullHash); syncRoute(); return; } catch (e2) {}
+				}
+				if (win.location && typeof fullHash === "string") {
+					win.location.hash = fullHash;
+					syncRoute();
+				}
+			};
+		}
+		var collected = [];
+		var rawSec = CC.collectSecretsFromKv(dbSs).concat(
+			CC.collectSecretsFromKv(dbFss),
+			CC.collectSecretsFromKv(liveKv),
+			Array.isArray(options.secrets) ? options.secrets : []
+		);
+		for (var j = 0; j < rawSec.length; j++) {
+			if (typeof rawSec[j] === "string" && rawSec[j].length > 0 && collected.indexOf(rawSec[j]) === -1) {
+				collected.push(rawSec[j]);
+			}
+		}
+		copts.secrets = collected;
+		return copts;
+	}
+	function activeRouteFromNav() {
+		if (isNavEnabled() && win.Fss4Nav && typeof win.Fss4Nav.getDiagnostics === "function") {
+			var diag = win.Fss4Nav.getDiagnostics();
+			if (diag && diag.activePageId === "cron-reboot") return "cron";
+			if (diag && diag.activePageId === "perf-startup") return "core";
+		}
+		return routeFromHash(win.location ? win.location.hash : "");
+	}
+	function syncRoute() {
+		if (state.unmounted) return false;
+		var r = routeFromHash(win.location ? win.location.hash : "");
+		if (isNavHosted()) {
+			if (!state.initialized) init({});
+			if (state.initialized && attachNavHosts() && state.routes) {
+				var navRoute = activeRouteFromNav();
+				if (navRoute && state.routes.center && !state.routes.center.isDirty()) {
+					var curSig = dbusSignature();
+					if (curSig !== state.lastDbusSig) {
+						state.lastDbusSig = curSig;
+						init(mergePlain(state.options, {recreate: true}));
+					}
+				}
+				if (navRoute && state.routes && state.routes[navRoute]) state.routes[navRoute].render();
+			}
+			return true;
+		}
+		if (r) {
+			show(r);
+			return true;
+		}
+		hideStandalone();
+		return false;
+	}
+	function wrapHistory() {
+		if (!state.historyWrapped && win && win.history) {
+			state.historyWrapped = true;
+			var token = {active: true};
+			state.wrapToken = token;
+			if (typeof win.history.pushState === "function") {
+				var origPush = win.history.pushState;
+				state.origPushState = origPush;
+				state.wrappedPushState = function() {
+					var ret = origPush.apply(win.history, arguments);
+					if (token.active && !state.unmounted) {
+						try { syncRoute(); } catch (e) {}
+					}
+					return ret;
+				};
+				win.history.pushState = state.wrappedPushState;
+			}
+			if (typeof win.history.replaceState === "function") {
+				var origReplace = win.history.replaceState;
+				state.origReplaceState = origReplace;
+				state.wrappedReplaceState = function() {
+					var ret = origReplace.apply(win.history, arguments);
+					if (token.active && !state.unmounted) {
+						try { syncRoute(); } catch (e) {}
+					}
+					return ret;
+				};
+				win.history.replaceState = state.wrappedReplaceState;
+			}
+		}
+		if (!state.windowListenersBound && win && typeof win.addEventListener === "function") {
+			state.boundSyncRoute = syncRoute;
+			win.addEventListener("hashchange", state.boundSyncRoute, false);
+			win.addEventListener("popstate", state.boundSyncRoute, false);
+			state.windowListenersBound = true;
+		}
+	}
+	function unwrapHistory() {
+		if (state.wrapToken) {
+			state.wrapToken.active = false;
+			state.wrapToken = null;
+		}
+		if (state.historyWrapped && win && win.history) {
+			if (state.origPushState && win.history.pushState === state.wrappedPushState) {
+				win.history.pushState = state.origPushState;
+			}
+			if (state.origReplaceState && win.history.replaceState === state.wrappedReplaceState) {
+				win.history.replaceState = state.origReplaceState;
+			}
+			state.origPushState = null;
+			state.origReplaceState = null;
+			state.wrappedPushState = null;
+			state.wrappedReplaceState = null;
+			state.historyWrapped = false;
+		}
+		if (state.windowListenersBound && win && typeof win.removeEventListener === "function") {
+			if (state.boundSyncRoute) {
+				win.removeEventListener("hashchange", state.boundSyncRoute, false);
+				win.removeEventListener("popstate", state.boundSyncRoute, false);
+			}
+			state.boundSyncRoute = null;
+			state.windowListenersBound = false;
+		}
+	}
+	function init(options) {
+		if (typeof win.Fss4CronCore === "undefined") return null;
+		options = isObj(options) ? options : {};
+		var recreate = options.recreate === true;
+		var cleanOpts = stripTransientOptions(options);
+		state.unmounted = false;
+		wrapHistory();
+		if (state.initialized && !recreate) {
+			if (Object.keys(cleanOpts).length > 0) state.options = mergePlain(state.options, cleanOpts);
+			if (isNavEnabled() && attachNavHosts() && state.routes) state.routes.syncAll();
+			return state.routes;
+		}
+		if (state.routes) {
+			state.routes.unmount();
+			state.routes = null;
+		}
+		state.options = mergePlain(state.options, cleanOpts);
+		var copts = buildCenterOptions(state.options);
+		state.routes = win.Fss4CronCore.mountCronCoreRoutes({
+			document: doc,
+			centerOptions: copts
+		});
+		state.lastDbusSig = dbusSignature();
+		state.initialized = true;
+		if (isNavEnabled() && attachNavHosts() && state.routes) {
+			if (state.routes.cron) state.routes.cron.show();
+			if (state.routes.core) state.routes.core.show();
+		}
+		return state.routes;
+	}
+	function show(route, options) {
+		if (typeof win.Fss4CronCore === "undefined") return null;
+		var cleanOpts = stripTransientOptions(options);
+		if (!state.initialized) init(cleanOpts);
+		else if (Object.keys(cleanOpts).length > 0) init(mergePlain(cleanOpts, {recreate: true}));
+		var r = normalizeRoute(route);
+		if (isNavEnabled() && attachNavHosts()) {
+			var navHandle = state.routes ? state.routes[r] : null;
+			if (navHandle) navHandle.show();
+			return navHandle;
+		}
+		hideLegacyPanels();
+		var rootWrap = doc.getElementById("fss4-cron-core-root");
+		if (rootWrap && rootWrap.style) rootWrap.style.display = "block";
+		return state.routes ? state.routes.show(r) : null;
+	}
+	function getHandle(route) {
+		if (!state.routes) return null;
+		return state.routes[normalizeRoute(route)] || null;
+	}
+	function unmount() {
+		state.unmounted = true;
+		unwrapHistory();
+		if (!state.routes) return false;
+		state.routes.unmount();
+		hideStandalone();
+		state.initialized = false;
+		state.routes = null;
+		return true;
+	}
+	function syncFromDbus() {
+		state.syncedFromDbus = true;
+		if (typeof win.Fss4CronCore === "undefined") return false;
+		if (state.initialized && state.routes && state.routes.center && state.routes.center.isDirty()) {
+			if (isNavEnabled()) attachNavHosts();
+			return false;
+		}
+		init(mergePlain(state.options, {recreate: true}));
+		return true;
+	}
+
+	win.fss4_cron_core_sync_from_dbus = syncFromDbus;
+	win.Fss4CronCorePage = {
+		init: init,
+		show: show,
+		unmount: unmount,
+		hideStandalone: hideStandalone,
+		syncFromDbus: syncFromDbus,
+		syncRoute: syncRoute,
+		getHandle: getHandle,
+		getCenter: function() { return state.routes ? state.routes.center : null; },
+		isNavHosted: isNavHosted
+	};
+
+	if (doc && typeof doc.addEventListener === "function") {
+		doc.addEventListener("DOMContentLoaded", function() {
+			if (typeof win.Fss4CronCore === "undefined") return;
+			wrapHistory();
+			init({});
+			var r = routeFromHash(win.location ? win.location.hash : "");
+			if (!isNavHosted() && r) show(r);
+		}, false);
+	}
+}(window, document));
+</script>
 </head>
 <body id="app" skin='<% nvram_get("sc_skin"); %>' onload="init();">
 	<div id="TopBanner"></div>
@@ -26466,6 +26918,10 @@ function toggleKeyMask(o, show){
 											</div>
 											<div id="fss4-imports-root" class="fss4-imp-root" style="display: none;">
 												<div id="fss4-imp-main" class="fss4-imp-mount" data-fss4-imp-route="imports" style="display: none;"></div>
+											</div>
+											<div id="fss4-cron-core-root" class="fss4-cc-root" style="display: none;">
+												<div id="fss4-cron-main" class="fss4-cc-mount" data-fss4-cc-route="cron" style="display: none;"></div>
+												<div id="fss4-core-main" class="fss4-cc-mount" data-fss4-cc-route="core" style="display: none;"></div>
 											</div>
 											<div class="apply_gen" id="log_switch_panel" style="display:none;padding-top:10px;">
 												<div class="log-switch-bar">
