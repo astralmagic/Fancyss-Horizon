@@ -796,6 +796,33 @@ fss_shunt_try_prepare_webtest_outbounds() {{
             "dns_flag": state_dir / "need_dns_reload",
         }
 
+    def test_single_hop_round_trip_bounds_external_json_work(self):
+        # Count jq launches at the shell/process boundary, not wall time on a
+        # shared runner. The 3.6.11 build needed 16 per one-hop switch.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nodes = {
+                n: {"type": "4", "outbound": make_outbound("vless", "203.0.113." + n, 443, "proxy" + n)}
+                for n in ("44", "49")
+            }
+            initial = make_initial_runtime_conf("proxy44", nodes["44"]["outbound"])
+            result = self._run_hot_switch_harness(root, initial, nodes, {}, f"""
+run() {{
+    if [ "$1" = jq ]; then echo jq >> "{root}/count-$switch_id"; fi
+    "$@"
+}}
+for switch_id in 49 44; do
+    hot_switch_single_node "$switch_id"
+    cp "$XRAY_RUNTIME_CONF" "{root}/after-$switch_id"
+done
+""")
+            self.assertEqual(result["res"].returncode, 0, result["res"].stderr)
+            for node in ("49", "44"):
+                actual = json.loads((root / ("after-" + node)).read_text())
+                self.assertEqual(actual["routing"]["rules"][-1]["outboundTag"], "proxy" + node)
+                self.assertEqual([o["tag"] for o in actual["outbounds"]], ["proxy" + node, "api"])
+                self.assertLessEqual(len((root / ("count-" + node)).read_text().splitlines()), 10)
+
     def test_cross_protocol_same_node_edit_chained_and_unlisted_domain(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
