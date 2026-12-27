@@ -149,6 +149,11 @@ class HotSwitchUiUxTests(unittest.TestCase):
         self.assertIn('data-node="\' + safeCardNodeId', self.asp_text)
         self.assertIn("node-table-quick-btn", self.asp_text)
         self.assertIn("node-table-state-tag", self.asp_text)
+        self.assertIn(".node-table-quick-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;box-sizing:border-box;", self.asp_text)
+        self.assertIn('var width = ["", "5%", "56%", "0%", "10%", "10%", "19%"];', self.asp_text)
+        self.assertIn('var width = ["", "5%", "29%", "27%", "10%", "10%", "19%"];', self.asp_text)
+        self.assertIn('var width = ["", "5%", "62%", "0%", "16%", "0%", "17%"];', self.asp_text)
+        self.assertIn('var width = ["", "5%", "36%", "32%", "10%", "0%", "17%"];', self.asp_text)
 
     def test_xray_node_hot_switch_partial_reload_routing_and_upgrade_safety(self) -> None:
         self.assertEqual(eval_js_router({"ss_basic_xray_node_hot_switch": "1"})["action"], "start")
@@ -221,6 +226,8 @@ var db_ss = {{
 var db_fss = {{ fss_data_schema: "2", fss_node_current: "1", fss_node_current_identity: "id-1" }};
 var mainPanelNodeId = "";
 var submit_flag = "0";
+var hotSwitchInFlight = false;
+var activeFastActionSession = null;
 var shuntRulesState = [];
 var shuntCustomPresetsState = [];
 var SHUNT_CUSTOM_PRESETS_FIELD_MAX = 8192;
@@ -282,8 +289,27 @@ const failedRet = save();
 const submitFlagAfterValidationFail = submit_flag;
 check_shunt_rule_limits = origCheck;
 
+// Case 6 (H1): save() MUST block concurrent submission while hotSwitchInFlight or activeFastActionSession is unfinished
+const callsBeforeH1 = calls.length;
+hotSwitchInFlight = true;
+const blockedWhileHot = save();
+hotSwitchInFlight = false;
+activeFastActionSession = {{ seq: 99, finished: false }};
+const blockedWhileActive = save();
+const callsAfterBlocked = calls.length;
+activeFastActionSession.finished = true;
+fields.ssconf_basic_node.value = "2";
+save();
+const case6AfterFinished = calls.pop();
+
 process.stdout.write(JSON.stringify({{
-    case1, normalizedVal, case3, case4, failedRet, submitFlagAfterValidationFail
+    case1, normalizedVal, case3, case4, failedRet, submitFlagAfterValidationFail,
+    h1: {{
+        blockedWhileHot,
+        blockedWhileActive,
+        noDispatchWhileBlocked: callsAfterBlocked === callsBeforeH1,
+        dispatchedAfterFinished: !!case6AfterFinished && case6AfterFinished.arg === "reload_node"
+    }}
 }}));
 """
         out = run_node_json(harness)
@@ -301,6 +327,10 @@ process.stdout.write(JSON.stringify({{
         self.assertEqual(out["case4"]["obj"]["ss_basic_xray_node_hot_switch"], "0")
         self.assertFalse(out["failedRet"])
         self.assertEqual(out["submitFlagAfterValidationFail"], "0")
+        self.assertFalse(out["h1"]["blockedWhileHot"])
+        self.assertFalse(out["h1"]["blockedWhileActive"])
+        self.assertTrue(out["h1"]["noDispatchWhileBlocked"])
+        self.assertTrue(out["h1"]["dispatchedAfterFinished"])
 
     def test_loading_progress_titles_and_hide_loading_bar_skip_refresh(self) -> None:
         js_code = extract_top_level_functions(self.menu_text, ["LoadingSSProgress", "hideSSLoadingBar"])
@@ -453,6 +483,26 @@ const logCases = {{
         "[reload-node] 轻量切换未通过，回退 Fail-Closed 完整重启。\\n[partial-reload] 局部重载（node）失败，自动回退到完整重启。\\n------------------------ 【科学上网】 启动完毕 ------------------------",
         "5"
     ),
+    hot_with_dnsmasq_sighup_fallback: classify_fast_action_log(
+        "reload_node",
+        "[fp-reuse] dnsmasq SIGHUP 后核验失败，回退完整重启。\\n[reload-node] 已通过 Xray API 无重启热切换至节点 #5（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------",
+        "5"
+    ),
+    light_with_dnsmasq_sighup_fallback: classify_fast_action_log(
+        "reload_node",
+        "[fp-reuse] dnsmasq SIGHUP 后核验失败，回退完整重启。\\n[reload-node] 节点轻量切换完成（节点 #5，light，已复用防火墙、ipset 与 DNS 服务）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------",
+        "5"
+    ),
+    mode7_light_after_cold_rebuild_hint: classify_fast_action_log(
+        "reload_node",
+        "[hot-reload] 生成新分流节点出站配置失败，回退冷启动完整重建。\\n[reload-node] 模式 7 热切换未命中条件，降级尝试轻量重载代理...\\n[reload-node] 节点轻量切换完成（节点 #5，light，已复用防火墙、ipset 与 DNS 服务）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------",
+        "5"
+    ),
+    shunt_hot_with_dnsmasq_sighup_fallback: classify_fast_action_log(
+        "start_shunt_hot",
+        "[hot-reload] 热重载完成。\\n[fp-reuse] dnsmasq SIGHUP 后核验失败，回退完整重启。",
+        ""
+    ),
     lock_busy_empty: classify_fast_action_log("reload_node", "", "5"),
     save_only_ok: classify_fast_action_log("save_only", "[partial-reload] 配置已保存生效！", ""),
     shunt_hot_ok: classify_fast_action_log("start_shunt_hot", "[hot-reload] 热重载完成。", ""),
@@ -482,6 +532,10 @@ process.stdout.write(JSON.stringify({{ pureCases, logCases }}));
         self.assertEqual(l["stale_light_target_mismatch_h1"], {"tier": "error", "ok": False, "canSkipRefresh": False, "countdown": 5})
         self.assertEqual(l["legacy_light_missing_id_h1"], {"tier": "error", "ok": False, "canSkipRefresh": False, "countdown": 5})
         self.assertEqual(l["fallback_full"], {"tier": "fallback", "ok": False, "canSkipRefresh": False, "countdown": 5})
+        self.assertEqual(l["hot_with_dnsmasq_sighup_fallback"], {"tier": "hot", "ok": True, "canSkipRefresh": True, "countdown": 1})
+        self.assertEqual(l["light_with_dnsmasq_sighup_fallback"], {"tier": "light", "ok": True, "canSkipRefresh": True, "countdown": 2})
+        self.assertEqual(l["mode7_light_after_cold_rebuild_hint"], {"tier": "light", "ok": True, "canSkipRefresh": True, "countdown": 2})
+        self.assertEqual(l["shunt_hot_with_dnsmasq_sighup_fallback"], {"tier": "shunt_hot", "ok": True, "canSkipRefresh": False, "countdown": 2})
         self.assertEqual(l["lock_busy_empty"], {"tier": "error", "ok": False, "canSkipRefresh": False, "countdown": 5})
         self.assertEqual(l["save_only_ok"], {"tier": "save_only", "ok": True, "canSkipRefresh": False, "countdown": 1})
         self.assertEqual(l["shunt_hot_ok"], {"tier": "shunt_hot", "ok": True, "canSkipRefresh": False, "countdown": 2})
@@ -519,6 +573,8 @@ process.stdout.write(JSON.stringify({{ pureCases, logCases }}));
                 "hide_hot_switch_toast",
                 "render_hot_switch_toast",
                 "start_hot_switch_elapsed_ticker",
+                "is_fast_action_session_current",
+                "invalidate_active_fast_action_session",
                 "begin_fast_action_session",
                 "promote_hot_switch_to_modal",
                 "get_local_switch_heartbeat_suppress_ms",
@@ -527,6 +583,7 @@ process.stdout.write(JSON.stringify({{ pureCases, logCases }}));
                 "handle_fast_action_request_error",
                 "handle_node_card_dblclick",
                 "quick_switch_node",
+                "remove_conf_table",
             ],
         )
         menu_fns = extract_top_level_functions(self.menu_text, ["LoadingSSProgress", "hideSSLoadingBar"])
@@ -588,9 +645,14 @@ global.document = {{
     getElementsByTagName: tag => tag === "html" ? [htmlEl] : []
 }};
 global.E = id => dom[id] || null;
+const alerts = [];
+global.alert = msg => {{ alerts.push(String(msg || "")); }};
 const ajaxQueue = [];
 global.$ = Object.assign(
-    sel => ({{ html: v => {{ if (dom[sel.slice(1)]) dom[sel.slice(1)].htmlText = v; }} }}),
+    sel => ({{
+        html: v => {{ if (typeof sel === "string" && dom[sel.slice(1)]) dom[sel.slice(1)].htmlText = v; }},
+        attr: k => (sel && typeof sel === "object" ? sel[k] : undefined)
+    }}),
     {{
         extend: Object.assign,
         inArray: (item, arr) => arr.indexOf(item),
@@ -599,11 +661,21 @@ global.$ = Object.assign(
 );
 
 let createdSockets = [];
+let wsCtorThrow = false;
+let wsSendThrow = false;
 global.WebSocket = function(url) {{
+    if (wsCtorThrow) {{
+        throw new Error("ws constructor blocked");
+    }}
     this.url = url;
     this.sent = [];
     this.closed = false;
-    this.send = m => this.sent.push(m);
+    this.send = m => {{
+        if (wsSendThrow) {{
+            throw new Error("ws send failed");
+        }}
+        this.sent.push(m);
+    }};
     this.close = () => {{ this.closed = true; }};
     createdSockets.push(this);
 }};
@@ -653,6 +725,7 @@ let frontStatusProbeCount = 0;
 let layerConfirmCount = 0;
 let saveCalls = 0;
 let shuntBlockedNodes = [];
+let enqueueDeleteCalls = [];
 
 function is_ws_available() {{ return wsAvailable; }}
 function get_node_storage_schema() {{ return db_fss.fss_data_schema == "2" ? 2 : 1; }}
@@ -661,6 +734,7 @@ function get_node_identity(id) {{ return id ? ("id-" + id) : ""; }}
 function resolve_node_id(id) {{ return confs[String(id)] ? String(id) : ""; }}
 function attach_schema2_postsave_marker() {{}}
 function build_schema2_postsave_request() {{ return null; }}
+function enqueue_schema2_node_delete(id) {{ enqueueDeleteCalls.push(String(id)); }}
 function showSSLoadingBar() {{
     showLoadingBarCount++;
     dom.LoadingBar.style.visibility = "visible";
@@ -970,8 +1044,123 @@ const s2Xhr2 = ajaxQueue.shift();
 s2Xhr2.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
 while (ajaxQueue.length) ajaxQueue.shift();
 const r2h2S2Committed = db_fss.fss_node_current === "3";
-// Restore node to "2" for Scenario 6 below
+// Restore node to "2" for Scenario R3 + Scenario 6 below
 db_fss.fss_node_current = "2";
+
+// === Scenario R3-H2: download_route_file invalidating activeFastActionSession to null blocks stale Session 1 poller/WS AND begin_fast_action_session drops stale sessionless poller ===
+push_data("ss_config.sh", "reload_node", {{ fss_node_current: "3", fss_node_current_identity: "id-3" }});
+const ajaxR3H2 = ajaxQueue.shift();
+ajaxR3H2.beforeSend();
+ajaxR3H2.success({{ result: JSON.parse(ajaxR3H2.data).id }});
+const r3h2StaleSession = activeFastActionSession;
+const r3h2StaleXhr = ajaxQueue.shift();
+// Simulate download_route_file(12) superseding active session
+invalidate_active_fast_action_session();
+hide_hot_switch_toast();
+loadingBarSkipRefreshOnClose = false;
+db_ss.ss_basic_action = "26";
+x = 5;
+dom.log_content3.value = "";
+dom.ok_button.style.display = "none";
+showSSLoadingBar();
+get_realtime_log();
+const r3h2ExportXhr = ajaxQueue.shift();
+// Stale Session 1 XHR + direct complete_fast_action_session must NOT clobber export modal or state!
+r3h2StaleXhr.success("导出JSON备份完成\\nXU6J03M6");
+complete_fast_action_session(r3h2StaleSession, "导出JSON备份完成\\nXU6J03M6");
+const r3h2ExportTitlePreserved = dom.loading_block3.innerHTML.indexOf("生成新版本JSON配置") !== -1 && dom.ok_button.style.display === "none";
+// Now start a new session while sessionless export XHR is still in flight -> stale sessionless XHR must be dropped by poll_text_file token!
+push_data("ss_config.sh", "reload_node", {{ fss_node_current: "1", fss_node_current_identity: "id-1" }});
+const ajaxR3H2New = ajaxQueue.shift();
+ajaxR3H2New.beforeSend();
+ajaxR3H2New.success({{ result: JSON.parse(ajaxR3H2New.data).id }});
+const r3h2NewXhr = ajaxQueue.shift();
+r3h2ExportXhr.success("旧导出完成\\nXU6J03M6");
+const r3h2NewSessionSurvivedStaleLegacy = !activeFastActionSession.finished && hotSwitchInFlight === true && submit_flag === "1";
+r3h2NewXhr.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #1（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+while (ajaxQueue.length) ajaxQueue.shift();
+const r3h2NewCommitted = db_fss.fss_node_current === "1";
+db_fss.fss_node_current = "2";
+hideSSLoadingBar({{ skipRefresh: true }});
+
+// === Scenario R3-M2: push_data_ws constructor throw, CONNECTING 2500ms timeout, and sock.send throw all fall back to HTTP cleanly ===
+wsAvailable = true;
+// Subcase 1: new WebSocket throws synchronously
+wsCtorThrow = true;
+push_data_ws("ss_config.sh", "reload_node", {{ fss_node_current: "3", fss_node_current_identity: "id-3" }});
+const ajaxM2aWs = ajaxQueue.shift();
+ajaxM2aWs.success({{ result: JSON.parse(ajaxM2aWs.data).id }});
+wsCtorThrow = false;
+const ajaxM2aHttp = ajaxQueue.shift();
+const m2CtorFallbackDispatched = !!ajaxM2aHttp && JSON.parse(ajaxM2aHttp.data).method === "ss_config.sh";
+ajaxM2aHttp.beforeSend();
+ajaxM2aHttp.success({{ result: JSON.parse(ajaxM2aHttp.data).id }});
+const pollM2a = ajaxQueue.shift();
+pollM2a.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+while (ajaxQueue.length) ajaxQueue.shift();
+const m2CtorCommitted = db_fss.fss_node_current === "3" && !hotSwitchInFlight && submit_flag === "0";
+db_fss.fss_node_current = "2";
+
+// Subcase 2: WS stays CONNECTING -> 2500ms watchdog falls back to HTTP, closes hung socket, late onopen does NOT send!
+push_data_ws("ss_config.sh", "reload_node", {{ fss_node_current: "1", fss_node_current_identity: "id-1" }});
+const ajaxM2bWs = ajaxQueue.shift();
+ajaxM2bWs.success({{ result: JSON.parse(ajaxM2bWs.data).id }});
+const hungSock = createdSockets[createdSockets.length - 1];
+runTimersByDelay(2500);
+const ajaxM2bHttp = ajaxQueue.shift();
+const m2ConnectTimeoutFallback = hungSock.closed && !!ajaxM2bHttp && JSON.parse(ajaxM2bHttp.data).method === "ss_config.sh";
+hungSock.onopen();
+const m2LateOnopenIgnored = hungSock.sent.length === 0;
+ajaxM2bHttp.beforeSend();
+ajaxM2bHttp.success({{ result: JSON.parse(ajaxM2bHttp.data).id }});
+const pollM2b = ajaxQueue.shift();
+pollM2b.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #1（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+while (ajaxQueue.length) ajaxQueue.shift();
+db_fss.fss_node_current = "2";
+
+// Subcase 3: sock.send throws inside onopen -> falls back to HTTP cleanly
+wsSendThrow = true;
+push_data_ws("ss_config.sh", "reload_node", {{ fss_node_current: "3", fss_node_current_identity: "id-3" }});
+const ajaxM2cWs = ajaxQueue.shift();
+ajaxM2cWs.success({{ result: JSON.parse(ajaxM2cWs.data).id }});
+const badSendSock = createdSockets[createdSockets.length - 1];
+badSendSock.onopen();
+wsSendThrow = false;
+const ajaxM2cHttp = ajaxQueue.shift();
+const m2SendThrowFallback = badSendSock.closed && !!ajaxM2cHttp && JSON.parse(ajaxM2cHttp.data).method === "ss_config.sh";
+ajaxM2cHttp.beforeSend();
+ajaxM2cHttp.success({{ result: JSON.parse(ajaxM2cHttp.data).id }});
+const pollM2c = ajaxQueue.shift();
+pollM2c.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+while (ajaxQueue.length) ajaxQueue.shift();
+db_fss.fss_node_current = "2";
+
+// === Scenario R3-M3 + R3-L2: flag="2" push_data_ws "fancyss" must NOT clobber submit_flag, and remove_conf_table must block deleting nodes while hotSwitchInFlight ===
+push_data_ws("ss_config.sh", "reload_node", {{ fss_node_current: "3", fss_node_current_identity: "id-3" }});
+const ajaxM3Main = ajaxQueue.shift();
+ajaxM3Main.success({{ result: JSON.parse(ajaxM3Main.data).id }});
+const sockM3Main = createdSockets[createdSockets.length - 1];
+sockM3Main.onopen();
+// Silent flag="2" write completes with "fancyss" while main switch is in flight
+push_data_ws("ss_dummy.sh", "", {{ ss_adv_sub: "1" }}, "2");
+const ajaxM3Silent = ajaxQueue.shift();
+ajaxM3Silent.success({{ result: JSON.parse(ajaxM3Silent.data).id }});
+const sockM3Silent = createdSockets[createdSockets.length - 1];
+sockM3Silent.onopen();
+sockM3Silent.onmessage({{ data: "fancyss" }});
+const m3SubmitFlagIntact = submit_flag === "1" && hotSwitchInFlight === true;
+// L2: deleting target node #3 or sibling node #1 while hotSwitchInFlight must be blocked!
+alerts.length = 0;
+enqueueDeleteCalls.length = 0;
+const l2TargetDelRet = remove_conf_table({{ id: "td_node_3" }});
+const l2OtherDelRet = remove_conf_table({{ id: "td_node_1" }});
+const l2BlockedDuringSwitch = l2TargetDelRet === false && l2OtherDelRet === false && enqueueDeleteCalls.length === 0 && alerts.length === 2 && alerts[0].indexOf("正在切换至此节点") !== -1;
+// Finish main switch cleanly
+sockM3Main.onmessage({{ data: "[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。" }});
+sockM3Main.onmessage({{ data: "------------------------ 【科学上网】 局部重载完毕 ------------------------XU6J03M6" }});
+while (ajaxQueue.length) ajaxQueue.shift();
+db_fss.fss_node_current = "2";
+wsAvailable = false;
 
 // === Scenario 6: quick_switch_node same-node, Mode 7 block, dblclick drag-suppress, normal switch ===
 saveCalls = 0;
@@ -997,6 +1186,18 @@ process.stdout.write(JSON.stringify({{
     h2m1m2: {{ h2PollStateCleared, h2NoRescheduleOnLateCallbacks, m1SubmitFlagProtected, m2BlockedWhileSubmitFlag, saveOnlyCountdown, shuntHotCountdown }},
     timeout: {{ timeoutModalOpen, timeoutLockCleared, timeoutTriggeredRefresh }},
     r2: {{ r2h1TransientKeptPolling, r2h1ConsecutiveAborted, r2h2S2TimerIntact, r2h2S2Committed }},
+    r3: {{
+        r3h2ExportTitlePreserved,
+        r3h2NewSessionSurvivedStaleLegacy,
+        r3h2NewCommitted,
+        m2CtorFallbackDispatched,
+        m2CtorCommitted,
+        m2ConnectTimeoutFallback,
+        m2LateOnopenIgnored,
+        m2SendThrowFallback,
+        m3SubmitFlagIntact,
+        l2BlockedDuringSwitch
+    }},
     quickSwitch: {{
         sameNodeRet,
         sameNodeHasInfo: sameNodeToast.indexOf("当前已在使用节点") !== -1,
@@ -1087,6 +1288,19 @@ process.stdout.write(JSON.stringify({{
         self.assertTrue(out["r2"]["r2h1ConsecutiveAborted"])
         self.assertTrue(out["r2"]["r2h2S2TimerIntact"])
         self.assertTrue(out["r2"]["r2h2S2Committed"])
+
+        # R3 regressions (H2, M2, M3, L2)
+        r3 = out["r3"]
+        self.assertTrue(r3["r3h2ExportTitlePreserved"])
+        self.assertTrue(r3["r3h2NewSessionSurvivedStaleLegacy"])
+        self.assertTrue(r3["r3h2NewCommitted"])
+        self.assertTrue(r3["m2CtorFallbackDispatched"])
+        self.assertTrue(r3["m2CtorCommitted"])
+        self.assertTrue(r3["m2ConnectTimeoutFallback"])
+        self.assertTrue(r3["m2LateOnopenIgnored"])
+        self.assertTrue(r3["m2SendThrowFallback"])
+        self.assertTrue(r3["m3SubmitFlagIntact"])
+        self.assertTrue(r3["l2BlockedDuringSwitch"])
 
         # Quick switch
         qs = out["quickSwitch"]
