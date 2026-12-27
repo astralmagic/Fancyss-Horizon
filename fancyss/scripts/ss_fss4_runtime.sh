@@ -62,17 +62,66 @@ fss4_rt_compare() (
 		} else error("shape") end'
 )
 
+# Ask Xray for cumulative counters without resetting them. Only count
+# distinct proxy tags in the live, ordered projection. Never emit a tag.
+fss4_rt_traffic() (
+	jq_bin="$1"; config="$2"; root="$(fss4_rt_root)" || exit 1
+	raw="$(timeout 2 "$root/koolshare/bin/xapi-tool" stats-query --server 127.0.0.1:10085 --pattern 'outbound>>>')" || exit 1
+	[ "${#raw}" -le 524288 ] || exit 1
+	printf '%s\n' "$raw" | "$jq_bin" -ces --slurpfile config "$config" '
+		def uint: type=="number" and .>=0 and floor==. and .<=9007199254740991;
+		select(length==1 and ($config|length)==1) | .[0] |
+		select(.ok==1 and .enabled==1 and (.stats|type)=="object") |
+		.stats as $stats |
+		[$config[0].routing.rules[].outboundTag | select(test("^proxy[0-9]+(_d[0-9]+)?$"))] |
+		unique | map($stats[.]) |
+		select(length>0 and all((.uplink|uint) and (.downlink|uint))) |
+		{targets:length,upload:(map(.uplink)|add),download:(map(.downlink)|add)} |
+		select((.upload|uint) and (.download|uint))'
+)
+
+fss4_rt_samples() (
+	[ -n "$2" ] && [ -d "$2" ] || exit 1
+	info="$(fss4_status_capture "$2/observed")" || exit 1
+	"$1" -ces --arg source "${info% *}" --argjson at "${info#* }" '
+		def result($key):
+			[.results[] | objects | select(.name==$key)] |
+			if length!=1 then "unknown"
+			elif .[0].ok==true and (.[0].status_code==200 or .[0].status_code==204)
+				and (.[0].elapsed_ms|type)=="number" and .[0].elapsed_ms>=0 then "ok"
+			elif .[0].ok==false and (.[0].status_code|type)=="number" then "failed"
+			else "unknown" end;
+		select(length==1 and (.[0].results|type)=="array") | .[0] |
+		{source:$source,at:$at,china:result("china"),foreign4:result("foreign4"),foreign6:result("foreign6")}' "$2/observed"
+)
+
 fss4_runtime_read() (
 	jq_bin="$1"
-	owner=null
+	owner=null; traffic=null; samples=null
 	detail='{"order":"unknown","rules":null,"outbounds":null}'
 	if before="$(fss4_rt_owner)" && [ -n "$before" ]; then
+		root="$(fss4_rt_root)" || exit 1
+		config="$root/koolshare/ss/xray.json"
+		digest=
+		if [ -f "$config" ] && [ ! -L "$config" ]; then digest="$(sha256sum < "$config")" || digest=; fi
 		readback="$(fss4_rt_compare "$jq_bin")" || readback="$detail"
+		if [ -n "$digest" ] && printf '%s' "$readback" | "$jq_bin" -e '.order=="matched"' >/dev/null; then
+			traffic="$(fss4_rt_traffic "$jq_bin" "$config")" || traffic=null
+			if [ "$readback" != "$(fss4_rt_compare "$jq_bin")" ] ||
+				[ "$digest" != "$(sha256sum < "$config")" ]; then
+				readback="$detail"; traffic=null
+			fi
+		fi
+		samples="$(fss4_rt_samples "$jq_bin" "${2:-}")" || samples=null
 		if after="$(fss4_rt_owner)" && [ "$before" = "$after" ]; then
 			owner=true
 			detail="$readback"
+		else
+			traffic=null; samples=null
 		fi
 	fi
-	"$jq_bin" -cn --argjson owner "$owner" --argjson detail "$detail" --argjson now "$(date +%s)" '
-		$detail + {schema:1,kind:"xray-observation",sampledAt:$now,listenerOwner:$owner,writes:0}'
+	"$jq_bin" -cn --argjson owner "$owner" --argjson detail "$detail" --argjson now "$(date +%s)" \
+		--argjson traffic "$traffic" --argjson samples "$samples" '
+		$detail + {schema:1,kind:"xray-observation",sampledAt:$now,listenerOwner:$owner,
+			traffic:$traffic,samples:$samples,writes:0}'
 ) 2>/dev/null

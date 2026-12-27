@@ -7,6 +7,13 @@ const script = 'fancyss/scripts/ss_fss4_runtime.sh';
 const good = {schema:1,kind:'xray-observation',sampledAt:4,listenerOwner:true,order:'matched',rules:2,outbounds:1,writes:0};
 const view = overview.runtimeReadback({...good,password:'private'});
 assert.deepEqual(view,{owner:true,order:'matched',rules:2,outbounds:1,sampledAt:4,clientVerified:false,writes:0});
+const samples={source:'serve',at:10,china:'ok',foreign4:'failed',foreign6:'private'};
+const live={...good,sampledAt:12,samples,traffic:{targets:1,upload:0,download:17}};
+assert.equal(overview.runtimeReadback(live).samples.foreign6,'unknown');
+assert.equal(overview.runtimeReadback(live).samples.foreign4,'failed');
+assert.equal(overview.runtimeReadback({...live,sampledAt:20}).samples,undefined);
+assert.equal(overview.runtimeReadback({...live,order:'different'}).traffic,undefined);
+assert.equal(overview.runtimeReadback(live).traffic.upload,0);
 for (const invalid of [{schema:2},{listenerOwner:false},{listenerOwner:null},{order:'loaded'},{rules:null},
     {rules:1.5},{rules:8193},{outbounds:3},{writes:1},{sampledAt:-1}]) {
     assert.equal(overview.runtimeReadback({...good,...invalid}),null);
@@ -40,6 +47,21 @@ if (process.platform === 'linux') {
         mock(rules);
         assert.equal(read().order,'matched');
         if (fs.existsSync('/bin/busybox') || fs.existsSync('/usr/bin/busybox')) assert.equal(read(true).outbounds,1);
+        const both=rules.map(r=>({...r,tag:'proxy1'}));
+        const config=items=>put('/koolshare/ss/xray.json',JSON.stringify({routing:{rules:items.map(r=>({ruleTag:r.rule_tag,outboundTag:r.tag}))}}));
+        config(both);
+        const traffic=(stats,extra='')=>put('/koolshare/bin/xapi-tool',[
+            '#!/bin/sh','if [ "$1" = stats-query ]; then',extra,
+            "echo '"+JSON.stringify({ok:1,enabled:1,stats})+"'","else",
+            "echo '"+JSON.stringify({rules:both})+"'","fi"].join('\n')+'\n');
+        const counters={proxy1:{uplink:3,downlink:4},proxy2:{uplink:30,downlink:40}};
+        traffic(counters);
+        assert.deepEqual(read().traffic,{targets:1,upload:3,download:4});
+        traffic({proxy1:{uplink:2}});
+        assert.equal(read().traffic,undefined);
+        traffic(counters,'echo "{}" > "$FSS4_TEST_ROOT/koolshare/ss/xray.json"');
+        assert.equal(read().order,'unknown');
+        config(rules);
         mock(rules.slice().reverse());
         assert.equal(read().order,'different');
         mock([]);

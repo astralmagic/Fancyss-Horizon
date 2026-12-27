@@ -126,8 +126,20 @@
         } else if (['matched','different'].indexOf(p.order) < 0 || !p.listenerOwner ||
             !revisionId(p.rules) || !revisionId(p.outbounds) || !p.outbounds ||
             p.rules > 8192 || p.outbounds > p.rules) return null;
-        return {owner:p.listenerOwner,order:p.order,rules:p.rules,outbounds:p.outbounds,
-            sampledAt:p.sampledAt,clientVerified:false,writes:0};
+        var view = {owner:p.listenerOwner,order:p.order,rules:p.rules,outbounds:p.outbounds,
+            sampledAt:p.sampledAt,clientVerified:false,writes:0}, v=p.traffic, s=p.samples;
+        if (p.order === 'matched' && v && revisionId(v.targets) && v.targets > 0 && v.targets <= p.outbounds &&
+            revisionId(v.upload) && revisionId(v.download)) {
+            view.traffic = {targets:v.targets,upload:v.upload,download:v.download};
+        }
+        if (p.listenerOwner && s && ['daemon','serve'].indexOf(s.source) >= 0 && revisionId(s.at) &&
+            s.at <= p.sampledAt && p.sampledAt-s.at < 10) {
+            view.samples = {source:s.source,at:s.at};
+            ['china','foreign4','foreign6'].forEach(function(k) {
+                view.samples[k] = ['ok','failed'].indexOf(s[k]) >= 0 ? s[k] : 'unknown';
+            });
+        }
+        return view;
     }
     return {runtimeReadback:runtimeReadback,choices:choices,start:start,overview:overview,toggle:toggle,dnsReadback:dnsReadback};
 }));
