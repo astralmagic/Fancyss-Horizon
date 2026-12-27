@@ -630,8 +630,14 @@ cp "{multi_cfg}" "{root}/multi_out.json"
 fss_xray_attach_hot_switch_skeleton "{root}/multi_out.json" 51
 assert_fail grep -q '"api-in"' "{root}/multi_out.json"
 
-# 2. can_reuse_wan_xray_config enforces skeleton parity with ss_basic_xray_node_hot_switch
+# 2. can_reuse_wan_xray_config enforces skeleton parity with ss_basic_xray_node_hot_switch (and unset defaults to 1)
 WAN_ACTION=1
+unset ss_basic_xray_node_hot_switch
+cp "{plain_cfg}" "{root}/c_default_on.json"
+fss_xray_attach_hot_switch_skeleton "{root}/c_default_on.json" 51
+grep -q '"api-in"' "{root}/c_default_on.json"
+assert_fail can_reuse_wan_xray_config "{plain_cfg}" 5
+can_reuse_wan_xray_config "{api_cfg}" 5
 ss_basic_xray_node_hot_switch=1
 assert_fail can_reuse_wan_xray_config "{plain_cfg}" 5
 can_reuse_wan_xray_config "{api_cfg}" 5
