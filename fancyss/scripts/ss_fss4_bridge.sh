@@ -3064,6 +3064,14 @@ fss4_br_web_dispatch() (
 		probe)
 			fss4_br_probe > "${out}"
 			;;
+		install-query)
+			case "$arg1" in
+				''|*[!0-9-]*) fss4_br_static_fault "install.query" "INVALID_REQUEST" "requestId" "query" > "$out" ;;
+				*) if ! printf '%s\n' "$arg1" | sh "$FSS4_BR_SCRIPT_DIR/ss_fss4_update_read.sh" install-query > "$out" 2>/dev/null; then
+					fss4_br_static_fault "install.query" "UNKNOWN" "requestId" "query" > "$out"
+				fi ;;
+			esac
+			;;
 		query)
 			fss4_br_change_query "" "" "${arg1}" > "${out}"
 			;;

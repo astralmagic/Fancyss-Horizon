@@ -1,0 +1,78 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const T = require('../fancyss/res/fss4-transport');
+const {createHash} = require('node:crypto');
+
+async function main() {
+    const id='123-456', version='4.0';
+    let response={v:1,method:'install.query',kind:'response',data:{requestId:id,version,
+        originalEnabled:false,phase:'returned',registration:'verified',service:'disabled',communication:'pending',
+        current:false,filesNow:'verified',registrationNow:'verified',websocketNow:'listening',writes:0,nextAction:'reconcile'}};
+    let calls=0;
+    const opts={httpPost:(_url,body)=>{
+        calls++;
+        assert.equal(body.fields,'');
+        assert.deepEqual(body.params,['install-query',id]);
+        return response;
+    }};
+    assert.equal(await T.queryInstall('../last',opts),null);
+    assert.equal(calls,0);
+    assert.equal((await T.queryInstall(id,opts)).websocketNow,'unknown');
+    response.data.requestId='456-789';
+    assert.equal(await T.queryInstall(id,opts),null);
+    if (process.platform !== 'linux') return;
+
+    const root=fs.mkdtempSync('/tmp/fss4-install-');
+    try {
+        const ks=root+'/jffs/.koolshare', dir=ks+'/configs/fancyss/install-v1';
+        const put=(file,value,mode=0o600)=>{
+            fs.mkdirSync(require('node:path').dirname(file),{recursive:true,mode:0o700});
+            fs.writeFileSync(file,value,{mode});
+        };
+        const sum=createHash('md5').update('config').digest('hex');
+        const installer=fs.readFileSync('fancyss/install.sh','utf8');
+        const fn=installer.match(/^install_checkpoint\(\)\{[\s\S]*?^\}/m)[0].replaceAll('/koolshare',ks);
+        const run=(task,stage)=>cp.spawnSync('sh',['-c',fn+'\ninstall_id='+task+' PLVER=4.0 ENABLE=0 payload_sum='+sum+
+            '\ninstall_checkpoint '+stage+' verified disabled pending'],{encoding:'utf8'});
+        assert.equal(run(id,'prepared').status,0);
+        assert.notEqual(run(id,'prepared').status,0);
+        assert.equal(run(id,'returned').status,0);
+        put(ks+'/ss/ssconfig.sh','config');
+        put(ks+'/ss/version',version);
+        put(root+'/bin/dbus','#!/bin/sh\n[ "$1" = get ] || exit 1\ncase "$2" in *version*) echo 4.0;; *_install) echo 4;; *_name) echo shadowsocks;; esac\n',0o700);
+        const env={...process.env,FSS4_SKIP_BASE_SH:'1',FSS4_TEST_MODE:'1',FSS4_TEST_ROOT:root,
+            PATH:root+'/bin:'+process.env.PATH};
+        function query() {
+            const out=cp.execFileSync('busybox',['ash','fancyss/scripts/ss_fss4_bridge.sh','123','install-query',id],{env,encoding:'utf8'});
+            return JSON.parse(Buffer.from(out.trim(),'base64url').toString());
+        }
+        const first=query().data;
+        assert.equal(first.current,true);
+        assert.equal(first.filesNow,'verified');
+        assert.equal(first.registrationNow,'verified');
+        assert.equal(first.websocketNow,'unknown');
+        put(ks+'/bin/websocketd','ws',0o700);
+        put(root+'/var/run/fancyss-websocketd.pid','88');
+        put(root+'/proc/net/tcp','0: 00000000:0323 0 0A 0 0 0 0 0 1234\n');
+        put(root+'/proc/88/stat','88 (websocketd) '+Array(20).fill('1').join(' '));
+        fs.symlinkSync(ks+'/bin/websocketd',root+'/proc/88/exe');
+        fs.mkdirSync(root+'/proc/88/fd');
+        fs.symlinkSync('socket:[9999]',root+'/proc/88/fd/3');
+        assert.equal(query().data.websocketNow,'unknown');
+        fs.symlinkSync('socket:[1234]',root+'/proc/88/fd/4');
+        assert.equal(query().data.websocketNow,'listening');
+        put(ks+'/ss/ssconfig.sh','changed');
+        assert.equal(query().data.filesNow,'unknown');
+        assert.equal(run('999-2','prepared').status,0);
+        const prev=query().data;
+        assert.equal(prev.requestId,id);
+        assert.equal(prev.current,false);
+        assert.equal(prev.websocketNow,'unknown');
+        fs.unlinkSync(dir+'/'+id);
+        fs.symlinkSync(dir+'/latest',dir+'/'+id);
+        assert.notEqual(query().kind,'response');
+    } finally { fs.rmSync(root,{recursive:true,force:true}); }
+}
+main().then(()=>console.log('PASS #126 install receipt readback')).catch(e=>{console.error(e);process.exitCode=1;});
