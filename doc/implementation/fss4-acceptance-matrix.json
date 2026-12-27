@@ -8,7 +8,7 @@
     "legacyBaselineVersion": "3.6.10",
     "epicIssue": 80,
     "acceptanceIssue": 93,
-    "generatedBy": "Batch 3.1-R (#93) layered evidence"
+    "generatedBy": "Batch 3.2 (#93) partial evidence"
   },
   "statusEnum": [
     "pass",
@@ -622,7 +622,13 @@
       "evidenceTests": [
         "tests/fss4_update_preflight.js"
       ],
-      "notes": "Read-only fixture preflight (#184) only. Device collection, installer handoff, registration and rollback pending. No layer credited."
+      "partialEvidence": [
+        "tests/fss4_b32_update_read.js",
+        "tests/fss4_update_handoff.js",
+        "tests/check_fss4_update_durability.py",
+        "tests/fss4_stage3_browser.js"
+      ],
+      "notes": "Trusted read-only collection and five-segment query projection. Handoff, repair and rollback exercised with mock storage only. Installer activation and device recovery not verified."
     },
     {
       "issue": 105,
@@ -668,7 +674,11 @@
         "hardware": "untested"
       },
       "evidenceTests": [],
-      "notes": "Phase 3 failover integration pending."
+      "partialEvidence": [
+        "tests/fss4_b32_failover.js",
+        "tests/fss4_stage3_browser.js"
+      ],
+      "notes": "Both storage schemas, identity checks, shared settings and failover rehearsal. No production policy persistence or automatic cutover verified."
     },
     {
       "issue": 85,
@@ -692,7 +702,11 @@
         "hardware": "untested"
       },
       "evidenceTests": [],
-      "notes": "Phase 3 overview/first-setup integration pending."
+      "partialEvidence": [
+        "tests/fss4_b32_overview.js",
+        "tests/fss4_stage3_browser.js"
+      ],
+      "notes": "Loaded overview and first-use confirmation model. No real import or activation verified."
     },
     {
       "issue": 91,
@@ -717,7 +731,11 @@
         "hardware": "untested"
       },
       "evidenceTests": [],
-      "notes": "Phase 3 path diagnostics integration pending."
+      "partialEvidence": [
+        "tests/fss4_b32_diagnostics.js",
+        "tests/fss4_stage3_browser.js"
+      ],
+      "notes": "Saved route prediction and keyed observations. No on-device or end-client request verified."
     },
     {
       "issue": 103,
@@ -737,7 +755,11 @@
         "hardware": "untested"
       },
       "evidenceTests": [],
-      "notes": "Phase 3 DNS test & history logs integration pending."
+      "partialEvidence": [
+        "tests/fss4_b32_logs.js",
+        "tests/fss4_stage3_browser.js"
+      ],
+      "notes": "DNS preflight, isolated replies, history and redacted export model. No live command or log provider verified."
     },
     {
       "issue": 93,
