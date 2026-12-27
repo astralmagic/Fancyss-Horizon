@@ -4,11 +4,11 @@
     "project": "Fancyss Horizon",
     "repository": "astralmagic/Fancyss-Horizon",
     "branch": "next/4.0",
-    "commit": "b015d19",
+    "commit": "0628ef5",
     "legacyBaselineVersion": "3.6.10",
     "epicIssue": 80,
     "acceptanceIssue": 93,
-    "generatedBy": "Wave 2B (#93 PR1) acceptance baseline scaffold"
+    "generatedBy": "Batch 3.1-R (#93) layered evidence"
   },
   "statusEnum": [
     "pass",
@@ -52,15 +52,15 @@
     ],
     "summaryCountsByLayer": {
       "source": {
-        "pass": 20,
+        "pass": 24,
         "fail": 0,
-        "untested": 10,
+        "untested": 6,
         "not_applicable": 0
       },
       "packaged": {
-        "pass": 18,
+        "pass": 22,
         "fail": 0,
-        "untested": 10,
+        "untested": 6,
         "not_applicable": 2
       },
       "runtime_loaded": {
@@ -539,13 +539,18 @@
         108
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 3 live executor integration pending (Phase 0 mock adapter covered under #107 PR3)."
+      "evidenceTests": [
+        "tests/fss4_shunt_exec.js",
+        "tests/test_fss4_shunt.py",
+        "tests/fss4_shunt_guard.js",
+        "tests/test_fss4_maintenance.py"
+      ],
+      "notes": "Shunt lifecycle and rollback guards (#178, #182). Source and four-package frontend evidence only. Live execution and router recovery untested."
     },
     {
       "issue": 125,
@@ -560,13 +565,18 @@
         108
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 3 live executor integration pending (Phase 0 mock adapter covered under #107 PR3)."
+      "evidenceTests": [
+        "tests/fss4_dns_exec.js",
+        "tests/test_fss4_dns.py",
+        "tests/fss4_wan6_readback.js",
+        "tests/test_fss4_maintenance.py"
+      ],
+      "notes": "Dual DNS readiness and WAN6 callbacks (#176, #181). Source and four-package frontend evidence only. Live execution and router recovery untested."
     },
     {
       "issue": 104,
@@ -580,13 +590,18 @@
         107
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 3 live backup/restore integration pending (Phase 0 mock adapter covered under #107 PR3)."
+      "evidenceTests": [
+        "tests/fss4_backup_ui.js",
+        "tests/fss4_page_backup_ui.js",
+        "tests/fss4_backup_reconnect.js",
+        "tests/test_fss4_maintenance.py"
+      ],
+      "notes": "Backup preflight and reference checks (#177, #180). Source and four-package frontend evidence only. Live execution and router recovery untested."
     },
     {
       "issue": 126,
@@ -604,8 +619,10 @@
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 3 live self-update integration pending (Phase 0 mock adapter covered under #107 PR3)."
+      "evidenceTests": [
+        "tests/fss4_update_preflight.js"
+      ],
+      "notes": "Read-only fixture preflight (#184) only. Device collection, installer handoff, registration and rollback pending. No layer credited."
     },
     {
       "issue": 105,
@@ -617,13 +634,18 @@
         84
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 3 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_cron_core.js",
+        "tests/fss4_page_cron_core.js",
+        "tests/fss4_reboot_stopped.js",
+        "tests/test_fss4_maintenance.py"
+      ],
+      "notes": "Restart queue and core options (#175, #183). Source and four-package frontend evidence only. Live execution and router recovery untested."
     },
     {
       "issue": 83,
