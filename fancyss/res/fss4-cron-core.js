@@ -2040,6 +2040,9 @@
 			? deepClone(options.shuntRules)
 			: parseJsonOrBase64Array(rawKv.ss_basic_shunt_rules);
 
+		function isServiceRunning(value) {
+			return value === true || value === 1 || value === '1';
+		}
 		var planMeta = {
 			savedRevision: parsedSavedRev,
 			loadedRevision: parsedLoadedRev,
@@ -2048,8 +2051,8 @@
 			protocolType: nstr(options.protocolType !== undefined ? options.protocolType : (rawKv.ss_basic_type || '4')),
 			dnsPlan: nstr(options.dnsPlan !== undefined ? options.dnsPlan : (rawKv.ss_basic_dns_plan || '1')),
 			serviceRunning: options.serviceRunning !== undefined
-				? Boolean(options.serviceRunning)
-				: (nstr(rawKv.ss_basic_enable) === '1' && nstr(rawKv.ss_basic_status || '1') === '1'),
+				? isServiceRunning(options.serviceRunning)
+				: (nstr(rawKv.ss_basic_enable) === '1' && (!own(rawKv, 'ss_basic_status') || isServiceRunning(rawKv.ss_basic_status))),
 			proxyIpv6: nstr(options.proxyIpv6 !== undefined ? options.proxyIpv6 : (rawKv.ss_basic_proxy_ipv6 || '0')),
 			ipv6RuntimeMode: trimStr(options.ipv6RuntimeMode || ''),
 			ipv6Outbound: trimStr(options.ipv6Outbound || rawKv.ss_basic_proxy_ipv6_outbound || 'follow'),
@@ -3038,7 +3041,21 @@
 
 		function setRuntimeContext(patch) {
 			patch = isObj(patch) ? patch : {};
-			if (patch.serviceRunning !== undefined) planMeta.serviceRunning = Boolean(patch.serviceRunning);
+			if (patch.serviceRunning !== undefined) {
+				planMeta.serviceRunning = isServiceRunning(patch.serviceRunning);
+				if (!planMeta.serviceRunning) {
+					pendingRebootConfirm = null;
+					var waiting = findActiveInFlightReboot();
+					if (waiting && waiting.state === 'queued') {
+						waiting.state = 'cancelled';
+						waiting.code = 'SERVICE_STOPPED_CANNOT_REBOOT';
+						waiting.completedAtMs = nowProvider();
+						activeRebootId = null;
+						accounting.rebootBlocked += 1;
+						lastCronNotice = {kind: 'warn', message: '服务已停用，排队中的重启已取消。'};
+					}
+				}
+			}
 			if (patch.mode !== undefined) planMeta.mode = nstr(patch.mode);
 			if (patch.protocolType !== undefined) planMeta.protocolType = nstr(patch.protocolType);
 			if (patch.proxyIpv6 !== undefined) planMeta.proxyIpv6 = nstr(patch.proxyIpv6);
