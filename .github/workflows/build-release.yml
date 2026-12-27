@@ -62,6 +62,7 @@ jobs:
           python3 tests/test_fail_closed_failover.py -v
           python3 tests/test_partial_reload.py -v
           PYTHONPATH=tests python3 tests/test_fast_node_switch.py -v
+          PYTHONPATH=tests python3 tests/test_shunt_probe.py -v ShuntProbeTests.test_mode7_retarget_does_not_replay_unchanged_domains ShuntProbeTests.test_apply_repeat_revert_only_touch_owned_tags
           PYTHONPATH=tests python3 tests/test_chain_proxy.py -v ChainProxyRegressionTests.test_wan_action_rebuilds_when_chain_changed_and_only_reuses_plain_single_hop
           PYTHONPATH=tests python3 tests/test_xray_node_hot_switch.py -v
           PYTHONPATH=tests python3 tests/test_hot_switch_ui_ux.py -v
