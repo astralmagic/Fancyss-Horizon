@@ -1404,8 +1404,11 @@ fss4_update_exec_inner() (
 
 	# websocketd handoff (package full/incremental path; communication preserved for core/rules).
 	if [ "${scope}" = "update.package" ] && [ "${mode}" != "rules" ]; then
-		fss4_upd_journal_patch '.phase = "ws_handoff_intent"' || true
-		fss4_exec_checkpoint "ws_handoff" "${rec_prep}" "false" >/dev/null 2>&1 || true
+		if ! fss4_upd_journal_patch '.phase = "ws_handoff_intent"' || \
+		   ! fss4_exec_checkpoint "ws_handoff" "${rec_prep}" "false" >/dev/null 2>&1; then
+			fss4_upd_fail_simple "DURABILITY_UNAVAILABLE" "updateJournal" "repair"
+			return $?
+		fi
 		fss4_upd_step "ws_handoff" "intent"
 		fss4_upd_hold "ws_handoff_before"
 
@@ -1429,8 +1432,11 @@ fss4_update_exec_inner() (
 		if ! fss4_upd_m_save "${work}/hc.next.json"; then
 			fss4_upd_step "ws_handoff" "failed"; fss4_upd_fail_simple "COMM_HANDOFF_FAILED" "comm" "preview"; return $?
 		fi
-		fss4_upd_journal_patch '.phase = "handoff_done"' || true
-		fss4_exec_checkpoint "ws_handoff_done" "${rec_prep}" "false" >/dev/null 2>&1 || true
+		if ! fss4_upd_journal_patch '.phase = "handoff_done"' || \
+		   ! fss4_exec_checkpoint "ws_handoff_done" "${rec_prep}" "false" >/dev/null 2>&1; then
+			fss4_upd_rollback "DURABILITY_UNAVAILABLE" "updateJournal"
+			return $?
+		fi
 		fss4_upd_step "ws_handoff" "ok"
 		fss4_upd_hold "ws_handoff_after"
 
@@ -1495,6 +1501,10 @@ fss4_update_exec_inner() (
 			'{"config":"unchanged","files":"unknown","registration":"pending","version":"pending","comm":"unknown","service":"unknown"}' "reconcile"
 		return $?
 	fi
+	if ! fss4_upd_journal_patch 'if .replaced == false then . else error("missing replace guard") end | .phase = "replace_intent"'; then
+		fss4_upd_rollback "DURABILITY_UNAVAILABLE" "updateJournal"
+		return $?
+	fi
 	fss4_upd_hold "before_replace"
 	fss4_upd_m_load "${work}/rp.cur.json" || return 1
 	"${jq_bin}" -cn --slurpfile m "${work}/rp.cur.json" --slurpfile c "${FSS4_UPD_CORE_JSON}" \
@@ -1526,8 +1536,11 @@ fss4_update_exec_inner() (
 		fss4_upd_rollback "REPLACE_WRITE_FAILED" "files"
 		return $?
 	fi
-	fss4_upd_journal_patch '.phase = "files_replaced" | .replaced = true | .replaceCount = ((.replaceCount // 0) + 1)' || true
-	fss4_exec_checkpoint "files_replaced" "${rec_prep}" "false" >/dev/null 2>&1 || true
+	if ! fss4_upd_journal_patch '.phase = "files_replaced" | .replaced = true | .replaceCount = ((.replaceCount // 0) + 1)' || \
+	   ! fss4_exec_checkpoint "files_replaced" "${rec_prep}" "false" >/dev/null 2>&1; then
+		fss4_upd_rollback "DURABILITY_UNAVAILABLE" "updateJournal"
+		return $?
+	fi
 	fss4_upd_step "replace_files" "ok"
 	fss4_upd_hold "after_replace"
 
@@ -1629,13 +1642,18 @@ fss4_update_exec_inner() (
 		return $?
 	fi
 	fss4_upd_step "write_plugin_version" "ok"
-	fss4_upd_journal_patch '.phase = "saved" | .savedStoreHash = $h' --arg h "${saved_hash}" || true
+	if ! fss4_upd_journal_patch '.phase = "saved" | .savedStoreHash = $h' --arg h "${saved_hash}"; then
+		fss4_upd_rollback "DURABILITY_UNAVAILABLE" "updateJournal"
+		return $?
+	fi
 
 	local rec_saved="${work}/rec.saved.json"
-	if fss4_upd_receipt "${rec_saved}" "saved" "${new_saved}" "${old_loaded}" "${old_run}" \
+	if ! fss4_upd_receipt "${rec_saved}" "saved" "${new_saved}" "${old_loaded}" "${old_run}" \
 		'{"config":"unchanged","files":"verified","registration":"verified","version":"verified","comm":"pending","service":"pending"}' \
-		"unchanged" "not_required" "query" "" ""; then
-		fss4_exec_checkpoint "saved" "${rec_saved}" "true" "${saved_hash}" >/dev/null 2>&1 || true
+		"unchanged" "not_required" "query" "" "" || \
+	   ! fss4_exec_checkpoint "saved" "${rec_saved}" "true" "${saved_hash}" >/dev/null 2>&1; then
+		fss4_upd_rollback "DURABILITY_UNAVAILABLE" "taskCheckpoint"
+		return $?
 	fi
 	fss4_upd_hold "saved"
 
@@ -1689,10 +1707,12 @@ fss4_update_exec_inner() (
 	fi
 
 	local rec_loading="${work}/rec.loading.json"
-	if fss4_upd_receipt "${rec_loading}" "loading" "${new_saved}" "${old_loaded}" "${old_run}" \
+	if ! fss4_upd_receipt "${rec_loading}" "loading" "${new_saved}" "${old_loaded}" "${old_run}" \
 		'{"config":"unchanged","files":"verified","registration":"verified","version":"verified","comm":"pending","service":"pending"}' \
-		"unchanged" "not_required" "query" "" ""; then
-		fss4_exec_checkpoint "loading" "${rec_loading}" "false" >/dev/null 2>&1 || true
+		"unchanged" "not_required" "query" "" "" || \
+	   ! fss4_exec_checkpoint "loading" "${rec_loading}" "false" >/dev/null 2>&1; then
+		fss4_upd_rollback "DURABILITY_UNAVAILABLE" "taskCheckpoint"
+		return $?
 	fi
 	fss4_upd_hold "loading"
 
@@ -1782,14 +1802,16 @@ fss4_update_exec_inner() (
 		fi
 
 		# Cleanup limited to THIS run's staging entry (never other tasks' staging, files or recovery preimages).
+		local cleanup_done=false
 		fss4_upd_m_load "${work}/cl.cur.json" || return 1
 		if "${jq_bin}" -c --arg rh "${FSS4_UPD_RHASH}" '.staging = ((.staging // {}) | del(.[$rh]))' "${work}/cl.cur.json" > "${work}/cl.next.json" 2>/dev/null && \
 		   fss4_upd_m_save "${work}/cl.next.json"; then
+			cleanup_done=true
 			fss4_upd_step "cleanup_staging" "ok"
 		else
 			fss4_upd_step "cleanup_staging" "unverified"
 		fi
-		fss4_upd_journal_patch '.phase = "completed" | .cleanupDone = true' >/dev/null 2>&1 || true
+		fss4_upd_journal_patch '.phase = "completed" | .cleanupDone = $done' --argjson done "${cleanup_done}" >/dev/null 2>&1 || fss4_upd_step "completion_journal" "unverified"
 
 		local f_sv f_lv f_rn f_boot f_wan
 		f_sv="$("${jq_bin}" -r '.savedRevision' "${work}/final_ev/evidence.json")"
@@ -2292,6 +2314,10 @@ fss4_update_repair_exec_inner() (
 	target_version="$("${jq_bin}" -r '.targetVersion' "${FSS4_UPD_CORE_JSON}")"
 
 	# 1. CAS update registration only.
+	if ! fss4_upd_journal_patch '.phase = "registration_repairing"'; then
+		fss4_upd_rep_fail_simple "DURABILITY_UNAVAILABLE" "updateJournal" "repair"
+		return $?
+	fi
 	fss4_upd_step "repair_registration" "intent"
 	fss4_upd_m_load "${work}/reg.cur.json" || return 1
 	"${jq_bin}" -cn --slurpfile m "${work}/reg.cur.json" --slurpfile c "${FSS4_UPD_CORE_JSON}" '
@@ -2309,7 +2335,6 @@ fss4_update_repair_exec_inner() (
 		return $?
 	fi
 	fss4_upd_step "repair_registration" "ok"
-	fss4_upd_journal_patch '.phase = "registration_repairing"' >/dev/null 2>&1 || true
 
 	# 2. Persist plugin version metadata + new savedRevision (loadedRevision unchanged; service not restarted).
 	fss4_upd_step "write_plugin_version" "intent"
