@@ -1937,7 +1937,7 @@
 			enabled: running(before.enabled), serviceRunning: running(before.serviceRunning),
 			websocketdRunning: running(before.websocketdRunning),
 			configDigest: digest(before.configDigest), savedRevision: isUint(before.savedRevision) ? before.savedRevision : null,
-			archiveDigest: digest(target.sha256), expectedDigest: digest(target.expectedSha256),
+			manifestDigest: digest(x.manifestDigest), archiveDigest: digest(target.sha256), expectedDigest: digest(target.expectedSha256),
 			recoveryDigest: digest(recovery.sha256), archiveBytes: isUint(target.archiveBytes) ? target.archiveBytes : null,
 			configBytes: isUint(recovery.configBytes) ? recovery.configBytes : null, files: inventory, volumes: ledger
 		};
@@ -1981,6 +1981,43 @@
 		return {ok: errors.length === 0, phase: 'preflight', readOnly: true, errors: errors, snapshot: snapshot,
 			snapshotDigest: sha256Hex(canonicalJson({snapshot: snapshot, errors: errors})),
 			nextAction: errors.length ? 'repair_and_recheck' : 'review', operations: [], businessWrites: 0};
+	}
+
+	function updateProgress(snapshot, task) {
+		if (!snapshot || !isSafeId(snapshot.requestId)) return null;
+		var rid = snapshot.requestId;
+		var row = {requestId:rid, stage:'unknown', message:'状态未明，查询原任务', next:'query', components:{}, businessWrites:0};
+		if (!task || task.requestId !== rid || task.kind !== 'receipt' || task.queryError) return row;
+		var keys = ['files','registration','version','comm','service'], parts = row.components;
+		(task.components || []).forEach(function(c) {
+			if (keys.indexOf(c.name) !== -1) parts[c.name] = c.status;
+		});
+		function all(value) { return keys.every(function(k) { return parts[k] === value; }); }
+		if (task.state === 'loaded' && task.loadedVerified && all('verified')) {
+			row.stage = 'complete';
+			row.message = snapshot.serviceRunning === false ? '更新完成，原已停用' : '更新完成，五项回读一致';
+			row.next = 'none';
+		} else if (task.state === 'old_running' && task.rollback === 'restored' && all('restored')) {
+			row.stage = 'restored';
+			row.message = snapshot.serviceRunning === false ? '已恢复原停用状态' : '已恢复原服务';
+			row.next = 'review';
+		} else if (task.state === 'protected') {
+			row.stage = 'protected';
+			row.message = parts.service === 'failed' ? '启动或恢复失败，请核对保护状态' : '保留保护，需人工核对';
+			row.next = 'reconcile';
+			if (task.failure && task.failure.code === 'REGISTRATION_UNRECOVERED' &&
+				parts.files === 'verified' && parts.registration === 'failed') {
+				row.message = '文件已更新，登记待修复。先核对原任务，再单独预览登记修复';
+				row.next = 'update.registrationRepair';
+			}
+		} else if (task.state === 'failed') {
+			row.stage = 'failed';
+			row.message = '本次更新失败，请查询原任务并重新核验';
+		} else if (task.state === 'saved' || task.state === 'loading') {
+			row.stage = task.state;
+			row.message = '尚未完成，等待通信与服务回读';
+		}
+		return row;
 	}
 
 	function createMaintenanceCenter(opts) {
@@ -2590,6 +2627,7 @@
 					recoveryDraft: api.getRecoveryDraft(),
 					resources: resourceView(),
 					updatePreflight: p === 'update' ? updatePreflight : null,
+				updateProgress: p === 'update' && updatePreflight ? updateProgress(updatePreflight.snapshot, api.getTask(updatePreflight.snapshot.requestId)) : null,
 					schedule: effectiveSchedule(),
 					activeIntent: activeIntent ? activeIntent : null,
 					retryPreview: retryPreview
@@ -2868,13 +2906,21 @@
 				var snap = check.snapshot;
 				line(pre, '任务 / 范围', (snap.requestId || '未知') + ' / ' + (snap.scope || '未知'));
 				line(pre, '版本', (snap.currentVersion || '未知') + ' → ' + (snap.targetVersion || '未知'));
+				line(pre, '原服务进程', snap.serviceRunning === null ? '未知' : (snap.serviceRunning ? '运行' : '已停'));
+				var progress = model.updateProgress;
+				if (progress) {
+					line(pre, '任务阶段', progress.message);
+					var labels = {files:'程序文件', registration:'软件中心登记', version:'插件版本', comm:'管理通信', service:'服务状态'};
+					Object.keys(labels).forEach(function(k) { line(pre, labels[k], progress.components[k] || '待核对'); });
+					pre.appendChild(btn('查询原安装任务', function() { actions.onQuery(progress.requestId); }, false));
+				}
 				line(pre, '原启停', snap.enabled === null ? '未知' : (snap.enabled ? '启用' : '停用'));
 				['/jffs', '/data', '/tmp'].forEach(function(path) {
 					var v = snap.volumes[path];
 					line(pre, path + ' 峰值 / 回退预留 / 可用（字节）', v.available ?
 						[v.peakBytes, v.rollbackBytes, v.freeBytes === null ? '未知' : v.freeBytes].join(' / ') : '不可用');
 				});
-				line(pre, '核验结果', check.ok ? '只读证据一致，未执行安装。' : '暂停，修复后重查 · ' + check.errors.join(' / '));
+				line(pre, '核验结果', check.ok ? '只读证据一致，安装状态以原任务回读为准。' : '暂停，修复后重查 · ' + check.errors.join(' / '));
 			}
 			var rSec = card(wrap, '资源版本与内容摘要（本地 / 可更新 / 已下载 / 已加载）', 'fss4-maint-resources');
 			rSec.appendChild(btn('按本地内容摘要刷新预览（不联网）', actions.onRefreshResources, false, 'fss4-maint-btn fss4-maint-resource-refresh'));
@@ -3179,6 +3225,7 @@
 		buildRecoveryViewModel: buildRecoveryViewModel,
 		previewRecoveryDraft: previewRecoveryDraft,
 		finalizeRecoveryDraft: finalizeRecoveryDraft,
+		updateProgress: updateProgress,
 		inspectUpdatePreflight: inspectUpdatePreflight,
 		createMaintenanceCenter: createMaintenanceCenter,
 		createSampleFixtures: createSampleFixtures,
