@@ -402,6 +402,18 @@
 		return parseStrictJson(decoded);
 	}
 
+	function observe(method, args, opts) {
+		if (!Array.isArray(args) || (method === 'dig-sample' ?
+			args.length !== 2 || ['cdn','apple-cn','google-cn','gfwlist','chnlist'].indexOf(args[0]) < 0 ||
+			['A','AAAA'].indexOf(args[1]) < 0 :
+			args.length !== 0 || ['runtime-read','router-control'].indexOf(method) < 0)) return Promise.resolve(null);
+		return postBridgeApi([method].concat(args),opts).then(function(raw) {
+			var r = decodeApiEnvelope(raw), d = r && r.data;
+			if (!d || r.v !== 1 || r.kind !== 'response' || r.method !== method || d.schema !== 1 || d.writes !== 0) return null;
+			return d;
+		}).catch(function() { return null; });
+	}
+
 	function queryInstall(id, opts) {
 		if (typeof id !== 'string' || !/^[0-9]{1,20}-[0-9]{1,10}$/.test(id)) return Promise.resolve(null);
 		return postBridgeApi(['install-query',id],opts).then(function(raw) {
@@ -1053,6 +1065,7 @@
 		decodeBase64Utf8: decodeBase64Utf8,
 		parseFramedRpcReply: parseFramedRpcReply,
 		hasDuplicateJsonKey: hasDuplicateJsonKey,
+		observe: observe,
 		queryInstall: queryInstall,
 		probeRouterTransport: probeRouterTransport,
 		createRouterTransport: createRouterTransport

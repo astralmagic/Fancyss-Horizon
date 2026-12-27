@@ -628,9 +628,11 @@
         "tests/fss4_b32_install.js",
         "tests/fss4_update_handoff.js",
         "tests/check_fss4_update_durability.py",
-        "tests/fss4_stage3_browser.js"
+        "tests/fss4_stage3_browser.js",
+        "tests/fss4_b32_install_query.js",
+        "tests/test_fss4_update.py"
       ],
-      "notes": "Trusted read-only collection and five-segment query projection. Isolated installer registration and handoff checks. Full recovery remains simulated. Installer activation and device recovery not verified."
+      "notes": "Trusted read-only collection and five-segment query projection. Isolated installer registration and handoff checks. Full recovery remains simulated. Installer activation and device recovery not verified. Per-task receipts and reconstruction of a private recovery tree."
     },
     {
       "issue": 105,
@@ -680,9 +682,10 @@
         "tests/fss4_b32_failover.js",
         "tests/test_fss4_worker.py",
         "tests/fss4_b32_worker.js",
-        "tests/fss4_stage3_browser.js"
+        "tests/fss4_stage3_browser.js",
+        "tests/test_fss4_health.py"
       ],
-      "notes": "Both storage schemas, identity checks, shared settings and server-side worker with isolated state. No production policy persistence or automatic cutover verified."
+      "notes": "Both storage schemas, identity checks, shared settings and server-side worker with isolated state. No production policy persistence or automatic cutover verified. Snapshot binding and transaction dispatch use isolated fixtures."
     },
     {
       "issue": 85,
@@ -708,9 +711,11 @@
       "evidenceTests": [],
       "partialEvidence": [
         "tests/fss4_b32_overview.js",
-        "tests/fss4_stage3_browser.js"
+        "tests/fss4_stage3_browser.js",
+        "tests/fss4_b32_runtime_read.js",
+        "tests/fss4_b32_observation.js"
       ],
-      "notes": "Component-only DNS readback and first-use confirmation model. No real import or activation verified."
+      "notes": "Component-only DNS readback and first-use confirmation model. No real import or activation verified. Dual listener ownership and ordered rule projection only."
     },
     {
       "issue": 91,
@@ -737,9 +742,11 @@
       "evidenceTests": [],
       "partialEvidence": [
         "tests/fss4_b32_diagnostics.js",
-        "tests/fss4_stage3_browser.js"
+        "tests/fss4_stage3_browser.js",
+        "tests/fss4_b32_control.js",
+        "tests/fss4_b32_observation.js"
       ],
-      "notes": "Saved route prediction, keyed observations and cancellable probes using an offline provider. No on-device or end-client request verified."
+      "notes": "Saved route prediction, keyed observations and cancellable probes using an offline provider. No on-device or end-client request verified. A router SOCKS control cannot attest a selected LAN path."
     },
     {
       "issue": 103,
@@ -761,9 +768,11 @@
       "evidenceTests": [],
       "partialEvidence": [
         "tests/fss4_b32_logs.js",
-        "tests/fss4_stage3_browser.js"
+        "tests/fss4_stage3_browser.js",
+        "tests/fss4_b32_dig_sample.js",
+        "tests/fss4_b32_observation.js"
       ],
-      "notes": "DNS preflight, isolated replies, history and redacted export model. Same-origin history reads exercised offline. No commands or device logs verified."
+      "notes": "DNS preflight, isolated replies, history and redacted export model. Same-origin history reads exercised offline. No commands or device logs verified. Local resolver preset checks use a test double."
     },
     {
       "issue": 93,
