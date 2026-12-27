@@ -3068,7 +3068,8 @@ fss4_br_observation() (
 	case "$1" in
 		runtime-read)
 			[ "$#" = 1 ] || exit 1
-			fss4_runtime_read "$FSS4_BR_JQ"
+			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_status_read.sh" || exit 1
+			fss4_runtime_read "$FSS4_BR_JQ" "$FSS4_BR_WORK"
 			;;
 		router-control)
 			[ "$#" = 1 ] || exit 1

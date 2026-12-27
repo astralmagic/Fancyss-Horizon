@@ -1,5 +1,6 @@
 'use strict';
-const stage3 = ['b32-overview','b32-setup','b32-flow','b32-failover','b32-shared','b32-diag','b32-dns','b32-history','b32-update','b33-component','b33-probe','b33-logs','b34-install','b34-runtime','b34-control','b34-dig'];
+const stage3 = ['b32-overview','b32-setup','b32-flow','b32-failover','b32-shared','b32-diag','b32-dns','b32-history','b32-update','b33-component','b33-probe','b33-logs','b34-install','b34-runtime','b34-control','b34-dig',
+    'b35-reboot','b35-traffic','b35-terminal','b35-browser','b35-custom'];
 
 async function exerciseStage3(id) {
     const ok = (v, label) => { if (!v) throw new Error(id + ' ' + label); };
@@ -28,7 +29,75 @@ async function exerciseStage3(id) {
     const click = () => root.querySelector('button').click();
     const flush = () => new Promise(resolve=>setTimeout(resolve,0));
     const button = name=>Array.from(root.querySelectorAll('button')).find(b=>b.textContent===name);
-    if (id === 'b34-install') {
+    if (id === 'b35-reboot') {
+        let calls=0;
+        window.Fss4Transport={queryInstall:async requestId=>({requestId,version:'4.0',phase:'prepared',
+            bootRelation:++calls===1?'changed':'unknown',interrupted:calls===1,current:true,registration:'pending'})};
+        page('versions-rules'); set('installTask','801-77'); click(); await flush();
+        ok(root.textContent.includes('已跨重启') && root.textContent.includes('勿重复安装'),'interrupted');
+        page('history-logs'); page('versions-rules');
+        ok(calls===1 && !root.textContent.includes('已跨重启'),'no automatic replay');
+        click(); await flush();
+        ok(root.textContent.includes('启动关系未知') && !root.textContent.includes('安装阶段中断'),'legacy receipt');
+    } else if (id === 'b35-traffic') {
+        let n=0;
+        window.Fss4Transport={observe:async()=>({schema:1,kind:'xray-observation',writes:0,listenerOwner:true,
+            order:++n===1?'matched':'different',rules:3,outbounds:2,sampledAt:20,traffic:{targets:1,upload:0,download:200},
+            samples:{source:'daemon',at:n===1?19:8,china:'ok',foreign4:'failed',foreign6:'unknown'}})};
+        page('shunt-status'); button('核对 Xray 进程与路由').click(); await flush();
+        ok(root.textContent.includes('上传 0 B · 下载 200 B') && root.textContent.includes('国外 IPv4 失败') &&
+            root.textContent.includes('国外 IPv6 未知'),'separate samples');
+        page('run-detail'); button('核对 Xray 进程与路由').click(); await flush();
+        ok(root.textContent.includes('代理流量未知') && root.textContent.includes('系统检测未知'),'discard stale');
+    } else if (id === 'b35-terminal') {
+        page('diag-path'); set('target','demo.invalid');
+        const file=root.querySelector('input[type=file]');
+        let reads=0;
+        Object.defineProperty(file,'files',{value:[{size:320,text:async()=>{
+            reads++;
+            return JSON.stringify({log:{entries:[{request:{url:'https://demo.invalid/secret'},
+                response:{status:403,httpVersion:'h2'},timings:{send:0,wait:5,receive:1},
+                startedDateTime:new Date(Date.now()-1000).toISOString(),time:6,serverIPAddress:'192.0.2.17'}]}});
+        }}]});
+        ok(!reads,'explicit read');
+        button('在本页核对 HAR').click(); await flush();
+        ok(reads===1 && root.textContent.includes('最近 HTTP 403') && !/secret|192\.0\.2\.17/.test(root.textContent),'redacted tuple');
+        set('family','6');
+        ok(!root.textContent.includes('最近 HTTP 403'),'invalidate target');
+        page('history-logs'); page('diag-path');
+        ok(root.querySelector('input[type=file]').files.length===0,'no retained file');
+    } else if (id === 'b35-browser') {
+        let active,complete;
+        window.fetch=(url,opts)=>{
+            ok(url==='https://www.google.com/generate_204' && opts.credentials==='omit','fixed control');
+            active=opts.signal;
+            return new Promise(resolve=>{complete=resolve;});
+        };
+        page('diag-path'); ok(!active,'no implicit network');
+        button('从当前浏览器对照').click();
+        page('plan-overview'); ok(active.aborted,'abort');
+        complete({status:204}); await flush();
+        page('diag-path'); button('从当前浏览器对照').click();
+        complete({status:204}); await flush();
+        ok(root.textContent.includes('当前浏览器收到 HTTP 204') && root.textContent.includes('未核实所选设备或出口'),'no attribution');
+    } else if (id === 'b35-custom') {
+        let close=0,calls=0,complete;
+        window.Fss4Transport={createRouterTransport:()=>({close(){close++;},sampleDns:(name,type)=>{
+            calls++;
+            ok(name==='sample.invalid','local input');
+            return new Promise(resolve=>{complete=()=>resolve({schema:1,kind:'dns-sample',writes:0,loadedRevision:11,
+                group:'custom',plan:'2',type,count:1,result:'ok',elapsedMs:6,sampledAt:19,upstream:'cache'});});
+        }})};
+        page('dns-test'); set('group','custom'); set('host','sample.invalid');
+        ok(!calls,'no preflight traffic');
+        const run=button('查询自定义域名');
+        run.click(); await flush(); set('type','AAAA'); complete(); await flush();
+        ok(close===1 && !root.textContent.includes('本机缓存命中'),'discard old family');
+        run.click(); await flush(); complete(); await flush();
+        ok(close===2 && root.textContent.includes('AAAA · 通过') && root.textContent.includes('本机缓存命中'),'current answer');
+        page('history-logs'); page('dns-test');
+        ok(!root.textContent.includes('本机缓存命中') && calls===2,'no replay');
+    } else if (id === 'b34-install') {
         let calls=0,finish;
         window.Fss4Transport={queryInstall:task=>{
             calls++;
