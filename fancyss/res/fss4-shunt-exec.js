@@ -2931,7 +2931,7 @@
 			}
 		}
 
-		var readbackVerified = rbOk && rt.fs.readbackAllowed && !rt.noQuery && addedBypassRemaining === 0;
+		var readbackVerified = rt.oldLoaded !== null && rbOk && rt.fs.readbackAllowed && !rt.noQuery && addedBypassRemaining === 0;
 		if (readbackVerified) {
 			var postSaved = rt.savedMutated ? (rt.candidateSaved + 1) : rt.oldSaved;
 			rt.guardIpv4Active = false;
@@ -3487,7 +3487,11 @@
 		var guardAllowsLoaded = (raw.guardState === 'unchanged' || raw.guardState === 'restored') &&
 			guardOverrideAllowsLoaded &&
 			!ctxGuardActive;
-		var rollbackAllowsLoaded = raw.rollback !== 'failed' && raw.rollback !== 'unavailable';
+		var detail = isObj(ctx.rollbackDetail) ? ctx.rollbackDetail : {};
+		var rollbackConsistent = (!own(detail, 'status') || detail.status === raw.rollback) &&
+			(!own(detail, 'verified') || detail.verified === true) &&
+			(!own(detail, 'addedBypassRemaining') || detail.addedBypassRemaining === 0);
+		var rollbackAllowsLoaded = rollbackConsistent && raw.rollback !== 'failed' && raw.rollback !== 'unavailable';
 
 		var loadedVerified = Boolean(
 			raw.state === 'loaded' &&
@@ -3511,7 +3515,16 @@
 		}
 
 		var effState = raw.state;
-		if (raw.state === 'loaded' && !loadedVerified) {
+		var rollbackComponentsOk = compKeys.length > 0;
+		for (var ri = 0; ri < compKeys.length; ri++) {
+			var component = comps[compKeys[ri]];
+			if (component !== 'restored' && !hasItem(LOADED_COMPONENT_STATES, component)) rollbackComponentsOk = false;
+		}
+		/* Preserve a reported old version separately from permission to release a guard. */
+		var oldVersionKnown = rollbackConsistent && rollbackComponentsOk && raw.loadedRevision !== null &&
+			(raw.rollback === 'restored' || raw.rollback === 'verified') && guardAllowsLoaded;
+		if ((raw.state === 'loaded' && !loadedVerified) ||
+			(raw.state === 'old_running' && (!oldVersionKnown || ctx.readbackVerified === false))) {
 			effState = (ctxGuardActive || guardState124 === 'protected' || guardState124 === 'active') ? 'protected' : 'unknown';
 		}
 		var effLoadedRev = (effState === 'unknown' || effState === 'protected') ? null : raw.loadedRevision;
@@ -3567,11 +3580,9 @@
 			!guardOverrideAllowsLoaded ||
 			(guardState124 !== 'unchanged' && guardState124 !== 'restored') ||
 			(raw.guardState !== 'unchanged' && raw.guardState !== 'restored');
-		var rollbackReadbackVerified = (raw.rollback === 'restored' || raw.rollback === 'verified') &&
-			rbDetail.verified !== false &&
-			ctx.readbackVerified !== false &&
-			ctx.readbackVerified !== null &&
-			!(rbDetail.addedBypassRemaining > 0);
+		var rollbackReadbackVerified = oldVersionKnown && ctx.readbackVerified === true &&
+			rbDetail.verified === true && rbDetail.addedBypassRemaining === 0;
+		if (raw.state === 'old_running' && !rollbackReadbackVerified) rbDetail.verified = false;
 		var releaseGuardAllowed = !guardHeldOrUnknown &&
 			raw.rollback !== 'failed' &&
 			raw.rollback !== 'unavailable' &&
