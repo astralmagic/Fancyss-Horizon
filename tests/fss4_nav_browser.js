@@ -15,7 +15,7 @@
 //     FSS_BROWSER="$(command -v google-chrome || command -v chromium)" \
 //     FSS4_BROWSER_STRICT=1 FSS4_NAV_EVIDENCE_DIR="$RUNNER_TEMP/fss4-nav-evidence" node tests/fss4_nav_browser.js
 //   Strict mode (FSS4_BROWSER_STRICT=1) fails instead of skipping when browser/puppeteer-core are unavailable,
-//   and writes browser-evidence.json with 84 navigation checks and 21 cross-page scenarios per package.
+//   and writes browser-evidence.json with 84 navigation checks and 30 cross-page scenarios per package.
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -146,7 +146,7 @@ function buildPreviewHtml(aspText, pkgKey) {
         return '<link rel="stylesheet" type="text/css" href="' + out + '" />';
     });
     html = html.replace(/<script[^>]*src=["']([^"']+)["'][^>]*><\/script>/g, (m, src) => {
-        if (src === '/res/ss-menu.js' || src === '/res/fss4-nav.js' || src === '/res/dns_servers.json.js' || src === '/res/shunt_manifest.json.js') {
+        if (src === '/res/ss-menu.js' || /^\/res\/fss4-[a-z0-9-]+\.js$/.test(src) || src === '/res/dns_servers.json.js' || src === '/res/shunt_manifest.json.js') {
             return '<script type="text/javascript" src="/pkg/' + pkgKey + src + '"></script>';
         }
         if (src === '/js/jquery.js') return '<script type="text/javascript" src="/__test/boot.js"></script>';
@@ -381,6 +381,7 @@ async function main() {
             await new Promise(r => setTimeout(r, 300));
             let d = await page.evaluate(() => window.Fss4Nav.getDiagnostics());
             check('real ASP init starts Fss4Nav on plan-overview', d.activePageId === 'plan-overview' && d.visiblePageIds.length === 1, d);
+            assert.ok(await page.evaluate(() => document.querySelectorAll('[data-stage3="plan-overview"]').length === 1), 'stage 3 overview mounted');
             check('migration upgrade auto-notice modal opened locally with 3 actions', d.modalOpen === true);
             check('real DOM has 33 page containers', await page.evaluate(() => document.querySelectorAll('[data-fss4-page]').length) === 33);
             check('no duplicate DOM IDs after full real ASP init', await page.evaluate(() => {
@@ -629,6 +630,15 @@ async function main() {
                 res.subscription = rectOk(document.getElementById('subscription_manager_row')) && typeof open_subscription_manager === 'function';
                 visit('backup-restore', 'backup');
                 res.restore = rectOk(document.getElementById('ss_file')) && Array.from(document.querySelectorAll('[data-fss4-page="backup-restore"] [onclick]')).some(b => (b.getAttribute('onclick') || '').indexOf('upload_ss_backup') !== -1);
+                visit('failover', 'fail');
+                const localSave = document.getElementById('ss_failover_save');
+                const panel = document.querySelector('[data-stage3="failover"]');
+                if (!panel || !localSave || localSave.value !== '预演本页设置') throw Error('failover preview control missing');
+                const oldPost = window.push_data, oldWs = window.push_data_ws;
+                let posts = 0;
+                window.push_data = window.push_data_ws = () => { posts++; };
+                try { localSave.click(); } finally { window.push_data = oldPost; window.push_data_ws = oldWs; }
+                if (posts || !panel.querySelector('[role=status]').textContent) throw Error('failover local save bypassed preview');
                 visit('history-logs', 'logs');
                 const hInfo = id => { const el = document.getElementById(id); if (!el) return 'missing'; const r = el.getBoundingClientRect(); return { disp: getComputedStyle(el).display, rects: el.getClientRects().length, w: r.width, h: r.height, parentTable: el.parentNode && el.parentNode.parentNode && el.parentNode.parentNode.id }; };
                 res.historyDetail = { f: hInfo('look_logf'), c: hInfo('look_logc'), t: hInfo('log_content1'), active: Fss4Nav.getDiagnostics().activePageId };
@@ -1009,7 +1019,7 @@ async function main() {
             assert.equal(pkgReport.checks.length, 84, key + ' must keep exactly 84 named evidence checks');
             await page.close();
             pkgReport.crossPage = await runCrossPage(browser, staged.dirs[key], arch, typ);
-            assert.equal(pkgReport.crossPage.length, 21, key + ' must pass all cross-page scenarios');
+            assert.equal(pkgReport.crossPage.length, 30, key + ' must pass all cross-page scenarios');
             console.log('BROWSER OK', key, pkgReport.checks.length, 'checks', pkgReport.crossPage.length, 'cross-page scenarios');
         }
         if (!pkgFilter) assert.equal(Object.keys(report.packages).length, 4, 'all four packages must produce browser evidence');
