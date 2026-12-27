@@ -1,0 +1,44 @@
+#!/bin/sh
+# #83, #85. Sourced after ss_fss4_runtime.sh. Private inputs stay local.
+fss4_status_producer() (
+	root="$(fss4_rt_root)" || exit 1
+	owner=
+	for mode in daemon serve; do
+		file="$root/var/run/status-tool.pid"
+		[ "$mode" = daemon ] || file="$root/var/run/status-tool-serve.pid"
+		[ -f "$file" ] && [ ! -L "$file" ] || continue
+		pid="$(cat "$file")" || exit 1
+		case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
+		dir="$root/proc/$pid"
+		[ -d "$dir" ] || continue
+		case "$(readlink "$dir/exe")" in /koolshare/bin/status-tool|/jffs/.koolshare/bin/status-tool) ;; *) exit 1 ;; esac
+		start="$(awk '$2=="(status-tool)" && $22 ~ /^[0-9]+$/ {print $22}' "$dir/stat")"
+		[ -n "$start" ] && [ -z "$owner" ] || exit 1
+		tr '\000' '\n' < "$dir/cmdline" | awk -v mode="$mode" '
+			NR==2 && $0==mode { found=1 }
+			$0=="--foreign-proxy" { n++; if (getline>0 && $0=="socks5://127.0.0.1:23456") proxy++ }
+			$0=="--state-file" { m++; if (getline>0 && $0=="/tmp/upload/ss_status_daemon.json") state++ }
+			END { exit !(found && n==1 && m==1 && proxy==1 && state==1) }
+		' || exit 1
+		owner="$mode $pid $start"
+	done
+	[ -n "$owner" ] && printf '%s\n' "$owner"
+)
+
+# $1 private output path. Verify the producer and Xray on both sides of
+# the copy. The public file must also match a private grant for #109.
+fss4_status_capture() (
+	root="$(fss4_rt_root)" || exit 1
+	path="$root/tmp/upload/ss_status_daemon.json"
+	p="$(fss4_status_producer)" && x="$(fss4_rt_owner)" && [ -n "$x" ] || exit 1
+	[ -f "$path" ] && [ ! -L "$path" ] && [ "$(readlink -f "$path")" = "$path" ] &&
+		[ "$(stat -c %s "$path")" -le 131072 ] && [ "$(stat -c %u "$path")" = "$(id -u)" ] || exit 1
+	case "$(stat -c %a "$path")" in 600|640|644) ;; *) exit 1 ;; esac
+	first="$(stat -c %i:%s:%Y "$path")" && stamp="${first##*:}" || exit 1
+	cp "$path" "$1" && [ -s "$1" ] &&
+		[ "$first" = "$(stat -c %i:%s:%Y "$path")" ] && [ "$p" = "$(fss4_status_producer)" ] &&
+		[ "$x" = "$(fss4_rt_owner)" ] || exit 1
+	now="$(date +%s)"
+	[ "$stamp" -le "$now" ] && [ "$((now - stamp))" -lt 10 ] || exit 1
+	printf '%s %s\n' "${p%% *}" "$stamp"
+) 2>/dev/null
