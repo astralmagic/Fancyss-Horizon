@@ -255,15 +255,16 @@ class Fss4MaintenanceTests(unittest.TestCase):
         self.assertIn("node tests/fss4_maintenance.js", wf)
         self.assertIn("node tests/fss4_page_maintenance.js", wf)
         self.assertIn("python3 tests/test_fss4_maintenance.py -v", wf)
-        # Count PR jobs: build(1) + fss4-tests matrix shards + ss-obfs-protocol(1) <= 20 (expected 16).
+        # Count PR jobs: build(1) + fss4-tests matrix shards + ss-obfs-protocol(1) <= 20 (expected 17).
         matrix_block = re.search(r"matrix:\s*\n\s*suite:\s*\n((?:\s*-\s+[A-Za-z0-9_-]+\s*\n)+)", wf)
         self.assertIsNotNone(matrix_block, "fss4-tests matrix.suite block missing")
         shards = re.findall(r"-\s+([A-Za-z0-9_-]+)", matrix_block.group(1))
         self.assertIn("phase2-workbenches", shards)
-        self.assertEqual(len(shards), 14, f"expected 14 fss4-tests shards, got {shards}")
+        self.assertIn("phase3-batch1", shards)
+        self.assertEqual(len(shards), 15, f"expected 15 fss4-tests shards, got {shards}")
         total_pr_jobs = 1 + len(shards) + 1
         self.assertLessEqual(total_pr_jobs, 20)
-        self.assertEqual(total_pr_jobs, 16)
+        self.assertEqual(total_pr_jobs, 17)
         p2_arm = re.search(r"\n\s+phase2-workbenches\)\n([\s\S]*?)\n\s+;;", wf)
         self.assertIsNotNone(p2_arm, "phase2-workbenches case arm missing")
         for req_test in (
@@ -280,6 +281,14 @@ class Fss4MaintenanceTests(unittest.TestCase):
             "tests/fss4_imports.js", "tests/fss4_page_imports.js",
         ):
             self.assertIn(req_test, p2_arm.group(1))
+        p3_arm = re.search(r"\n\s+phase3-batch1\)\n([\s\S]*?)\n\s+;;", wf)
+        self.assertIsNotNone(p3_arm, "phase3-batch1 case arm missing")
+        for req_test in (
+            "node tests/fss4_cron_core.js",
+            "FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_cron_core.js",
+            "node tests/fss4_page_cron_core.js",
+        ):
+            self.assertIn(req_test, p3_arm.group(1))
 
     def test_02_s107_05_backup_half_commit_guard_restored_real_shell(self) -> None:
         sc, plan, env, gf = self.make_backup_sandbox("s05", fault="mid_write")
@@ -629,6 +638,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         self.assertIn("fss4-wblist.js", build_src)
         self.assertIn("fss4-dns-config.js", build_src)
         self.assertIn("fss4-imports.js", build_src)
+        self.assertIn("fss4-cron-core.js", build_src)
         self.assertIn("ss_fss4_bridge.sh", build_src)
         js_case = re.search(r'for fss4_js in \./shadowsocks/res/fss4-\*\.js;[\s\S]*?case "\$\{fss4_js##\*/\}" in\s*\n\s*([A-Za-z0-9_.|-]+)\)', build_src)
         self.assertIsNotNone(js_case, "build.sh fss4-*.js allowlist case missing")
@@ -659,6 +669,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-wblist.js",
             "shadowsocks/res/fss4-dns-config.js",
             "shadowsocks/res/fss4-imports.js",
+            "shadowsocks/res/fss4-cron-core.js",
         ):
             self.assertIn(req_js, allowlisted_js)
         self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
@@ -743,6 +754,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-dualstack.js").read(), (ROOT / "fancyss/res/fss4-dualstack.js").read_bytes())
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-wblist.js").read(), (ROOT / "fancyss/res/fss4-wblist.js").read_bytes())
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-dns-config.js").read(), (ROOT / "fancyss/res/fss4-dns-config.js").read_bytes())
+                        self.assertEqual(tf.extractfile("shadowsocks/res/fss4-cron-core.js").read(), (ROOT / "fancyss/res/fss4-cron-core.js").read_bytes())
                         self.assertIn("shadowsocks/res/shunt_manifest.json.js", names)
                         packed_manifest_bytes = tf.extractfile("shadowsocks/res/shunt_manifest.json.js").read()
                         src_manifest_bytes = (ROOT / "fancyss/res/shunt_manifest.json.js").read_bytes()
@@ -786,7 +798,13 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                     self.assertIn('id="fss4-imports-root"', mod_text)
                     self.assertIn('data-fss4-imp-route="imports"', mod_text)
                     self.assertNotRegex(mod_text, r'id="fss4-imp-main"[^>]*data-fss4-hash')
-                    for script_id in ("fss4-maintenance-page-script", "fss4-shunt-rules-page-script", "fss4-dualstack-page-script", "fss4-wblist-page-script", "fss4-dns-config-page-script", "fss4-imports-page-script"):
+                    self.assertIn('id="fss4-cron-core-root"', mod_text)
+                    self.assertIn('id="fss4-cron-main"', mod_text)
+                    self.assertIn('id="fss4-core-main"', mod_text)
+                    self.assertIn('data-fss4-cc-route="cron"', mod_text)
+                    self.assertIn('data-fss4-cc-route="core"', mod_text)
+                    self.assertNotRegex(mod_text, r'id="fss4-(?:cron-core-root|cron-main|core-main)"[^>]*data-fss4-hash')
+                    for script_id in ("fss4-maintenance-page-script", "fss4-shunt-rules-page-script", "fss4-dualstack-page-script", "fss4-wblist-page-script", "fss4-dns-config-page-script", "fss4-imports-page-script", "fss4-cron-core-page-script"):
                         sm = re.search(rf'<script type="text/javascript" id="{script_id}">([\s\S]*?)</script>', mod_text)
                         self.assertIsNotNone(sm, f"{script_id} removed in {platform} {pkgtype}")
                         chk = subprocess.run([self.node_bin, "-e", "new (require('vm').Script)(require('fs').readFileSync(0,'utf8'))"],
