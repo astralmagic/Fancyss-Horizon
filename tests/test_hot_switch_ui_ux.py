@@ -127,9 +127,11 @@ class HotSwitchUiUxTests(unittest.TestCase):
     def test_skin_css_settings_toggle_and_backend_light_log_marker(self) -> None:
         self.assertRegex(
             self.asp_text,
-            r"id:'ss_basic_xray_node_hot_switch',\s*type:'checkbox',\s*value:false",
+            r"id:'ss_basic_xray_node_hot_switch',\s*type:'checkbox',\s*value:true",
         )
-        self.assertIn("dbus set ss_basic_xray_node_hot_switch=0", self.ss_conf_text)
+        self.assertIn("dbus set ss_basic_xray_node_hot_switch=1", self.ss_conf_text)
+        install_text = (ROOT / "fancyss/install.sh").read_text(encoding="utf-8")
+        self.assertIn("dbus set ss_basic_xray_node_hot_switch=1", install_text)
         self.assertIn('<div id="fss_hot_switch_toast" class="fss-hot-toast"', self.asp_text)
         self.assertIn(
             '[reload-node] 节点轻量切换完成（节点 #${target_id}，light，已复用防火墙、ipset 与 DNS 服务）。',
@@ -210,6 +212,7 @@ fields.ss_basic_proxy_ipv6_priority.value = "override";
 fields.ss_basic_block_webrtc_action.value = "reject";
 fields.ss_basic_block_webrtc_ports.value = "common";
 fields.ss_basic_block_webrtc_ipv6.checked = true;
+fields.ss_basic_xray_node_hot_switch.checked = true;
 
 var db_ss = {{
     ss_basic_enable: "1",
@@ -263,22 +266,24 @@ function push_data(script, arg, obj) {{
 {router_code}
 {js_code}
 
-// Case 1: Upgraded user without ss_basic_xray_node_hot_switch key; checkbox unchecked -> pure reload_node, no Waiting reset
+// Case 1: Upgraded user without ss_basic_xray_node_hot_switch key; checkbox checked (default true) -> pure reload_node, no Waiting reset
 save();
 const case1 = calls.pop();
 
-// Case 2: init_global_form_options normalizes undefined -> "0"
+// Case 2: init_global_form_options normalizes undefined -> "1" and checks the box
+fields.ss_basic_xray_node_hot_switch.checked = false;
 init_global_form_options(db_ss);
 const normalizedVal = db_ss["ss_basic_xray_node_hot_switch"];
+const normalizedChecked = fields.ss_basic_xray_node_hot_switch.checked;
 
-// Case 3: User checks ss_basic_xray_node_hot_switch -> forces full "start" and DOES call set_ss_status_waiting
-fields.ss_basic_xray_node_hot_switch.checked = true;
+// Case 3: User unchecks ss_basic_xray_node_hot_switch -> forces full "start" and DOES call set_ss_status_waiting
+fields.ss_basic_xray_node_hot_switch.checked = false;
 save();
 const case3 = calls.pop();
 
-// Case 4: Saved as "1", user unchecks -> forces full "start"
-db_ss["ss_basic_xray_node_hot_switch"] = "1";
-fields.ss_basic_xray_node_hot_switch.checked = false;
+// Case 4: Saved as "0", user re-checks -> forces full "start"
+db_ss["ss_basic_xray_node_hot_switch"] = "0";
+fields.ss_basic_xray_node_hot_switch.checked = true;
 fields.ssconf_basic_node.value = "1";
 save();
 const case4 = calls.pop();
@@ -307,7 +312,7 @@ save();
 const case6AfterFinished = calls.pop();
 
 process.stdout.write(JSON.stringify({{
-    case1, normalizedVal, case3, case4, failedRet, submitFlagAfterValidationFail,
+    case1, normalizedVal, normalizedChecked, case3, case4, failedRet, submitFlagAfterValidationFail,
     h1: {{
         blockedWhileHot,
         blockedWhileActive,
@@ -322,13 +327,14 @@ process.stdout.write(JSON.stringify({{
         self.assertEqual(out["case1"]["actionCode"], "29")
         self.assertEqual(out["case1"]["submitFlag"], "1")
         self.assertEqual(out["case1"]["statusWaitingCalls"], 0)
-        self.assertEqual(out["normalizedVal"], "0")
+        self.assertEqual(out["normalizedVal"], "1")
+        self.assertTrue(out["normalizedChecked"])
         self.assertEqual(out["case3"]["arg"], "start")
-        self.assertEqual(out["case3"]["obj"]["ss_basic_xray_node_hot_switch"], "1")
+        self.assertEqual(out["case3"]["obj"]["ss_basic_xray_node_hot_switch"], "0")
         self.assertEqual(out["case3"]["actionCode"], "2")
         self.assertEqual(out["case3"]["statusWaitingCalls"], 1)
         self.assertEqual(out["case4"]["arg"], "start")
-        self.assertEqual(out["case4"]["obj"]["ss_basic_xray_node_hot_switch"], "0")
+        self.assertEqual(out["case4"]["obj"]["ss_basic_xray_node_hot_switch"], "1")
         self.assertFalse(out["failedRet"])
         self.assertEqual(out["submitFlagAfterValidationFail"], "0")
         self.assertFalse(out["h1"]["blockedWhileHot"])

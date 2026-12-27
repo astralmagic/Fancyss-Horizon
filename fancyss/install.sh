@@ -2318,6 +2318,7 @@ install_now(){
 	[ -z "$(dbus get ss_basic_block_webrtc_action)" ] && dbus set ss_basic_block_webrtc_action=reject
 	[ -z "$(dbus get ss_basic_block_webrtc_ports)" ] && dbus set ss_basic_block_webrtc_ports=common
 	[ -z "$(dbus get ss_basic_block_webrtc_ipv6)" ] && dbus set ss_basic_block_webrtc_ipv6=1
+	[ -z "$(dbus get ss_basic_xray_node_hot_switch)" ] && dbus set ss_basic_xray_node_hot_switch=1
 	[ -z "${ss_basic_udpoff}" ] && { ss_basic_udpoff=1; dbus set ss_basic_udpoff=1; }
 	[ -z "${ss_basic_udpall}" ] && { ss_basic_udpall=0; dbus set ss_basic_udpall=0; }
 	# 兼容，仅chatgpt删除掉了（3.4.13），ss_basic_udpoff和ss_basic_udpall必须有一个等于1

@@ -1031,11 +1031,12 @@ ssconf_basic_node=1
 if can_reuse_wan_xray_config "{cfg}" 1; then exit 1; fi
 """)
 
-        # Case 3: node #1 is plain single-hop AND old config is plain single-hop -> reuse allowed
+        # Case 3: node #1 is plain single-hop AND old config is plain single-hop (with hot-switch off) -> reuse allowed
         cfg.write_text(single_hop_cfg)
         self.run_shell(nodes_plain, [(SSCONFIG_PATH, ["can_reuse_wan_xray_config"])], f"""
 WAN_ACTION="1"
 ssconf_basic_node=1
+ss_basic_xray_node_hot_switch=0
 can_reuse_wan_xray_config "{cfg}" 1
 """)
 
