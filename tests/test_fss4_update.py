@@ -1668,6 +1668,7 @@ class Fss4UpdateTests(unittest.TestCase):
                 rid = "U-image"
                 ss = make_scope_state(xray_on_data=data)
                 ss["recoveryImage"] = True
+                ss["recoveryActivation"] = data
                 ss["files"][IROOT + "/ss/version"] = fentry("3.6.10\n")
                 ss["files"][IROOT + "/ss/ssconfig.sh"] = fentry("old service")
                 payload = bytes(range(256))
@@ -1679,6 +1680,10 @@ class Fss4UpdateTests(unittest.TestCase):
                 folder.mkdir(mode=0o700, parents=True)
                 before, restored = folder / "before", folder / "restored"
                 before.mkdir(mode=0o700)
+                if data:
+                    restored = folder / "active"
+                    restored.mkdir(mode=0o700)
+                    (restored / "candidate").write_text("new")
                 for name, item in ss["files"].items():
                     path = before / name.lstrip("/")
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1706,6 +1711,33 @@ class Fss4UpdateTests(unittest.TestCase):
                     rel = name.lstrip("/")
                     self.assertEqual((before / rel).read_bytes(), (restored / rel).read_bytes())
                 self.assertEqual(sc.query(rid)["out"]["data"], receipt)
+                if data:
+                    self.assertEqual((folder / "displaced/candidate").read_text(), "new")
+                    digest = folder.name
+                    env = dict(sc.env, FSS4_UPD_ACTIVATE="true", FSS4_UPD_RHASH=digest,
+                               FSS4_UPD_RID=rid, FSS4_UPD_WORK=str(sc.scratch),
+                               FSS4_UPD_JQ=sc.env["FSS4_JQ_BIN"], FSS4_UPD_SHA=sc.env["FSS4_SHA256SUM_BIN"],
+                               FSS4_UPD_BFILE=str(sc.txn / "update-journal" / f"binbackup-{digest}.json"),
+                               FSS4_UPD_JFILE=str(sc.txn / "update-journal" / f"{digest}.json"))
+
+                    def replay():
+                        body = f'. "{EXEC_SH}" && . "{UPDATE_SH}" && fss4_upd_recovery_image restore'
+                        return subprocess.run(sc.shell_prefix() + ["-c", body], env=env, capture_output=True)
+
+                    # Simulate reboot after displacing the candidate, before promotion.
+                    restored.rename(folder / "restored")
+                    extra = folder / "restored/unexpected"
+                    extra.write_text("not in manifest")
+                    self.assertNotEqual(replay().returncode, 0)
+                    self.assertFalse(restored.exists())
+                    extra.unlink()
+                    result = replay()
+                    self.assertEqual(result.returncode, 0, result)
+                    inode = restored.stat().st_ino
+                    self.assertEqual(replay().returncode, 0)
+                    self.assertEqual(restored.stat().st_ino, inode)
+                    (restored / dep).write_bytes(b"truncated")
+                    self.assertNotEqual(replay().returncode, 0)
 
     def test_17_service_failures_compatible_rollback(self) -> None:
         cases = [
