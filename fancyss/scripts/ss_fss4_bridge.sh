@@ -7,6 +7,9 @@
 #   HTTP /_api/ (Koolshare httpdb, zero fields pre-write):
 #     ss_fss4_bridge.sh <http_id> probe
 #     ss_fss4_bridge.sh <http_id> query <requestId>
+#     ss_fss4_bridge.sh <http_id> install-query <taskId>
+#     ss_fss4_bridge.sh <http_id> runtime-read|router-control
+#     ss_fss4_bridge.sh <http_id> dig-sample <preset> <A|AAAA>
 #   WS stdin RPC (via fancyss/ss/websocket, bounded single-line JSON frame):
 #     ss_fss4_bridge.sh rpc change.preview|change.confirm|change.query
 #   CLI (raw compact JSON on stdout):
@@ -14,7 +17,7 @@
 #     ss_fss4_bridge.sh query <requestId>
 #
 # Strict invariants:
-# - Reuses ONLY ss_fss4_common.sh (zero dependency on mock executors).
+# - Sources common helpers and read-only observers, never mock executors.
 # - Never invokes legacy dummy script, never writes /tmp/upload/, never puts
 #   business payloads or session tokens in argv, params, jq --arg, or logs.
 # - Real business write scope is strictly dns.plan -> ss_basic_dns_plan.
@@ -3047,6 +3050,33 @@ fss4_br_send_http_b64() {
 	fi
 }
 
+# Fixed read-only commands. Never forward free text or a browser-selected URL.
+fss4_br_observation() (
+	FSS4_BR_WORK="$1"
+	shift
+	FSS4_BR_JQ="$(fss4_pick_jq)" || exit 1
+	FSS4_BR_SHA="$(fss4_pick_sha256)" || exit 1
+	[ -n "$FSS4_BR_SCRIPT_DIR" ] || exit 1
+	. "$FSS4_BR_SCRIPT_DIR/ss_fss4_runtime.sh" || exit 1
+	case "$1" in
+		runtime-read)
+			[ "$#" = 1 ] || exit 1
+			fss4_runtime_read "$FSS4_BR_JQ"
+			;;
+		router-control)
+			[ "$#" = 1 ] || exit 1
+			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_control.sh" || exit 1
+			fss4_router_control "$FSS4_BR_JQ"
+			;;
+		dig-sample)
+			[ "$#" = 3 ] || exit 1
+			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_dig.sh" || exit 1
+			fss4_dig_sample "$2" "$3"
+			;;
+		*) exit 1 ;;
+	esac
+) 2>/dev/null
+
 fss4_br_web_dispatch() (
 	umask 077
 	ACTION="$1"
@@ -3063,6 +3093,17 @@ fss4_br_web_dispatch() (
 	case "${subcmd}" in
 		probe)
 			fss4_br_probe > "${out}"
+			;;
+		runtime-read|router-control|dig-sample)
+			shift
+			local jq_bin
+			if ! jq_bin="$(fss4_pick_jq)" ||
+				! fss4_br_observation "$wdir" "$@" > "$wdir/read.json" ||
+				! "$jq_bin" -ces --arg method "$subcmd" '
+					select(length==1 and .[0].schema==1 and .[0].writes==0) |
+					{v:1,method:$method,kind:"response",data:.[0]}' "$wdir/read.json" > "$out"; then
+				fss4_br_static_fault "$subcmd" "UNKNOWN" "observation" "query" > "$out"
+			fi
 			;;
 		install-query)
 			case "$arg1" in
