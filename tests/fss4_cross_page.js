@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {phase3, exercisePhase3} = require('./fss4_phase3_cross_page.js');
 
 function loadAssets(dir) {
     const read = file => fs.readFileSync(path.join(dir, file), 'utf8');
@@ -172,7 +173,8 @@ const scenarios = [
 async function runCrossPage(browser, dir, arch, edition) {
     const assets = loadAssets(dir);
     const passed = [];
-    for (const id of scenarios) {
+    assert.equal(new Set([...scenarios, ...phase3]).size, 21);
+    for (const id of [...scenarios, ...phase3]) {
         const context = await browser.createBrowserContext();
         try {
             const page = await context.newPage();
@@ -191,7 +193,7 @@ async function runCrossPage(browser, dir, arch, edition) {
                 window.fss4_draft_get_session = () => session;
             });
             for (const content of assets.controllers) await page.addScriptTag({content});
-            await page.evaluate(exercise, id);
+            await page.evaluate(phase3.includes(id) ? exercisePhase3 : exercise, id);
             assert.deepEqual(errors, [], id);
             passed.push(id);
             console.log('CROSS-PAGE PASS', arch, edition, id);
@@ -199,7 +201,7 @@ async function runCrossPage(browser, dir, arch, edition) {
             await context.close();
         }
     }
-    assert.equal(passed.length, 9);
+    assert.equal(passed.length, 21);
     return passed;
 }
 
