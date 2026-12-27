@@ -1262,6 +1262,11 @@ failover_action 2
     def test_hot_switch_default_node_preserves_webrtc_custom_rules_and_other_helpers(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            applied = root / "applied.tsv"
+            applied_ts = root / "applied_rule_ts"
+            saved_ts = root / "dbus_ts"
+            seed = ("fss_rule_1_domain|24|one.domains||||prepend\n"
+                    "fss_default|24|||||append\n")
             rt_conf = root / "xray.json"
             live_conf = root / "live.json"
             calls = root / "calls"
@@ -1285,8 +1290,9 @@ failover_action 2
                     ]
                 },
             }
-            hot_code = functions(NODE_COMMON, "fss_mktemp_dir") + "\n" + functions(
-                HOT_RELOAD_SCRIPT, "hot_routes_match_runtime", "hot_commit_routes",
+            hot_code = functions(NODE_COMMON, "fss_mktemp_dir", "fss_now_ts_ms", "fss_next_ts_ms",
+                                 "fss_shunt_sync_applied_rule_ts") + "\n" + functions(
+                HOT_RELOAD_SCRIPT, "hot_current_rule_ts", "hot_routes_match_runtime", "hot_commit_routes",
                 "hot_render_default_routes", "hot_replace_default_routes",
                 "hot_ipv6_recovery_pending", "hot_switch_default_node",
             )
@@ -1304,16 +1310,26 @@ hot_ensure_single_target_loaded() {{
     [ "$fault" != dns ] || touch "$HOT_NEED_DNS_RELOAD_FILE"
 }}
 HOT_STATE_DIR='{root}'
+HOT_LAST_FILE='{applied}'
+HOT_NEXT_FILE='{root}/next.tsv'
+HOT_APPLIED_RULE_TS_FILE='{applied_ts}'
+ss_basic_shunt_rule_ts=101
+[ "$fault" != pending ] || ss_basic_shunt_rule_ts=102
 fss_shunt_get_effective_default_spec() {{ if [ "$fault" = branch ]; then echo "$1:99"; else echo "$1"; fi; }}
 fss_shunt_target_outbound_tag() {{ echo "proxy$1" | sed 's/:/_d/'; }}
 hot_ensure_targets_loaded() {{ grep -Fqx '|34:99|||||' "$1" && grep -Fqx '|34|||||' "$1"; }}
 fss_shunt_store_default_node() {{ echo "DEFAULT:$1"; }}
-dbus() {{ :; }}
+dbus() {{ [ "$1" = set ] && echo "${{2#*=}}" > '{saved_ts}'; }}
 run() {{ "$@"; }}
 sh() {{ echo "SH:$*"; return 1; }}
 mv() {{
-    case "$fault:$2" in disk:*/next.json) return 1 ;; esac
-    command mv "$@"
+    case "$fault:$2" in disk:*/next.json|manifest:*/next.tsv) return 1 ;; esac
+    command mv "$@" || return 1
+    case "$fault:$2" in signal:*/next.tsv) command sh -c 'kill -TERM "$PPID"' ;; esac
+}}
+awk() {{
+    # BusyBox awk can exit successfully after a short write on a full tmpfs.
+    case "$fault:$*" in short:*applied.tsv) command awk "$@" | head -n 1 ;; *) command awk "$@" ;; esac
 }}
 list_rules() {{
     [ "$1" = routing-list-rule ] && [ "$fault" != list ] || return 1
@@ -1333,18 +1349,23 @@ xray() {{
 {hot_code}
 """
             def switch(fault="", node=34):
-                return subprocess.run(["sh", "-c", base_script + f"\nfault={fault}\nhot_switch_default_node {node}"],
+                return subprocess.run(["sh", "-c", f"fault={fault}\n" + base_script + f"\nhot_switch_default_node {node}"],
                                       text=True, capture_output=True, timeout=15)
 
             def reset():
                 rt_conf.write_text(json.dumps(initial_conf))
                 live_conf.write_bytes(rt_conf.read_bytes())
                 calls.write_text("")
+                applied.write_text(seed)
+                applied_ts.write_text("101\n")
 
             reset()
             res = switch()
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("DEFAULT:34", res.stdout)
+            self.assertEqual(applied.read_text(), seed.replace("fss_default|24|", "fss_default|34|"))
+            self.assertEqual(applied_ts.read_text(), saved_ts.read_text())
+            self.assertGreater(int(saved_ts.read_text()), 101)
             self.assertEqual(calls.read_text().splitlines(), ["proxy34"])
             self.assertEqual(rt_conf.read_bytes(), live_conf.read_bytes())
             live_rules = json.loads(live_conf.read_text())["routing"]["rules"]
@@ -1384,6 +1405,7 @@ xray() {{
                              [r for r in initial_conf["routing"]["rules"] if r.get("ruleTag", "").startswith("fss_rule_")])
             self.assertEqual(xray_first_match(inbound="api-in"), "api")
             self.assertEqual(switch(node=24).returncode, 0)
+            self.assertEqual(applied.read_text(), seed)
             self.assertEqual(calls.read_text().splitlines(), ["proxy34", "proxy24"])
             # The initial order is the one emitted by fss_shunt_build_xray_config.
             # Returning to the original node must restore every route in place.
@@ -1396,9 +1418,36 @@ xray() {{
             branch_rules = json.loads(live_conf.read_text())["routing"]["rules"]
             tags = {r.get("ruleTag"): r["outboundTag"] for r in branch_rules}
             self.assertEqual(tags["fss_default"], "proxy34_d99")
+            self.assertEqual(applied.read_text(), seed.replace("fss_default|24|", "fss_default|34:99|"))
             self.assertEqual(tags["fss_in_socks"], "proxy34")
             self.assertEqual(tags["fss_in_dns_udp"], "proxy34")
             self.assertEqual(tags["fss_in_status_probe"], "proxy34")
+
+            for fault in ("signal", "pending"):
+                with self.subTest(fault=fault):
+                    reset()
+                    result = switch(fault)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(applied.read_text(), seed.replace("fss_default|24|", "fss_default|34|"))
+                    self.assertEqual(json.loads(live_conf.read_text())["routing"]["rules"][-1]["outboundTag"], "proxy34")
+                    self.assertEqual(rt_conf.read_bytes(), live_conf.read_bytes())
+                    self.assertEqual(applied_ts.read_text(), "101\n" if fault == "pending" else saved_ts.read_text())
+
+            reset()
+            applied.unlink()
+            applied_ts.unlink()
+            self.assertEqual(switch().returncode, 0)
+            self.assertFalse(applied.exists())
+            self.assertFalse(applied_ts.exists())
+
+            for invalid in (seed.splitlines()[0] + "\n", seed + seed):
+                with self.subTest(invalid=invalid):
+                    reset()
+                    applied.write_text(invalid)
+                    self.assertNotEqual(switch().returncode, 0)
+                    self.assertEqual(calls.read_text(), "")
+                    self.assertEqual(applied.read_text(), invalid)
+                    self.assertEqual(applied_ts.read_text(), "101\n")
 
             # An upgrade must rebuild the old domain-wide probe before switching.
             reset()
@@ -1412,12 +1461,15 @@ xray() {{
             self.assertEqual(calls.read_text(), "")
 
             for fault, expected_calls in (("disk", []), ("list", []), ("rpc", ["proxy34", "proxy24"]),
+                                          ("short", []), ("manifest", ["proxy34", "proxy24"]),
                                           ("timeout", ["proxy34", "proxy24"]), ("ignored", ["proxy34", "proxy24"])):
                 with self.subTest(fault=fault):
                     reset()
                     result = switch(fault)
                     self.assertNotEqual(result.returncode, 0, result.stdout)
                     self.assertNotIn("DEFAULT:", result.stdout)
+                    self.assertEqual(applied.read_text(), seed)
+                    self.assertEqual(applied_ts.read_text(), "101\n")
                     self.assertEqual(calls.read_text().splitlines(), expected_calls)
                     for path in (rt_conf, live_conf):
                         self.assertEqual(json.loads(path.read_text()), initial_conf)
@@ -1484,13 +1536,15 @@ failover_action 1
             root = Path(tmp)
             hot = root / "hot"
             hot.touch(mode=0o755)
-            switch = functions(SSCONFIG_PATH, "failover_switch").replace(
+            switch = functions(NODE_COMMON, "fss_shunt_sync_applied_rule_ts") + "\n" + functions(SSCONFIG_PATH, "failover_switch").replace(
                 "/koolshare/scripts/ss_shunt_hot_reload.sh", str(hot)
             ).replace("/tmp/fancyss_shunt_hot_reload/need_dns_reload", str(root / "dns"))
+            applied_ts = root / "applied_rule_ts"
             for scenario, expected, rc in (
                 ("invalid", [], 1),
                 ("broken_dialer", [], 1),
                 ("hot", ["hot", "current:34", "default:34", "backup:24"], 0),
+                ("pending", ["hot", "current:34", "default:34", "backup:24"], 0),
                 ("light", ["hot", "light:34", "current:34", "default:34", "backup:24"], 0),
                 ("full", ["full:34", "current:34", "default:34", "backup:24"], 0),
                 ("dns", ["hot", "dns", "full:34", "current:34", "default:34", "backup:24"], 0),
@@ -1500,11 +1554,15 @@ failover_action 1
             ):
                 with self.subTest(scenario=scenario):
                     (root / "dns").unlink(missing_ok=True)
+                    applied_ts.write_text("101\n")
                     result = run_bash(switch + f"""
+HOT_APPLIED_RULE_TS_FILE='{applied_ts}'
 ss_basic_enable=1
 ss_basic_status=1
 ss_basic_mode=7
 scenario={scenario}
+ss_basic_shunt_rule_ts=101
+[ "$scenario" != pending ] || ss_basic_shunt_rule_ts=102
 echo_date() {{ :; }}
 preflight_ipv6_runtime_state() {{ :; }}
 current=24
@@ -1520,7 +1578,7 @@ fss_require_shunt_lib() {{ :; }}
 fss_shunt_target_is_proxy_node() {{ [ "$scenario" != invalid ]; }}
 fss_shunt_get_effective_default_spec() {{ if [ "$scenario" = broken_dialer ]; then echo "$1:UNRESOLVED"; else echo "$1"; fi; }}
 fss_chain_resolve_target_hops() {{ [ "$2" != UNRESOLVED ]; }}
-firewall_profile_matches() {{ case "$scenario" in hot|light|dns) return 0;; *) return 1;; esac; }}
+firewall_profile_matches() {{ case "$scenario" in hot|pending|light|dns) return 0;; *) return 1;; esac; }}
 sh() {{
     echo hot
     [ "$scenario" != dns ] || touch '{root}/dns'
@@ -1535,6 +1593,7 @@ failover_switch switch_backup 24 34
 """)
                     self.assertEqual(result.returncode, rc, result.stderr)
                     self.assertEqual(result.stdout.splitlines(), expected)
+                    self.assertEqual(applied_ts.read_text().strip(), "1234567" if scenario == "hot" else "101")
 
     def test_cross_protocol_and_missing_firewall_baseline_force_full_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
