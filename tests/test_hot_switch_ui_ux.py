@@ -124,6 +124,40 @@ class HotSwitchUiUxTests(unittest.TestCase):
                 self.assertIn("quick_switch_node", stripped_asp)
                 self.assertIn("classify_fast_action_log", stripped_asp)
 
+    def test_hot_switch_install_and_reset_preserve_opt_out(self) -> None:
+        install = (ROOT / "fancyss/install.sh").read_text(encoding="utf-8")
+        default = next(line for line in install.splitlines() if "dbus set ss_basic_xray_node_hot_switch=" in line)
+        reset = self.ss_conf_text.split("remove_now(){", 1)[1].split("\n}", 1)[0]
+        # ss_base.sh exported the old value before remove_now clears DBus.
+        # Exercise both paths without starting or stopping any actual service.
+        stubs = r"""
+dbus() {
+    case "$1:$2" in
+        get:ss_basic_xray_node_hot_switch) printf '%s' "$stored" ;;
+        set:ss_basic_xray_node_hot_switch=*) stored=${2#*=} ;;
+    esac
+}
+echo_date() { :; }
+sh() { :; }
+get_pkg_type() { :; }
+fss_cleanup_acl_default_port_keys() { :; }
+clear_ss_config_storage() { stored=""; }
+"""
+        for path, action in (("install", default), ("reset", reset)):
+            for old, expected in (("", "1"), ("0", "0"), ("1", "1")):
+                with self.subTest(path=path, old=old):
+                    script = stubs + f"""
+stored='{old}'
+export ss_basic_xray_node_hot_switch="$stored"
+apply_defaults() {{
+{action}
+}}
+apply_defaults
+printf '%s' "$stored"
+"""
+                    result = subprocess.run(["sh"], input=script, capture_output=True, text=True, timeout=10, check=True)
+                    self.assertEqual(result.stdout, expected)
+
     def test_skin_css_settings_toggle_and_backend_light_log_marker(self) -> None:
         self.assertRegex(
             self.asp_text,
