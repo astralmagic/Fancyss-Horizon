@@ -40,12 +40,15 @@ def extract_top_level_functions(text: str, names: list[str]) -> str:
 def run_node_json(script: str) -> dict:
     node = require_node()
     proc = subprocess.run(
-        [node, "-e", "console.log = () => {};\n" + script],
+        [node, "-"],
+        input="console.log = () => {};\n" + script,
         capture_output=True,
         text=True,
-        check=True,
+        encoding="utf-8",
         timeout=20,
     )
+    if proc.returncode:
+        raise AssertionError(proc.stderr)
     return json.loads(proc.stdout)
 
 
@@ -543,9 +546,16 @@ process.stdout.write(JSON.stringify({{ pureCases, logCases }}));
         self.assertEqual(l["full_start"], {"tier": "full", "ok": True, "canSkipRefresh": False, "countdown": 5})
 
     def test_end_to_end_ws_http_toast_review_regressions_and_heartbeat(self) -> None:
+        self.check_transport_session(self.transport_fixture())
+
+    def transport_fixture(self) -> str:
         asp_fns = extract_top_level_functions(
             self.asp_text,
             [
+                "node_switch_busy",
+                "finish_fast_action",
+                "node_file_result",
+                "render_action_log",
                 "push_data_ws",
                 "get_backend_action_profile",
                 "should_use_realtime_log",
@@ -588,7 +598,7 @@ process.stdout.write(JSON.stringify({{ pureCases, logCases }}));
         )
         menu_fns = extract_top_level_functions(self.menu_text, ["LoadingSSProgress", "hideSSLoadingBar"])
 
-        harness = f"""
+        return f"""
 String.prototype.myReplace = function(f, e) {{
     return this.replace(new RegExp(f, "mg"), e);
 }};
@@ -763,6 +773,14 @@ const layer = {{
 {menu_fns}
 {asp_fns}
 
+function receipt(id, text) {{
+    return "[node-request] " + id + " begin\\n" +
+        text.replace("XU6J03M6", "[node-request] " + id + " end 0\\nXU6J03M6");
+}}
+"""
+
+    def check_transport_session(self, fixture: str) -> None:
+        harness = fixture + f"""
 // === Scenario 1: WS pure hot switch + XSS + M3 heartbeat scaling & early @@0 clear ===
 push_data_ws("ss_config.sh", "reload_node", {{ fss_node_current: "2", fss_node_current_identity: "id-2" }});
 const ajax1 = ajaxQueue.shift();
@@ -780,14 +798,14 @@ const midWsState = {{
     hotSwitchInFlight,
     dupBlocked,
     layerConfirmCount,
-    hbCleared: JSON.parse(hbPost1.data).fields.ss_heart_beat
+    heartbeatDeferred: !hbPost1
 }};
 
 sock1.onmessage({{ data: "[reload-node] 已通过 Xray API 无重启热切换至节点 #2（hot，未重启代理与防火墙）。" }});
 sock1.onmessage({{ data: "------------------------ 【科学上网】 局部重载完毕 ------------------------" }});
 sock1.onmessage({{ data: "XU6J03M6" }});
 runTimersByDelay(250);
-// Scaled suppression window for interval=3 should be ~24s (>15s)
+// #172 bounds local suppression even for slow status polling.
 const scaledSuppressRemaining = localSwitchHeartbeatSuppressUntil - Date.now();
 // Immediately after commit (within 2500ms grace floor), a stale pre-switch @@0 MUST NOT clear suppression
 apply_ss_status("国外OK@@国内OK@@0", true, true);
@@ -898,6 +916,7 @@ const fallbackModalOpen = dom.LoadingBar.style.visibility === "visible";
 const fallbackNodeNotCommitted = db_fss.fss_node_current === "3";
 const fallbackCountdownVal = dom.ok_button1.value;
 hideSSLoadingBar();
+invalidate_active_fast_action_session(); // simulate the reloaded page
 const fallbackTriggeredRefresh = refreshPageCount === prevRefresh3 + 1;
 
 // === Scenario M4 + H1: Mid-flight WS->HTTP fallback closes old socket, delays 350ms when no lines received, never kills new socket ===
@@ -913,7 +932,7 @@ const m4OldClosedOnFallback = sockM4Old.closed;
 const m4NoImmediatePoll = ajaxQueue.length === 0;
 runTimersByDelay(350);
 const pollM4A = ajaxQueue.shift();
-pollM4A.success("[reload-node] 节点轻量切换完成（节点 #1，light，已复用防火墙、ipset 与 DNS 服务）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+pollM4A.success(receipt("ws-"+JSON.parse(ajaxM4A.data).id,"[reload-node] 节点轻量切换完成（节点 #1，light，已复用防火墙、ipset 与 DNS 服务）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6"));
 while (ajaxQueue.length) ajaxQueue.shift();
 // Start a new WS switch (Session B)
 push_data_ws("ss_config.sh", "reload_node", {{ fss_node_current: "2", fss_node_current_identity: "id-2" }});
@@ -949,6 +968,8 @@ pollH2.success("stale\\nXU6J03M6");
 const h2NoRescheduleOnLateCallbacks = !textFilePollStates["realtime_log"];
 
 // M1: Start a second session (non-pure start) so submit_flag="1", then fire stale callbacks from sessionH2
+hideSSLoadingBar();
+invalidate_active_fast_action_session();
 submit_flag = "1";
 push_data("ss_config.sh", "save_only", {{ ss_basic_tablet: "1" }});
 const ajaxSaveOnly = ajaxQueue.shift();
@@ -990,6 +1011,7 @@ pollTo.success("wait");
 const timeoutModalOpen = dom.LoadingBar.style.visibility === "visible" && dom.loading_block3.innerHTML.indexOf("超时") !== -1;
 const timeoutLockCleared = !hotSwitchInFlight && submit_flag === "0";
 hideSSLoadingBar();
+invalidate_active_fast_action_session();
 const timeoutTriggeredRefresh = refreshPageCount === prevRefreshTimeout + 1;
 
 // === Scenario R2-H1: 45 normal onSuccess polls + 1 transient onError keeps polling; 41 consecutive onErrors abort ===
@@ -1027,6 +1049,8 @@ ajaxR2H2_S1.success({{ result: JSON.parse(ajaxR2H2_S1.data).id }});
 const staleS1Xhr = ajaxQueue.shift();
 // S1 errors out (finished=true), user immediately starts S2
 ajaxR2H2_S1.error();
+hideSSLoadingBar();
+invalidate_active_fast_action_session();
 push_data("ss_config.sh", "reload_node", {{ fss_node_current: "3", fss_node_current_identity: "id-3" }});
 const ajaxR2H2_S2 = ajaxQueue.shift();
 ajaxR2H2_S2.beforeSend();
@@ -1041,7 +1065,7 @@ const r2h2S2TimerIntact = !!s2TimerBeforeStale && !!textFilePollStates["realtime
 // Finish S2 cleanly
 runTimersByDelay(100);
 const s2Xhr2 = ajaxQueue.shift();
-s2Xhr2.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+s2Xhr2.success(receipt("http-"+JSON.parse(ajaxR2H2_S2.data).id,"[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6"));
 while (ajaxQueue.length) ajaxQueue.shift();
 const r2h2S2Committed = db_fss.fss_node_current === "3";
 // Restore node to "2" for Scenario R3 + Scenario 6 below
@@ -1077,7 +1101,7 @@ ajaxR3H2New.success({{ result: JSON.parse(ajaxR3H2New.data).id }});
 const r3h2NewXhr = ajaxQueue.shift();
 r3h2ExportXhr.success("旧导出完成\\nXU6J03M6");
 const r3h2NewSessionSurvivedStaleLegacy = !activeFastActionSession.finished && hotSwitchInFlight === true && submit_flag === "1";
-r3h2NewXhr.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #1（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+r3h2NewXhr.success(receipt("http-"+JSON.parse(ajaxR3H2New.data).id,"[reload-node] 已通过 Xray API 无重启热切换至节点 #1（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6"));
 while (ajaxQueue.length) ajaxQueue.shift();
 const r3h2NewCommitted = db_fss.fss_node_current === "1";
 db_fss.fss_node_current = "2";
@@ -1096,7 +1120,7 @@ const m2CtorFallbackDispatched = !!ajaxM2aHttp && JSON.parse(ajaxM2aHttp.data).m
 ajaxM2aHttp.beforeSend();
 ajaxM2aHttp.success({{ result: JSON.parse(ajaxM2aHttp.data).id }});
 const pollM2a = ajaxQueue.shift();
-pollM2a.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+pollM2a.success(receipt("http-"+JSON.parse(ajaxM2aHttp.data).id,"[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6"));
 while (ajaxQueue.length) ajaxQueue.shift();
 const m2CtorCommitted = db_fss.fss_node_current === "3" && !hotSwitchInFlight && submit_flag === "0";
 db_fss.fss_node_current = "2";
@@ -1114,7 +1138,7 @@ const m2LateOnopenIgnored = hungSock.sent.length === 0;
 ajaxM2bHttp.beforeSend();
 ajaxM2bHttp.success({{ result: JSON.parse(ajaxM2bHttp.data).id }});
 const pollM2b = ajaxQueue.shift();
-pollM2b.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #1（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+pollM2b.success(receipt("http-"+JSON.parse(ajaxM2bHttp.data).id,"[reload-node] 已通过 Xray API 无重启热切换至节点 #1（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6"));
 while (ajaxQueue.length) ajaxQueue.shift();
 db_fss.fss_node_current = "2";
 
@@ -1131,7 +1155,7 @@ const m2SendThrowFallback = badSendSock.closed && !!ajaxM2cHttp && JSON.parse(aj
 ajaxM2cHttp.beforeSend();
 ajaxM2cHttp.success({{ result: JSON.parse(ajaxM2cHttp.data).id }});
 const pollM2c = ajaxQueue.shift();
-pollM2c.success("[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6");
+pollM2c.success(receipt("http-"+JSON.parse(ajaxM2cHttp.data).id,"[reload-node] 已通过 Xray API 无重启热切换至节点 #3（hot，未重启代理与防火墙）。\\n------------------------ 【科学上网】 局部重载完毕 ------------------------\\nXU6J03M6"));
 while (ajaxQueue.length) ajaxQueue.shift();
 db_fss.fss_node_current = "2";
 
@@ -1174,7 +1198,7 @@ nodeCardSuppressSelectUntil = Date.now() + 5000;
 const dblBlocked = handle_node_card_dblclick({{ target: {{}} }}, "1");
 nodeCardSuppressSelectUntil = 0;
 quick_switch_node("1");
-const saveCallsAfterDifferentNode = saveCalls;
+const quickAction = JSON.parse(ajaxQueue.shift().data).params[0];
 
 process.stdout.write(JSON.stringify({{
     midWsState,
@@ -1204,7 +1228,7 @@ process.stdout.write(JSON.stringify({{
         saveCallsAfterSameNode,
         shuntBlockedNodes,
         dblBlocked,
-        saveCallsAfterDifferentNode
+        quickAction
     }}
 }}));
 """
@@ -1220,7 +1244,7 @@ process.stdout.write(JSON.stringify({{
         self.assertTrue(m1["hotSwitchInFlight"])
         self.assertFalse(m1["dupBlocked"])
         self.assertEqual(m1["layerConfirmCount"], 0)
-        self.assertEqual(m1["hbCleared"], "0")
+        self.assertTrue(m1["heartbeatDeferred"])
 
         s1 = out["afterS1"]
         self.assertEqual(s1["currentNode"], "2")
@@ -1231,7 +1255,8 @@ process.stdout.write(JSON.stringify({{
         self.assertFalse(s1["hotSwitchInFlight"])
         self.assertEqual(s1["refreshPageCount"], 0)
         self.assertEqual(s1["frontStatusProbeCount"], 1)
-        self.assertGreater(s1["scaledSuppressRemaining"], 18000)
+        self.assertGreater(s1["scaledSuppressRemaining"], 0)
+        self.assertLessEqual(s1["scaledSuppressRemaining"], 8000)
         self.assertTrue(s1["suppressProtectedDuringGrace"])
         self.assertEqual(s1["confirmWhileSuppressed"], 0)
         self.assertTrue(s1["suppressClearedEarly"])
@@ -1309,7 +1334,195 @@ process.stdout.write(JSON.stringify({{
         self.assertEqual(qs["saveCallsAfterSameNode"], 0)
         self.assertEqual(qs["shuntBlockedNodes"], ["3"])
         self.assertFalse(qs["dblBlocked"])
-        self.assertEqual(qs["saveCallsAfterDifferentNode"], 1)
+        self.assertEqual(qs["quickAction"], "reload_node")
+
+    def test_switch_recovery_and_concurrency(self) -> None:
+        cases = {
+            "stale before ACK": """
+                const post = startHttp(false);
+                runTimersByDelay(1500);
+                ajaxQueue.shift().success(successLog);
+                post.error({status:503});
+                assert.equal(get_saved_current_node_id(), "1");
+                assert.equal(dom.LoadingBar.style.visibility, "visible");
+            """,
+            "same target wrong receipt after ACK": """
+                const post = startHttp(true);
+                ajaxQueue.shift().success(receipt("http-9999999999", successLog));
+                assert.equal(get_saved_current_node_id(), "1");
+                assert.equal(dom.LoadingBar.style.visibility, "visible");
+            """,
+            "missing receipt": """
+                startHttp(true);
+                ajaxQueue.shift().success(successLog);
+                assert.equal(get_saved_current_node_id(), "1");
+            """,
+            "nonzero exit": """
+                const post=startHttp(true);
+                const log=receipt("http-"+JSON.parse(post.data).id,successLog);
+                ajaxQueue.shift().success(log.replace(" end 0"," end 7"));
+                assert.equal(get_saved_current_node_id(),"1");
+                assert.ok(activeFastActionSession.requiresRefresh);
+            """,
+            "deadline stops hung request": """
+                const post=startHttp(true);
+                const read=ajaxQueue.shift();
+                runTimersByDelay(120000);
+                assert.ok(activeFastActionSession.requiresRefresh);
+                assert.equal(dom.LoadingBar.style.visibility,"visible");
+                read.success(receipt("http-"+JSON.parse(post.data).id,successLog));
+                assert.equal(get_saved_current_node_id(),"1");
+            """,
+            "log error protects target": """
+                startHttp(true);
+                ajaxQueue.shift().success("switching...");
+                runTimersByDelay(100);
+                for (let i=0; i<41; i++) {
+                    const req = ajaxQueue.shift();
+                    assert.ok(req.timeout > 0);
+                    req.error({status:503});
+                    runTimersByDelay(500);
+                }
+                assert.equal(dom.LoadingBar.style.visibility, "visible");
+                assert.ok(dom.log_content3.value.includes("switching..."));
+                remove_conf_table({id:"td_node_2"});
+                assert.deepEqual(enqueueDeleteCalls, []);
+                for (let i=0; i<5; i++) runTimersByDelay(1000);
+                assert.equal(refreshPageCount, 1);
+            """,
+            "timeout before socket": """
+                push_data_ws("ss_config.sh","reload_node",target);
+                const post=ajaxQueue.shift();
+                assert.ok(post.timeout > 0);
+                post.error({}, "timeout");
+                assert.equal(dom.LoadingBar.style.visibility,"visible");
+                assert.equal(ajaxQueue.length,0);
+            """,
+            "export before open": """
+                const socket = startWs();
+                for (const arg of [2,1,12]) download_route_file(arg);
+                socket.onopen();
+                assert.equal(socket.sent.length,1);
+                assert.match(socket.sent[0], /^ss_config\\.sh reload_node( |$)/);
+                assert.equal(ajaxQueue.length,0);
+            """,
+            "disconnect preserves both logs": """
+                const socket = startWs();
+                socket.onopen();
+                socket.onmessage({data:"WS-only diagnostic"});
+                socket.onclose();
+                ajaxQueue.shift().success("HTTP: interrupted\\nXU6J03M6");
+                assert.ok(dom.log_content3.value.includes("WS-only diagnostic"));
+                assert.ok(dom.log_content3.value.includes("HTTP: interrupted"));
+                assert.ok(dom.log_content3.value.includes("断开"));
+            """,
+            "selection during switch": """
+                dom.ssconf_basic_node.value="2";
+                const post=startHttp(true);
+                select_node_card("3");
+                ajaxQueue.shift().success(receipt("http-"+JSON.parse(post.data).id,successLog));
+                assert.equal(get_saved_current_node_id(),"2");
+                assert.equal(dom.ssconf_basic_node.value,"3");
+                assert.notEqual(dom.reset_select.style.display,"none");
+            """,
+            "verify identity before acknowledging heartbeat": """
+                db_ss.ss_failover_enable="1";
+                const post=startHttp(true);
+                ajaxQueue.shift().success(receipt("http-"+JSON.parse(post.data).id,successLog));
+                apply_ss_status("ok@@ok@@1\\n",true,true);
+                const read=ajaxQueue.shift();
+                assert.equal(read.url,"/_api/fss_node");
+                read.success({result:[target]});
+                assert.equal(JSON.parse(ajaxQueue.shift().data).fields.ss_heart_beat,"0");
+                assert.equal(layerConfirmCount,0);
+                apply_ss_status("new@@ok@@1",true,true);
+                ajaxQueue.shift().success({result:[{...target,fss_node_current_identity:"changed"}]});
+                assert.equal(layerConfirmCount,1);
+            """,
+            "Mode 7 linked fallback leaves new selection pending": """
+                wsAvailable=false;
+                db_ss.ss_basic_mode="7";
+                var shuntFallbackNodeId=db_ss.ss_basic_shunt_default_node="1";
+                quick_switch_node("2");
+                const post=ajaxQueue.shift();
+                const req=JSON.parse(post.data);
+                assert.equal(req.fields.ss_basic_shunt_default_node,"2");
+                assert.equal(req.fields.ss_basic_shunt_default_node_identity,"id-2");
+                post.beforeSend();
+                post.success({result:req.id});
+                shuntFallbackNodeId=dom.ssconf_basic_node.value="4";
+                ajaxQueue.shift().success(receipt("http-"+req.id,successLog));
+                assert.equal(db_ss.ss_basic_shunt_default_node,"2");
+                assert.equal(shuntFallbackNodeId,"4");
+            """,
+            "Mode 7 DIRECT is independent": """
+                wsAvailable=false;
+                db_ss.ss_basic_mode="7";
+                db_ss.ss_basic_shunt_default_node="DIRECT";
+                quick_switch_node("2");
+                assert.deepEqual(JSON.parse(ajaxQueue.shift().data).fields,target);
+            """,
+            "stopped quick switch starts service": """
+                wsAvailable=false;
+                db_ss.ss_basic_status="0";
+                quick_switch_node("2");
+                const req=JSON.parse(ajaxQueue.shift().data);
+                assert.deepEqual(req.params,["start"]);
+                assert.deepEqual(req.fields,{...target,ss_basic_enable:"1"});
+            """,
+            "later failover": """
+                dom.ss_basic_interval.value = "5";
+                db_ss.ss_failover_enable = "1";
+                const post = startHttp(true);
+                ajaxQueue.shift().success(receipt("http-"+JSON.parse(post.data).id,successLog));
+                assert.equal(get_saved_current_node_id(),"2");
+                assert.ok(localSwitchHeartbeatSuppressUntil <= Date.now()+8000);
+                localSwitchHeartbeatSuppressUntil -= 10000;
+                apply_ss_status("ok@@ok@@1",true,true);
+                assert.equal(layerConfirmCount,1);
+            """,
+            "quick switch isolates unsaved settings": """
+                wsAvailable=false;
+                db_fss.fss_data_schema="1";
+                db_ss.ssconf_basic_node="1";
+                dom.ss_basic_block_webrtc={checked:true};
+                dom.ss_basic_mode={value:"2"};
+                confs["2"].mode="1";
+                quick_switch_node("2");
+                const post=JSON.parse(ajaxQueue.shift().data);
+                assert.deepEqual(post.params,["reload_node"]);
+                assert.deepEqual(post.fields,{ssconf_basic_node:"2"});
+                assert.equal(dom.ss_basic_mode.value,"2");
+                assert.ok(dom.ss_basic_block_webrtc.checked);
+            """
+        }
+        for name, script in cases.items():
+            with self.subTest(name=name):
+                self.run_transport_case(script)
+
+    def run_transport_case(self, script: str) -> None:
+        extras = extract_top_level_functions(self.asp_text, ["download_route_file", "select_node_card"])
+        run_node_json(self.transport_fixture() + extras + r"""
+const assert = require("node:assert/strict");
+const target = {fss_node_current:"2",fss_node_current_identity:"id-2"};
+const successLog = "[reload-node] 已通过 Xray API 无重启热切换至节点 #2（hot，未重启代理与防火墙）。\n局部重载完毕\nXU6J03M6\n";
+function get_route_file_meta(){return null}
+function is_shunt_direct_target(id){return id==="DIRECT"}
+function validate_shunt_branch_dialer(){return {ok:true}}
+function startHttp(ack) {
+    push_data("ss_config.sh","reload_node",target);
+    const post=ajaxQueue.shift();
+    post.beforeSend();
+    if(ack) post.success({result:JSON.parse(post.data).id});
+    return post;
+}
+function startWs(){
+    push_data_ws("ss_config.sh","reload_node",target);
+    const post=ajaxQueue.shift();
+    post.success({result:JSON.parse(post.data).id});
+    return createdSockets[0];
+}
+""" + script + "\nprocess.stdout.write('{}');")
 
     def test_consecutive_in_place_switches_schema2_non_mode7_and_mode7(self) -> None:
         asp_fns = extract_top_level_functions(
@@ -1511,7 +1724,7 @@ const dom = {{
     ss_basic_enable: {{ checked: true }},
     ssconf_basic_node: {{ value: "2" }}
 }};
-var db_ss = {{ ss_basic_enable: "1" }};
+var db_ss = {{ ss_basic_enable: "1", ss_basic_status: "1" }};
 var activeFastActionSession = null;
 function E(id) {{ return dom[id] || null; }}
 function get_saved_current_node_id() {{ return "1"; }}
@@ -1558,7 +1771,13 @@ const tableSwitching = {{
     r3: {{ cls: [...rows["3"].classes], tag: rows["3"].children[".node-table-state-tag"].textVal }}
 }};
 
-process.stdout.write(JSON.stringify({{ cardPending, cardSwitching, tablePending, tableSwitching }}));
+db_ss.ss_basic_status = "0";
+preferCards = true;
+sync_node_card_current_state();
+preferCards = false;
+sync_node_card_current_state();
+const stopped = [cards["1"].children[".node-card-state-badge"].textVal, rows["1"].children[".node-table-state-tag"].textVal];
+process.stdout.write(JSON.stringify({{ cardPending, cardSwitching, tablePending, tableSwitching, stopped }}));
 """
         out = run_node_json(harness)
         self.assertIn("is-current", out["cardPending"]["c1"]["cls"])
@@ -1576,6 +1795,7 @@ process.stdout.write(JSON.stringify({{ cardPending, cardSwitching, tablePending,
         self.assertEqual(out["tablePending"]["r2"]["tag"], "待应用")
         self.assertIn("is-table-switching", out["tableSwitching"]["r3"]["cls"])
         self.assertEqual(out["tableSwitching"]["r3"]["tag"], "切换中...")
+        self.assertNotIn("运行中", out["stopped"])
 
 
 if __name__ == "__main__":
