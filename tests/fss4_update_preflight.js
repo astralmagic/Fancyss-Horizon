@@ -92,3 +92,5 @@ assert.equal(center.getViewModel('update').updatePreflight.snapshotDigest, pinne
 assert.equal(center.getViewModel('main').updatePreflight, null);
 assert.equal(createMaintenanceCenter({}).getViewModel('update').updatePreflight, null);
 console.log('PASS #126 preflight', count, 'combinations and fault injection');
+
+require('./fss4_update_handoff');
