@@ -2025,6 +2025,95 @@ class Fss4DnsTests(unittest.TestCase):
         self.assertEqual(r_miss["rc"], 0)
         self.assert_fault(r_miss["out"], "STORAGE_READ_ERROR", "change.preview", writes=0)
 
+    def test_29_phase3_source_remove_table_id_and_url_source_redaction(self) -> None:
+        sc = self.make_sandbox("p3_ev", register=False)
+        ctx = {"currentVersion": 50, "wanEpoch": 11, "tableId": "T_CUR_50", "wan6Ready": False, "nowSec": 500}
+        # Stale tableId AND missing tableId events + pre-queued drain items must be discarded with 0 writes.
+        r_stale_tid = self.pure_event(sc, {
+            "runtime6": "pending",
+            "queue": [
+                {"id": "q-old-tid", "type": "dns_reload", "version": 50, "wanEpoch": 11, "tableId": "T_OLD_49", "needsWan6": False, "nextAtSec": 0, "ok": True},
+                {"id": "q-miss-tid", "type": "dns_reload", "version": 50, "wanEpoch": 11, "needsWan6": False, "nextAtSec": 0, "ok": True},
+            ],
+        }, [
+            {"id": "ev-stale-tid", "type": "wan6_ready", "version": 50, "wanEpoch": 11, "tableId": "T_OLD_49"},
+            {"id": "ev-miss-tid", "type": "wan6_ready", "version": 50, "wanEpoch": 11},
+        ], ctx)
+        self.assertEqual(r_stale_tid["report"]["discarded"], 4)
+        self.assertEqual(r_stale_tid["report"]["applied"], 0)
+        self.assertEqual(r_stale_tid["state"]["queue"], [])
+
+        # URL credential source_remove must sanitize BEFORE queueing (drainQueue=False) and applying!
+        raw_url_cred = "https://user:Pass99@sub.invalid/feed?k=1"
+        r_q_cred = self.pure_event(sc, {}, [
+            {"id": "ev-rm-cred", "type": "source_remove", "version": 50, "wanEpoch": 11, "tableId": "T_CUR_50", "sourceId": raw_url_cred},
+        ], dict(ctx, drainQueue=False))
+        self.assertNotIn("Pass99", json.dumps(r_q_cred, ensure_ascii=False))
+        self.assertEqual(r_q_cred["state"]["queue"][0]["payload"]["sourceId"], "subscription_source")
+        self.assertEqual(r_q_cred["state"]["queue"][0]["tableId"], "T_CUR_50")
+
+        # Wait-period source_remove + plan_switch + sub_domain on sources & frontDomains
+        r_rm = self.pure_event(sc, {"domainOverrides": {"subRem": "old-rem.example.invalid"}}, [
+            {"id": "ev-rm", "type": "source_remove", "version": 50, "wanEpoch": 11, "tableId": "T_CUR_50", "sourceId": "subRem"},
+            {"id": "ev-ps", "type": "plan_switch", "version": 50, "wanEpoch": 11, "tableId": "T_CUR_50", "dnsPlan": "2"},
+            {"id": "ev-sd-s", "type": "sub_domain", "version": 50, "wanEpoch": 11, "tableId": "T_CUR_50", "payload": {"sourceId": "subOv", "domain": "ov-src.example.invalid"}},
+            {"id": "ev-sd-f", "type": "sub_domain", "version": 50, "wanEpoch": 11, "tableId": "T_CUR_50", "payload": {"sourceId": "frontOv", "domain": "ov-front.example.invalid"}},
+        ], ctx)
+        self.assertTrue(r_rm["dirty"])
+        self.assertNotIn("subRem", r_rm["state"]["domainOverrides"])
+        self.assertIn("subRem", r_rm["state"]["removedSources"])
+        self.assertEqual(r_rm["state"]["planSwitch"], "2")
+
+        ss = base_scope_state()
+        ss["runtime"] = r_rm["state"]
+        ss["frontDomains"] = [{"sourceId": "frontOv", "source": "front_explicit", "domain": "old-front.example.invalid"}]
+        ss["sources"] = [
+            {"id": "s-rem", "kind": "node", "domain": "removed-src.example.invalid", "source": "subRem", "sourceId": "subRem", "group": "grp_rem"},
+            {"id": "s-ov", "kind": "node", "domain": "old-src.example.invalid", "source": "subOv", "sourceId": "subOv", "group": "grp_ov"},
+            {"id": "s-sec", "kind": "node", "domain": "shared-url.example.invalid", "sourceId": raw_url_cred,
+             "source": "https://user:TopSecretPass99@sub.example.invalid/feed?token=TOK777", "group": "grp_sec"},
+        ]
+        st_v4 = make_store(2, dns="1")
+        st_v4["kv"]["ss_basic_node_ipv4_only"] = "1"
+        comp = self.pure_compile(sc, store=st_v4, ss=ss)
+        self.assertEqual(comp["dnsPlan"], "2", "runtime.planSwitch must switch active DNS plan on compile")
+        self.assertNotIn("removed-src.example.invalid", comp["nodeDomains"])
+        self.assertIn("ov-src.example.invalid", comp["nodeDomains"])
+        self.assertNotIn("old-src.example.invalid", comp["nodeDomains"])
+        self.assertIn("ov-front.example.invalid", comp["frontDomains"])
+        self.assertNotIn("old-front.example.invalid", comp["frontDomains"])
+        self.assertIn("shared-url.example.invalid", comp["nodeDomains"])
+        self.assertIn("tag:grp_sec", comp["chinaDnsNg"]["noIpv6Tags"])
+        comp_txt = json.dumps(comp, ensure_ascii=False)
+        for leak in ("TopSecretPass99", "Pass99", "TOK777", "https://user:", "https:__user"):
+            self.assertNotIn(leak, comp_txt)
+        self.assertEqual(comp["byDomain"]["shared-url.example.invalid"]["sourceNames"], ["subscription_source"])
+        self.assertTrue(all(s["sourceId"] == "subscription_source" for s in comp["byDomain"]["shared-url.example.invalid"]["sources"]))
+
+        # Verify ChinaDNS-NG configRefs dedicated-source no-ipv6 tag parity on plan 1
+        ss_p1 = copy.deepcopy(ss)
+        ss_p1["runtime"]["planSwitch"] = "1"
+        comp_p1 = self.pure_compile(sc, store=st_v4, ss=ss_p1)
+        self.assertEqual(comp_p1["dnsPlan"], "1")
+        self.assertIn("chinadns-ng.no-ipv6.tag:grp_sec", comp_p1["configRefs"])
+
+        # End-to-end confirm persists removedSources into scopeState.runtime + honors keep+NOERROR rcode + tableId drain
+        sc_e2e = self.make_sandbox("p3_e2e")
+        ss_e2e = base_scope_state()
+        ss_e2e["tableId"] = "T_E2E_12"
+        ss_e2e["localQueries"] = {"video.invalid": {"aaaaRcode": "NOERROR"}}
+        ss_e2e["events"] = [
+            {"id": "e2e-stale-tid", "type": "source_remove", "version": 12, "wanEpoch": 4, "tableId": "T_OLD_11", "sourceId": "mustNotRemove"},
+            {"id": "e2e-rm", "type": "source_remove", "version": 12, "wanEpoch": 4, "tableId": "T_E2E_12", "sourceId": "subDroppedE2E"},
+        ]
+        sc_e2e.write_ss(ss_e2e)
+        p_e2e = self.assert_plan(sc_e2e.preview()["out"])
+        self.assert_receipt(sc_e2e.confirm(p_e2e, "U_P3_E2E")["out"], state="loaded")
+        rt_after = sc_e2e.read_ss()["runtime"]
+        self.assertIn("subDroppedE2E", rt_after.get("removedSources", []))
+        self.assertNotIn("mustNotRemove", rt_after.get("removedSources", []))
+        sc_e2e.assert_clean_modes(self)
+
 
 if __name__ == "__main__":
     unittest.main()

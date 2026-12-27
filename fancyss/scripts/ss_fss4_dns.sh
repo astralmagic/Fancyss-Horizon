@@ -184,7 +184,10 @@ def is_ip4: test("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$");
 def is_dom: (type == "string") and ((contains(":") | not) and (is_ip4 | not) and test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"));
 def grpname: (tostring | gsub("[^A-Za-z0-9_]"; "_") | .[0:48]);
 def safetok: (tostring | gsub("[^A-Za-z0-9_.:-]"; "_") | .[0:48]);
-def safe_src: (tostring | sub("^[A-Za-z]+://"; "") | split("/")[0] | safetok);
+def safe_src: (tostring | if . == "" then "local" elif (test("://") or contains("@") or contains("?")) then "subscription_source" else (split("/")[0] | split("?")[0] | split("#")[0] | safetok) end);
+def safe_sid: (tostring | if . == "" then "" elif (test("://") or contains("@") or contains("?")) then "subscription_source" else (split("/")[0] | split("?")[0] | split("#")[0] | safetok) end);
+def not_removed($rem; $src; $sid): (($rem | length) == 0) or ((($rem | index(($src | tostring))) == null) and (($rem | index(($sid | tostring))) == null) and (($rem | index(($src | safe_src))) == null) and (($rem | index(($sid | safe_sid))) == null));
+def ov_dom($ov; $raw; $sid; $src): ($ov[($sid | tostring)] // $ov[($sid | safe_sid)] // $ov[($src | tostring)] // $ov[($src | safe_src)] // $raw);
 def boolval($d): if . == null then $d elif (. == true or . == "1" or . == "true") then true else false end;
 def enabled_ok: if . == null then true elif (. == false or . == "0" or . == "false") then false else true end;
 def normkind:
@@ -222,7 +225,7 @@ def node_info($kv; $id):
 def dedup_items:
   reduce .[] as $x ([]; if index($x) == null then . + [$x] else . end);
 def mk_occ($dom; $kind; $src; $sid; $grp; $up; $aaaa; $nv; $nipset):
-  {domain: ($dom | lowdom), kind: $kind, source: ($src | safe_src), sourceId: ($sid | safetok),
+  {domain: ($dom | lowdom), kind: $kind, source: ($src | safe_src), sourceId: ($sid | safe_sid),
    policy: {group: ($grp | grpname),
             upstream: ($up | if type == "string" then . else tojson end),
             aaaa: $aaaa,
@@ -258,8 +261,10 @@ def upstream_norm($gdef):
 | ($rq[0] // {}) as $rq0
 | ($sx0.runtime // {}) as $rt0
 | ($rt0.domainOverrides // {}) as $domOv
+| (($rt0.removedSources // []) | if type == "array" then map(tostring) else [] end) as $remSrcs
 | ([ $rq0.changes[]? | select(.field == "ss_basic_dns_plan") | .after ][0]) as $chPlan
-| (($chPlan // $sx0.dnsPlan // $kv.ss_basic_dns_plan // "1") | tostring) as $planRaw
+| (($rt0.planSwitch // "") | tostring | ascii_downcase | if (. == "1" or . == "2" or . == "chinadns-ng" or . == "smartdns" or . == "china" or . == "smart") then . else null end) as $rtPlan
+| (($chPlan // $sx0.dnsPlan // $rtPlan // $kv.ss_basic_dns_plan // "1") | tostring) as $planRaw
 | (if ($planRaw == "2" or $planRaw == "smartdns" or $planRaw == "smart") then "2" else "1" end) as $dnsPlan
 | ([ $rq0.changes[]? | select(.field == "ss_basic_node_ipv4_only" or .field == "node.ipv4Only") | .after ][0]) as $chV4
 | (if $chV4 != null then ($chV4 == "1" or $chV4 == true)
@@ -310,28 +315,33 @@ def upstream_norm($gdef):
 | ($upstreams | group_by(.group) | map({key: .[0].group, value: .}) | from_entries) as $upByGroup
 | (([ $upstreams[] | select(.host != "" and (.host | is_dom)) | .host ] + [ ($sx0.bootstrapTargets // [])[]? | tostring | lowdom ]) | unique) as $bootstrapTargets
 
-| ( [ $nodes[] | . as $n | select($n.domain != "")
+| ( [ $nodes[] | . as $n | select($n.domain != "" and not_removed($remSrcs; $n.source; $n.uid))
       | (($domOv[$n.uid] // $domOv[$n.id] // $n.domain) | lowdom) as $d
       | mk_occ($d; "node"; $n.source; $n.uid; "node"; "chn"; (if $nodeV4Only then "filter" else "keep" end); $nodeV4Only; $nodeIpset)
     ] as $derivedNode
   | [ $nodes[] as $n | select(($n.frontRef | test("^[1-9][0-9]*$"))) | $n.frontRef as $fid
-      | [ $nodes[] | select(.id == $fid) | select(.domain != "") ][0] as $target
+      | [ $nodes[] | select(.id == $fid) | select(.domain != "" and not_removed($remSrcs; .source; .uid)) ][0] as $target
       | select($target != null)
       | mk_occ(($domOv[$target.uid] // $domOv[$target.id] // $target.domain) | lowdom; "front"; $target.source; $target.uid; "node"; "chn"; (if $nodeV4Only then "filter" else "keep" end); $nodeV4Only; $nodeIpset)
     ] as $derivedFront
   | ([ ($sx0.frontDomains // [])[]? | (if type == "string" then {domain: .} else . end) as $fd
-        | mk_occ(($fd.domain // $fd.host // "") | lowdom; "front"; ($fd.source // "front_explicit"); ($fd.sourceId // $fd.uid // "front_explicit"); ($fd.group // ($fd.policy | if type == "object" then .group else null end) // "node"); ($fd.upstream // ($fd.policy | if type == "object" then .upstream else null end) // "chn"); (if $nodeV4Only then "filter" else ($fd.aaaa // ($fd.policy | if type == "object" then .aaaa else null end) // "keep") end); $nodeV4Only; $nodeIpset) ]
-      + [ ($sx0.frontNodes // [])[]? | tostring as $nid | [ $nodes[] | select(.id == $nid) | select(.domain != "") ][0] as $t
+        | ($fd.source // "front_explicit") as $fsrc
+        | ($fd.sourceId // $fd.uid // "front_explicit") as $fsid
+        | select(not_removed($remSrcs; $fsrc; $fsid))
+        | mk_occ((ov_dom($domOv; ($fd.domain // $fd.host // ""); $fsid; $fsrc)) | lowdom; "front"; $fsrc; $fsid; ($fd.group // ($fd.policy | if type == "object" then .group else null end) // "node"); ($fd.upstream // ($fd.policy | if type == "object" then .upstream else null end) // "chn"); (if $nodeV4Only then "filter" else ($fd.aaaa // ($fd.policy | if type == "object" then .aaaa else null end) // "keep") end); $nodeV4Only; $nodeIpset) ]
+      + [ ($sx0.frontNodes // [])[]? | tostring as $nid | [ $nodes[] | select(.id == $nid) | select(.domain != "" and not_removed($remSrcs; .source; .uid)) ][0] as $t
         | select($t != null) | mk_occ(($domOv[$t.uid] // $t.domain) | lowdom; "front"; $t.source; $t.uid; "node"; "chn"; (if $nodeV4Only then "filter" else "keep" end); $nodeV4Only; $nodeIpset) ]) as $frontExplicit
   | ([ ($sx0.sources // $sx0.domainSources // [])[]?, ($sx0.dedicatedSources // [])[]? ]
       | map(select(enabled_ok)) | map(
         (if type == "string" then {domain: .} else . end) as $s
+        | ($s.source // $s.sourceId // $s.origin // (if $s.dedicated == true then "dedicated" else "explicit" end)) as $ssrc
+        | ($s.sourceId // $s.uid // $s.id // "") as $ssid
+        | select(not_removed($remSrcs; $ssrc; $ssid))
         | (($s.kind // $s.role // "node") | normkind) as $k
-        | (($s.domain // $s.host // "") | lowdom) as $d
+        | ((ov_dom($domOv; ($s.domain // $s.host // ""); $ssid; $ssrc)) | lowdom) as $d
         | (($s.policy // {}) | if type == "object" then . else {} end) as $pol
         | (($pol.group // $s.group) // (if ($k == "node" or $k == "front") then "node" elif $k == "bootstrap" then "bootstrap" else "business" end)) as $g
-        | mk_occ($d; $k; ($s.source // $s.sourceId // $s.origin // (if $s.dedicated == true then "dedicated" else "explicit" end));
-                 ($s.sourceId // $s.uid // $s.id // ""); $g;
+        | mk_occ($d; $k; $ssrc; $ssid; $g;
                  ($pol.upstream // $s.upstream // (if ($k == "node" or $k == "front") then "chn" elif $k == "bootstrap" then "direct" else "default" end));
                  (($pol.aaaa // $s.aaaa) // (if ($k == "node" or $k == "front") and $nodeV4Only then "filter" elif $k == "business" then $b6aaaa else "keep" end));
                  $nodeV4Only; $nodeIpset)
@@ -379,7 +389,7 @@ def upstream_norm($gdef):
    )) as $recMap
 | ([ $recMap | to_entries[] | select(.value | ((.roles - ["node","front"]) | length) < (.roles | length)) ] | sort_by(.key)) as $directRecs
 | ($directRecs | reduce .[] as $e ({}; .[$e.value.policy.group] = ((.[$e.value.policy.group] // []) + [$e.key]))) as $grpRaw
-| (reduce ($grpRaw | to_entries)[] as $e ({}; .[$e.key] = ($e.value | unique | sort))) as $grpSorted
+| (reduce ($grpRaw | to_entries | sort_by(.key))[] as $e ({}; .[$e.key] = ($e.value | unique | sort))) as $grpSorted
 | (({"node": ($grpSorted["node"] // [])} + $grpSorted)) as $byGroup
 | ($byGroup | to_entries | map(select(.value | length > 0) | {key: .key, value: .value})) as $nonEmptyGroups
 | (($nonEmptyGroups | map({key: .key, value: (if .key == "node" then "node_direct" else (.key | grpname) end)})) | from_entries) as $setForGroup
@@ -397,11 +407,11 @@ def upstream_norm($gdef):
     + (if ($aiDoms | length) > 0 then ["address /domain-set:chnlist_noipset/-6"] else [] end) ) as $sdIpv6
 
 | ([ $groupObjs[] | {name: (if .group == "node" then "node" else .group end), tag: (if .group == "node" then "tag:node" else ("tag:" + .group) end), domainFile: (if .group == "node" then "ss_node_domains.txt" else ("dns_group_" + .set + ".txt") end), upstreamGroup: (if .group == "node" then "chn" else .group end), ipset: (if $nodeV4Only then "ignlist" else "ignlist,ignlist6" end), noIpv6: $nodeV4Only}] ) as $cdGroups
-| (($sx0.noIpv6Tags // []) + (if ($nodeV4Only and (($byGroup["node"] // []) | length) > 0) then ["tag:node"] else [] end) | dedup_items) as $noIpv6Tags
+| (($sx0.noIpv6Tags // []) + (if $nodeV4Only then [ $cdGroups[].tag ] else [] end) | dedup_items) as $noIpv6Tags
 
 | ( [ $groupObjs[] | .group as $g | "group:" + (if $g == "node" then "node" else $g end), "upstream:" + (if $g == "node" then "chn" else $g end) ]
     + (if ($dnsPlan == "1") then
-         ([ $cdGroups[] | "chinadns-ng.group." + .name ] + (if ($byGroup["node"] // [] | length) > 0 and $nodeV4Only then ["chinadns-ng.no-ipv6.tag:node"] else [] end))
+         ([ $cdGroups[] | "chinadns-ng.group." + .name ] + (if $nodeV4Only then [ $cdGroups[] | "chinadns-ng.no-ipv6." + .tag ] else [] end))
        else
          ([ $domainSets[] | "smartdns.domain-set." + .name ] + [ $sdRules[] | "smartdns.domain-rules." + .set ] + [ $sdIpv6[] | "smartdns.ipv6:" + . ])
        end)
@@ -602,8 +612,8 @@ def normarr: if (. | type) == "array" then map(tostring) | sort else [] end;
        elif ($qfD.AAAA == true) then (if $pol == "filter" then ["2001:db8::dead"] else [] end)
        elif ($f.dropBusinessAAAA == true and $pol == "keep") or ($f.aaaaLeak == true and $pol == "filter") then (if $pol == "filter" then ["2001:db8::dead"] else [] end)
        else $expAAAA end) as $obsAAAA
-    | ($q.aaaaRcode // "") as $rcode
-    | (($rcode == "") or (($pol == "filter" or $refusedAAAA or ($expAAAA | length) == 0) and ($rcode == "NODATA" or $rcode == "REFUSED" or $rcode == "NOERROR"))) as $rcodeOk
+    | (($q.aaaaRcode // "") | tostring | ascii_upcase) as $rcode
+    | (($rcode == "") or (if ($pol == "filter" or $refusedAAAA or ($expAAAA | length) == 0) then ($rcode == "NODATA" or $rcode == "REFUSED" or $rcode == "NOERROR") else ($rcode == "NOERROR") end)) as $rcodeOk
     | (($obsA == $expA) and ((($pol != "filter") or (($c.nodeDomains | index($d)) == null and ($c.frontDomains | index($d)) == null)) or (($expA | length) > 0))) as $aok
     | ((($obsAAAA | length) == ($expAAAA | length)) and ($obsAAAA == $expAAAA) and $rcodeOk) as $aaaok
     | ($udpBase and $qUdp) as $uok
@@ -636,15 +646,19 @@ def ntype:
     elif ($t == "dns_reload" or $t == "reload") then "dns_reload"
     elif ($t == "sub_domain" or $t == "subscription_domain" or $t == "subscription_change") then "sub_domain"
     elif ($t == "plan_switch" or $t == "switch_plan") then "plan_switch"
+    elif ($t == "source_remove" or $t == "remove_source" or $t == "source_removed") then "source_remove"
     elif $t == "disable" then "disable"
     elif ($t == "user_close" or $t == "close") then "user_close"
     else "other" end;
+
+def safetok: (tostring | gsub("[^A-Za-z0-9_.:-]"; "_") | .[0:48]);
+def safe_sid: (tostring | if . == "" then "" elif (test("://") or contains("@") or contains("?")) then "subscription_source" else (split("/")[0] | split("?")[0] | split("#")[0] | safetok) end);
 
 def norm_rt:
   ({
     enabled: true, userClosed: false, runtime6: "unknown", config6: "inherit",
     queue: [], backoff: {attempts: 0, delaySec: 0, nextAtSec: 0},
-    domainOverrides: {}, planSwitch: null, failedRetries: [], seenEventIds: []
+    domainOverrides: {}, removedSources: [], planSwitch: null, failedRetries: [], seenEventIds: []
   }) * (if type == "object" then . else {} end);
 
 def delay_for($delays; $n):
@@ -652,15 +666,23 @@ def delay_for($delays; $n):
   | ($ds[(($n - 1) | if . < 0 then 0 else . end)] // $ds[($ds | length) - 1]) as $d
   | if ($d | type) == "number" and $d > 0 then $d else 60 end;
 
-def make_item($nt; $eid; $e; $cv; $cw; $now; $q):
+def make_item($nt; $eid; $e; $cv; $cw; $ctid; $now; $q):
   ($q | map(select(.id == $eid) | (.attempts // 0))[0] // 0) as $oldAtt
   | (if ($e.payload | type) == "object" then $e.payload else {} end) as $pl
-  | if $nt == "wan6_defer" then {id: $eid, type: "wan6_wait", version: $cv, wanEpoch: $cw, status: "waiting", needsWan6: true, attempts: $oldAtt, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
-    elif $nt == "wan6_ready" then {id: $eid, type: "wan6_apply", version: $cv, wanEpoch: $cw, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
-    elif $nt == "redial" then {id: $eid, type: "redial_recover", version: $cv, wanEpoch: $cw, status: "queued", needsWan6: ($e.needsWan6 == true), attempts: $oldAtt, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
-    elif $nt == "dns_reload" then {id: $eid, type: "dns_reload", version: $cv, wanEpoch: $cw, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
-    elif $nt == "sub_domain" then {id: $eid, type: "sub_domain", version: $cv, wanEpoch: $cw, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now, payload: ($pl + {domain: ($pl.domain // $e.domain // $e.newDomain // "")}), ok: ($e.ok != false)}
-    elif $nt == "plan_switch" then {id: $eid, type: "plan_switch", version: $cv, wanEpoch: $cw, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now, payload: ($pl + {dnsPlan: ($pl.dnsPlan // $e.dnsPlan // $e.plan // "")}), ok: ($e.ok != false)}
+  | (($e.tableId | if (type == "string") and (. != "") then . else null end) // $ctid) as $evTid
+  | if $nt == "wan6_defer" then {id: $eid, type: "wan6_wait", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "waiting", needsWan6: true, attempts: $oldAtt, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
+    elif $nt == "wan6_ready" then {id: $eid, type: "wan6_apply", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
+    elif $nt == "redial" then {id: $eid, type: "redial_recover", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: ($e.needsWan6 == true), attempts: $oldAtt, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
+    elif $nt == "dns_reload" then {id: $eid, type: "dns_reload", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
+    elif $nt == "sub_domain" then
+      (($pl.sourceId // $pl.uid // $pl.source // $e.sourceId // $e.uid // $e.source // "") | safe_sid) as $safeSubId
+      | {id: $eid, type: "sub_domain", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now,
+         payload: (($pl | del(.sourceId, .uid, .source)) + {domain: ($pl.domain // $e.domain // $e.newDomain // ""), sourceId: (if $safeSubId != "" then $safeSubId else "subscription" end)}), ok: ($e.ok != false)}
+    elif $nt == "plan_switch" then {id: $eid, type: "plan_switch", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now, payload: ($pl + {dnsPlan: ($pl.dnsPlan // $e.dnsPlan // $e.plan // "")}), ok: ($e.ok != false)}
+    elif $nt == "source_remove" then
+      (($pl.sourceId // $pl.uid // $pl.source // $e.sourceId // $e.uid // $e.source // "") | safe_sid) as $safeRmId
+      | {id: $eid, type: "source_remove", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now,
+         payload: (($pl | del(.sourceId, .uid, .source)) + {sourceId: $safeRmId}), ok: ($e.ok != false)}
     else null end;
 
 def apply_item_effect($item; $wan6ok):
@@ -669,12 +691,23 @@ def apply_item_effect($item; $wan6ok):
     elif $it == "redial_recover" then .runtime6 = (if ($wan6ok or ($item.needsWan6 != true)) then "ready" else "pending" end)
     elif $it == "sub_domain" then
       (($item.payload.domain // "") | tostring | ascii_downcase | sub("\\.$"; "")) as $nd
-      | (($item.payload.sourceId // $item.payload.uid // $item.payload.source // "subscription") | tostring) as $sid
+      | (($item.payload.sourceId // $item.payload.uid // $item.payload.source // "subscription") | safe_sid | if . == "" then "subscription" else . end) as $sid
       | (if ($nd | test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")) then .domainOverrides[$sid] = $nd else . end)
     elif $it == "plan_switch" then
       (($item.payload.dnsPlan // $item.payload.plan // "") | tostring) as $pl
       | .planSwitch = (if ($pl == "2" or $pl == "smartdns") then "2" elif ($pl == "1" or $pl == "china" or $pl == "chinadns-ng") then "1" else .planSwitch end)
+    elif $it == "source_remove" then
+      (($item.payload.sourceId // $item.payload.uid // $item.payload.source // "") | safe_sid) as $rm
+      | if $rm != "" then
+          .domainOverrides |= del(.[$rm])
+          | .removedSources = (((.removedSources // []) + [$rm]) | unique)
+        else . end
     else . end;
+
+def tid_ok($etid; $ctid):
+  if (($ctid | type) != "string") or ($ctid == "") then true
+  else (($etid | type) == "string") and ($etid != "") and ($etid == $ctid)
+  end;
 
 def run_one($e_in; $c):
   ($e_in | if type == "object" then . else {} end) as $eo
@@ -683,7 +716,7 @@ def run_one($e_in; $c):
        else ($nt + "-" + ($c.currentVersion | tostring) + "-" + ($c.wanEpoch | tostring)) end) as $eid
   | ($eo.version) as $v
   | ($eo.wanEpoch) as $w
-  | ((($v | type) == "number") and (($w | type) == "number") and ($v == $c.currentVersion) and ($w == $c.wanEpoch)) as $isCur
+  | ((($v | type) == "number") and (($w | type) == "number") and ($v == $c.currentVersion) and ($w == $c.wanEpoch) and tid_ok($eo.tableId; $c.tableId)) as $isCur
   | .report.processed += 1
   | if ($nt == "disable" or $nt == "user_close") then
       if ($isCur | not) then .report.discarded += 1
@@ -701,7 +734,7 @@ def run_one($e_in; $c):
     elif ($isCur | not) then .report.discarded += 1
     elif ((.s.seenEventIds // []) | index($eid)) != null then .report.duplicates += 1
     else
-      (make_item($nt; $eid; $eo; $c.currentVersion; $c.wanEpoch; $c.nowSec; .s.queue)) as $item
+      (make_item($nt; $eid; $eo; $c.currentVersion; $c.wanEpoch; $c.tableId; $c.nowSec; .s.queue)) as $item
       | if $item == null then .report.discarded += 1
         else
           .s.seenEventIds |= ((. + [$eid])[-64:])
@@ -718,7 +751,7 @@ def run_one($e_in; $c):
 def drain($c):
   (.s.queue // []) as $q0
   | reduce $q0[] as $item ({keep: [], s: .s, report: .report};
-      if (($item.version != $c.currentVersion) or ($item.wanEpoch != $c.wanEpoch)) then
+      if (($item.version != $c.currentVersion) or ($item.wanEpoch != $c.wanEpoch) or (tid_ok($item.tableId; $c.tableId) | not)) then
         .report.discarded += 1
       elif (.s.enabled == false or .s.userClosed == true) then
         .report.cancelled += 1
@@ -754,7 +787,7 @@ def drain($c):
 | (($cin.retryDelays | if type == "array" and length > 0 then . else [60,180,300] end) | map(select(type == "number" and . > 0))) as $delays0
 | (if ($delays0 | length) > 0 then $delays0 else [60,180,300] end) as $delays
 | ($cin.wan6Ready | if . == false then false else true end) as $wan6ok
-| {currentVersion: ($cin.currentVersion // 0), wanEpoch: ($cin.wanEpoch // 0), nowSec: $now, maxAttempts: $maxA, retryDelays: $delays, wan6Ready: $wan6ok, drainQueue: ($cin.drainQueue != false)} as $c
+| {currentVersion: ($cin.currentVersion // 0), wanEpoch: ($cin.wanEpoch // 0), tableId: ($cin.tableId // null), nowSec: $now, maxAttempts: $maxA, retryDelays: $delays, wan6Ready: $wan6ok, drainQueue: ($cin.drainQueue != false)} as $c
 | ($origState | norm_rt) as $baseS
 | {s: $baseS, report: {processed:0, accepted:0, applied:0, discarded:0, duplicates:0, cancelled:0, cancelEvents:0, deferred:0, retried:0, completed:0, exhausted:0, businessWrites:0}, lastAction: null} as $init
 | (reduce (($ev[0] // []) | if type == "array" then . else [] end)[] as $e ($init; run_one($e; $c))) as $afterEv
@@ -1685,6 +1718,7 @@ fss4_dns_exec_inner() {
 	"${FSS4_DNS_JQ}" -cn --slurpfile ss "${work}/ss_run.json" --slurpfile e "${work}/ev/evidence.json" --argjson nowfb "${now_fb}" '
 		{currentVersion: ($ss[0].configVersion // $e[0].savedRevision),
 		 wanEpoch: $e[0].epoch.wanEpoch,
+		 tableId: ($ss[0].tableId // null),
 		 nowSec: (if ($ss[0].nowSec | type) == "number" then $ss[0].nowSec else $nowfb end),
 		 maxAttempts: (if ($ss[0].maxAttempts | type) == "number" then $ss[0].maxAttempts else 3 end),
 		 retryDelays: ($ss[0].retryDelays // [60,180,300]),
@@ -1962,7 +1996,7 @@ fss4_dns_exec_inner() {
 			enabled: (if $base.enabled == false then false else true end),
 			userClosed: ($base.userClosed == true),
 			config6: ($base.config6 // "inherit"), runtime6: ($base.runtime6 // "unknown"),
-			domainOverrides: ($base.domainOverrides // {}), planSwitch: ($base.planSwitch // null),
+			domainOverrides: ($base.domainOverrides // {}), removedSources: ($base.removedSources // []), planSwitch: ($base.planSwitch // null),
 			lastEventReport: $ev[0].report,
 			firewallReady: "unverified", hostReady: "unverified"
 		}

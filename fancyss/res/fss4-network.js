@@ -109,6 +109,21 @@
 	function own(o, k) {
 		return o !== null && o !== undefined && hasOwn.call(o, k);
 	}
+	function resolveDnsExec(override) {
+		if (override !== undefined) {
+			return (override && typeof override.buildPageObservation === 'function') ? override : null;
+		}
+		if (root && root.Fss4DnsExec && typeof root.Fss4DnsExec.buildPageObservation === 'function') {
+			return root.Fss4DnsExec;
+		}
+		if (typeof module === 'object' && module.exports && typeof require === 'function') {
+			try {
+				var mod = require('./fss4-dns-exec.js');
+				if (mod && typeof mod.buildPageObservation === 'function') return mod;
+			} catch (e) {}
+		}
+		return null;
+	}
 	function isObj(v) {
 		return v !== null && typeof v === 'object' && !Array.isArray(v);
 	}
@@ -2537,6 +2552,16 @@
 		var aclAdapter = opts.aclAdapter || null;
 		var routesAdapter = opts.routesAdapter || null;
 		var refsAdapter = opts.refsAdapter || null;
+		var dnsExecOverride = own(opts, 'dnsExec') ? opts.dnsExec : undefined;
+		var dnsExecRuntime = isObj(opts.dnsExecRuntime) ? deepClone(opts.dnsExecRuntime) : (isObj(opts.dnsRuntime) ? deepClone(opts.dnsRuntime) : null);
+		var dnsExecReceipt = isObj(opts.dnsExecReceipt) ? deepClone(opts.dnsExecReceipt) : (isObj(opts.dnsReceipt) ? deepClone(opts.dnsReceipt) : null);
+		var dnsExecPublish = isObj(opts.dnsExecPublish) ? deepClone(opts.dnsExecPublish) : (isObj(opts.dnsPublish) ? deepClone(opts.dnsPublish) : null);
+		var dnsExecListeners = isObj(opts.dnsExecListeners) ? deepClone(opts.dnsExecListeners) : null;
+		var dnsExecVerify = isObj(opts.dnsExecVerify) ? deepClone(opts.dnsExecVerify) : null;
+		var dnsExecBackoff = isObj(opts.dnsExecBackoff) ? deepClone(opts.dnsExecBackoff) : null;
+		var dnsExecLastFailure = isObj(opts.dnsExecLastFailure) ? deepClone(opts.dnsExecLastFailure) : null;
+		var dnsExecIdleConnection = isObj(opts.dnsExecIdleConnection) ? deepClone(opts.dnsExecIdleConnection) : null;
+		var dnsExecScopeState = isObj(opts.dnsExecScopeState) ? deepClone(opts.dnsExecScopeState) : null;
 		var onNavigate = typeof opts.onNavigate === 'function' ? opts.onNavigate : null;
 		var onDiagHandoff = typeof opts.onDiagHandoff === 'function' ? opts.onDiagHandoff : null;
 		var listeners = [];
@@ -2757,6 +2782,73 @@
 			return getWebrtcSummary(mergeObj(extraOpts || {}, {alwaysAttachRefsPlan: true}));
 		}
 
+		function buildDnsExecObservation(dState, compileEnvelope, secs) {
+			var de = resolveDnsExec(dnsExecOverride);
+			var resDigest = strVal(dState.epoch && dState.epoch.resourceDigest, '');
+			var compTableId = (compileEnvelope && compileEnvelope.kind === 'response' && compileEnvelope.data && compileEnvelope.data.tableId)
+				? String(compileEnvelope.data.tableId) : null;
+			if (!de) {
+				return {
+					available: false,
+					ok: false,
+					page: 'devices',
+					pageId: '#90',
+					linkedPages: ['#90', '#91', '#102', '#103'],
+					expected: null,
+					running: null,
+					sourceConflicts: [],
+					listeners: {
+						udp: {ready: null, status: 'unknown'},
+						tcp: {ready: null, status: 'unknown'},
+						dualProtocolReady: false,
+						query: {ready: null, aReady: null, aaaaReady: null}
+					},
+					resourceDigest: {expected: resDigest, running: null, matched: false},
+					lastFailure: null,
+					nextRetryAt: {scheduled: false, attempts: 0, maxAttempts: 3, delaySec: 0, nextAtSec: 0, exhausted: false},
+					evidenceLevel: 'unknown',
+					externalProbesSent: 0,
+					defaultExternalProbe: false
+				};
+			}
+			var sx = mergeObj(dnsExecScopeState || {}, {});
+			if (!Array.isArray(sx.sources) && Array.isArray(dState.dnsSources) && dState.dnsSources.length > 0) {
+				sx.sources = deepClone(dState.dnsSources);
+			}
+			if (compTableId && !sx.tableId) sx.tableId = compTableId;
+			var plan = typeof de.compileDnsExecPlan === 'function' ? de.compileDnsExecPlan({
+				store: {kv: dState.kv, epoch: dState.epoch},
+				nodes: dState.nodes,
+				scopeState: sx,
+				edition: saved.edition,
+				resourceDigest: resDigest,
+				tableId: compTableId,
+				secrets: secs
+			}) : null;
+			var obs = de.buildPageObservation({
+				page: '#90',
+				plan: plan,
+				publishResult: dnsExecPublish,
+				receipt: dnsExecReceipt,
+				runtime: dnsExecRuntime,
+				listeners: dnsExecListeners,
+				verify: dnsExecVerify,
+				backoff: dnsExecBackoff,
+				lastFailure: dnsExecLastFailure,
+				idleConnection: dnsExecIdleConnection,
+				resourceDigest: resDigest,
+				secrets: secs
+			});
+			return mergeObj(obs, {available: true});
+		}
+
+		function getDnsExecObservation() {
+			var dState = effectiveDraftState();
+			var secs = activeSecrets();
+			var devMat = evaluateDeviceMatrix(dState, [], adapterOpts());
+			return buildDnsExecObservation(dState, devMat.compileEnvelope, secs);
+		}
+
 		function getViewModel(route) {
 			var r = route === 'rtc' ? 'rtc' : 'devices';
 			var dState = effectiveDraftState();
@@ -2768,6 +2860,7 @@
 			var ipv6DnsRows = buildIpv6DnsThreeRows(saved, dState, loadedStateObj());
 			var webrtc = evaluateWebrtcState(saved, dState, loadedStateObj(), adapterOpts());
 			var dualDns = buildDualDnsSummary(saved, dState, loadedStateObj(), devMat.compileEnvelope, lastProbeResults, secs);
+			var dnsExecObservation = buildDnsExecObservation(dState, devMat.compileEnvelope, secs);
 			var quickSettings = buildQuickSettings(saved, dState, loadedStateObj(), ingress, webrtc, aclData, secs);
 			var depMissing = Boolean(devMat.dependencyMissing);
 			return {
@@ -2781,6 +2874,7 @@
 				ingress: ingress,
 				quickSettings: quickSettings,
 				dualDns: dualDns,
+				dnsExecObservation: dnsExecObservation,
 				ipv6DnsRows: ipv6DnsRows,
 				routeOrder: devMat.routeOrder,
 				devices: devMat.devices,
@@ -2797,6 +2891,7 @@
 
 		return {
 			getViewModel: getViewModel,
+			getDnsExecObservation: getDnsExecObservation,
 			getIngressSummary: getIngressSummary,
 			getDeviceSummary: getDeviceSummary,
 			getIpv6DnsRows: getIpv6DnsRows,
@@ -2960,6 +3055,33 @@
 		}
 		if (!vm.dualDns.hasConflicts) {
 			dnsCard.appendChild(mkEl(doc, 'div', 'fss4-net-line', '当前未检测到 DNS_POLICY_CONFLICT 或 LIST_CONFLICT。'));
+		}
+		if (vm.dnsExecObservation) {
+			var obs = vm.dnsExecObservation;
+			var obsBox = mkEl(doc, 'div', 'fss4-net-subrow');
+			obsBox.setAttribute('data-fss4-net-section', 'dns-exec-observation');
+			if (!obs.available) {
+				obsBox.appendChild(mkEl(doc, 'div', 'fss4-net-line',
+					'DNS 执行观测（#125）：未加载 Fss4DnsExec，当前保持只读降级（unknown，不发送外部探测）。'));
+			} else {
+				obsBox.appendChild(mkEl(doc, 'div', 'fss4-net-line',
+					'DNS 执行观测（#125）— 期望：' + strVal(obs.expected && obs.expected.planName, 'unknown') +
+					' ｜ 已运行：' + strVal(obs.running && obs.running.planName, '未核验') +
+					'（状态：' + strVal(obs.running && obs.running.state, 'unknown') + '，证据：' + strVal(obs.evidenceLevel, 'unknown') + '）'));
+				obsBox.appendChild(mkEl(doc, 'div', 'fss4-net-line',
+					'双协议监听：UDP=' + strVal(obs.listeners && obs.listeners.udp && obs.listeners.udp.status, 'unknown') +
+					' ｜ TCP=' + strVal(obs.listeners && obs.listeners.tcp && obs.listeners.tcp.status, 'unknown') +
+					' ｜ 资源摘要：期望=' + strVal(obs.resourceDigest && obs.resourceDigest.expected, '-') +
+					' / 运行=' + strVal(obs.resourceDigest && obs.resourceDigest.running, '未核验')));
+				obsBox.appendChild(mkEl(doc, 'div', 'fss4-net-line',
+					'来源冲突数：' + String((obs.sourceConflicts || []).length) +
+					((obs.sourceConflicts && obs.sourceConflicts.length > 0)
+						? ('（' + obs.sourceConflicts.map(function(c) { return c.domain + '[' + (c.sources || []).join(',') + ']'; }).join('；') + '）')
+						: '') +
+					' ｜ 上次失败：' + (obs.lastFailure ? (obs.lastFailure.code + '@' + obs.lastFailure.path) : '无') +
+					' ｜ 下次重试：' + (obs.nextRetryAt && obs.nextRetryAt.scheduled ? (String(obs.nextRetryAt.delaySec) + 's') : (obs.nextRetryAt && obs.nextRetryAt.exhausted ? '已达上限' : '无'))));
+			}
+			dnsCard.appendChild(obsBox);
 		}
 		var dnsAct = mkEl(doc, 'div', 'fss4-net-row-actions');
 		dnsAct.appendChild(mkBtn(doc, 'DNS 方案（#dns）', 'fss4-net-btn', function() { center.triggerLocate('#dns'); }));

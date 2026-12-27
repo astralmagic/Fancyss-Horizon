@@ -184,6 +184,21 @@
 	var XRAY_NODE_TYPES = [0, 3, 4, 5, 8];
 
 	function own(o, k) { return o !== null && o !== undefined && hasOwn.call(o, k); }
+	function resolveDnsExec(override) {
+		if (override !== undefined) {
+			return (override && typeof override.buildPageObservation === 'function') ? override : null;
+		}
+		if (root && root.Fss4DnsExec && typeof root.Fss4DnsExec.buildPageObservation === 'function') {
+			return root.Fss4DnsExec;
+		}
+		if (typeof module === 'object' && module.exports && typeof require === 'function') {
+			try {
+				var mod = require('./fss4-dns-exec.js');
+				if (mod && typeof mod.buildPageObservation === 'function') return mod;
+			} catch (e) {}
+		}
+		return null;
+	}
 	function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 	function strVal(v, dflt) {
 		if (v === null || v === undefined) return dflt === undefined ? '' : dflt;
@@ -1866,6 +1881,14 @@
 		};
 		var loadedKv = isObj(options.loadedKv) ? deepClone(options.loadedKv) : null;
 		var runtimeEvidence = normalizeRuntimeEvidence(options.runtimeEvidence || options.loadedEvidence || null, extraSecrets);
+		var dnsExecOverride = own(options, 'dnsExec') ? options.dnsExec : undefined;
+		var dnsExecRuntime = isObj(options.dnsExecRuntime) ? deepClone(options.dnsExecRuntime) : (isObj(options.dnsRuntime) ? deepClone(options.dnsRuntime) : null);
+		var dnsExecReceipt = isObj(options.dnsExecReceipt) ? deepClone(options.dnsExecReceipt) : (isObj(options.dnsReceipt) ? deepClone(options.dnsReceipt) : null);
+		var dnsExecPublish = isObj(options.dnsExecPublish) ? deepClone(options.dnsExecPublish) : (isObj(options.dnsPublish) ? deepClone(options.dnsPublish) : null);
+		var dnsExecBackoff = isObj(options.dnsExecBackoff) ? deepClone(options.dnsExecBackoff) : null;
+		var dnsExecLastFailure = isObj(options.dnsExecLastFailure) ? deepClone(options.dnsExecLastFailure) : null;
+		var dnsExecIdleConnection = isObj(options.dnsExecIdleConnection) ? deepClone(options.dnsExecIdleConnection) : null;
+		var dnsExecScopeState = isObj(options.dnsExecScopeState) ? deepClone(options.dnsExecScopeState) : null;
 		var lastNotice = null;
 		var lastPreview = null;
 		var lastLoadedAction = null;
@@ -3173,6 +3196,111 @@
 			};
 		}
 
+		function getDnsExecObservation(route) {
+			var de = resolveDnsExec(dnsExecOverride);
+			var resDigest = strVal(epoch.resourceDigest, '');
+			if (!de) {
+				return {
+					available: false,
+					ok: false,
+					page: route || 'dns',
+					pageId: '#102',
+					linkedPages: ['#90', '#91', '#102', '#103'],
+					expected: null,
+					running: null,
+					sourceConflicts: [],
+					listeners: {
+						udp: {ready: null, status: 'unknown'},
+						tcp: {ready: null, status: 'unknown'},
+						dualProtocolReady: false,
+						query: {ready: null, aReady: null, aaaaReady: null}
+					},
+					resourceDigest: {expected: resDigest, running: null, matched: false},
+					lastFailure: runtimeEvidence.failure ? deepClone(runtimeEvidence.failure) : null,
+					nextRetryAt: {scheduled: false, attempts: 0, maxAttempts: 3, delaySec: 0, nextAtSec: 0, exhausted: false},
+					evidenceLevel: 'unknown',
+					externalProbesSent: 0,
+					defaultExternalProbe: false
+				};
+			}
+			var mergedKv = mergeObj(rawKv, exportDraftKv());
+			var plan = typeof de.compileDnsExecPlan === 'function' ? de.compileDnsExecPlan({
+				store: {kv: mergedKv, epoch: epoch},
+				nodes: topology.nodes,
+				frontDomains: topology.frontDomains,
+				sources: topology.dnsSources,
+				dedicatedSources: topology.dedicatedSources,
+				choiceOrder: topology.choiceOrder,
+				scopeState: dnsExecScopeState || {},
+				edition: edition,
+				resourceDigest: resDigest,
+				secrets: extraSecrets
+			}) : null;
+			var hasRuntimeEv = runtimeEvidence && runtimeEvidence.available === true;
+			var evListeners = null;
+			if (hasRuntimeEv && isObj(runtimeEvidence.listeners) && (runtimeEvidence.listeners.udpReady !== null || runtimeEvidence.listeners.tcpReady !== null)) {
+				evListeners = {
+					udp: runtimeEvidence.listeners.udpReady,
+					tcp: runtimeEvidence.listeners.tcpReady
+				};
+			}
+			var evVerify = null;
+			if (hasRuntimeEv && isObj(runtimeEvidence.query) && runtimeEvidence.query.queryReady !== null && runtimeEvidence.query.queryReady !== undefined) {
+				evVerify = {
+					udpReady: isObj(runtimeEvidence.listeners) ? runtimeEvidence.listeners.udpReady : null,
+					tcpReady: isObj(runtimeEvidence.listeners) ? runtimeEvidence.listeners.tcpReady : null,
+					queryReady: runtimeEvidence.query.queryReady
+				};
+				if (runtimeEvidence.query.aReady !== undefined && runtimeEvidence.query.aReady !== null) {
+					evVerify.aReady = runtimeEvidence.query.aReady;
+				}
+				if (runtimeEvidence.query.aaaaReady !== undefined && runtimeEvidence.query.aaaaReady !== null) {
+					evVerify.aaaaReady = runtimeEvidence.query.aaaaReady;
+				}
+			}
+			var recIn = dnsExecReceipt;
+			if (!recIn && hasRuntimeEv && runtimeEvidence.state !== 'unknown') {
+				var recGuard = runtimeEvidence.guardState !== 'unknown'
+					? runtimeEvidence.guardState
+					: (runtimeEvidence.loadedVerified === true ? 'unchanged' : 'unknown');
+				var recRollback = runtimeEvidence.rollback !== 'unavailable'
+					? runtimeEvidence.rollback
+					: (runtimeEvidence.loadedVerified === true ? 'not_required' : 'unavailable');
+				recIn = {
+					requestId: runtimeEvidence.requestId || 'R_DNS_CFG',
+					state: runtimeEvidence.state,
+					savedRevision: runtimeEvidence.savedRevision !== null ? runtimeEvidence.savedRevision : epoch.savedRevision,
+					loadedRevision: runtimeEvidence.loadedRevision,
+					bootId: epoch.bootId,
+					wanEpoch: epoch.wanEpoch,
+					runEpoch: epoch.runEpoch,
+					components: {
+						dns: runtimeEvidence.loadedVerified ? 'verified' : (runtimeEvidence.process && runtimeEvidence.process.status === 'verified' ? 'verified' : 'unknown'),
+						config: (runtimeEvidence.generation && runtimeEvidence.generation.status) || 'unknown'
+					},
+					guardState: recGuard,
+					rollback: recRollback,
+					nextAction: runtimeEvidence.nextAction,
+					failure: runtimeEvidence.failure
+				};
+			}
+			var obs = de.buildPageObservation({
+				page: '#102',
+				plan: plan,
+				publishResult: dnsExecPublish,
+				receipt: recIn,
+				runtime: dnsExecRuntime,
+				listeners: evListeners,
+				verify: evVerify,
+				backoff: dnsExecBackoff,
+				lastFailure: dnsExecLastFailure || runtimeEvidence.failure,
+				idleConnection: dnsExecIdleConnection,
+				resourceDigest: resDigest,
+				secrets: extraSecrets
+			});
+			return mergeObj(obs, {available: true});
+		}
+
 		function getViewModel(route) {
 			var r = route === 'china' || route === 'smart' ? route : 'dns';
 			var activePlan = draft.values.ss_basic_dns_plan;
@@ -3322,6 +3450,7 @@
 				conflicts: conflicts,
 				validation: validation,
 				runtimeEvidence: deepClone(runtimeEvidence),
+				dnsExecObservation: getDnsExecObservation(r),
 				lastNotice: lastNotice ? redactTree(lastNotice, extraSecrets) : null,
 				lastPreview: lastPreview ? redactTree(lastPreview, extraSecrets) : null,
 				lastLoadedAction: lastLoadedAction ? redactTree(lastLoadedAction, extraSecrets) : null,
@@ -3342,6 +3471,7 @@
 			getEdition: function() { return edition; },
 			getSchema: function() { return schema; },
 			getCatalog: function() { return deepClone(catalog); },
+			getDnsExecObservation: getDnsExecObservation,
 			getUnrelatedDrafts: function() { return redactTree(deepClone(unrelatedDrafts), extraSecrets); },
 			getSanitizedKv: getSanitizedKv,
 			exportDraftKv: exportDraftKv,
@@ -4013,6 +4143,34 @@
 			evBox.appendChild(mkEl(doc, 'div', 'fss4-dns-line', '5. 防火墙：' + ev.firewall.detail));
 			if (ev.failure) {
 				evBox.appendChild(mkEl(doc, 'div', 'fss4-dns-error', '失败原因：[' + ev.failure.code + '] ' + (ev.failure.reason || ev.failure.path)));
+			}
+			if (vm.dnsExecObservation) {
+				var dObs = vm.dnsExecObservation;
+				var dBox = mkEl(doc, 'div', 'fss4-dns-group');
+				dBox.setAttribute('data-fss4-dns-exec-observation', '1');
+				if (!dObs.available) {
+					dBox.appendChild(mkEl(doc, 'div', 'fss4-dns-line',
+						'#125 节点 DNS 执行观测：未加载 Fss4DnsExec，当前保持只读降级（unknown，零外部探测）。'));
+				} else {
+					dBox.appendChild(mkEl(doc, 'div', 'fss4-dns-line',
+						'#125 期望方案=' + strVal(dObs.expected && dObs.expected.planName, 'unknown') +
+						' ｜ 已运行方案=' + strVal(dObs.running && dObs.running.planName, '未核验') +
+						' ｜ 状态=' + strVal(dObs.running && dObs.running.state, 'unknown') +
+						' ｜ 证据=' + strVal(dObs.evidenceLevel, 'unknown')));
+					dBox.appendChild(mkEl(doc, 'div', 'fss4-dns-line',
+						'#125 监听：UDP=' + strVal(dObs.listeners && dObs.listeners.udp && dObs.listeners.udp.status, 'unknown') +
+						' / TCP=' + strVal(dObs.listeners && dObs.listeners.tcp && dObs.listeners.tcp.status, 'unknown') +
+						' ｜ 资源摘要=' + strVal(dObs.resourceDigest && dObs.resourceDigest.expected, '-') +
+						'（运行=' + strVal(dObs.resourceDigest && dObs.resourceDigest.running, '未核验') + '）'));
+					dBox.appendChild(mkEl(doc, 'div', 'fss4-dns-line',
+						'#125 来源冲突=' + String((dObs.sourceConflicts || []).length) +
+						((dObs.sourceConflicts && dObs.sourceConflicts.length > 0)
+							? ('（' + dObs.sourceConflicts.map(function(c) { return c.domain + '[' + (c.sources || []).join(',') + ']'; }).join('；') + '）')
+							: '') +
+						' ｜ 上次失败=' + (dObs.lastFailure ? (dObs.lastFailure.code + '@' + dObs.lastFailure.path) : '无') +
+						' ｜ 下次重试=' + (dObs.nextRetryAt && dObs.nextRetryAt.scheduled ? (String(dObs.nextRetryAt.delaySec) + 's') : (dObs.nextRetryAt && dObs.nextRetryAt.exhausted ? '已达上限' : '无'))));
+				}
+				evBox.appendChild(dBox);
 			}
 			card.appendChild(evBox);
 			parent.appendChild(card);
