@@ -36,7 +36,7 @@ WORKFLOW = ROOT / ".github/workflows/build-release.yml"
 
 OLD_ROUTE_SHA = "532c9d16eeb8dfb26dc5bc64d5ed5f47346c8f339995ead4944da3fd24a1377f"
 NEW_ROUTE_SHA = "f51210bdd1e6815dd9769fe3b0dda6fb8b0abd3b94a9ae350fd5429e13383c05"
-CUSTOM_SECRET_FOR_TEST = "RealSecretPass-998877!"
+CUSTOM_SECRET_FOR_TEST = "fixture-redaction-canary"
 
 MARKERS = [
     B.PW_MARKER, B.UUID_MARKER, B.URL_MARKER, B.GRANT_MARKER,
@@ -557,13 +557,13 @@ process.stdout.write(JSON.stringify(out));
         out = self.run_node_json(script, {
             "currentConfig": {
                 "savedRevision": 20, "storageSchema": 2, "xrayVersion": "25.3.6",
-                "kv": {"ss_basic_dns_plan": "2", "ss_basic_password": "S3CR3T-PW-Current-12345", "ss_basic_proxy_ipv6": "1"},
+                "kv": {"ss_basic_dns_plan": "2", "ss_basic_password": "fixture-current-canary", "ss_basic_proxy_ipv6": "1"},
                 "nodes": [{"locator": 2, "identity": "identity-new-2"}],
             },
             "points": [{
                 "snapshotId": "RP_GOOD", "verified": True, "savedRevision": 18, "createdAtEpoch": 1790000000,
                 "storageSchema": 2, "xrayVersion": "25.1.1", "binaryRecoverable": False,
-                "kv": {"ss_basic_dns_plan": "1", "ss_basic_password": "S3CR3T-PW-Backup-987654", "ss_basic_proxy_ipv6": "0"},
+                "kv": {"ss_basic_dns_plan": "1", "ss_basic_password": "fixture-backup-canary", "ss_basic_proxy_ipv6": "0"},
                 "nodes": [{"locator": 2, "identity": "identity-old-2"}, {"locator": 41, "identity": "identity-41"}],
                 "references": {"system": "2", "rules": ["41"]},
             }],
@@ -580,8 +580,8 @@ process.stdout.write(JSON.stringify(out));
         self.assertEqual(out["draftFinal"]["handoff"]["scope"], "backup.restore")
         self.assertFalse(out["draftFinal"]["handoff"]["executed"])
         raw = json.dumps(out, ensure_ascii=False)
-        self.assertNotIn("S3CR3T-PW-Current-12345", raw)
-        self.assertNotIn("S3CR3T-PW-Backup-987654", raw)
+        self.assertNotIn("fixture-current-canary", raw)
+        self.assertNotIn("fixture-backup-canary", raw)
 
         # Real #104 restore load failure receipt -> protected + active guard + snapshot retained + manual reconcile view.
         sc, plan, env, gf = self.make_backup_sandbox("restore_fail", fault="load_fail")
@@ -708,6 +708,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/scripts/ss_fss4_roles.sh",
             "shadowsocks/scripts/ss_fss4_ref_lifecycle.sh",
             "shadowsocks/scripts/ss_fss4_bridge.sh",
+            "shadowsocks/scripts/ss_fss4_update_read.sh",
         ])
         forbidden_sh = {
             "shadowsocks/scripts/ss_fss4_change.sh",

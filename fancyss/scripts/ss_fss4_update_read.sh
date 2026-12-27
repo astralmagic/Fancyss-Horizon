@@ -1,0 +1,130 @@
+#!/bin/sh
+# #126 private, read-only reader. Standard input is a single #107 request ID.
+# No installer, package code, process control, general path arguments or DBus setters.
+set -eu
+LC_ALL=C
+export LC_ALL
+fail() { printf '{"ok":false,"code":"%s","businessWrites":0}\n' "$1"; exit 1; }
+root=
+if [ "${FSS4_TEST_MODE:-0}" = 1 ]; then
+	root="${FSS4_TEST_ROOT:-}"
+	case "$root" in /tmp/*) ;; *) fail INVALID_ROOT ;; esac
+fi
+ks="$root/jffs/.koolshare"
+txn="$ks/configs/fancyss/txn-v1"
+state="$txn/real-state.json"
+IFS= read -r rid || fail INVALID_TASK
+case "$rid" in ''|*[!a-zA-Z0-9_-]*) fail INVALID_TASK ;; esac
+[ "${#rid}" -le 64 ] || fail INVALID_TASK
+stage="$txn/update-read/$rid"
+meta="$stage/manifest.json"
+regular() { [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] && [ "$(readlink -f "$1")" = "$1" ]; }
+sha() { local line; line="$(sha256sum < "$1")" || return 1; printf '%s' "${line%% *}"; }
+size() { stat -c '%s' "$1"; }
+free() { df -Pk "$1" | awk 'NR==2 && $4 ~ /^[0-9]+$/ {printf "%.0f", $4*1024; found=1} END{if(!found)exit 1}'; }
+# Only the transaction owner can provision trust anchors. Never read a manifest from an archive.
+for dir in "$txn" "$txn/update-read" "$stage"; do
+	[ "$(readlink -f "$dir")" = "$dir" ] && [ "$(stat -c '%a' "$dir")" = 700 ] || fail UNTRUSTED_STAGE
+	[ "$(stat -c '%u' "$dir")" = "$(id -u)" ] || fail UNTRUSTED_STAGE
+done
+for file in "$state" "$meta" "$stage/archive" "$stage/config" "$stage/dependencies"; do
+	regular "$file" || fail FILE_MISSING
+done
+[ "$(size "$meta")" -le 32768 ] || fail INVALID_MANIFEST
+pin="$(sha "$meta")"
+jq -es --arg rid "$rid" '
+	def hash: type=="string" and test("^[a-f0-9]{64}$");
+	length==1 and (.[0] |
+	.requestId==$rid and (.scope=="package" or .scope=="xray" or .scope=="rules") and
+	(.version|type=="string" and test("^[0-9][0-9A-Za-z.+_-]{0,62}$")) and
+	(.archive|hash) and (.config|hash) and (.dependencies|hash) and
+	(.files|type=="object") and
+	(if .scope=="xray" then (.files|keys)==["xray"]
+	elif .scope=="rules" then (.files|keys)==["rules"]
+	else (.files|keys)==["plugin","websocketd","xray"] end) and
+	all(.files[]; (.current|hash) and (.candidate|hash)))' "$meta" >/dev/null || fail INVALID_MANIFEST
+asp="$ks/webs/Module_shadowsocks.asp"
+regular "$asp" && regular "$ks/ss/version" || fail FILE_MISSING
+arch="$(sed -n 's/^var PKG_ARCH="\([a-z0-9_]*\)".*/\1/p' "$asp")"
+edition="$(sed -n 's/^var PKG_TYPE="\([a-z]*\)".*/\1/p' "$asp")"
+case "$arch:$edition" in hnd:full|hnd:lite|hnd_v8:full|hnd_v8:lite) ;; *) fail PACKAGE_UNKNOWN ;; esac
+version="$(cat "$ks/ss/version")"
+case "$version" in ''|*[!a-zA-Z0-9.+_-]*) fail VERSION_UNKNOWN ;; esac
+rev="$(jq -er 'select(.schema==1)|.savedRevision|numbers|select(.>=0 and floor==.)' "$state")" || fail REVISION_UNKNOWN
+jq -e --arg a "$arch" --arg e "$edition" --arg v "$version" --argjson r "$rev" '
+	.arch==$a and .edition==$e and .currentVersion==$v and .savedRevision==$r' "$meta" >/dev/null || fail BASELINE_CHANGED
+# Hash the sorted private capture in memory. Never export original lines or put them in argv.
+config_hash() {
+	local values prefix part sum
+	values=
+	for prefix in ss_ ssconf_ fss_ ; do
+		part="$(dbus list "$prefix")" || return 1
+		values="$values
+$part"
+	done
+	sum="$(printf '%s\n' "$values" | awk 'NF' | sort | sha256sum)" || return 1
+	printf '%s' "${sum%% *}"
+}
+cfg="$(config_hash)" || fail CONFIG_UNKNOWN
+enable="$(dbus get ss_basic_enable)" || fail CONFIG_UNKNOWN
+case "$enable" in 1) enabled=true ;; 0) enabled=false ;; *) fail CONFIG_UNKNOWN ;; esac
+[ "$(sha "$stage/config")" = "$cfg" ] || fail CONFIG_CHANGED
+archive="$(sha "$stage/archive")"
+deps="$(sha "$stage/dependencies")"
+jq -e --arg a "$archive" --arg c "$cfg" --arg d "$deps" '
+	.archive==$a and .config==$c and .dependencies==$d' "$meta" >/dev/null || fail RECOVERY_MISMATCH
+data=false; dfree=0
+if [ -d "$root/data" ] && [ ! -L "$root/data" ] && [ "$(stat -c %d "$root/data")" != "$(stat -c %d "$root/jffs")" ]; then
+	data=true; dfree="$(free "$root/data")" || fail CAPACITY_UNKNOWN
+fi
+jfree="$(free "$root/jffs")" && tfree="$(free "$root/tmp")" || fail CAPACITY_UNKNOWN
+# Treat a foreign PID (or several competing PIDs) as ambiguous, never as the current service.
+running() {
+	local p path
+	p="$(pidof "$1" 2>/dev/null)" || { [ "$?" = 1 ] || return 1; printf false; return; }
+	case "$p" in ''|*[!0-9]*) return 1 ;; esac
+	path="$(readlink -f "$root/proc/$p/exe")" || return 1
+	[ "$path" = "$(readlink -f "$ks/bin/$1")" ] || return 1
+	printf true
+}
+service="$(running xray)" && ws="$(running websocketd)" || fail PROCESS_UNKNOWN
+rows='[]'
+for key in $(jq -r '.files|keys[]' "$meta"); do
+	case "$key" in
+		plugin) live="$ks/ss/ssconfig.sh" ;;
+		websocketd) live="$ks/bin/websocketd" ;;
+		xray) live="$ks/bin/xray" ;;
+		rules) live="$ks/ss/rules/gfwlist.gz" ;;
+		*) fail INVALID_MANIFEST ;;
+	esac
+	mount=/jffs
+	if [ -L "$live" ]; then
+		[ "$data" = true ] && [ "$key" = xray ] && [ "$(readlink -f "$live")" = "$root/data/xray" ] || fail UNTRUSTED_PATH
+		live="$root/data/xray"; mount=/data
+	fi
+	new="$stage/new-$key"; old="$stage/old-$key"
+	regular "$live" && regular "$new" && regular "$old" || fail FILE_MISSING
+	[ "$(stat -c '%d:%i' "$old")" != "$(stat -c '%d:%i' "$live")" ] || fail ROLLBACK_ALIAS
+	if [ "$key" = xray ] || [ "$key" = websocketd ]; then
+		[ -x "$new" ] && [ -x "$old" ] && [ -x "$live" ] || fail CORE_NOT_EXECUTABLE
+		for elf in "$live" "$new"; do
+			signature="$(od -An -t x1 -N 20 "$elf" | tr -d ' \n')"
+			case "$arch:$signature" in hnd:7f454c460101????????????????????????2800|hnd_v8:7f454c460201????????????????????????b700) ;; *) fail CORE_INCOMPATIBLE ;; esac
+		done
+	fi
+	ch="$(sha "$live")"; nh="$(sha "$new")"
+	[ "$ch" = "$(sha "$old")" ] || fail ROLLBACK_MISSING
+	jq -e --arg k "$key" --arg h "$ch" --arg n "$nh" '.files[$k]|.current==$h and .candidate==$n' "$meta" >/dev/null || fail FILE_MISMATCH
+	rows="$(printf '%s' "$rows" | jq -c --arg k "$key" --arg a "$arch" --arg m "$mount" --arg h "$ch" --arg n "$nh" \
+		--argjson b "$(size "$live")" --argjson z "$(size "$new")" '. + [{id:$k,arch:$a,present:true,currentPresent:true,executable:($k=="xray" or $k=="websocketd"),
+			currentMount:$m,installMount:$m,currentSha256:$h,rollbackSha256:$h,rollbackVerified:true,sha256:$n,expectedSha256:$n,currentBytes:$b,bytes:$z}]')"
+done
+[ "$pin" = "$(sha "$meta")" ] && [ "$cfg" = "$(config_hash)" ] && [ "$rev" = "$(jq -r .savedRevision "$state")" ] || fail BASELINE_CHANGED
+[ "$service" = "$(running xray)" ] && [ "$ws" = "$(running websocketd)" ] || fail PROCESS_UNKNOWN
+jq -c --argjson rows "$rows" --argjson enabled "$enabled" --argjson run "$service" --argjson ws "$ws" \
+	--argjson j "$jfree" --argjson t "$tfree" --argjson d "$dfree" --argjson data "$data" \
+	--argjson size "$(size "$stage/archive")" --argjson reserve "$(size "$stage/config")" --arg pin "$pin" '
+	{scope,requestId,manifestDigest:$pin,readOnly:true,businessWrites:0,dataAvailable:$data,freeBytes:{"/jffs":$j,"/tmp":$t,"/data":$d},
+	current:{arch,edition,version:.currentVersion,enabled:$enabled,serviceRunning:$run,websocketdRunning:$ws,configVerified:true,configDigest:.config,savedRevision},
+	candidate:{arch,edition,version,manifestVerified:true,archiveBytes:$size,sha256:.archive,expectedSha256:.archive,files:$rows,fileCount:($rows|length)},
+	recovery:{verified:true,version:.currentVersion,configDigest:.config,configBytes:$reserve,dependenciesVerified:true,sha256:.dependencies}}' "$meta"
