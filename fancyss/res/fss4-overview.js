@@ -118,5 +118,16 @@
         result.state = result.loaded === result.saved ? 'verified' : 'pending';
         return result;
     }
-    return {choices:choices,start:start,overview:overview,toggle:toggle,dnsReadback:dnsReadback};
+    function runtimeReadback(p) {
+        if (!p || p.schema !== 1 || p.kind !== 'xray-observation' || p.writes !== 0 ||
+            !revisionId(p.sampledAt) || !p.sampledAt || (p.listenerOwner !== null && p.listenerOwner !== true)) return null;
+        if (p.order === 'unknown') {
+            if (p.rules !== null || p.outbounds !== null) return null;
+        } else if (['matched','different'].indexOf(p.order) < 0 || !p.listenerOwner ||
+            !revisionId(p.rules) || !revisionId(p.outbounds) || !p.outbounds ||
+            p.rules > 8192 || p.outbounds > p.rules) return null;
+        return {owner:p.listenerOwner,order:p.order,rules:p.rules,outbounds:p.outbounds,
+            sampledAt:p.sampledAt,clientVerified:false,writes:0};
+    }
+    return {runtimeReadback:runtimeReadback,choices:choices,start:start,overview:overview,toggle:toggle,dnsReadback:dnsReadback};
 }));
