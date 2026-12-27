@@ -100,6 +100,40 @@ class Worker(unittest.TestCase):
         self.assertEqual(collect(5)["reason"], "QUERY_ORIGINAL")
         self.assertNotIn("ignored", self.state.read_text())
 
+    def test_producer_binding(self):
+        import time
+        root = self.root
+        def put(name, value):
+            p = root / name
+            p.parent.mkdir(exist_ok=True, parents=True)
+            p.write_text(value)
+            return p
+        for pid, mode, name in [(77, "daemon", "status-tool.pid"), (88, "serve", "status-tool-serve.pid")]:
+            put("var/run/" + name, str(pid))
+            put(f"proc/{pid}/stat", f"{pid} (status-tool) " + "1 " * 20)
+            (root / f"proc/{pid}/exe").symlink_to("/jffs/.koolshare/bin/status-tool")
+            put(f"proc/{pid}/cmdline", "status-tool\0" + mode +
+                "\0--state-file\0/tmp/upload/ss_status_daemon.json\0--foreign-proxy\0socks5://127.0.0.1:23456\0")
+        file = put("tmp/upload/ss_status_daemon.json", '{"results":[]}')
+        def capture():
+            return subprocess.run(["busybox", "ash", "-c", """
+. "$1/ss_fss4_runtime.sh" && . "$1/ss_fss4_status_read.sh"
+fss4_rt_owner() { echo proc; }
+fss4_status_capture "$PWD/private"
+""", "capture", str(HEALTH_SH.parent)], cwd=root,
+                env=dict(os.environ, FSS4_TEST_MODE="1", FSS4_TEST_ROOT=str(root)),
+                text=True, capture_output=True, timeout=10)
+        self.assertNotEqual(capture().returncode, 0)
+        (root / "var/run/status-tool.pid").unlink()
+        good = capture()
+        self.assertTrue(good.stdout.startswith("serve "), good)
+        self.assertEqual(file.read_bytes(), (root / "private").read_bytes())
+        os.utime(file, (1, time.time()-20))
+        self.assertNotEqual(capture().returncode, 0)
+        file.touch()
+        put("proc/88/cmdline", "status-tool\0serve\0")
+        self.assertNotEqual(capture().returncode, 0)
+
     def test_no_trigger(self):
         self.ctx["policyConfirmed"] = False
         self.tick(1, fail=True)

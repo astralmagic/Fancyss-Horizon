@@ -454,7 +454,8 @@ class Fss4HealthReviewTests(unittest.TestCase):
             state = store_dir / "worker.json"
             context = store_dir / "private.json"
             initial = dict(format=1, schema=2, policy=ctx["policy"], policyVersion=ctx["policyVersion"],
-                           pending=hl_res["plan"], startedAtMs=ctx["nowMs"])
+                           pending=hl_res["plan"], startedAtMs=ctx["nowMs"],
+                           health=self.run_pure("hl_initial_state(.; {})", EPOCH))
             state.write_text(json.dumps(initial))
             ctx["grant"]["revoked"] = True
 
@@ -486,6 +487,35 @@ class Fss4HealthReviewTests(unittest.TestCase):
             self.assertEqual(state.read_bytes(), claim)
             self.assertEqual(store_path.read_bytes(), loaded)
             self.assertEqual(spy_log.read_bytes(), b"")
+            # Only an actual query and independent branch proof together retire a claim.
+            q = receipt["data"]
+            epoch = {k: q.get(k, v) for k, v in EPOCH.items()}
+            ctx.update(currentEpoch=epoch, system="A:u8", nowMs=42000)
+            ctx["policy"]["backup"] = "A:u2"
+            ctx["policyVersion"] += 1
+            proof = {k: hl_res["plan"][k] for k in ("planId", "inputDigest", "followPathDigests", "requestId")}
+            ctx["receipt"] = dict(proof, status="loaded", epoch=epoch, system="A:u8", backup="A:u2",
+                                  fixedUnchanged=True, verified=True, endMonoMs=40000)
+
+            def reconcile():
+                context.write_text(json.dumps(ctx))
+                proc = subprocess.run(prefix + ["-c", '. "$1"; fss4_health_reconcile_pending "$2" "$3"',
+                                      "reconcile", str(HEALTH_SH), str(state), str(context)], capture_output=True,
+                                      env=dict(base_env, FSS4_COMMON_SH=str(HEALTH_SH.with_name("ss_fss4_common.sh"))),
+                                      timeout=60)
+                self.assertEqual(proc.returncode, 0, proc)
+                return json.loads(proc.stdout)
+            # The draft handoff is not the plan actually issued by change.preview.
+            self.assertEqual(reconcile()["reason"], "QUERY_ORIGINAL")
+            self.assertEqual(state.read_bytes(), claim)
+            ctx["receipt"].update(json.loads(claim)["dispatch"])
+            epoch["runEpoch"] += 1
+            self.assertEqual(reconcile()["reason"], "QUERY_ORIGINAL")
+            self.assertEqual(state.read_bytes(), claim)
+            epoch["runEpoch"] -= 1
+            self.assertEqual(reconcile()["reason"], "COOLDOWN", q)
+            self.assertIsNone(json.loads(state.read_text())["pending"])
+            self.assertEqual(store_path.read_bytes(), loaded)
             return receipt
         preview_req = hl_res["previewRequest"]
 
