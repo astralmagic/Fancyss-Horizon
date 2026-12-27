@@ -30,6 +30,26 @@ MD5NAME=md5_${PLATFORM}_${PKGTYPE}
 PACKAGE=fancyss_${PLATFORM}_${PKGTYPE}
 VERSION=version.json.js
 
+# Read back installed contents independently of installer output and WS markers.
+verify_update_install(){
+	local expected="$1" sum="$2" got
+	[ -n "$expected" ] && [ -n "$sum" ] &&
+	[ "$(cat /koolshare/ss/version)" = "$expected" ] &&
+	got="$(md5sum /koolshare/ss/ssconfig.sh)" && [ "${got%% *}" = "$sum" ] &&
+	[ "$(dbus get ss_basic_version_local)" = "$expected" ] &&
+	[ "$(dbus get softcenter_module_shadowsocks_version)" = "$expected" ] &&
+	[ "$(dbus get softcenter_module_shadowsocks_install)" = 4 ] &&
+	[ "$(dbus get softcenter_module_shadowsocks_name)" = shadowsocks ]
+}
+
+check_update_payload(){
+	local web=/tmp/shadowsocks/webs/Module_shadowsocks.asp
+	[ -n "$fancyss_version_online" ] && [ -s /tmp/shadowsocks/ss/ssconfig.sh ] &&
+	[ "$(cat /tmp/shadowsocks/ss/version)" = "$fancyss_version_online" ] &&
+	[ "$(tr -d '\r' < "$web" | sed -n 's/^var PKG_ARCH="\([^"]*\)".*/\1/p')" = "$PLATFORM" ] &&
+	[ "$(tr -d '\r' < "$web" | sed -n 's/^var PKG_TYPE="\([^"]*\)".*/\1/p')" = "$PKGTYPE" ]
+}
+
 install_fancyss(){
 	echo_date "开始解压压缩包..."
 	local status
@@ -45,12 +65,20 @@ install_fancyss(){
 		echo_date "解压失败或缺少 Xray，保留原安装。"
 		return 1
 	fi
+	local expected_sum
+	check_update_payload || { echo_date "更新包版本、架构、包型或服务脚本不符，未安装。"; return 1; }
+	expected_sum="$(md5sum /tmp/shadowsocks/ss/ssconfig.sh)" || return 1
 	echo_date "开始安装更新文件..."
 	echo "$$" >/tmp/fancyss_self_update_installing || return 1
 	sh /tmp/shadowsocks/install.sh
 	status=$?
 	[ "$status" = 0 ] || echo_date "安装脚本执行失败（$status），请检查上方日志！"
-	return "$status"
+	[ "$status" = 0 ] || return "$status"
+	verify_update_install "$fancyss_version_online" "${expected_sum%% *}" || {
+		echo_date "文件或登记回读不一致，请先核对原任务，勿重复安装。"
+		return 1
+	}
+	echo_date "安装文件和登记已回读，请另行核验服务与管理通信。"
 }
 
 restart_websocketd_after_update(){
@@ -143,15 +171,15 @@ update_ss(){
 
 case $2 in
 update)
-	true > /tmp/upload/ss_log.txt
+	if ! mkdir /tmp/fancyss_update.lock 2>/dev/null; then
+		http_response "$1"
+		exit 1
+	fi
+	[ -f /tmp/fancyss_pending_websocketd_restart ] || true > /tmp/upload/ss_log.txt
 	http_response "$1"
 	(
-		if ! mkdir /tmp/fancyss_update.lock 2>/dev/null; then
-			echo_date "已有更新任务，请稍后再试。" >> /tmp/upload/ss_log.txt
-			echo XU6J03M6 >> /tmp/upload/ss_log.txt
-			exit 1
-		fi
 		trap 'rmdir /tmp/fancyss_update.lock' EXIT
+		[ ! -f /tmp/fancyss_pending_websocketd_restart ] || exit 1
 		update_ss >> /tmp/upload/ss_log.txt 2>&1
 		status=$?
 		[ "$status" = 0 ] || echo_date "插件更新失败。" >> /tmp/upload/ss_log.txt
