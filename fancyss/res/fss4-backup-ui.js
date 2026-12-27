@@ -3927,7 +3927,7 @@
 			}
 
 			var isProt = data.state === 'protected' || data.guardState === 'active' || refEscalatedProtected;
-			var isUnk = data.state === 'unknown' || data.nextAction === 'reconcile';
+			var isUnk = needsOriginalQuery(data);
 
 			receiptState = {
 				latest: deepClone(data),
@@ -3954,6 +3954,15 @@
 		}
 
 		/* Keep private restore material out of the public receipt, even after a lost reply. */
+		function needsOriginalQuery(data) {
+			return includes(['accepted', 'saved', 'loading', 'unknown'], data.state) || data.nextAction === 'reconcile';
+		}
+
+		function validReply(data, requestId) {
+			return isObj(data) && data.requestId === requestId &&
+				(!Txn || typeof Txn.validateReceipt !== 'function' || Txn.validateReceipt(data, requestId));
+		}
+
 		function sendConfirmation(plan, requestId, meta) {
 			accounting.confirmCalls += 1;
 			var response;
@@ -3962,8 +3971,8 @@
 			} catch (ignore) { response = null; }
 			if (response && isObj(response.data)) {
 				if (response.kind === 'error' && response.data.retry !== 'query') return response;
-				if (response.kind === 'response' && response.data.requestId === requestId) {
-					if (response.data.state === 'unknown' || response.data.nextAction === 'reconcile') {
+				if (response.kind === 'response' && validReply(response.data, requestId)) {
+					if (needsOriginalQuery(response.data)) {
 						pendingOperation = {requestId: requestId, meta: meta};
 					}
 					return response;
@@ -4272,13 +4281,13 @@
 				return redactTree({ok: false, code: resp.data.code, path: resp.data.path, fault: resp.data, writes: 0}, allSecrets());
 			}
 			if (resp && resp.kind === 'response') {
-				if (!isObj(resp.data) || resp.data.requestId !== rid) return {ok: false, code: 'REQUEST_MISMATCH', writes: 0};
+				if (!validReply(resp.data, rid)) return {ok: false, code: 'REQUEST_MISMATCH', writes: 0};
 				/* A duplicate terminal query must not erase a protected reference check or clear twice. */
 				if (!pendingOperation && expected) {
 					return redactTree({ok: true, receipt: receiptState.latest, receiptState: receiptState, writes: 0}, allSecrets());
 				}
 				var meta = pendingOperation ? pendingOperation.meta : {scope: 'query'};
-				if (resp.data.state !== 'unknown' && resp.data.nextAction !== 'reconcile') pendingOperation = null;
+				if (!needsOriginalQuery(resp.data)) pendingOperation = null;
 				if (meta.scope === 'backup.clear' && resp.data.state === 'loaded') {
 					clearState.phase = 'completed';
 					accounting.clears += 1;
