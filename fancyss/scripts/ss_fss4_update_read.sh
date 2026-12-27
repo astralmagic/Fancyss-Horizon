@@ -22,6 +22,78 @@ regular() { [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] && [ "$(readlink -f "$1"
 sha() { local line; line="$(sha256sum < "$1")" || return 1; printf '%s' "${line%% *}"; }
 size() { stat -c '%s' "$1"; }
 free() { df -Pk "$1" | awk 'NR==2 && $4 ~ /^[0-9]+$/ {printf "%.0f", $4*1024; found=1} END{if(!found)exit 1}'; }
+# Validate a stable process and its own listening socket. Never infer management
+# availability from some other listener on the expected port.
+ws_owner() {
+	local pid inode fd target start proc="$root/proc"
+	pid="$(cat "$root/var/run/fancyss-websocketd.pid" 2>/dev/null)" || return 1
+	case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+	[ "$(readlink "$proc/$pid/exe")" = "$(readlink -f "$ks/bin/websocketd")" ] &&
+		[ -x "$ks/bin/websocketd" ] || return 1
+	start="$(awk '{print $22}' "$proc/$pid/stat")" || return 1
+	[ -n "$start" ] || return 1
+	for target in "$proc/net/tcp" "$proc/net/tcp6"; do
+		[ -r "$target" ] || continue
+		for inode in $(awk '$2 ~ /:0323$/ && $4 == "0A" && $10 ~ /^[1-9][0-9]*$/ {print $10}' "$target"); do
+			for fd in "$proc/$pid"/fd/*; do
+				if [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$inode]" ]; then
+					printf '%s-%s-%s' "$pid" "$start" "$inode"
+					return 0
+				fi
+			done
+		done
+	done
+	return 1
+}
+
+install_query() {
+	local dir="$ks/configs/fancyss/install-v1" path row latest=no ws=unknown files=unknown reg=unknown
+	local id version enabled digest phase registration service comm extra first
+	printf '%s\n' "$rid" | grep -Eq '^[0-9]{1,20}-[0-9]{1,10}$' || fail INVALID_TASK
+	[ "$(readlink -f "$dir")" = "$dir" ] && [ "$(stat -c '%a' "$dir")" = 700 ] &&
+		[ "$(stat -c '%u' "$dir")" = "$(id -u)" ] || fail UNTRUSTED_STAGE
+	path="$dir/$rid"
+	if [ ! -e "$path" ] && [ ! -L "$path" ]; then path="$dir/latest"; fi
+	regular "$path" && [ "$(size "$path")" -lt 512 ] && [ "$(stat -c '%a' "$path")" = 600 ] || fail TASK_UNKNOWN
+	row="$(cat "$path")" || fail TASK_UNKNOWN
+	[ "$(printf '%s\n' "$row" | wc -l)" -eq 1 ] || fail INVALID_RECEIPT
+	IFS=' ' read -r id version enabled digest phase registration service comm extra <<EOF
+$row
+EOF
+	[ "$id" = "$rid" ] || fail TASK_UNKNOWN
+	[ -z "$extra" ] && [ "${#digest}" = 32 ] || fail INVALID_RECEIPT
+	case "$digest" in *[!a-f0-9]*) fail INVALID_RECEIPT ;; esac
+	case "$version" in ''|*[!a-zA-Z0-9.+_-]*) fail INVALID_RECEIPT ;; esac
+	case "$enabled" in 0|1) ;; *) fail INVALID_RECEIPT ;; esac
+	case "$phase" in prepared|files_failed|files_verified|returned|repair) ;; *) fail INVALID_RECEIPT ;; esac
+	case "$registration" in pending|verified|repair) ;; *) fail INVALID_RECEIPT ;; esac
+	case "$service" in pending|unknown|disabled|restart_returned|failed) ;; *) fail INVALID_RECEIPT ;; esac
+	case "$comm" in unchanged|pending|failed|unknown) ;; *) fail INVALID_RECEIPT ;; esac
+	# History is immutable. Never attribute today's files or processes to an older task.
+	if regular "$dir/latest" && [ "$(cat "$dir/latest")" = "$row" ]; then
+		latest=yes
+		if regular "$ks/ss/ssconfig.sh" && regular "$ks/ss/version" &&
+			[ "$(cat "$ks/ss/version")" = "$version" ] &&
+			[ "$(md5sum < "$ks/ss/ssconfig.sh" | awk '{print $1}')" = "$digest" ]; then files=verified; fi
+		if [ "$(dbus get ss_basic_version_local)" = "$version" ] &&
+			[ "$(dbus get softcenter_module_shadowsocks_version)" = "$version" ] &&
+			[ "$(dbus get softcenter_module_shadowsocks_install)" = 4 ] &&
+			[ "$(dbus get softcenter_module_shadowsocks_name)" = shadowsocks ]; then reg=verified; fi
+		if first="$(ws_owner 2>/dev/null)" && [ -n "$first" ]; then
+			sleep 1
+			[ "$(ws_owner 2>/dev/null || true)" != "$first" ] || ws=listening
+		fi
+		[ "$(cat "$dir/latest")" = "$row" ] && [ "$(cat "$path")" = "$row" ] || fail TASK_CHANGED
+	fi
+	jq -cn --arg id "$id" --arg ver "$version" --arg en "$enabled" --arg phase "$phase" \
+		--arg reg "$registration" --arg srv "$service" --arg comm "$comm" --arg latest "$latest" \
+		--arg files "$files" --arg currentReg "$reg" --arg ws "$ws" \
+		'{v:1,method:"install.query",kind:"response",data:{requestId:$id,version:$ver,originalEnabled:($en=="1"),
+			phase:$phase,registration:$reg,service:$srv,communication:$comm,current:($latest=="yes"),
+			filesNow:$files,registrationNow:$currentReg,websocketNow:$ws,nextAction:"reconcile",writes:0}}'
+}
+if [ "${1:-}" = install-query ]; then install_query; exit 0; fi
+
 # Only the transaction owner can provision trust anchors. Never read a manifest from an archive.
 for dir in "$txn" "$txn/update-read" "$stage"; do
 	[ "$(readlink -f "$dir")" = "$dir" ] && [ "$(stat -c '%a' "$dir")" = 700 ] || fail UNTRUSTED_STAGE

@@ -402,6 +402,27 @@
 		return parseStrictJson(decoded);
 	}
 
+	function queryInstall(id, opts) {
+		if (typeof id !== 'string' || !/^[0-9]{1,20}-[0-9]{1,10}$/.test(id)) return Promise.resolve(null);
+		return postBridgeApi(['install-query',id],opts).then(function(raw) {
+			var r = decodeApiEnvelope(raw), d = r && r.data;
+			if (!d || r.v !== 1 || r.kind !== 'response' || r.method !== 'install.query' ||
+				d.requestId !== id || d.writes !== 0 || d.nextAction !== 'reconcile' ||
+				typeof d.current !== 'boolean' || typeof d.originalEnabled !== 'boolean' ||
+				typeof d.version !== 'string' || !/^[a-zA-Z0-9.+_-]{1,64}$/.test(d.version) ||
+				['prepared','files_failed','files_verified','returned','repair'].indexOf(d.phase) < 0 ||
+				['pending','verified','repair'].indexOf(d.registration) < 0 ||
+				['pending','unknown','disabled','restart_returned','failed'].indexOf(d.service) < 0 ||
+				['unchanged','pending','failed','unknown'].indexOf(d.communication) < 0) return null;
+			return {requestId:id, version:d.version, phase:d.phase, originalEnabled:d.originalEnabled,
+				registration:d.registration, service:d.service, communication:d.communication, current:d.current,
+				filesNow:d.current && d.filesNow === 'verified' ? 'verified' : 'unknown',
+				registrationNow:d.current && d.registrationNow === 'verified' ? 'verified' : 'unknown',
+				websocketNow:d.current && d.websocketNow === 'listening' ? 'listening' : 'unknown',
+				nextAction:'reconcile', writes:0};
+		}).catch(function() { return null; });
+	}
+
 	function probeRouterTransport(opts) {
 		opts = opts || {};
 		return postBridgeApi(['probe'], opts).then(function(httpRes) {
@@ -1032,6 +1053,7 @@
 		decodeBase64Utf8: decodeBase64Utf8,
 		parseFramedRpcReply: parseFramedRpcReply,
 		hasDuplicateJsonKey: hasDuplicateJsonKey,
+		queryInstall: queryInstall,
 		probeRouterTransport: probeRouterTransport,
 		createRouterTransport: createRouterTransport
 	};
