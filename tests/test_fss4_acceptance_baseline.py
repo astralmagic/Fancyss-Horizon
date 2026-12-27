@@ -1135,7 +1135,7 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         for entry in doc["phase0MethodEnvelopes"]:
             self.assertEqual(entry["envelopeDigest"], live_envs[entry["method"]]["datasetDigest"])
 
-        # Verify Phase 2 issues pass source/packaged while runtime_loaded/hardware stay untested; Phase 3/4 stay untested
+        # Verify Phase 2 issues pass source/packaged while runtime_loaded/hardware stay untested; Phase 3 credits only the four reviewed workbenches
         by_issue = {it["issue"]: it for it in doc["subIssues"]}
         for num, it in by_issue.items():
             if it["phase"] == 2:
@@ -1145,9 +1145,17 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
                 self.assertEqual(it["layers"]["hardware"], "untested", f"Phase 2 #{num}.hardware must be untested")
                 self.assertGreaterEqual(len(it["evidenceTests"]), 2, f"Phase 2 #{num} must list on-disk evidenceTests")
             if it["phase"] == 3:
+                reviewed = num in (104, 105, 124, 125)
                 for ln in VALID_LAYERS:
-                    self.assertEqual(it["layers"][ln], "untested", f"Phase 3 #{num}.{ln} must be untested")
-                self.assertEqual(it["evidenceTests"], [])
+                    expected = "pass" if reviewed and ln in ("source", "packaged") else "untested"
+                    self.assertEqual(it["layers"][ln], expected, f"Phase 3 #{num}.{ln}")
+                if reviewed:
+                    self.assertIn("tests/test_fss4_maintenance.py", it["evidenceTests"])
+                    self.assertGreaterEqual(len(it["evidenceTests"]), 4)
+                elif num == 126:
+                    self.assertEqual(it["evidenceTests"], ["tests/fss4_update_preflight.js"])
+                else:
+                    self.assertEqual(it["evidenceTests"], [])
             if it["phase"] == 4:
                 self.assertEqual(num, 93)
                 for ln in VALID_LAYERS:
