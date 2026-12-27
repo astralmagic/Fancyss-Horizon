@@ -211,7 +211,7 @@ hot_switch_node_eligible() {
 	if type fss_get_node_field_plain >/dev/null 2>&1; then
 		node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null || true)"
 		case "${node_type}" in
-		0|3|4|5|8)
+		0|3|4|5|8|10)
 			;;
 		*)
 			return 1
@@ -493,7 +493,20 @@ hot_switch_extract_outbound_addr() {
 	local outbound_file="$1"
 
 	[ -s "${outbound_file}" ] || return 0
-	run jq -r '[.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // empty' "${outbound_file}" 2>/dev/null
+	run jq -r '
+		def endpoint_host($raw):
+			if (($raw | type) != "string") or $raw == "" then ""
+			elif ($raw | startswith("[")) then
+				(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::[0-9]+)?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; "")))
+			elif ($raw | test("^[^:]+:[0-9]+$")) then ($raw | sub(":[0-9]+$"; ""))
+			else $raw end;
+		[
+			.settings.vnext[]?.address,
+			.settings.servers[]?.address,
+			.settings.address,
+			(.settings.peers[]?.endpoint // empty | endpoint_host(.))
+		] | map(select(type == "string" and length > 0)) | .[0] // empty
+	' "${outbound_file}" 2>/dev/null
 }
 
 hot_switch_collect_unlisted_domain() {

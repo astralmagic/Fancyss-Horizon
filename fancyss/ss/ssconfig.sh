@@ -88,7 +88,20 @@ refresh_runtime_context() {
 extract_xray_outbound_server_addr() {
 	local out_file="$1"
 	[ -s "${out_file}" ] || return 1
-	run jq -r '[.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // empty' "${out_file}" 2>/dev/null
+	run jq -r '
+		def endpoint_host($raw):
+			if (($raw | type) != "string") or $raw == "" then ""
+			elif ($raw | startswith("[")) then
+				(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::[0-9]+)?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; "")))
+			elif ($raw | test("^[^:]+:[0-9]+$")) then ($raw | sub(":[0-9]+$"; ""))
+			else $raw end;
+		[
+			.settings.vnext[]?.address,
+			.settings.servers[]?.address,
+			.settings.address,
+			(.settings.peers[]?.endpoint // empty | endpoint_host(.))
+		] | map(select(type == "string" and length > 0)) | .[0] // empty
+	' "${out_file}" 2>/dev/null
 }
 
 resolve_ipv6_exit_server_addr() {
@@ -245,6 +258,16 @@ refresh_schema2_secret_fields() {
 		if [ -n "${raw_password}" ] && [ "${raw_password}" != "${ss_basic_anytls_pass}" ]; then
 			ss_basic_anytls_pass="${raw_password}"
 		fi
+		;;
+	10)
+		local _l3_f="" _l3_v="" _l3_cur=""
+		for _l3_f in wg_secret_key wg_preshared_key wg_fm_pass masque_pass masque_warp_privkey; do
+			_l3_v="$(fss_get_node_field_plain "${current_node_id}" "${_l3_f}" 2>/dev/null)"
+			eval "_l3_cur=\"\${ss_basic_${_l3_f}:-}\""
+			if [ -n "${_l3_v}" ] && [ "${_l3_v}" != "${_l3_cur}" ]; then
+				eval "ss_basic_${_l3_f}=\"\${_l3_v}\""
+			fi
+		done
 		;;
 	esac
 }
@@ -891,7 +914,7 @@ get_ipv6_proxy_priority_mode() {
 ipv6_proxy_core_is_xray() {
 	[ "${ss_basic_mode}" = "7" ] && return 0
 	case "${ss_basic_type}" in
-	0|3|4|5|8)
+	0|3|4|5|8|10)
 		return 0
 		;;
 	esac
@@ -998,7 +1021,7 @@ ipv6_proxy_allows_proxy_aaaa() {
 
 ipv6_proxy_supported() {
 	case "${ss_basic_type}" in
-	0|1|3|4|5|6|7|8|9)
+	0|1|3|4|5|6|7|8|9|10)
 		return 0
 		;;
 	esac
@@ -1596,6 +1619,10 @@ init_protocol_config_paths() {
 		HY2_CONFIG_TEMP="/tmp/xray_tmp.json"
 		HY2_CONFIG_FILE="/koolshare/ss/xray.json"
 	fi
+	if [ "${ss_basic_type}" == "10" ];then
+		L3_CONFIG_TEMP="/tmp/xray_tmp.json"
+		L3_CONFIG_FILE="/koolshare/ss/xray.json"
+	fi
 }
 
 prepare_system() {
@@ -1758,6 +1785,7 @@ prepare_system() {
 	[ "${ss_basic_type}" == "3" ] && echo_date "ℹ️使用Xray-core运行vmess协议节点..."
 	[ "${ss_basic_type}" == "5" ] && echo_date "ℹ️使用Xray-core运行trojan协议节点..."
 	[ "${ss_basic_type}" == "8" ] && echo_date "ℹ️使用Xray-core运行hysteia2协议节点..."
+	[ "${ss_basic_type}" == "10" ] && echo_date "ℹ️使用Xray-core运行$(__get_type_abbr_name) L3隧道节点..."
 
 	if ! proxy_core_supports_udp && [ "${ss_basic_mode}" == "3" ];then
 		echo_date "$(proxy_core_udp_unsupported_name)不支持udp代理，因此不支持游戏模式，自动切换为大陆白名单模式！"
@@ -1876,6 +1904,13 @@ __get_type_abbr_name() {
 		;;
 	9)
 		echo "AnyTLS"
+		;;
+	10)
+		if [ "${ss_basic_l3_proto}" = "masque" ]; then
+			echo "MASQUE"
+		else
+			echo "WG"
+		fi
 		;;
 	esac
 }
@@ -2048,20 +2083,45 @@ extract_xray_like_server_field_from_json_text() {
 	local field="$2"
 
 	printf '%s' "${json_text}" | run jq -r --arg field "${field}" '
+		def split_host_port($raw):
+			if (($raw | type) != "string") or $raw == "" then
+				["", ""]
+			elif ($raw | startswith("[")) then
+				[
+					(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::(?<port>[0-9]+))?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; ""))),
+					(try ($raw | capture("^\\[[^\\]]+\\]:(?<port>[0-9]+)$").port) catch "")
+				]
+			elif ($raw | test("^[^:]+:[0-9]+$")) then
+				[
+					($raw | sub(":[0-9]+$"; "")),
+					($raw | capture(":(?<port>[0-9]+)$").port)
+				]
+			else
+				[$raw, ""]
+			end;
 		(.outbound // (.outbounds[0] // {})) as $ob
 		| ($ob.protocol // "") as $protocol
 		| if ($protocol == "vmess" or $protocol == "vless") then
 			if $field == "host" then
-				($ob.settings.vnext[0].address // "")
+				($ob.settings.vnext[0].address // $ob.settings.address // "")
 			else
-				(($ob.settings.vnext[0].port // "") | tostring)
+				(($ob.settings.vnext[0].port // $ob.settings.port // "") | tostring)
 			end
-		elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan") then
+		elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http") then
 			if $field == "host" then
-				($ob.settings.servers[0].address // "")
+				($ob.settings.servers[0].address // $ob.settings.address // "")
 			else
-				(($ob.settings.servers[0].port // "") | tostring)
+				(($ob.settings.servers[0].port // $ob.settings.port // "") | tostring)
 			end
+		elif ($protocol == "hysteria" or $protocol == "hysteria2" or $protocol == "masque") then
+			if $field == "host" then
+				($ob.settings.address // "")
+			else
+				(($ob.settings.port // "") | tostring)
+			end
+		elif ($protocol == "wireguard") then
+			(split_host_port($ob.settings.peers[0].endpoint // "")) as $hp
+			| if $field == "host" then $hp[0] else $hp[1] end
 		else
 			""
 		end
@@ -2072,7 +2132,7 @@ resolve_current_node_server_meta() {
 	local host="" port="" json_text="" relay_server=""
 
 	case "${ss_basic_type}" in
-	0|1|5)
+	0|1|5|10)
 		host="${ss_basic_server}"
 		port="${ss_basic_port}"
 		;;
@@ -2262,8 +2322,32 @@ rewrite_xray_like_outbound_server() {
 	vmess|vless)
 		cat "${config_file}" | run jq --arg addr "${target_addr}" '.outbounds[0].settings.vnext[0].address = $addr' > "${tmp_file}" || return 1
 		;;
-	socks|shadowsocks|trojan)
+	socks|shadowsocks|trojan|http)
 		cat "${config_file}" | run jq --arg addr "${target_addr}" '.outbounds[0].settings.servers[0].address = $addr' > "${tmp_file}" || return 1
+		;;
+	hysteria|hysteria2|masque)
+		cat "${config_file}" | run jq --arg addr "${target_addr}" '.outbounds[0].settings.address = $addr' > "${tmp_file}" || return 1
+		;;
+	wireguard)
+		cat "${config_file}" | run jq --arg addr "${target_addr}" '
+			def split_host_port($raw):
+				if (($raw | type) != "string") or $raw == "" then ["", ""]
+				elif ($raw | startswith("[")) then
+					[
+						(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::(?<port>[0-9]+))?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; ""))),
+						(try ($raw | capture("^\\[[^\\]]+\\]:(?<port>[0-9]+)$").port) catch "")
+					]
+				elif ($raw | test("^[^:]+:[0-9]+$")) then
+					[($raw | sub(":[0-9]+$"; "")), ($raw | capture(":(?<port>[0-9]+)$").port)]
+				else [$raw, ""] end;
+			def rewrite_ep($ep; $h):
+				split_host_port($ep) as $hp
+				| (if ($h | contains(":")) and (($h | startswith("[")) | not) then "[\($h)]" else $h end) as $fh
+				| if $hp[1] != "" then "\($fh):\($hp[1])" else $fh end;
+			if (.outbounds[0].settings.peers | type) == "array" and ((.outbounds[0].settings.peers | length) > 0) then
+				.outbounds[0].settings.peers[0].endpoint = rewrite_ep((.outbounds[0].settings.peers[0].endpoint // ""); $addr)
+			else . end
+		' > "${tmp_file}" || return 1
 		;;
 	*)
 		return 0
@@ -5947,13 +6031,20 @@ record_chain_bypass_addrs_from_config() {
 		record_chain_bypass_host_or_ip "${addr}"
 	done <<-EOF
 $(run jq -r '
+	def endpoint_host($raw):
+		if (($raw | type) != "string") or $raw == "" then ""
+		elif ($raw | startswith("[")) then
+			(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::[0-9]+)?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; "")))
+		elif ($raw | test("^[^:]+:[0-9]+$")) then ($raw | sub(":[0-9]+$"; ""))
+		else $raw end;
 	(.outbounds // [])
 	| map(select((.protocol // "") != "freedom" and (.protocol // "") != "blackhole" and (.protocol // "") != "dns"))
 	| map(
 		[
 			(.settings.vnext[]?.address // empty),
 			(.settings.servers[]?.address // empty),
-			(.settings.address // empty)
+			(.settings.address // empty),
+			(.settings.peers[]?.endpoint // empty | endpoint_host(.))
 		] | .[]
 	)
 	| map(select(type == "string" and length > 0))
@@ -5967,14 +6058,54 @@ EOF
 validate_chain_proxy_preflight() {
 	local cur_id="${ssconf_basic_node:-}"
 	local default_target="" webrtc_target="" ipv6_target="" rule_targets="" target="" base_id="" dialer_ov="" checked=" "
+	local v6_mode="" v6_node_id="" v6_node_name="" wline=""
 
 	[ -n "${cur_id}" ] || cur_id="$(fss_get_current_node_id)" || return 1
 	if ! fss_chain_resolve_node_hops "${cur_id}" >/dev/null; then
-		echo_date "❌节点 #${cur_id} 链式代理启动前校验失败：${FSS_CHAIN_ERROR_REASON}"
+		echo_date "❌节点 #${cur_id} 链式代理启动前校验失败（${FSS_CHAIN_ERROR_CODE}）：${FSS_CHAIN_ERROR_REASON}"
 		return 1
 	fi
-	[ "${ss_basic_mode}" = "7" ] || return 0
+	if [ -n "${FSS_CHAIN_WARNING_MESSAGES:-}" ]; then
+		while IFS= read -r wline; do
+			[ -n "${wline}" ] || continue
+			echo_date "⚠️链式代理提示：${wline}"
+		done <<-EOF
+${FSS_CHAIN_WARNING_MESSAGES}
+EOF
+	fi
+
+	if [ "${ss_basic_mode}" != "7" ]; then
+		if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && type fss_node_is_l3_tunnel >/dev/null 2>&1 && type fss_node_l3_has_v6 >/dev/null 2>&1; then
+			v6_mode="$(get_ipv6_proxy_outbound_mode 2>/dev/null || printf '%s' "${ss_basic_proxy_ipv6_outbound:-follow}")"
+			if [ "${v6_mode}" = "follow" ]; then
+				if fss_node_is_l3_tunnel "${cur_id}" && ! fss_node_l3_has_v6 "${cur_id}"; then
+					v6_node_name="$(fss_get_node_field_plain "${cur_id}" "name" 2>/dev/null)"
+					echo_date "❌IPv6 出口预检失败（L3_NO_V6_LOCAL_ADDR）：当前单节点 #${cur_id}${v6_node_name:+（${v6_node_name}）} 为纯 IPv4 L3 隧道，无法承接 IPv6 跟随流量；请补配 IPv6 隧道地址、将 IPv6 出口设为 reject（过滤 AAAA 回退 IPv4 L3），或改选双栈节点。"
+					return 1
+				fi
+			elif [ "${v6_mode}" = "node" ]; then
+				if type ipv6_proxy_resolve_node_id >/dev/null 2>&1; then
+					v6_node_id="$(ipv6_proxy_resolve_node_id 2>/dev/null)" || v6_node_id=""
+				else
+					v6_node_id="${ss_basic_proxy_ipv6_node:-}"
+				fi
+				if [ -n "${v6_node_id}" ] && fss_node_is_l3_tunnel "${v6_node_id}" && ! fss_node_l3_has_v6 "${v6_node_id}"; then
+					v6_node_name="$(fss_get_node_field_plain "${v6_node_id}" "name" 2>/dev/null)"
+					echo_date "❌IPv6 出口预检失败（L3_NO_V6_LOCAL_ADDR）：独立 IPv6 出口节点 #${v6_node_id}${v6_node_name:+（${v6_node_name}）} 为纯 IPv4 L3 隧道，未配置 IPv6 隧道地址；请补配 IPv6 地址、改选双栈节点或设为 reject。"
+					return 1
+				fi
+			fi
+		fi
+		return 0
+	fi
+
 	fss_require_shunt_lib || return 1
+	if type fss_shunt_validate_l3_ipv6_preflight >/dev/null 2>&1; then
+		if ! fss_shunt_validate_l3_ipv6_preflight; then
+			echo_date "❌分流 IPv6 L3 隧道启动前校验失败（${FSS_L3_IPV6_ERROR_CODE}）：${FSS_L3_IPV6_ERROR_REASON}"
+			return 1
+		fi
+	fi
 	rule_targets="$(fss_shunt_prepare_runtime list_targets)" || return 1
 	if type fss_shunt_get_effective_default_spec >/dev/null 2>&1; then
 		default_target="$(fss_shunt_get_effective_default_spec)" || return 1
@@ -5998,14 +6129,22 @@ validate_chain_proxy_preflight() {
 		esac
 		if type fss_chain_resolve_target_hops >/dev/null 2>&1; then
 			if ! fss_chain_resolve_target_hops "${base_id}" "${dialer_ov}" >/dev/null; then
-				echo_date "❌分流节点 #${target} 链式代理启动前校验失败：${FSS_CHAIN_ERROR_REASON}"
+				echo_date "❌分流节点 #${target} 链式代理启动前校验失败（${FSS_CHAIN_ERROR_CODE}）：${FSS_CHAIN_ERROR_REASON}"
 				return 1
 			fi
 		else
 			if ! fss_chain_resolve_node_hops "${base_id}" >/dev/null; then
-				echo_date "❌分流节点 #${target} 链式代理启动前校验失败：${FSS_CHAIN_ERROR_REASON}"
+				echo_date "❌分流节点 #${target} 链式代理启动前校验失败（${FSS_CHAIN_ERROR_CODE}）：${FSS_CHAIN_ERROR_REASON}"
 				return 1
 			fi
+		fi
+		if [ -n "${FSS_CHAIN_WARNING_MESSAGES:-}" ]; then
+			while IFS= read -r wline; do
+				[ -n "${wline}" ] || continue
+				echo_date "⚠️链式代理提示：${wline}"
+			done <<-EOF_W
+${FSS_CHAIN_WARNING_MESSAGES}
+EOF_W
 		fi
 	done <<-EOF
 ${default_target}
@@ -6139,7 +6278,10 @@ apply_xray_chain_proxy_to_config() {
 			else
 				($ob
 					| .streamSettings = ((.streamSettings // {}) | if type == "object" then . else {} end)
-					| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $dp}))
+					| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $dp})
+					| if (($ob.protocol // "") == "wireguard") and ((.settings | type) == "object") then
+						.settings.noKernelTun = true
+					  else . end)
 			end;
 		(.outbounds // []) as $base
 		| ($base | map(attach_dp(.; $dp))) as $patched_base
@@ -6223,7 +6365,7 @@ prepare_single_node_ipv6_outbound_json() {
 		done < "${ids_file}"
 	fi
 	rm -f "${ids_file}" >/dev/null 2>&1
-	srv_addr="$(run jq -r '[.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // empty' "${out_file}" 2>/dev/null)"
+	srv_addr="$(extract_xray_outbound_server_addr "${out_file}" 2>/dev/null)"
 	if [ -n "${srv_addr}" ]; then
 		FSS_IPV6_EXIT_SERVER_ADDR="${srv_addr}"
 	fi
@@ -8719,6 +8861,132 @@ creat_hy2_json(){
 	fi
 	type fss_xray_attach_hot_switch_skeleton >/dev/null 2>&1 && { fss_xray_attach_hot_switch_skeleton "${HY2_CONFIG_FILE}" "${ssconf_basic_node}" || true; }
 	fss_xray_apply_longrun_tuning "${HY2_CONFIG_FILE}" || true
+}
+
+creat_l3_json(){
+	local _l3_temp="${L3_CONFIG_TEMP:-/tmp/xray_tmp.json}"
+	local _l3_file="${L3_CONFIG_FILE:-/koolshare/ss/xray.json}"
+	local _l3_has_dialer="0"
+	local _l3_ob_json=""
+
+	if [ -z "${WEB_ACTION}" ]; then
+		if can_reuse_wan_xray_config "${_l3_file}" "${ssconf_basic_node}"; then
+			echo_date "检测到网络拨号/开机触发启动，不创建$(__get_type_abbr_name)配置文件，使用上次的配置文件！"
+			record_chain_bypass_addrs_from_config "${_l3_file}"
+			return 0
+		fi
+	else
+		echo_date "创建xray的$(__get_type_abbr_name) L3隧道配置文件到${_l3_file}"
+	fi
+
+	rm -rf "${_l3_temp}" "${_l3_file}"
+	type refresh_schema2_secret_fields >/dev/null 2>&1 && refresh_schema2_secret_fields
+
+	[ -n "${ss_basic_dialer_proxy:-}" ] && _l3_has_dialer="1"
+
+	_l3_ob_json="$(
+		L3_TAG="proxy" \
+		L3_PROTO="${ss_basic_l3_proto:-wireguard}" \
+		L3_SERVER="${ss_basic_server}" \
+		L3_ORIG_SERVER="${ss_basic_server_orig:-${ss_basic_server}}" \
+		L3_PORT="${ss_basic_port}" \
+		L3_DOMAIN_STRATEGY="${ss_basic_l3_domain_strategy:-ForceIP}" \
+		L3_REMOTE_DNS="${ss_basic_l3_remote_dns:-}" \
+		L3_FINALMASK_JSON="${ss_basic_l3_finalmask_json:-}" \
+		L3_FORCE_NO_KERNEL_TUN="0" \
+		L3_HAS_DIALER="${_l3_has_dialer}" \
+		WG_SECRET_KEY="${ss_basic_wg_secret_key:-}" \
+		WG_PUBLIC_KEY="${ss_basic_wg_public_key:-}" \
+		WG_PRESHARED_KEY="${ss_basic_wg_preshared_key:-}" \
+		WG_LOCAL_ADDR="${ss_basic_wg_local_addr:-}" \
+		WG_RESERVED="${ss_basic_wg_reserved:-}" \
+		WG_MTU="${ss_basic_wg_mtu:-1280}" \
+		WG_KEEPALIVE="${ss_basic_wg_keepalive:-25}" \
+		WG_NO_KERNEL_TUN="${ss_basic_wg_no_kernel_tun:-1}" \
+		WG_FM_MODE="${ss_basic_wg_fm_mode:-0}" \
+		WG_FM_PASS="${ss_basic_wg_fm_pass:-}" \
+		MASQUE_MODE="${ss_basic_masque_mode:-standard}" \
+		MASQUE_ALPN="${ss_basic_masque_alpn:-h3}" \
+		MASQUE_SNI="${ss_basic_masque_sni:-}" \
+		MASQUE_FINGERPRINT="${ss_basic_masque_fingerprint:-chrome}" \
+		MASQUE_PCS="${ss_basic_masque_pcs:-}" \
+		MASQUE_VCN="${ss_basic_masque_vcn:-}" \
+		MASQUE_HOST="${ss_basic_masque_host:-}" \
+		MASQUE_PATH="${ss_basic_masque_path:-}" \
+		MASQUE_USER="${ss_basic_masque_user:-}" \
+		MASQUE_PASS="${ss_basic_masque_pass:-}" \
+		MASQUE_WARP_PRIVKEY="${ss_basic_masque_warp_privkey:-}" \
+		MASQUE_WARP_PUBKEY="${ss_basic_masque_warp_pubkey:-}" \
+		MASQUE_LOCAL_ADDR="${ss_basic_masque_local_addr:-}" \
+		MASQUE_IP_STACK="${ss_basic_masque_ip_stack:-dual}" \
+		fss_build_l3_outbound_json
+	)"
+	if [ "$?" != "0" ] || [ -z "${_l3_ob_json}" ]; then
+		echo_date "❌生成 L3 隧道出站配置失败：${FSS_L3_BUILD_ERROR:-未知参数错误}"
+		close_in_five flag
+	fi
+
+	cat >"${_l3_temp}" <<-EOF
+		{
+		"log": {
+			"access": "none",
+			"error": "none",
+			"loglevel": "none"
+		},
+		"inbounds": [
+	EOF
+
+	gen_xray_dns_inbound "${_l3_temp}"
+
+	cat >>"${_l3_temp}" <<-EOF
+			{
+				"port": 23456,
+				"listen": "127.0.0.1",
+				"protocol": "socks",
+				"settings": {
+					"auth": "noauth",
+					"udp": true,
+					"ip": "127.0.0.1"
+				}
+			},
+			{
+				"listen": "0.0.0.0",
+				"port": 3333,
+				"protocol": "dokodemo-door",
+				"settings": {
+					"network": "tcp,udp",
+					"followRedirect": true
+				}
+			}
+		],
+		"outbounds": [
+	EOF
+	printf '%s\n' "${_l3_ob_json}" >> "${_l3_temp}"
+	cat >>"${_l3_temp}" <<-EOF
+		]
+		}
+	EOF
+
+	echo_date "解析xray的$(__get_type_abbr_name) L3隧道配置文件..."
+	run jq --tab . "${_l3_temp}" >/tmp/l3_para_tmp.txt 2>&1
+	if [ "$?" != "0" ];then
+		echo_date "json配置解析错误，错误信息如下："
+		echo_date $(cat /tmp/l3_para_tmp.txt)
+		echo_date "请更正你的错误然后重试！！"
+		close_in_five flag
+	fi
+	run jq --tab . "${_l3_temp}" >"${_l3_file}"
+	echo_date "解析成功！xray的$(__get_type_abbr_name) L3隧道配置文件成功写入到${_l3_file}"
+	if ! apply_xray_chain_proxy_to_config "${_l3_file}" "${ssconf_basic_node}"; then
+		echo_date "错误：注入链式代理配置到Xray配置文件失败！"
+		close_in_five flag
+	fi
+	if ! append_xray_ipv6_tproxy_inbound "${_l3_file}"; then
+		echo_date "错误：追加IPv6透明代理入口到Xray配置文件失败！"
+		close_in_five flag
+	fi
+	type fss_xray_attach_hot_switch_skeleton >/dev/null 2>&1 && { fss_xray_attach_hot_switch_skeleton "${_l3_file}" "${ssconf_basic_node}" || true; }
+	fss_xray_apply_longrun_tuning "${_l3_file}" || true
 }
 
 validate_hy2_speed_settings() {
@@ -13182,6 +13450,7 @@ apply_ss() {
 		[ "${ss_basic_type}" = "4" ] && creat_vless_json
 		[ "${ss_basic_type}" = "5" ] && creat_trojan_json
 		[ "${ss_basic_type}" = "8" ] && creat_hy2_json
+		[ "${ss_basic_type}" = "10" ] && creat_l3_json
 	fi
 	if [ -n "${FSS_IPV6_EXIT_SERVER_ADDR:-}" ] || [ -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ]; then
 		add_wan_bypass_ips_to_ignlist
@@ -13237,7 +13506,7 @@ apply_ss() {
 	local _fp_reuse_xray_live="0"
 	local _fp_x_conf="${XRAY_RUNTIME_CONF:-/koolshare/ss/xray.json}"
 	if [ "${shunt_hot_restart}" != "1" ] && [ "${ss_basic_fp_reuse_xray:-0}" = "1" ] && [ "${force_xray_process_restart:-0}" != "1" ] && type fss_fp_xray_input_sig >/dev/null 2>&1; then
-		if [ "${ss_basic_mode}" = "7" ] || [ "${ss_basic_type}" = "0" ] || [ "${ss_basic_type}" = "3" ] || [ "${ss_basic_type}" = "4" ] || [ "${ss_basic_type}" = "5" ] || [ "${ss_basic_type}" = "8" ]; then
+		if [ "${ss_basic_mode}" = "7" ] || [ "${ss_basic_type}" = "0" ] || [ "${ss_basic_type}" = "3" ] || [ "${ss_basic_type}" = "4" ] || [ "${ss_basic_type}" = "5" ] || [ "${ss_basic_type}" = "8" ] || [ "${ss_basic_type}" = "10" ]; then
 			local _fp_x_cand="" _fp_x_prev=""
 			_fp_x_cand="$(fss_fp_xray_input_sig "${_fp_x_conf}" 2>/dev/null || true)"
 			_fp_x_prev="$(fss_fp_read xray 2>/dev/null || true)"
@@ -13258,7 +13527,7 @@ apply_ss() {
 		fi
 	else
 		case "${ss_basic_type}" in
-		0|3|4)
+		0|3|4|10)
 			if [ "${_fp_reuse_xray_live}" != "1" ]; then
 				[ "${_fp_defer_kill}" = "1" ] && [ "${_fp_proxy_killed}" != "1" ] && { kill_proxy_only; _fp_proxy_killed="1"; }
 				start_xray || return 1
@@ -13896,7 +14165,7 @@ dns_udp_relay_targets_match_runtime() {
 		uses_xray="1"
 	else
 		case "${ss_basic_type}" in
-		0|3|4|5|8)
+		0|3|4|5|8|10)
 			uses_xray="1"
 			;;
 		esac
@@ -14456,7 +14725,7 @@ firewall_profile() {
 				core="xray"
 			fi
 			;;
-		3|4|5|8)
+		3|4|5|8|10)
 			core="xray"
 			;;
 		esac
@@ -14493,7 +14762,7 @@ firewall_profile_matches() {
 		active_core="${active_rest%%:*}"
 		active_tail="${active_rest#*:}"
 		case "${active_core}" in
-		0|3|4|5|8)
+		0|3|4|5|8|10)
 			active="${active_mode}:xray:${active_tail}"
 			;;
 		esac
@@ -14676,6 +14945,7 @@ reload_proxy_only() {
 		4) ( creat_vless_json ) || gen_rc=$? ;;
 		5) ( creat_trojan_json ) || gen_rc=$? ;;
 		8) ( creat_hy2_json ) || gen_rc=$? ;;
+		10) ( creat_l3_json ) || gen_rc=$? ;;
 		esac
 	fi
 	if [ "${gen_rc}" != "0" ]; then
@@ -14713,7 +14983,7 @@ reload_proxy_only() {
 		start_xray || return 1
 	else
 		case "${ss_basic_type}" in
-		0|3|4) start_xray || return 1 ;;
+		0|3|4|10) start_xray || return 1 ;;
 		1) start_ssr_redir || return 1 ;;
 		5) start_trojan || return 1 ;;
 		6) start_naive || return 1 ;;
@@ -14828,7 +15098,7 @@ reload_node_only() {
 			;;
 		*)
 			case "${ss_basic_type}" in
-			0|3|4|5|8)
+			0|3|4|5|8|10)
 				if [ "${ss_basic_type}" != "0" ] || [ "${ss_basic_ss_obfs}" != "tls" ]; then
 					local _hot_rc=0
 					local _node_domains_file="${FSS_NODE_DIRECT_RUNTIME_FILE:-/tmp/ss_node_domains.txt}"

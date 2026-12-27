@@ -131,7 +131,20 @@ hot_bypass_new_outbound_server() {
 	local resolved_ip=""
 
 	[ -s "${outbound_file}" ] || return 0
-	addr="$(run jq -r '[.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // empty' "${outbound_file}" 2>/dev/null)"
+	addr="$(run jq -r '
+		def endpoint_host($raw):
+			if (($raw | type) != "string") or $raw == "" then ""
+			elif ($raw | startswith("[")) then
+				(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::[0-9]+)?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; "")))
+			elif ($raw | test("^[^:]+:[0-9]+$")) then ($raw | sub(":[0-9]+$"; ""))
+			else $raw end;
+		[
+			.settings.vnext[]?.address,
+			.settings.servers[]?.address,
+			.settings.address,
+			(.settings.peers[]?.endpoint // empty | endpoint_host(.))
+		] | map(select(type == "string" and length > 0)) | .[0] // empty
+	' "${outbound_file}" 2>/dev/null)"
 	[ -n "${addr}" ] || return 0
 	case "${addr}" in
 	127.*|::1|localhost)
