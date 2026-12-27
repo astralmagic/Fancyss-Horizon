@@ -292,8 +292,15 @@ class Fss4MaintenanceTests(unittest.TestCase):
             "tests/fss4_dns_exec.js",
             "FSS4_DNS_EXEC_JS_BUSYBOX=1",
             "FSS4_BUSYBOX_APPLETS=1",
+            "tests/fss4_backup_ui.js",
+            "FSS4_BACKUP_UI_JS_BUSYBOX=1",
+            "tests/fss4_page_backup_ui.js",
         ):
             self.assertIn(req_test, p3_arm.group(1))
+        self.assertIn('"shadowsocks/res/fss4-backup.js"', wf)
+        self.assertIn('"shadowsocks/res/fss4-backup-ui.js"', wf)
+        self.assertIn('"/res/fss4-backup.js"', wf)
+        self.assertIn('"/res/fss4-backup-ui.js"', wf)
 
     def test_02_s107_05_backup_half_commit_guard_restored_real_shell(self) -> None:
         sc, plan, env, gf = self.make_backup_sandbox("s05", fault="mid_write")
@@ -645,6 +652,8 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         self.assertIn("fss4-imports.js", build_src)
         self.assertIn("fss4-cron-core.js", build_src)
         self.assertIn("fss4-dns-exec.js", build_src)
+        self.assertIn("fss4-backup.js", build_src)
+        self.assertIn("fss4-backup-ui.js", build_src)
         self.assertIn("ss_fss4_bridge.sh", build_src)
         js_case = re.search(r'for fss4_js in \./shadowsocks/res/fss4-\*\.js;[\s\S]*?case "\$\{fss4_js##\*/\}" in\s*\n\s*([A-Za-z0-9_.|-]+)\)', build_src)
         self.assertIsNotNone(js_case, "build.sh fss4-*.js allowlist case missing")
@@ -677,6 +686,8 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-imports.js",
             "shadowsocks/res/fss4-cron-core.js",
             "shadowsocks/res/fss4-dns-exec.js",
+            "shadowsocks/res/fss4-backup.js",
+            "shadowsocks/res/fss4-backup-ui.js",
         ):
             self.assertIn(req_js, allowlisted_js)
         self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
@@ -763,6 +774,8 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-dns-config.js").read(), (ROOT / "fancyss/res/fss4-dns-config.js").read_bytes())
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-cron-core.js").read(), (ROOT / "fancyss/res/fss4-cron-core.js").read_bytes())
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-dns-exec.js").read(), (ROOT / "fancyss/res/fss4-dns-exec.js").read_bytes())
+                        self.assertEqual(tf.extractfile("shadowsocks/res/fss4-backup.js").read(), (ROOT / "fancyss/res/fss4-backup.js").read_bytes())
+                        self.assertEqual(tf.extractfile("shadowsocks/res/fss4-backup-ui.js").read(), (ROOT / "fancyss/res/fss4-backup-ui.js").read_bytes())
                         self.assertIn("shadowsocks/res/shunt_manifest.json.js", names)
                         packed_manifest_bytes = tf.extractfile("shadowsocks/res/shunt_manifest.json.js").read()
                         src_manifest_bytes = (ROOT / "fancyss/res/shunt_manifest.json.js").read_bytes()
@@ -812,7 +825,11 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                     self.assertIn('data-fss4-cc-route="cron"', mod_text)
                     self.assertIn('data-fss4-cc-route="core"', mod_text)
                     self.assertNotRegex(mod_text, r'id="fss4-(?:cron-core-root|cron-main|core-main)"[^>]*data-fss4-hash')
-                    for script_id in ("fss4-maintenance-page-script", "fss4-shunt-rules-page-script", "fss4-dualstack-page-script", "fss4-wblist-page-script", "fss4-dns-config-page-script", "fss4-imports-page-script", "fss4-cron-core-page-script"):
+                    self.assertIn('id="fss4-backup-root"', mod_text)
+                    self.assertIn('id="fss4-backup-main"', mod_text)
+                    self.assertIn('data-fss4-backup-route="backup"', mod_text)
+                    self.assertNotRegex(mod_text, r'id="fss4-backup-(?:root|main)"[^>]*data-fss4-hash')
+                    for script_id in ("fss4-maintenance-page-script", "fss4-shunt-rules-page-script", "fss4-dualstack-page-script", "fss4-wblist-page-script", "fss4-dns-config-page-script", "fss4-imports-page-script", "fss4-cron-core-page-script", "fss4-backup-page-script"):
                         sm = re.search(rf'<script type="text/javascript" id="{script_id}">([\s\S]*?)</script>', mod_text)
                         self.assertIsNotNone(sm, f"{script_id} removed in {platform} {pkgtype}")
                         chk = subprocess.run([self.node_bin, "-e", "new (require('vm').Script)(require('fs').readFileSync(0,'utf8'))"],
