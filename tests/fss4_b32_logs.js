@@ -34,3 +34,42 @@ log.select('foreign');assert.equal(log.read().status,'paused');
 log.pause(false);assert.equal(log.poll().cursor,1);
 log.accept(log.poll());assert.equal(log.download(0,10),null);
 console.log('PASS #103 logs');
+async function history() {
+    const book=M.logs(1000);
+    const mock = text=>({status:200,text:()=>Promise.resolve(text)});
+    for (const name of M.sources) {
+        book.select(name);
+        let path;
+        const get = (url,options)=>{
+            path=url;
+            assert.equal(options.method,'GET');
+            assert.equal(options.redirect,'error');
+            return mock(({foreign:'⌚12:23:34 ➡️ hidden.invalid ⏱ 0 ms 🌎 204 OK ✈️ node',
+                domestic:'⌚12:23:34 ➡️ hidden.invalid ⏱ --- ms 🌎 0 failed',
+                dig:';; ->>HEADER<<- status: REFUSED, id: 9',resolver:'1 192.0.2.2 mainland_ip! hidden.invalid'})[name] ||
+                '【20261227 20:01:02】: 开始检查 hidden.invalid\nXU6J03M6');
+        };
+        assert.ok(await book.refresh(get,'apple-cn'));
+        assert.match(path,/^\/_temp\/[a-z_]+\.txt$/);
+        assert.ok(await book.refresh(get,'apple-cn'));
+        const view=book.read();
+        assert.equal(view.items.length,1);
+        assert.equal(view.items[0].version,null);
+        assert.doesNotMatch(JSON.stringify([view,book.download(0,Number.MAX_SAFE_INTEGER)]),/hidden|192\.0|node/);
+        assert.ok(!await book.refresh(()=>mock('<html>login</html>'),'apple-cn'));
+        assert.equal(book.read().status,'failed');
+        assert.equal(book.download(0,Number.MAX_SAFE_INTEGER),null);
+    }
+    book.select('resolver');
+    assert.equal(await book.refresh(()=>assert.fail(),'../other'),false);
+    book.select('foreign');
+    let settle;
+    const late=book.refresh(()=>new Promise(r=>{settle=r;}));
+    await Promise.resolve();
+    book.pause(true); settle(mock(''));
+    assert.ok(!await late);
+    book.pause(false);
+    assert.ok(await book.refresh(()=>mock('')));
+    assert.equal(book.read().items.length,0);
+}
+history().then(()=>console.log('PASS #103 fixed history sources')).catch(e=>{console.error(e);process.exitCode=1;});
