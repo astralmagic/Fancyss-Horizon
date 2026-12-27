@@ -63,6 +63,43 @@ class Worker(unittest.TestCase):
             self.assertEqual(self.tick(6)["cooldownUntilMs"], 100000)
             self.assertIsNone(json.loads(self.state.read_text())["pending"])
 
+    def test_status_collector(self):
+        import hashlib
+        import shutil
+        ctx = self.ctx
+        file = self.root / "daemon.json"
+        def collect(seq, *, owned=True, duplicate=False, stale=False, timeout=True):
+            row = dict(name="foreign4", ok=False, status_code=0, elapsed_ms=5200)
+            rows = [row, dict(name="foreign6", ok=True), dict(name="china", ok=True)]
+            if duplicate:
+                rows.append(row)
+            file.write_text(json.dumps(dict(seq=seq, results=rows)))
+            s = sample("s" + str(seq), seq)
+            ctx["nowMs"] = s["monoMs"] + 1000
+            ctx["currentSample"] = sample("ignored", 300)
+            ctx["statusBinding"] = dict(s, processVerified=owned, listenerVerified=True,
+                                        failure="timeout" if timeout else "framework",
+                                        sha256=hashlib.sha256(file.read_bytes()).hexdigest())
+            if stale:
+                file.write_text("{}")
+            (self.root / "context").write_text(json.dumps(ctx))
+            r = subprocess.run([shutil.which("busybox"), "ash", "-c", """
+                . "$1"
+                fss4_health_status_tick "$PWD/worker" "$PWD/context" "$PWD/daemon.json" 9>>"$PWD/fss4.writer"
+                """, "collector", str(HEALTH_SH)], cwd=self.root,
+                env=dict(os.environ, TMPDIR=str(self.root), FSS4_TEST_MODE="1",
+                         FSS4_COMMON_SH=str(HEALTH_SH.with_name("ss_fss4_common.sh"))),
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r)
+            return json.loads(r.stdout)
+        for bad in (dict(owned=False), dict(duplicate=True), dict(stale=True), dict(timeout=False)):
+            self.assertEqual(collect(1, **bad)["decision"], "hold")
+        for n in range(1, 5):
+            self.assertIsNone(collect(n)["requestId"])
+        self.assertEqual(collect(5)["decision"], "submitted")
+        self.assertEqual(collect(5)["reason"], "QUERY_ORIGINAL")
+        self.assertNotIn("ignored", self.state.read_text())
+
     def test_no_trigger(self):
         self.ctx["policyConfirmed"] = False
         self.tick(1, fail=True)
