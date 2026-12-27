@@ -989,6 +989,32 @@ fss4_upd_stability() {
 # Materialize the complete private preimage, including non-text dependencies.
 # Only scopeState (pinned by #107) selects this mode. No client path, archive
 # extraction or execution. The result is an isolated tree, never a live mount.
+# Internal recovery step under #107. Never activate the sandbox image on an
+# installed system. The original candidate is retained across both renames.
+fss4_upd_activate_tree() (
+	[ "${FSS4_TEST_MODE:-0}" = 1 ] && [ -n "${FSS4_MOCK_STORE_FILE:-}" ] || return 1
+	local base active saved next path expected
+	fss4_update_is_hex64 "$FSS4_UPD_RHASH" || return 1
+	base="$FSS4_TXN_DIR/update-images/$FSS4_UPD_RHASH"
+	active="$base/active"; saved="$base/displaced"; next="$base/restored"
+	[ "$(readlink -f "$base")" = "$base" ] && [ "$(stat -c %a "$base")" = 700 ] || return 1
+	for path in "$active" "$saved" "$next"; do
+		[ ! -L "$path" ] || return 1
+		[ ! -e "$path" ] || { [ -d "$path" ] && [ "$(stat -c %u "$path")" = "$(id -u)" ] &&
+			[ "$(stat -c %a "$path")" = 700 ]; } || return 1
+	done
+	expected="$("$FSS4_UPD_JQ" -er --arg id "$FSS4_UPD_RID" 'select(.requestId==$id) | .binaryBackupDigest' "$FSS4_UPD_JFILE")" || return 1
+	[ "$(fss4_update_sha_file "$FSS4_UPD_BFILE" "$FSS4_UPD_SHA")" = "$expected" ] || return 1
+	if [ -d "$next" ]; then
+		fss4_upd_recovery_image staged || return 1
+		if [ ! -d "$saved" ]; then
+			[ -d "$active" ] && mv "$active" "$saved" && sync || return 1
+		fi
+		[ ! -e "$active" ] && mv "$next" "$active" && sync || return 1
+	fi
+	[ -d "$saved" ] && [ -d "$active" ] && fss4_upd_recovery_image active
+)
+
 fss4_upd_recovery_image() (
 	umask 077
 	local mode="$1" base src tmp dest list file path sum size bits from to count
@@ -997,11 +1023,22 @@ fss4_upd_recovery_image() (
 	src="$base/before"
 	dest="$base/restored"
 	list="$FSS4_UPD_WORK/image.tsv"
+	if [ "$mode" = restore ] && [ "${FSS4_UPD_ACTIVATE:-false}" = true ] &&
+		{ [ -d "$dest" ] || [ -d "$base/displaced" ]; }; then
+		fss4_upd_activate_tree
+		return $?
+	fi
 	for path in "$base" "$src"; do
 		[ -d "$path" ] && [ "$(readlink -f "$path")" = "$path" ] &&
 			[ "$(stat -c %a "$path")" = 700 ] && [ "$(stat -c %u "$path")" = "$(id -u)" ] || return 1
 	done
-	[ ! -e "$dest" ] && [ ! -L "$dest" ] || return 1
+	case "$mode" in
+		staged) src="$dest" ;;
+		active) src="$base/active" ;;
+		check|restore) [ ! -e "$dest" ] && [ ! -L "$dest" ] || return 1 ;;
+		*) return 1 ;;
+	esac
+	[ "$(readlink -f "$src")" = "$src" ] || return 1
 	"$FSS4_UPD_JQ" -er '
 	  . as $b | .files as $f |
 	  select(.kind == "fss4-update-binbackup" and ($f|length)>0 and
@@ -1018,6 +1055,11 @@ fss4_upd_recovery_image() (
 		tmp="$(fss4_mktemp_dir recovery "$base")" || return 1
 		trap 'rm -rf "$tmp"' EXIT
 	fi
+	if [ "$mode" = staged ] || [ "$mode" = active ]; then
+		# Recheck the complete file set, including unexpected links and FIFOs.
+		find "$src" ! -type d -print > "$FSS4_UPD_WORK/image.entries" || return 1
+		[ "$(wc -l < "$FSS4_UPD_WORK/image.entries")" -eq "$(wc -l < "$list")" ] || return 1
+	fi
 	count=0
 	while IFS="$(printf '\t')" read -r path sum size; do
 		from="$src$path"
@@ -1029,6 +1071,9 @@ fss4_upd_recovery_image() (
 		[ "$(stat -c '%s:%h' "$from")" = "$size:1" ] &&
 			[ "$(fss4_update_sha_file "$from" "$FSS4_UPD_SHA")" = "$sum" ] || return 1
 		bits="$(stat -c %a "$from")" || return 1
+		if [ "$mode" = staged ] || [ "$mode" = active ]; then
+			[ "$(stat -c %a "$base/before$path")" = "$bits" ] || return 1
+		fi
 		case "$bits" in 600|644|700|755) ;; *) return 1 ;; esac
 		case "$path" in /data/xray|*/bin/xray|*/bin/websocketd|*/ssconfig.sh) [ -x "$from" ] || return 1 ;; esac
 		count=$((count + 1))
@@ -1047,6 +1092,7 @@ fss4_upd_recovery_image() (
 		fi
 		mv "$tmp" "$dest" || return 1
 		trap - EXIT
+		if [ "${FSS4_UPD_ACTIVATE:-false}" = true ]; then fss4_upd_activate_tree || return 1; fi
 	fi
 )
 
@@ -1452,8 +1498,20 @@ fss4_update_exec_inner() (
 		return $?
 	fi
 
-	local FSS4_UPD_HAS_IMAGE
+	local FSS4_UPD_HAS_IMAGE FSS4_UPD_ACTIVATE
+	FSS4_UPD_ACTIVATE="$("$jq_bin" -r '.recoveryActivation==true' "$FSS4_UPD_INIT_SS")" || return 1
 	FSS4_UPD_HAS_IMAGE="$("$jq_bin" -r 'if has("recoveryImage") then (.recoveryImage|if type=="boolean" then tostring else "invalid" end) else "false" end' "$FSS4_UPD_INIT_SS")" || return 1
+	if [ "$FSS4_UPD_ACTIVATE" = true ]; then
+		local image_dir="$FSS4_TXN_DIR/update-images/$FSS4_UPD_RHASH"
+		if [ "$FSS4_UPD_HAS_IMAGE" != true ] || [ "${FSS4_TEST_MODE:-0}" != 1 ] ||
+			[ ! -d "$image_dir/active" ] || [ -L "$image_dir/active" ] ||
+			[ "$(stat -c %a "$image_dir/active")" != 700 ] ||
+			[ -e "$image_dir/displaced" ] || [ -L "$image_dir/displaced" ]; then
+			fss4_upd_step "persist_recovery" "failed"
+			fss4_upd_fail_simple "OLD_BINARY_UNRECOVERABLE" "recoveryImage" "repair"
+			return $?
+		fi
+	fi
 	if [ "$FSS4_UPD_HAS_IMAGE" != false ] && {
 		[ "$FSS4_UPD_HAS_IMAGE" != true ] || ! fss4_upd_recovery_image check
 	}; then

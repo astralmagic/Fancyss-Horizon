@@ -44,11 +44,18 @@ async function main() {
         put(root+'/bin/dbus','#!/bin/sh\n[ "$1" = get ] || exit 1\ncase "$2" in *version*) echo 4.0;; *_install) echo 4;; *_name) echo shadowsocks;; esac\n',0o700);
         const env={...process.env,FSS4_SKIP_BASE_SH:'1',FSS4_TEST_MODE:'1',FSS4_TEST_ROOT:root,
             PATH:root+'/bin:'+process.env.PATH};
-        function query() {
-            const out=cp.execFileSync('busybox',['ash','fancyss/scripts/ss_fss4_bridge.sh','123','install-query',id],{env,encoding:'utf8'});
+        function query(key=id) {
+            const out=cp.execFileSync('busybox',['ash','fancyss/scripts/ss_fss4_bridge.sh','123','install-query',key],{env,encoding:'utf8'});
             return JSON.parse(Buffer.from(out.trim(),'base64url').toString());
         }
+        const boot='/proc/sys/kernel/random/boot_id';
+        put(root+boot,fs.readFileSync(boot));
         const first=query().data;
+        assert.equal(first.bootRelation,'same');
+        put(root+boot,'00000000-1111-2222-3333-444444444444');
+        assert.equal(query().data.bootRelation,'changed');
+        assert.equal(query().data.interrupted,false);
+        assert.ok(!JSON.stringify(query()).includes('1111-2222'));
         assert.equal(first.current,true);
         assert.equal(first.filesNow,'verified');
         assert.equal(first.registrationNow,'verified');
@@ -66,6 +73,9 @@ async function main() {
         put(ks+'/ss/ssconfig.sh','changed');
         assert.equal(query().data.filesNow,'unknown');
         assert.equal(run('999-2','prepared').status,0);
+        assert.equal(query('999-2').data.interrupted,true);
+        put(dir+'/777-8','777-8 4.0 0 '+sum+' prepared pending pending pending');
+        assert.equal(query('777-8').data.bootRelation,'unknown');
         const prev=query().data;
         assert.equal(prev.requestId,id);
         assert.equal(prev.current,false);
