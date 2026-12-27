@@ -167,6 +167,9 @@ GET_TYPE_DIST_NAME(){
 	9)
 		echo "anytls"
 		;;
+	10)
+		echo "l3"
+		;;
 	*)
 		echo "未知"
 		;;
