@@ -267,6 +267,8 @@ class Fss4MaintenanceTests(unittest.TestCase):
         self.assertEqual(total_pr_jobs, 17)
         self.assertIn('"shadowsocks/res/fss4-dns-exec.js"', wf)
         self.assertIn('"/res/fss4-dns-exec.js"', wf)
+        self.assertIn('"shadowsocks/res/fss4-shunt-exec.js"', wf)
+        self.assertIn('"/res/fss4-shunt-exec.js"', wf)
         p2_arm = re.search(r"\n\s+phase2-workbenches\)\n([\s\S]*?)\n\s+;;", wf)
         self.assertIsNotNone(p2_arm, "phase2-workbenches case arm missing")
         for req_test in (
@@ -295,6 +297,8 @@ class Fss4MaintenanceTests(unittest.TestCase):
             "tests/fss4_backup_ui.js",
             "FSS4_BACKUP_UI_JS_BUSYBOX=1",
             "tests/fss4_page_backup_ui.js",
+            "tests/fss4_shunt_exec.js",
+            "FSS4_SHUNT_EXEC_JS_BUSYBOX=1",
         ):
             self.assertIn(req_test, p3_arm.group(1))
         self.assertIn('"shadowsocks/res/fss4-backup.js"', wf)
@@ -654,6 +658,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         self.assertIn("fss4-dns-exec.js", build_src)
         self.assertIn("fss4-backup.js", build_src)
         self.assertIn("fss4-backup-ui.js", build_src)
+        self.assertIn("fss4-shunt-exec.js", build_src)
         self.assertIn("ss_fss4_bridge.sh", build_src)
         js_case = re.search(r'for fss4_js in \./shadowsocks/res/fss4-\*\.js;[\s\S]*?case "\$\{fss4_js##\*/\}" in\s*\n\s*([A-Za-z0-9_.|-]+)\)', build_src)
         self.assertIsNotNone(js_case, "build.sh fss4-*.js allowlist case missing")
@@ -688,6 +693,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/res/fss4-dns-exec.js",
             "shadowsocks/res/fss4-backup.js",
             "shadowsocks/res/fss4-backup-ui.js",
+            "shadowsocks/res/fss4-shunt-exec.js",
         ):
             self.assertIn(req_js, allowlisted_js)
         self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
@@ -776,6 +782,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-dns-exec.js").read(), (ROOT / "fancyss/res/fss4-dns-exec.js").read_bytes())
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-backup.js").read(), (ROOT / "fancyss/res/fss4-backup.js").read_bytes())
                         self.assertEqual(tf.extractfile("shadowsocks/res/fss4-backup-ui.js").read(), (ROOT / "fancyss/res/fss4-backup-ui.js").read_bytes())
+                        self.assertEqual(tf.extractfile("shadowsocks/res/fss4-shunt-exec.js").read(), (ROOT / "fancyss/res/fss4-shunt-exec.js").read_bytes())
                         self.assertIn("shadowsocks/res/shunt_manifest.json.js", names)
                         packed_manifest_bytes = tf.extractfile("shadowsocks/res/shunt_manifest.json.js").read()
                         src_manifest_bytes = (ROOT / "fancyss/res/shunt_manifest.json.js").read_bytes()
