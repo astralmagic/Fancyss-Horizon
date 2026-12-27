@@ -30,9 +30,9 @@ class ShuntProbeTests(unittest.TestCase):
             dict(type="field", ruleTag="fss_default", network="tcp,udp", outboundTag="proxy44_d0"),
         ]
         config = dict(routing=dict(rules=rules), outbounds=[
-            {"tag": t} for t in ("api", "proxy44", "proxy44_d0", "proxy49")
+            {"tag": t} for t in ("api", "proxy44", "proxy44_d0", "proxy49", "proxy49_d0")
         ])
-        for fault in ("ok", "revert", "ignored", "drift", "content", "missing"):
+        for fault in ("ok", "after_default", "pending", "revert", "ignored", "drift", "content", "missing"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / "xray.json").write_text(json.dumps(config))
@@ -45,7 +45,9 @@ FSS_SHUNT_RUNTIME_OUTBOUND_DIR=empty
 hot_require_ready() { :; }
 hot_log() { echo "$*"; }
 hot_proxy_domains_sig() { echo same; }
-fss_shunt_get_effective_default_spec() { echo 44:NONE; }
+fallback=44
+fss_shunt_get_effective_default_spec() { echo "${1:-$fallback}:NONE"; }
+hot_node_needs_helper() { return 1; }
 fss_shunt_target_outbound_tag() { echo "proxy$1" | sed 's/:NONE/_d0/'; }
 fss_shunt_rule_backend() { echo text; }
 fss_shunt_target_is_special() { return 1; }
@@ -59,6 +61,7 @@ hot_build_next_state() {
     fss_shunt_write_hot_reload_state "$HOT_NEXT_FILE"
 }
 hot_ensure_targets_loaded() {
+    [ -z "$1" ] || return 0
     [ "$fault" != missing ] || return 0
     jq '.outbounds += [{"tag":"proxy53"}]' xray.json > injected && mv injected xray.json
 }
@@ -78,8 +81,15 @@ echo domain:two.test > two.domains
 dest=44
 ss_basic_shunt_rule_ts=101
 hot_reload_seed
+if [ "$fault" = after_default ] || [ "$fault" = pending ]; then
+    fallback=49
+    hot_switch_default_node "$fallback" stage
+    cp applied.tsv after_switch
+fi
 dest=53
 ss_basic_shunt_rule_ts=102
+# The default switch may have committed this timestamp before the rule edit ran.
+if [ "$fault" = pending ]; then echo 102 > applied_rule_ts; fi
 if [ "$fault" = content ]; then echo domain:changed.test > two.domains; fi
 if [ "$fault" = drift ]; then jq '.routing.rules[0].outboundTag="other"' live > drift && mv drift live; fi
 hot_reload_apply
@@ -92,7 +102,18 @@ fi
                     capture_output=True, text=True, timeout=15)
                 expected = json.loads(json.dumps(rules))
                 calls = (root / "calls").read_text().splitlines() if (root / "calls").exists() else []
-                if fault == "ok":
+                if fault in ("after_default", "pending"):
+                    # A subsequent rule-only edit must not replay the full domain lists.
+                    baseline = (root / "base.tsv").read_text()
+                    self.assertIn("fss_default|44:NONE|", baseline)
+                    self.assertEqual((root / "after_switch").read_text(),
+                                     baseline.replace("fss_default|44:NONE|", "fss_default|49:NONE|"))
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(calls, ["adrules", "adrules"])
+                    expected[0]["outboundTag"] = "proxy49"
+                    expected[3]["outboundTag"] = "proxy53"
+                    expected[-1]["outboundTag"] = "proxy49_d0"
+                elif fault == "ok":
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     expected[3]["outboundTag"] = "proxy53"
                     self.assertIn("热重载完成。", result.stdout)

@@ -14742,7 +14742,6 @@ reload_node_only() {
 	local dns_flag="${HOT_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_shunt_hot_reload/need_dns_reload}"
 	local hot_single_dns_flag="${HOT_SINGLE_NEED_DNS_RELOAD_FILE:-/tmp/fancyss_xray_hot_switch/need_dns_reload}"
 	local hot_single_desync_file="${HOT_SINGLE_DESYNC_FILE:-/tmp/fancyss_xray_hot_switch/desync}"
-	local applied_ts_file="${HOT_APPLIED_RULE_TS_FILE:-${HOT_STATE_DIR:-/tmp/fancyss_shunt_hot_reload}/applied_rule_ts}"
 	local target_id=""
 	local shunt_default_raw=""
 	local cur_rule_ts=""
@@ -14803,10 +14802,8 @@ reload_node_only() {
 				if sh "${hot}" stage_default_node "${target_id}"; then
 					if [ ! -f "${dns_flag}" ] || ( unset_lock() { :; }; reload_dns_process ); then
 						rm -f "${dns_flag}" >/dev/null 2>&1 || true
-						if [ -f "${applied_ts_file}" ]; then
-							cur_rule_ts="${ss_basic_shunt_rule_ts:-$(dbus get ss_basic_shunt_rule_ts 2>/dev/null || true)}"
-							[ -n "${cur_rule_ts}" ] && printf '%s\n' "${cur_rule_ts}" > "${applied_ts_file}" 2>/dev/null || true
-						fi
+						cur_rule_ts="${ss_basic_shunt_rule_ts:-$(dbus get ss_basic_shunt_rule_ts 2>/dev/null || true)}"
+						fss_shunt_sync_applied_rule_ts "${cur_rule_ts}" || echo_date "[reload-node] 分流规则时间戳写入失败，需重建热更新基线。"
 						write_numbers >/dev/null 2>&1 || true
 						type fss_record_node_name_snapshot >/dev/null 2>&1 && fss_record_node_name_snapshot
 						dbus set ss_heart_beat=1 >/dev/null 2>&1 || true
@@ -15010,7 +15007,12 @@ failover_switch() {
 		{ [ "${ss_basic_mode}" != "7" ] || dbus set ss_basic_shunt_rule_ts="${next_rule_ts}"; }; then
 		if [ "${ss_basic_mode}" = "7" ]; then
 			rm -f "${dns_flag}"
-			if [ "${ss_basic_shunt_hot_reload}" = "1" ] && [ "${recovery}" != "hot" ]; then
+			# stage_default_node already published the verified default. Only
+			# advance its timestamp once all persistent selections have committed.
+			if [ "${recovery}" = "hot" ]; then
+				fss_shunt_sync_applied_rule_ts "${next_rule_ts}" "${ss_basic_shunt_rule_ts:-}" ||
+					echo_date "[failover] 分流规则时间戳写入失败，需重建热更新基线。"
+			elif [ "${ss_basic_shunt_hot_reload}" = "1" ]; then
 				sh "${hot}" seed || echo_date "[failover] 分流热更新基线需重建。"
 			fi
 		fi
