@@ -1114,12 +1114,12 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         self.assertFalse(doc["releaseGate"]["releaseReady"])
         self.assertEqual(doc["releaseGate"]["verdict"], "BLOCKED")
         for reason in (
-            "phase2_incomplete",
             "phase3_incomplete",
             "real_router_hardware_untested",
             "performance_thresholds_unconfirmed",
         ):
             self.assertIn(reason, doc["releaseGate"]["blockingReasons"])
+        self.assertNotIn("phase2_incomplete", doc["releaseGate"]["blockingReasons"])
 
         # Verify specific Phase 0 case honesty fixes (S107-10 untested, S108-05..08/20 packaged=not_applicable, S107-05/06 include shunt)
         cases_by_id = {c["id"]: c for c in doc["phase0Cases"]}
@@ -1135,12 +1135,18 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         for entry in doc["phase0MethodEnvelopes"]:
             self.assertEqual(entry["envelopeDigest"], live_envs[entry["method"]]["datasetDigest"])
 
-        # Verify Phase 2/3/4 issues remain untested and #93 scaffold is tracked separately
+        # Verify Phase 2 issues pass source/packaged while runtime_loaded/hardware stay untested; Phase 3/4 stay untested
         by_issue = {it["issue"]: it for it in doc["subIssues"]}
         for num, it in by_issue.items():
-            if it["phase"] in (2, 3):
+            if it["phase"] == 2:
+                self.assertEqual(it["layers"]["source"], "pass", f"Phase 2 #{num}.source must be pass")
+                self.assertEqual(it["layers"]["packaged"], "pass", f"Phase 2 #{num}.packaged must be pass")
+                self.assertEqual(it["layers"]["runtime_loaded"], "untested", f"Phase 2 #{num}.runtime_loaded must be untested")
+                self.assertEqual(it["layers"]["hardware"], "untested", f"Phase 2 #{num}.hardware must be untested")
+                self.assertGreaterEqual(len(it["evidenceTests"]), 2, f"Phase 2 #{num} must list on-disk evidenceTests")
+            if it["phase"] == 3:
                 for ln in VALID_LAYERS:
-                    self.assertEqual(it["layers"][ln], "untested", f"Phase {it['phase']} #{num}.{ln} must be untested")
+                    self.assertEqual(it["layers"][ln], "untested", f"Phase 3 #{num}.{ln} must be untested")
                 self.assertEqual(it["evidenceTests"], [])
             if it["phase"] == 4:
                 self.assertEqual(num, 93)

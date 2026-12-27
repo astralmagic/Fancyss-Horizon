@@ -3,7 +3,7 @@
 This companion guide documents the machine-validated acceptance matrix in
 `doc/implementation/fss4-acceptance-matrix.json` and the deterministic fixed dataset
 library in `tests/fss4_baseline_fixtures.py` for **Epic `#80` / Issue `#93`**
-(baseline `next/4.0 @ 30c6264`, compatibility target **3.6.10** across
+(baseline `next/4.0 @ b015d19`, compatibility target **3.6.10** across
 `hnd_full`, `hnd_lite`, `hnd_v8_full`, `hnd_v8_lite`).
 
 ## 1. Fixed Dataset Library (`tests/fss4_baseline_fixtures.py`)
@@ -67,20 +67,20 @@ Allowed status values are strictly `pass`, `fail`, `untested`, and `not_applicab
 - **Design/source pass != runtime or hardware pass**: `runtime_loaded: "pass"` requires non-empty non-TBD `runtimeEvidence` (`commit`, `device`, `firmware`, `loadedRevision`, `evidencePath`); `hardware: "pass"` requires non-empty non-TBD `hardwareEvidence` (`commit`, `packageDigest`, `device`, `firmware`, `evidencePath`).
 - **`releaseReady` stays `false` (`BLOCKED`)** until ALL 29 `#93` predecessors (P0 + P1), all 80 Phase 0 cases, all 9 scenarios, 7 decisions, 10 cross-page checks, 28 applicable lifecycle rows, confirmed 3.6.10 performance thresholds (`minRuns >= 5`), and authorized router hardware checks pass.
 
-### Snapshot Summary at `next/4.0 @ 30c6264`
+### Snapshot Summary at `next/4.0 @ b015d19`
 
 | Scope | `source` | `packaged` | `runtime_loaded` | `hardware` |
 | --- | --- | --- | --- | --- |
 | Phase 0 (`#106`–`#109`, 4 issues / 80 cases) | 4 pass | 2 pass, 2 N/A | 4 untested | 4 untested |
 | Phase 1 (`#84`, `#81`, `#82`, `#89`, `#92`) | 5 pass | 5 pass | 5 untested | 5 untested |
-| Phase 2 (11 issues) | 11 untested | 11 untested | 11 untested | 11 untested |
-| Phase 3 (9 issues) | 9 untested | 9 untested | 9 untested | 9 untested |
-| Phase 4 (`#93` release gate; PR1 scaffold pass) | 1 untested | 1 untested | 1 untested | 1 untested |
-| **Total (30 sub-issues)** | **9 pass / 21 untested** | **7 pass / 2 N/A / 21 untested** | **30 untested** | **30 untested** |
+| Phase 2 (11 issues: `#86`–`#88`, `#90`, `#96`–`#102`) | 11 pass | 11 pass | 11 untested | 11 untested |
+| Phase 3 (9 issues: `#83`, `#85`, `#91`, `#103`–`#105`, `#124`–`#126`) | 9 untested | 9 untested | 9 untested | 9 untested |
+| Phase 4 (`#93` release gate; PR1 scaffold + cross-page CI pass) | 1 untested | 1 untested | 1 untested | 1 untested |
+| **Total (30 sub-issues)** | **20 pass / 10 untested** | **18 pass / 2 N/A / 10 untested** | **30 untested** | **30 untested** |
 
-Note: Within the 80 Phase 0 cases, `S107-10` (`profile:A` save/sync) is honestly marked `untested` pending Phase 2 `#98`, and `S108-05..08` / `S108-20` mark `packaged: "not_applicable"` because live DNS/shunt execution exercises unpackaged mock executors (`ss_fss4_dns.sh`/`ss_fss4_shunt.sh`).
+Note: Within the 80 Phase 0 cases, `S107-10` (`profile:A` save/sync) remains honestly marked `untested` for the shell executor (`ss_fss4_change.sh` mock scope) even though the `#98` JS workbench (`tests/fss4_subscribe.js`) passes; `S108-05..08` / `S108-20` mark `packaged: "not_applicable"` because live DNS/shunt execution exercises unpackaged mock executors (`ss_fss4_dns.sh`/`ss_fss4_shunt.sh`).
 
-Release Gate Verdict: **`BLOCKED`** (`phase2_incomplete`, `phase3_incomplete`, `real_router_hardware_untested`, `performance_thresholds_unconfirmed`).
+Release Gate Verdict: **`BLOCKED`** (`phase3_incomplete`, `real_router_hardware_untested`, `performance_thresholds_unconfirmed`).
 
 ## 4. Authorized Router Hardware & Performance Record Template
 
