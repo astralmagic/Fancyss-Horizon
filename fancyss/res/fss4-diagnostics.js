@@ -138,5 +138,78 @@
         return {result:p.result,elapsedMs:p.elapsedMs,sampledAt:p.sampledAt,
             samePath:false,clientVerified:false,writes:0};
     }
-    return {routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, aggregate:aggregate, session:session};
+    // A HAR is supplied by the operator. Even an exact tuple match cannot
+    // prove LAN identity, the loaded branch or the proxy's downstream address.
+    function terminalSummary(raw, target, now) {
+        if (!target || !Routes.isUint(now) || typeof raw !== 'string' || raw.length > 4194304 ||
+            typeof target.domain !== 'string' || !/^[a-z0-9.-]+$/i.test(target.domain) ||
+            !Routes.isUint(target.port) || target.port < 1 || target.port > 65535 ||
+            ['tcp','udp'].indexOf(target.protocol) < 0 || ['4','6'].indexOf(target.family) < 0) return null;
+        var entries, hits = 0, latest = null;
+        try { entries = JSON.parse(raw).log.entries; } catch (ignore) { return null; }
+        if (!Array.isArray(entries) || entries.length > 4096) return null;
+        entries.forEach(function(row) {
+            var req = row && row.request, res = row && row.response, timing = row && row.timings, url, ip;
+            if (!req || !res || !timing || typeof req.url !== 'string' || req.url.length > 8192 ||
+                typeof row.serverIPAddress !== 'string' || typeof row.startedDateTime !== 'string' ||
+                !/(Z|[+-]\d\d:\d\d)$/.test(row.startedDateTime) || row._fromCache || row._fromServiceWorker ||
+                res._fromCache || res._fetchedViaServiceWorker || res._transferSize === 0 ||
+                !Routes.isUint(res.status) || res.status < 200 || res.status > 599 ||
+                (res.status >= 300 && res.status < 400) || res.redirectURL ||
+                ![row.time,timing.send,timing.wait,timing.receive].every(function(n) {
+                    return typeof n === 'number' && isFinite(n) && n >= 0 && n <= 300000;
+                })) return;
+            var at = Date.parse(row.startedDateTime);
+            if (!Routes.isUint(at) || at + row.time > now || now - at >= 300000) return;
+            try {
+                url = new URL(req.url);
+                ip = row.serverIPAddress;
+                if (ip.indexOf(':') !== -1) {
+                    if (target.family !== '6' || !/^[0-9a-f:.]+$/i.test(ip)) return;
+                    new URL('https://[' + ip + ']/');
+                } else if (target.family !== '4' || !/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip) ||
+                    new URL('https://' + ip).hostname !== ip) return;
+            } catch (ignore) { return; }
+            if (['https:','http:'].indexOf(url.protocol) < 0 || url.username || url.password ||
+                url.hostname !== target.domain.toLowerCase() ||
+                Number(url.port || (url.protocol === 'https:' ? 443 : 80)) !== target.port) return;
+            var protocol = String(res.httpVersion || '').toLowerCase();
+            if (!(target.protocol === 'tcp' ? /^(?:http\/(?:1\.[01]|2(?:\.0)?)|h2)$/ :
+                /^(?:http\/3(?:\.0)?|h3(?:-[0-9]+)?)$/).test(protocol)) return;
+            hits++;
+            if (!latest || at >= latest.at) latest = {at:at,status:res.status,elapsedMs:Math.round(row.time)};
+        });
+        return {matches:hits,latest:latest,samePath:false,clientVerified:false,writes:0};
+    }
+
+    // One explicit fixed control in the current browser. Opaque responses
+    // reveal no HTTP status. Never reuse them as a successful device test.
+    function browserControl(env) {
+        var active = null;
+        function run() {
+            if (active) return Promise.resolve('busy');
+            if (!env || !env.fetch || !env.AbortController) return Promise.resolve('limited');
+            return new Promise(function(resolve) {
+                var ctrl = new env.AbortController();
+                var op = active = {cancel:function() { end('cancelled',true); }};
+                var timer = env.setTimeout(function() { end('timeout',true); },6000);
+                function end(status,abort) {
+                    if (op !== active) return;
+                    active = null;
+                    env.clearTimeout(timer);
+                    if (abort) ctrl.abort();
+                    resolve(status);
+                }
+                try {
+                    env.fetch('https://www.google.com/generate_204',{method:'GET',mode:'cors',credentials:'omit',
+                        redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:ctrl.signal})
+                        .then(function(r) {
+                            end(r && r.type === 'opaque' ? 'opaque' : r && r.status === 204 ? 'received' : 'limited');
+                        }).catch(function() { end('limited'); });
+                } catch (ignore) { end('limited'); }
+            });
+        }
+        return {run:run,cancel:function() { if (active) active.cancel(); }};
+    }
+    return {terminalSummary:terminalSummary,browserControl:browserControl,routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, aggregate:aggregate, session:session};
 }));
