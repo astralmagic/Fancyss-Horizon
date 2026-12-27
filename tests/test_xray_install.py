@@ -137,7 +137,11 @@ xri_stage ./new && install_binary
         self.assertIn("Xray old", self.core.read_text())
 
     def test_failed_package_extraction_and_exit_status(self):
-        code = shell_function("fancyss/scripts/ss_update.sh", "install_fancyss")
+        code = "PLATFORM=hnd PKGTYPE=full fancyss_version_online=4.0\n"
+        code += shell_function("fancyss/scripts/ss_update.sh", "check_update_payload") + "\n"
+        code += shell_function("fancyss/scripts/ss_update.sh", "install_fancyss")
+        (self.root / "version").write_text("4.0\n")
+        (self.root / "web").write_text('var PKG_ARCH="hnd"\nvar PKG_TYPE="full"\n')
         code = code.replace("/tmp/", str(self.root) + "/") + "\ninstall_fancyss\n"
         (self.root / "installer").write_text("touch executed; exit 17\n")
         archive = self.root / "shadowsocks.tar.gz"
@@ -146,12 +150,64 @@ xri_stage ./new && install_binary
         for has_core in [False, True]:
             with tarfile.open(archive, "w:gz") as tar:
                 tar.add(self.root / "installer", "shadowsocks/install.sh")
+                tar.add(self.root / "version", "shadowsocks/ss/version")
+                tar.add(self.root / "web", "shadowsocks/webs/Module_shadowsocks.asp")
+                tar.add(self.src, "shadowsocks/ss/ssconfig.sh")
                 if has_core:
                     tar.add(self.src, "shadowsocks/bin/xray")
             out = self.run_script(code, ok=False)
             self.assertEqual((self.root / "executed").exists(), has_core)
             if has_core:
                 self.assertIn("17", out)
+
+    def test_update_registration_and_handoff(self):
+        code = "\n".join(shell_function("fancyss/install.sh", n) for n in
+                         ("install_checkpoint", "install_verify_key", "install_finish"))
+        code += "\n" + shell_function("fancyss/scripts/ss_update.sh", "verify_update_install")
+        code = code.replace("/koolshare/", "./").replace("/tmp/", "./")
+        code += r"""
+module=shadowsocks PLVER=4.0 TITLE_NEW=title DESCR=description install_id=7-8
+mkdir -p ss
+echo 4.0 > ss/version
+echo 'echo restart >> calls; exit "$FAULT"' > ss/ssconfig.sh
+payload_sum=$(md5sum ss/ssconfig.sh | cut -d' ' -f1)
+touch fancyss_websocketd_changed
+dbus(){
+    case "$1" in
+        get) cat "$2" 2>/dev/null ;;
+        set) echo "$2" >> writes
+             [ "$2" != "$DROP" ] || return 0
+             echo "${2#*=}" > "${2%%=*}" ;;
+    esac
+}
+restart_status_runtime_async(){ :; }
+handle_websocketd_after_install(){ echo handoff >> calls; return "$WS"; }
+echo "$ENABLE" > ss_basic_enable
+install_finish && verify_update_install "$PLVER" "$payload_sum"
+"""
+        for enabled, fault, drop, ws, result in (
+            (0, 0, "", 0, "returned verified disabled pending"),
+            (1, 0, "", 0, "returned verified restart_returned pending"),
+            (1, 1, "", 0, "repair verified failed pending"),
+            (1, 0, "ss_basic_version_local=4.0", 0, "repair repair restart_returned pending"),
+            (1, 0, "", 1, "repair verified restart_returned failed"),
+        ):
+            with self.subTest(result=result):
+                (self.root / "ss_basic_version_local").write_text("3.6.10")
+                for name in ("writes", "calls"):
+                    (self.root / name).write_text("")
+                env = f"ENABLE={enabled} DROP={drop} WS={ws}\nexport FAULT={fault}\n"
+                self.run_script(env + code, ok=result.startswith("returned"))
+                self.assertEqual((self.root / "calls").read_text().splitlines(),
+                                 ["restart"] * enabled + ["handoff"])
+                record = self.root / "configs/fancyss/install-v1/latest"
+                self.assertTrue(record.read_text().strip().endswith(result))
+                self.assertEqual(record.stat().st_mode & 0o077, 0)
+                self.assertEqual((self.root / "writes").read_text().count("ss_basic_version_local="), 1)
+        self.run_script("ENABLE=0 WS=0\n" + code + """
+echo stale > ss/version
+verify_update_install "$PLVER" "$payload_sum"
+""", ok=False)
 
     def test_installer_order(self):
         installer = shell_function("fancyss/install.sh", "install_now")
