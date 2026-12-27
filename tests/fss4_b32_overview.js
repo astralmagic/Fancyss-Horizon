@@ -35,4 +35,31 @@ assert.equal(M.overview({...x,startFailed:true}).state,'failed');
 assert.equal(M.overview({}).state,'unknown');
 assert.equal(M.toggle(x,false).impact,'possible_direct');
 assert.equal(M.toggle({},true),null);
+// A component receipt must never be interpreted as proof of a running service.
+const epoch = {bootId:'boot',runEpoch:2,wanEpoch:3,savedRevision:5,loadedRevision:4,resourceDigest:'r',capabilityDigest:'c'};
+const runtimeEvidence = {...epoch,savedRevision:4,lastRequestId:'r1',schema:1,kind:'fss4-real-dns-runtime',
+    source:'real_dns_executor',verified:true,dnsPlan:'1',udp:'verified',tcp:'verified',query:'verified',
+    udpVerified:true,tcpVerified:true,queryVerified:true};
+const probe={...epoch,epoch,runtimeEvidence,guardState:'unchanged',serviceEnabled:true,externalDrift:false,
+    loadedDns:'1',realWriteScope:'dns.plan',ok:true,writes:0};
+assert.deepEqual(M.dnsReadback(probe),{saved:5,loaded:4,plan:'1',state:'pending',writes:0});
+for(const patch of [{bootId:'old'},{wanEpoch:4},{runEpoch:1},{queryVerified:'true'},{tcpVerified:false},{udp:null},{loadedRevision:3}])
+    assert.equal(M.dnsReadback({...probe,runtimeEvidence:{...runtimeEvidence,...patch}}).loaded,null);
+for(const patch of [{externalDrift:true},{guardState:'active'},{serviceEnabled:false},{loadedDns:'2'}])
+    assert.equal(M.dnsReadback({...probe,...patch}).plan,null);
+assert.equal(M.dnsReadback({...probe,ok:false}),null);
+for(const patch of [{running:false},{startFailed:true}]) {
+    const stale=M.overview({...x,...patch,loaded:{...live,process:true,proxy:true,memory:33,upload:21,wan6:true}});
+    assert.deepEqual([stale.process,stale.proxy,stale.wan6,stale.memory,stale.upload],['unknown','unknown','unknown',null,null]);
+}
+assert.equal(M.choices([one,{...one}]).system,null);
+const bad=M.start({nodes:[one],revision:4,enabled:false});
+for(const flag of [0,'0','false',{},1]) {
+    assert.ok(bad.preview(p));
+    assert.equal(bad.confirm({...confirm,impactConfirmed:flag},4),null);
+}
+assert.equal(bad.preview(null),null);
+assert.equal(bad.stage('x',1).baseRevision,4);
+assert.equal(bad.imported({...r,handle:'x',previousRevision:4,savedRevision:4.5}),false);
+assert.equal(bad.imported({...r,handle:'x',previousRevision:4,savedRevision:5,nodes:[one,one]}),false);
 console.log('PASS #85 overview');

@@ -4,15 +4,19 @@
 }(this, function() {
     'use strict';
     function number(n) { return typeof n === 'number' && isFinite(n) && n >= 0 ? n : null; }
-    function ready(n) { return n && n.uid && n.valid === true && n.run === true; }
+    function revisionId(n) { return number(n) !== null && n % 1 === 0 && n <= 9007199254740991; }
+    function ready(n) { return n && typeof n.uid === 'string' && n.uid.trim() && n.valid === true && n.run === true; }
     function choices(nodes) {
-        var all = (nodes || []).filter(ready), shunt = all.filter(function(n) { return n.shunt === true; });
+        var counts = Object.create(null);
+        nodes = Array.isArray(nodes) ? nodes : [];
+        nodes.forEach(function(n) { if (n && typeof n.uid === 'string') counts[n.uid] = (counts[n.uid] || 0) + 1; });
+        var all = nodes.filter(function(n) { return ready(n) && counts[n.uid] === 1; }), shunt = all.filter(function(n) { return n.shunt === true; });
         return {run:all.map(id), shunt:shunt.map(id), mode:!all.length ? 'import' : !shunt.length ? 'single' : 'shunt',
             system:shunt.length === 1 ? shunt[0].uid : null, requiresSelection:shunt.length > 1};
     }
     function id(n) { return n.uid; }
     function start(x) {
-        var nodes = (x.nodes || []).slice(), revision = number(x.revision), pending = null, activation = null;
+        var nodes = copy(x.nodes || []), revision = revisionId(x.revision) ? x.revision : null, pending = null, activation = null;
         function view() {
             return {choices:choices(nodes), revision:revision, parsed:pending ? pending.count : 0,
                 enabled:x.enabled, mode:x.mode || choices(nodes).mode, writes:0, activationPending:!!activation};
@@ -20,30 +24,32 @@
         function cancel() { pending = null; activation = null; return view(); }
         function stage(handle, count) {
             cancel();
-            if (!handle || !number(count) || count % 1 || x.enabled !== false || revision === null) return null;
+            if (typeof handle !== 'string' || !handle.trim() || !revisionId(count) || !count || x.enabled !== false || revision === null) return null;
             pending = {handle:handle,count:count};
             return {method:'change.preview', action:'import', apply:false, baseRevision:revision, count:count};
         }
         function imported(r) {
             if (!pending || !r || r.handle !== pending.handle || r.state !== 'saved_only' ||
-                r.enabled !== false || r.previousRevision !== revision || number(r.savedRevision) === null ||
+                r.enabled !== false || r.previousRevision !== revision || !revisionId(r.savedRevision) ||
                 r.savedRevision <= revision || !Array.isArray(r.nodes)) return false;
-            nodes = r.nodes.slice(); revision = r.savedRevision;
+            if (choices(r.nodes).run.length !== r.nodes.filter(ready).length) return false;
+            nodes = copy(r.nodes); revision = r.savedRevision;
             cancel(); return true;
         }
         function preview(p) {
             activation = null;
+            if (!p) return null;
             var c = choices(nodes), shunt = p.mode === 'shunt';
             if (x.enabled !== false || pending || revision === null || p.revision !== revision ||
                 (!shunt && p.mode !== 'single') || (shunt ? c.shunt : c.run).indexOf(p.system) < 0) return null;
-            if (shunt && p.fallback !== 'follow' && !(p.fallback === 'direct' && number(p.ruleCount) > 0) &&
+            if (shunt && p.fallback !== 'follow' && !(p.fallback === 'direct' && revisionId(p.ruleCount) && p.ruleCount > 0) &&
                 c.shunt.indexOf(p.fallback) < 0) return null;
             activation = {mode:p.mode, system:p.system, fallback:shunt ? p.fallback : null,
                 udp:false, ipv6:false, webRTC:false, devices:'selected', ports:'web', revision:revision};
             return {method:'change.preview', scope:'activation', plan:copy(activation), writes:0};
         }
         function confirm(p, current) {
-            if (!activation || !p || current !== revision || !p.outletConfirmed || !p.impactConfirmed ||
+            if (!activation || !p || current !== revision || p.outletConfirmed !== true || p.impactConfirmed !== true ||
                 JSON.stringify(p.plan) !== JSON.stringify(activation)) { activation = null; return null; }
             var plan = activation;
             activation = null;
@@ -54,11 +60,13 @@
     function copy(v) { return JSON.parse(JSON.stringify(v)); }
     function evidence(value) { return value === true ? 'yes' : value === false ? 'no' : 'unknown'; }
     function overview(x) {
-        var live = x.loaded || {}, rev = number(live.revision), saved = number(x.savedRevision);
+        var live = x.loaded || {}, rev = revisionId(live.revision) ? live.revision : null,
+            saved = revisionId(x.savedRevision) ? x.savedRevision : null;
         var pending = rev !== null && saved !== null && rev !== saved;
-        var state = x.startFailed ? 'failed' : x.running === false ? 'stopped' :
+        var state = x.startFailed === true ? 'failed' : x.running === false ? 'stopped' :
             x.running === true && rev !== null ? 'running' : 'unknown';
         var verified = state === 'running', seen = Object.create(null), count = 0, invalid = 0;
+        if (!verified) live = {};
         var rows = !verified || !Array.isArray(live.services) ? [] : live.services.map(function(r,i) {
             if (r.invalid) invalid++;
             function leg(v) {
@@ -85,5 +93,30 @@
         return {method:'change.preview', scope:'service', enabled:enabled, revision:v.saved,
             impact:enabled ? 'selected_devices' : 'possible_direct', requiresConfirm:true, writes:0};
     }
-    return {choices:choices,start:start,overview:overview,toggle:toggle};
+    // The production bridge currently attests only dns.plan. Never promote a
+    // successful DNS apply into service, proxy, route or client health.
+    function dnsReadback(p) {
+        var e = p && p.epoch, r = p && p.runtimeEvidence;
+        if (!e || p.ok !== true || p.writes !== 0 || p.realWriteScope !== 'dns.plan' ||
+            !revisionId(e.savedRevision) || e.savedRevision !== p.savedRevision ||
+            !revisionId(e.wanEpoch) || !revisionId(e.runEpoch) || typeof e.bootId !== 'string' || !e.bootId ||
+            ['bootId','wanEpoch','runEpoch','loadedRevision','resourceDigest','capabilityDigest'].some(function(k) {
+                return e[k] !== p[k];
+            })) return null;
+        var result = {saved:e.savedRevision,loaded:null,plan:null,state:'unknown',writes:0};
+        if (p.guardState !== 'unchanged' || p.externalDrift !== false || p.serviceEnabled !== true ||
+            !revisionId(e.loadedRevision) || e.loadedRevision > e.savedRevision || !r ||
+            r.schema !== 1 || r.kind !== 'fss4-real-dns-runtime' || r.source !== 'real_dns_executor' ||
+            r.bootId !== e.bootId || r.wanEpoch !== e.wanEpoch || r.runEpoch !== e.runEpoch ||
+            !revisionId(r.savedRevision) || r.savedRevision > e.savedRevision || r.savedRevision < r.loadedRevision ||
+            r.loadedRevision !== e.loadedRevision || r.dnsPlan !== p.loadedDns ||
+            ['1','2'].indexOf(p.loadedDns) < 0 || r.verified !== true ||
+            typeof r.lastRequestId !== 'string' || !r.lastRequestId ||
+            ['udp','tcp','query'].some(function(k) { return r[k] !== 'verified' || r[k+'Verified'] !== true; })) return result;
+        result.loaded = e.loadedRevision;
+        result.plan = p.loadedDns;
+        result.state = result.loaded === result.saved ? 'verified' : 'pending';
+        return result;
+    }
+    return {choices:choices,start:start,overview:overview,toggle:toggle,dnsReadback:dnsReadback};
 }));
