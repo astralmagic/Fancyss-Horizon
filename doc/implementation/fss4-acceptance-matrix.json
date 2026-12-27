@@ -624,11 +624,13 @@
       ],
       "partialEvidence": [
         "tests/fss4_b32_update_read.js",
+        "tests/test_xray_install.py",
+        "tests/fss4_b32_install.js",
         "tests/fss4_update_handoff.js",
         "tests/check_fss4_update_durability.py",
         "tests/fss4_stage3_browser.js"
       ],
-      "notes": "Trusted read-only collection and five-segment query projection. Handoff, repair and rollback exercised with mock storage only. Installer activation and device recovery not verified."
+      "notes": "Trusted read-only collection and five-segment query projection. Isolated installer registration and handoff checks. Full recovery remains simulated. Installer activation and device recovery not verified."
     },
     {
       "issue": 105,
@@ -676,9 +678,11 @@
       "evidenceTests": [],
       "partialEvidence": [
         "tests/fss4_b32_failover.js",
+        "tests/test_fss4_worker.py",
+        "tests/fss4_b32_worker.js",
         "tests/fss4_stage3_browser.js"
       ],
-      "notes": "Both storage schemas, identity checks, shared settings and failover rehearsal. No production policy persistence or automatic cutover verified."
+      "notes": "Both storage schemas, identity checks, shared settings and server-side worker with isolated state. No production policy persistence or automatic cutover verified."
     },
     {
       "issue": 85,
@@ -706,7 +710,7 @@
         "tests/fss4_b32_overview.js",
         "tests/fss4_stage3_browser.js"
       ],
-      "notes": "Loaded overview and first-use confirmation model. No real import or activation verified."
+      "notes": "Component-only DNS readback and first-use confirmation model. No real import or activation verified."
     },
     {
       "issue": 91,
@@ -735,7 +739,7 @@
         "tests/fss4_b32_diagnostics.js",
         "tests/fss4_stage3_browser.js"
       ],
-      "notes": "Saved route prediction and keyed observations. No on-device or end-client request verified."
+      "notes": "Saved route prediction, keyed observations and cancellable probes using an offline provider. No on-device or end-client request verified."
     },
     {
       "issue": 103,
@@ -759,7 +763,7 @@
         "tests/fss4_b32_logs.js",
         "tests/fss4_stage3_browser.js"
       ],
-      "notes": "DNS preflight, isolated replies, history and redacted export model. No live command or log provider verified."
+      "notes": "DNS preflight, isolated replies, history and redacted export model. Same-origin history reads exercised offline. No commands or device logs verified."
     },
     {
       "issue": 93,
