@@ -90,9 +90,10 @@
 		'6': 'NaïveProxy',
 		'7': 'TUIC',
 		'8': 'Hysteria2 (HY2)',
-		'9': 'AnyTLS'
+		'9': 'AnyTLS',
+		'10': 'L3 隧道 (WireGuard / MASQUE)'
 	};
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|credential|(^|[_.-])(pass|auth|private|rss|link|links|url|server|pbk|sid|pwd|pw)($|[_.-]))/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|privkey|preshared|fmpass|finalmask|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|credential|(^|[_.-])(pass|auth|private|rss|link|links|url|server|pbk|sid|psk|pwd|pw)($|[_.-]))/i;
 	var DEFAULT_EPOCH = {
 		bootId: 'B1',
 		wanEpoch: 1,
@@ -385,6 +386,9 @@
 				var src = strVal(rn.source || rn._profile_id || (rn._source === 'subscribe' ? 'sub' : 'local'), 'local');
 				var ident = rn.identity !== undefined && rn.identity !== null ? strVal(rn.identity) : (rn._identity ? strVal(rn._identity) : '');
 				var uid = rn.uid ? strVal(rn.uid) : (own(metaUidMap, String(loc)) ? strVal(metaUidMap[String(loc)]) : (ident ? (ident.indexOf(':') >= 0 ? ident : src + ':' + ident) : ('local:loc' + loc)));
+				var lmRn = (isObj(rn.l3Meta) && rn.l3Meta.isL3)
+					? deepClone(rn.l3Meta)
+					: ((Refs && typeof Refs.l3MetaForNode === 'function') ? Refs.l3MetaForNode(mergeObj(rn, {type: typeNum, locator: loc}), {}) : null);
 				rawNodes.push({
 					locator: loc,
 					uid: uid,
@@ -397,6 +401,7 @@
 					useJson: useJson,
 					dialerRaw: strVal(rn.dialerRaw !== undefined ? rn.dialerRaw : rn._dialer_proxy, ''),
 					dialerIdent: strVal(rn.dialerIdent !== undefined ? rn.dialerIdent : rn._dialer_proxy_identity, ''),
+					l3Meta: (lmRn && lmRn.isL3) ? lmRn : null,
 					state: strVal(rn.state, 'ready'),
 					server: rn.server !== undefined ? rn.server : undefined,
 					a: Array.isArray(rn.a) ? rn.a.slice() : undefined,
@@ -432,6 +437,7 @@
 				var nsrc = strVal(parsed._profile_id || (parsed._source === 'subscribe' ? 'sub' : 'local'), 'local');
 				var nident = strVal(parsed._identity, '');
 				var nuid = own(metaUidMap, nid) ? strVal(metaUidMap[nid]) : (nident ? (nident.indexOf(':') >= 0 ? nident : nsrc + ':' + nident) : ('local:loc' + nid));
+				var lmS2 = (Refs && typeof Refs.l3MetaForNode === 'function') ? Refs.l3MetaForNode(mergeObj(parsed, {type: ntype, locator: nloc}), {}) : null;
 				rawNodes.push({
 					locator: nloc,
 					uid: nuid,
@@ -444,6 +450,7 @@
 					useJson: njson,
 					dialerRaw: strVal(parsed._dialer_proxy, ''),
 					dialerIdent: strVal(parsed._dialer_proxy_identity, ''),
+					l3Meta: (lmS2 && lmS2.isL3) ? lmS2 : null,
 					state: 'ready',
 					capability: capabilityForProtocol(ntype, nobfs, edition, anytlsUdp, njson)
 				});
@@ -470,6 +477,22 @@
 			var jRaw = kv['ssconf_basic_v2ray_use_json_' + idStr] === '1' || kv['ssconf_basic_xray_use_json_' + idStr] === '1';
 			var idt = strVal(kv['ssconf_basic__identity_' + idStr] || kv['ssconf_basic_identity_' + idStr], '');
 			var u1 = own(metaUidMap, idStr) ? strVal(metaUidMap[idStr]) : (idt ? (idt.indexOf(':') >= 0 ? idt : 'local:' + idt) : ('local:loc' + idStr));
+			var lmS1 = null;
+			if (tNum === 10 && Refs && typeof Refs.l3MetaForNode === 'function') {
+				lmS1 = Refs.l3MetaForNode({
+					type: 10,
+					locator: ids[i],
+					l3_proto: kv['ssconf_basic_l3_proto_' + idStr],
+					masque_mode: kv['ssconf_basic_masque_mode_' + idStr],
+					masque_alpn: kv['ssconf_basic_masque_alpn_' + idStr],
+					masque_ip_stack: kv['ssconf_basic_masque_ip_stack_' + idStr],
+					masque_local_addr: kv['ssconf_basic_masque_local_addr_' + idStr],
+					wg_local_addr: kv['ssconf_basic_wg_local_addr_' + idStr],
+					wg_mtu: kv['ssconf_basic_wg_mtu_' + idStr],
+					wg_fm_mode: kv['ssconf_basic_wg_fm_mode_' + idStr],
+					l3_finalmask_json: kv['ssconf_basic_l3_finalmask_json_' + idStr]
+				}, {});
+			}
 			rawNodes.push({
 				locator: ids[i],
 				uid: u1,
@@ -482,6 +505,7 @@
 				useJson: jRaw,
 				dialerRaw: strVal(kv['ssconf_basic_dialer_proxy_' + idStr], ''),
 				dialerIdent: strVal(kv['ssconf_basic_dialer_proxy_identity_' + idStr], ''),
+				l3Meta: (lmS1 && lmS1.isL3) ? lmS1 : null,
 				state: 'ready',
 				capability: capabilityForProtocol(tNum, oRaw, edition, anytlsUdp, jRaw)
 			});
@@ -821,7 +845,16 @@
 		});
 		var extras = {};
 		nodes.forEach(function(n) {
-			extras[String(n.locator)] = {ssObfs: n.ssObfs || '0', dialerRaw: n.dialerRaw || '', dialerIdent: n.dialerIdent || ''};
+			var ex = {ssObfs: n.ssObfs || '0', dialerRaw: n.dialerRaw || '', dialerIdent: n.dialerIdent || ''};
+			if (n.l3Meta && n.l3Meta.isL3) {
+				ex.l3Proto = n.l3Meta.proto;
+				if (n.l3Meta.masqueMode) ex.masqueMode = n.l3Meta.masqueMode;
+				if (n.l3Meta.masqueAlpn) ex.masqueAlpn = n.l3Meta.masqueAlpn;
+				ex.l3V6Ready = n.l3Meta.v6Ready;
+				if (n.l3Meta.mtu !== null && n.l3Meta.mtu !== undefined) ex.wgMtu = n.l3Meta.mtu;
+				if (n.l3Meta.hasFinalMask) ex.l3HasFm = true;
+			}
+			extras[String(n.locator)] = ex;
 		});
 		var snap = {
 			snapshotId: state.snapshotId || 'R_LIVE',
@@ -1706,6 +1739,33 @@
 		return out;
 	}
 
+	function buildEgressProfileSummary(node, extras, chainPath) {
+		var prof = (Routes && typeof Routes.egressProfile === 'function')
+			? Routes.egressProfile(node || {type: null}, extras || {}, chainPath || [])
+			: {
+				carrier: (node && Number(node.type) === 10) ? 'wireguard' : 'l4_proxy',
+				protocolLabel: (node && Number(node.type) === 10) ? 'L3 Tunnel' : 'L4 TCP/UDP Proxy',
+				transportLayer: (node && Number(node.type) === 10) ? 'L3 IP' : 'L4 TCP/UDP',
+				eliminatesRttScissors: Boolean(node && Number(node.type) === 10),
+				requiresUdpFront: Boolean(node && Number(node.type) === 10),
+				v6Ready: true,
+				chained: Array.isArray(chainPath) && chainPath.length > 1
+			};
+		return {
+			carrier: prof.carrier,
+			protocolLabel: prof.protocolLabel,
+			transportLayer: prof.transportLayer,
+			eliminatesRttScissors: Boolean(prof.eliminatesRttScissors),
+			requiresUdpFront: Boolean(prof.requiresUdpFront),
+			v6Ready: Boolean(prof.v6Ready),
+			chained: Boolean(prof.chained),
+			summaryText: prof.eliminatesRttScissors
+				? ('L3 IP 隧道（消除 TCP/TLS RTT 剪刀差） · ' + prof.protocolLabel)
+				: ('L4 TCP/UDP 代理（存在 TCP/TLS RTT 剪刀差） · ' + prof.protocolLabel),
+			hardwareNote: '实机抓包验证 RTT_TCP 与 RTT_TLS 差值需在物理路由器执行'
+		};
+	}
+
 	function evaluateDeviceMatrix(state, probes, opts) {
 		opts = opts || {};
 		var secrets = collectAllSecrets(state, opts.secrets);
@@ -1790,6 +1850,16 @@
 					if (traceEnv && traceEnv.kind === 'response') routeTrace = traceEnv.data;
 				}
 				var classified = classifyTraceOutcome(aclDec, routeTrace, {entry: p.entry || 'lan'});
+				var probeEgress = null;
+				if (routeTrace && routeTrace.action === 'proxy' && Array.isArray(routeTrace.path) && routeTrace.path.length > 0) {
+					var landUid = routeTrace.path[routeTrace.path.length - 1];
+					var landNode = null;
+					var sNodes = Array.isArray(snap.nodes) ? snap.nodes : [];
+					for (var lni = 0; lni < sNodes.length; lni++) {
+						if (sNodes[lni] && sNodes[lni].uid === landUid) { landNode = sNodes[lni]; break; }
+					}
+					probeEgress = buildEgressProfileSummary(landNode, snap.extras, routeTrace.path);
+				}
 				var routerSelfExcluded = (p.entry === 'router')
 					? (!aclDec || !aclDec.aclId || aclDec.source === 'ext_policy' || (aclDec.skipped || []).every(function(sk) { return sk.reason === 'EXT_NO_IP_MARK' || sk.reason === 'SOURCE_NOT_MATCHED' || sk.reason === 'ACL_INVALID'; }))
 					: null;
@@ -1805,6 +1875,7 @@
 					routeTrace: routeTrace,
 					traceEnvelope: traceEnv,
 					classified: redactTree(classified, secrets),
+					egressProfile: probeEgress,
 					routerSelfExcluded: routerSelfExcluded,
 					diagHandoff: buildDiagHandoff(p, {family: fam, secrets: secrets})
 				});
@@ -3432,6 +3503,7 @@
 		buildRuleRejectVsGlobalBlock: buildRuleRejectVsGlobalBlock,
 		buildQuickSettings: buildQuickSettings,
 		buildIngressSummary: buildIngressSummary,
+		buildEgressProfileSummary: buildEgressProfileSummary,
 		evaluateDeviceMatrix: evaluateDeviceMatrix,
 		previewAclExceptionTransition: previewAclExceptionTransition,
 		evaluateWebrtcState: evaluateWebrtcState,

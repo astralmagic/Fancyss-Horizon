@@ -19,8 +19,8 @@
 	var SINGLE_MODES = ['1', '2', '3', '5'];
 	var PLAN_MODES = ['1', '2', '3', '5', '7'];
 	var ENTRY_MODES = ['2', '5'];
-	var LITE_TYPES = [0, 1, 3, 4, 5, 8];
-	var FULL_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9];
+	var LITE_TYPES = [0, 1, 3, 4, 5, 8, 10];
+	var FULL_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10];
 	var INSTALL_STAGES = ['capture', 'verify', 'stage', 'compare', 'publish'];
 	var TRANSPORT_CAPABILITIES = ['authenticated', 'sameOrigin', 'opaqueHandle', 'queryableResponse', 'prewriteIsolated'];
 	var FAULT_KEYS = ['code', 'path', 'retry', 'writes', 'requestId', 'expected', 'observed'];

@@ -1002,12 +1002,12 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         self.assertEqual(audit["perPkg"]["hnd_full"], audit["perPkg"]["hnd_v8_full"])
         self.assertEqual(audit["perPkg"]["hnd_lite"], audit["perPkg"]["hnd_v8_lite"])
 
-        # Protocol counts: Full 9, Lite 6, Full-only 3 (6=NaïveProxy, 7=TUIC, 9=AnyTLS)
+        # Protocol counts: 3.6.10 baseline (Full 9 / Lite 6) + Next 4.0 native type=10 L3 Tunnel (Full 10 / Lite 7); Full-only stays 3 (6=NaïveProxy, 7=TUIC, 9=AnyTLS)
         self.assertEqual(audit["nav"]["groups"], 6)
         self.assertEqual(audit["nav"]["pages"], 33)
         self.assertEqual(audit["nav"]["legacyTabs"], 10)
-        self.assertEqual(audit["nav"]["protocols"], list(F.FULL_PROTOCOL_TYPES))
-        self.assertEqual(audit["nav"]["liteProtocols"], list(F.LITE_PROTOCOL_TYPES))
+        self.assertEqual(audit["nav"]["protocols"], sorted(list(F.FULL_PROTOCOL_TYPES) + ["10"]))
+        self.assertEqual(audit["nav"]["liteProtocols"], sorted(list(F.LITE_PROTOCOL_TYPES) + ["10"]))
         self.assertEqual(audit["nav"]["fullOnlyProtocols"], list(F.FULL_ONLY_PROTOCOL_TYPES))
 
         # Exact 22 Full-only controls pruned in Lite and restricted in Nav.searchHelp

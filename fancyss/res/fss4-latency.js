@@ -97,7 +97,8 @@
 		'6': {name: 'NaïveProxy', slug: 'naive', fullOnly: true, shunt: false, front: false},
 		'7': {name: 'TUIC', slug: 'tuic', fullOnly: true, shunt: false, front: false},
 		'8': {name: 'Hysteria2 (HY2)', slug: 'hy2', fullOnly: false, shunt: true, front: true},
-		'9': {name: 'AnyTLS', slug: 'anytls', fullOnly: true, shunt: false, front: false}
+		'9': {name: 'AnyTLS', slug: 'anytls', fullOnly: true, shunt: false, front: false},
+		'10': {name: 'L3 隧道 (WG / MASQUE)', slug: 'l3', fullOnly: false, shunt: true, front: false}
 	};
 
 	var OUTCOME_STATES = [

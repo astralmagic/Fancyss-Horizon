@@ -650,8 +650,10 @@ function testWebrtcBindingS106AndS109(tmpDir) {
     // 4a. S106-16 Protocol Capability Matrix parity with Fss4Refs
     const fullCap = Refs.capabilityMatrix('full', '0');
     const liteCap = Refs.capabilityMatrix('lite', '0');
-    assert.equal(Object.keys(fullCap).filter(k => Net.capabilityForProtocol(Number(k), '0', 'full', '0').run).length, 9);
-    assert.equal(Object.keys(liteCap).filter(k => Net.capabilityForProtocol(Number(k), '0', 'lite', '0').run).length, 6);
+    assert.equal(Object.keys(fullCap).filter(k => Net.capabilityForProtocol(Number(k), '0', 'full', '0').run).length, 10);
+    assert.equal(Object.keys(liteCap).filter(k => Net.capabilityForProtocol(Number(k), '0', 'lite', '0').run).length, 7);
+    assert.equal(Net.capabilityForProtocol(10, '0', 'full', '0').shunt, true);
+    assert.equal(Net.capabilityForProtocol(10, '0', 'full', '0').front, false);
     assert.equal(Net.capabilityForProtocol(6, '0', 'full', '0').udp, false);
     assert.equal(Net.capabilityForProtocol(9, '0', 'full', '0').udp, false);
     assert.equal(Net.capabilityForProtocol(9, '0', 'full', '1').udp, true);

@@ -28,8 +28,8 @@
 }(typeof globalThis !== 'undefined' ? globalThis : this, function(Roles, Refs, Drafts, Reference, Health) {
 	'use strict';
 
-	var FULL_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9];
-	var LITE_TYPES = [0, 1, 3, 4, 5, 8];
+	var FULL_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10];
+	var LITE_TYPES = [0, 1, 3, 4, 5, 8, 10];
 	var SINGLE_MODES = ['1', '2', '3', '5'];
 	var ROW_MIN = 10;
 	var ROW_MAX = 27;
@@ -86,7 +86,8 @@
 		'6': {name: 'NaïveProxy', shortName: 'Naïve', fullOnly: true, shunt: false, front: false, udp: false},
 		'7': {name: 'TUIC', shortName: 'TUIC', fullOnly: true, shunt: false, front: false, udp: true},
 		'8': {name: 'Hysteria2 (HY2)', shortName: 'HY2', fullOnly: false, shunt: true, front: true, udp: true},
-		'9': {name: 'AnyTLS', shortName: 'AnyTLS', fullOnly: true, shunt: false, front: false, udp: false}
+		'9': {name: 'AnyTLS', shortName: 'AnyTLS', fullOnly: true, shunt: false, front: false, udp: false},
+		'10': {name: 'L3 隧道 (WireGuard / MASQUE)', shortName: 'L3隧道', fullOnly: false, shunt: true, front: false, udp: true}
 	};
 
 	var FILTER_SCOPES = ['all', 'referenced', 'unreferenced', 'single_node_only'];
@@ -122,10 +123,10 @@
 	};
 
 	/* Aligned with fss4-maintenance.js / fss4-drafts.js sensitive key & inline secret patterns. */
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|input[_-]?handle|grant[_-]?id|credential|share_?uri|qrdata|(?:api|private|public|auth|secret|access|client|server|session|wg|wireguard|reality|tls|ss_basic_.*|ssconf_.*)[_-]?key|(^|[_.-])(pass|auth|private|rss|link|links|url|pbk|sid|pwd|pw)($|[_.-]))/i;
-	var SHARE_URI_RE = /\b(?:ss|ssr|vmess|vless|trojan|naive\+https|naive\+quic|tuic|hysteria2|hy2|anytls):\/\/[^\s"'<>]+/gi;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|privkey|preshared|fmpass|finalmask|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|input[_-]?handle|grant[_-]?id|credential|share_?uri|qrdata|(?:api|private|public|auth|secret|access|client|server|session|wg|wireguard|masque|reality|tls|ss_basic_.*|ssconf_.*)[_-]?key|(^|[_.-])(pass|auth|private|rss|link|links|url|pbk|sid|psk|pwd|pw)($|[_.-]))/i;
+	var SHARE_URI_RE = /\b(?:ss|ssr|vmess|vless|trojan|naive\+https|naive\+quic|tuic|hysteria2|hy2|anytls|wg|wireguard|masque):\/\/[^\s"'<>]+/gi;
 	var HTTP_URL_RE = /\bhttps?:\/\/[^\s"'<>]+/gi;
-	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|secret|token|uuid|authorization|auth|cookie|grantId|grant_id|inputHandle|input_handle|subscription|subscribe|sub_url|publickey|shortid|private_key|api_key|pbk|sid|credential)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?:Bearer|Basic|Token|Digest|ApiKey)\s+)?[^,;\s}"']+)/gi;
+	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|secret|secretKey|secret_key|presharedKey|preshared_key|psk|fmpass|fm_pass|privkey|token|uuid|authorization|auth|cookie|grantId|grant_id|inputHandle|input_handle|subscription|subscribe|sub_url|publickey|shortid|private_key|api_key|pbk|sid|credential)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?:Bearer|Basic|Token|Digest|ApiKey)\s+)?[^,;\s}"']+)/gi;
 	var AUTH_SCHEME_RE = /\b((?:Bearer|Basic|Token)\s+)[^\s,;"'<>}]+/gi;
 	var hasOwn = Object.prototype.hasOwnProperty;
 	var mountSeq = 0;
@@ -292,6 +293,53 @@
 			doc.useJson === true;
 	}
 
+	function computeL3NodeBadge(typeVal, doc) {
+		var tn = normType(typeVal);
+		var d = isObj(doc) ? doc : {};
+		if (Refs && typeof Refs.l3MetaForNode === 'function') {
+			var lm = Refs.l3MetaForNode(extendObj({}, d, {type: tn}), {});
+			if (!lm || !lm.isL3) return null;
+			var carrier;
+			if (tn === 10) {
+				if (lm.proto === 'masque') {
+					var alpnUp = (lm.masqueAlpn === 'h2') ? 'H2' : 'H3';
+					carrier = lm.masqueMode === 'warp' ? ('MQ·' + alpnUp + '·W') : ('MQ·' + alpnUp);
+				} else {
+					carrier = lm.hasFinalMask ? 'WG·FM' : 'WG·L3';
+				}
+			} else {
+				carrier = lm.proto === 'masque' ? 'MQ·JSON' : 'WG·JSON';
+			}
+			var stackTag = lm.v6Ready ? '[v4+v6]' : '[v4]';
+			return {
+				isL3: true,
+				l3Proto: lm.proto,
+				carrierBadge: carrier,
+				stackBadge: stackTag,
+				v6Ready: Boolean(lm.v6Ready),
+				requiresUdpFront: Boolean(lm.requiresUdpFront),
+				displayText: carrier + ' ' + stackTag
+			};
+		}
+		if (tn !== 10) return null;
+		var l3p = trimStr(d.l3_proto || 'wireguard').toLowerCase();
+		if (l3p === 'masque') {
+			var mm = trimStr(d.masque_mode || 'standard').toLowerCase();
+			var ma = trimStr(d.masque_alpn || 'h3').toLowerCase() === 'h2' ? 'H2' : 'H3';
+			var mc = mm === 'warp' ? ('MQ·' + ma + '·W') : ('MQ·' + ma);
+			var mv6 = mm === 'warp'
+				? (nstr(d.masque_local_addr).indexOf(':') !== -1)
+				: (trimStr(d.masque_ip_stack || 'dual').toLowerCase() !== 'v4only');
+			var mTag = mv6 ? '[v4+v6]' : '[v4]';
+			return {isL3: true, l3Proto: 'masque', carrierBadge: mc, stackBadge: mTag, v6Ready: mv6, requiresUdpFront: ma !== 'H2', displayText: mc + ' ' + mTag};
+		}
+		var hasFm = Boolean((trimStr(d.wg_fm_mode || '0') !== '' && trimStr(d.wg_fm_mode || '0') !== '0') || trimStr(d.l3_finalmask_json || ''));
+		var wc = hasFm ? 'WG·FM' : 'WG·L3';
+		var wv6 = nstr(d.wg_local_addr).indexOf(':') !== -1;
+		var wTag = wv6 ? '[v4+v6]' : '[v4]';
+		return {isL3: true, l3Proto: 'wireguard', carrierBadge: wc, stackBadge: wTag, v6Ready: wv6, requiresUdpFront: true, displayText: wc + ' ' + wTag};
+	}
+
 	function getProtocolCapability(typeVal, edition, docOrExtras) {
 		var ed = edition === 'lite' ? 'lite' : 'full';
 		var tn = normType(typeVal);
@@ -309,13 +357,15 @@
 			baseCap = inPkg ? {
 				save: true,
 				run: true,
-				shunt: (tn === 0 && ssOk) || includes([3, 4, 5, 8], tn),
+				shunt: (tn === 0 && ssOk) || includes([3, 4, 5, 8, 10], tn),
 				front: (tn === 0 && ssOk) || includes([3, 4, 5, 8], tn),
 				udp: tn === 6 ? false : (tn === 9 ? anytlsUdp === '1' : true),
 				share: !useJson
 			} : {save: false, run: false, shunt: false, front: false, udp: false, share: false};
 			if (inPkg && useJson) baseCap.shareReason = 'UNSUPPORTED_SHARE';
 		}
+		var l3Badge = computeL3NodeBadge(tn, extra);
+		if (l3Badge && l3Badge.isL3) baseCap.front = false;
 		var fullOnly = !!(proto && proto.fullOnly);
 		var unsupportedInLite = fullOnly && ed === 'lite';
 		var singleNodeOnly = Boolean(baseCap.run && !baseCap.shunt);
@@ -335,6 +385,7 @@
 			shunt: Boolean(baseCap.shunt),
 			front: Boolean(baseCap.front),
 			udp: Boolean(baseCap.udp),
+			l3Tunnel: Boolean(l3Badge && l3Badge.isL3),
 			share: Boolean(baseCap.share),
 			shareReason: baseCap.shareReason || (unsupportedInLite ? 'UNSUPPORTED_IN_LITE' : (!baseCap.run ? 'UNSUPPORTED_PROTOCOL' : null)),
 			singleNodeOnly: singleNodeOnly,
@@ -343,7 +394,9 @@
 				? (protoName + ' 为 Full 专属协议；当前 Lite 安装包仅保留只读展示，不支持设为系统/分流/单节点出口或生成分享。')
 				: (singleNodeOnly
 					? (protoName + (ssTlsObfs ? '（TLS 混淆）' : '') + ' 仅支持单节点使用，不支持分流落地或前置代理。')
-					: (!baseCap.run ? ('未知或无效协议类型（' + nstr(typeVal) + '），不能分配代理角色。') : ''))
+					: (tn === 10
+						? 'L3 隧道支持单节点运行与分流最终落地（可绑定前置代理），按安全规则 D2 禁止选作链式前置跳。'
+						: (!baseCap.run ? ('未知或无效协议类型（' + nstr(typeVal) + '），不能分配代理角色。') : '')))
 		};
 	}
 
@@ -746,6 +799,7 @@
 				typeStr: cap.typeStr,
 				protocolName: cap.protocolName,
 				shortProtocol: cap.shortName,
+				l3Badge: computeL3NodeBadge(p.typeNum, p.doc),
 				capabilities: cap,
 				singleNodeOnly: identityState === 'valid' && cap.singleNodeOnly,
 				compatible: identityState === 'valid' && cap.run,
@@ -1554,6 +1608,70 @@
 			return {ok: true, code: null, reason: null, uri: anyUri};
 		}
 
+		if (t === 10) {
+			var l3p = trimStr(c.l3_proto || 'wireguard').toLowerCase();
+			if (l3p === 'masque') {
+				var mMode = trimStr(c.masque_mode || 'standard').toLowerCase();
+				var mAlpn = trimStr(c.masque_alpn || 'h3').toLowerCase() === 'h2' ? 'h2' : 'h3';
+				if (!c.server) {
+					return {ok: false, code: 'INCOMPLETE_NODE_CONFIG', reason: 'MASQUE 节点缺少服务器地址，无法生成标准链接', uri: null};
+				}
+				var wPriv = mMode === 'warp' ? decodeMaybeB64Secret(c.masque_warp_privkey, c) : '';
+				if (mMode === 'warp' && (!wPriv || !c.masque_warp_pubkey || !c.masque_local_addr)) {
+					return {ok: false, code: 'INCOMPLETE_NODE_CONFIG', reason: 'MASQUE WARP 节点缺少密钥或本地地址，无法生成标准链接', uri: null};
+				}
+				if (!buildUri) return {ok: true, code: null, reason: null, uri: null};
+				var mparams = [];
+				appendShareParam(mparams, 'alpn', mAlpn);
+				appendShareParam(mparams, 'sni', c.masque_sni);
+				appendShareParam(mparams, 'fp', c.masque_fingerprint);
+				appendShareParam(mparams, 'pcs', c.masque_pcs);
+				appendShareParam(mparams, 'vcn', c.masque_vcn);
+				appendShareParam(mparams, 'host', c.masque_host);
+				appendShareParam(mparams, 'path', c.masque_path);
+				if (c.l3_domain_strategy && c.l3_domain_strategy !== 'ForceIP') appendShareParam(mparams, 'ds', c.l3_domain_strategy);
+				appendShareParam(mparams, 'dns', c.l3_remote_dns);
+				var mAuth = '';
+				if (mMode === 'warp') {
+					appendShareParam(mparams, 'mode', 'warp');
+					appendShareParam(mparams, 'privkey', wPriv);
+					appendShareParam(mparams, 'pubkey', c.masque_warp_pubkey);
+					appendShareParam(mparams, 'address', c.masque_local_addr);
+					mAuth = 'warp@';
+				} else {
+					var mPass = decodeMaybeB64Secret(c.masque_pass, c);
+					if (c.masque_user || mPass) {
+						mAuth = encodeURIComponent(nstr(c.masque_user)) + (mPass ? (':' + encodeURIComponent(mPass)) : '') + '@';
+					}
+					if (trimStr(c.masque_ip_stack || '').toLowerCase() === 'v4only') appendShareParam(mparams, 'stack', 'v4only');
+				}
+				var mqUri = 'masque://' + mAuth + formatShareHost(c.server) +
+					':' + nstr(c.port || '443') + (mparams.length ? ('?' + mparams.join('&')) : '') + hashTag;
+				return {ok: true, code: null, reason: null, uri: mqUri};
+			}
+			var wgSec = decodeMaybeB64Secret(c.wg_secret_key, c);
+			if (!c.server || !wgSec || !c.wg_public_key || !c.wg_local_addr) {
+				return {ok: false, code: 'INCOMPLETE_NODE_CONFIG', reason: 'WireGuard 节点缺少服务器、密钥或本地隧道地址，无法生成标准链接', uri: null};
+			}
+			if (!buildUri) return {ok: true, code: null, reason: null, uri: null};
+			var wparams = [];
+			appendShareParam(wparams, 'publickey', c.wg_public_key);
+			var wgPsk = decodeMaybeB64Secret(c.wg_preshared_key, c);
+			if (wgPsk) appendShareParam(wparams, 'psk', wgPsk);
+			appendShareParam(wparams, 'address', c.wg_local_addr);
+			appendShareParam(wparams, 'reserved', c.wg_reserved);
+			if (c.wg_mtu && c.wg_mtu !== '1280') appendShareParam(wparams, 'mtu', c.wg_mtu);
+			if (c.wg_keepalive && c.wg_keepalive !== '25') appendShareParam(wparams, 'keepalive', c.wg_keepalive);
+			if (c.wg_fm_mode && c.wg_fm_mode !== '0') appendShareParam(wparams, 'fm', c.wg_fm_mode);
+			var wgFmPass = decodeMaybeB64Secret(c.wg_fm_pass, c);
+			if (wgFmPass) appendShareParam(wparams, 'fmpass', wgFmPass);
+			if (c.l3_domain_strategy && c.l3_domain_strategy !== 'ForceIP') appendShareParam(wparams, 'ds', c.l3_domain_strategy);
+			appendShareParam(wparams, 'dns', c.l3_remote_dns);
+			var wgUri = 'wg://' + encodeURIComponent(wgSec) + '@' + formatShareHost(c.server) +
+				':' + nstr(c.port || '51820') + (wparams.length ? ('?' + wparams.join('&')) : '') + hashTag;
+			return {ok: true, code: null, reason: null, uri: wgUri};
+		}
+
 		return {ok: false, code: 'UNSUPPORTED_PROTOCOL', reason: '未知协议类型，无法生成分享链接', uri: null};
 	}
 
@@ -1609,10 +1727,11 @@
 
 	function buildMaskedCopyPreview(node, prefs, temporaryHide) {
 		if (!node) return '';
+		var l3Scheme = (node._doc && trimStr(node._doc.l3_proto || '').toLowerCase() === 'masque') ? 'masque' : 'wg';
 		var scheme = ({
 			'0': 'ss', '1': 'ssr', '3': 'vmess', '4': nstr((node._doc && node._doc.xray_prot) || 'vless'),
 			'5': 'trojan', '6': 'naive+' + nstr((node._doc && node._doc.naive_prot) || 'https'),
-			'7': 'tuic', '8': 'hysteria2', '9': 'anytls'
+			'7': 'tuic', '8': 'hysteria2', '9': 'anytls', '10': l3Scheme
 		})[node.typeStr] || 'node';
 		var shownHost = maskDisplayServer(node, prefs, temporaryHide);
 		var shownName = maskDisplayName(node, temporaryHide);
@@ -1633,6 +1752,9 @@
 			if (!fn || fn.identityState !== 'valid') return {ok: false, reason: 'LINK_INVALID', code: 'FRONT_DANGLING'};
 			if (expIdent && fn.identity !== expIdent && fn.uid !== expIdent) {
 				return {ok: false, reason: 'IDENTITY_MISMATCH', code: 'IDENTITY_MISMATCH'};
+			}
+			if (fn.type === 10 || (fn.l3Badge && fn.l3Badge.isL3)) {
+				return {ok: false, reason: 'INCOMPATIBLE', code: 'L3_FRONT_DISALLOWED'};
 			}
 			if (!fn.capabilities.front) return {ok: false, reason: 'INCOMPATIBLE', code: 'FRONT_INCOMPATIBLE'};
 			hops += 1;
@@ -2608,6 +2730,7 @@
 				typeStr: n.typeStr,
 				protocolName: n.protocolName,
 				shortProtocol: n.shortProtocol,
+				l3Badge: n.l3Badge ? deepClone(n.l3Badge) : null,
 				capabilities: deepClone(n.capabilities),
 				singleNodeOnly: n.singleNodeOnly,
 				compatible: n.compatible,
@@ -4251,7 +4374,10 @@
 								bindItemKeydown(tr, item);
 								bindDragEvents(tr, item.uid, vm.orderDraftUids, canInlineReorder);
 								tr.appendChild(mkEl(doc, 'td', '', item.displayName + (item.hasDuplicateName ? (' [' + item.disambiguator + ']') : '')));
-								tr.appendChild(mkEl(doc, 'td', '', item.shortProtocol));
+								var protoCellText = item.l3Badge ? (item.shortProtocol + ' · ' + item.l3Badge.displayText) : item.shortProtocol;
+								var protoTd = mkEl(doc, 'td', '', protoCellText);
+								if (item.l3Badge) protoTd.setAttribute('data-fss4-nodes-l3-badge', item.l3Badge.carrierBadge);
+								tr.appendChild(protoTd);
 								tr.appendChild(mkEl(doc, 'td', '', item.displayServer));
 								var lt = item.latency.status === 'ok' ? (String(item.latency.ms) + 'ms') : (item.latency.errorText || '未测');
 								tr.appendChild(mkEl(doc, 'td', '', lt + (item.latency.sampledAt ? (' @' + item.latency.sampledAt) : '')));
@@ -4285,8 +4411,11 @@
 								bindItemKeydown(card, item);
 								bindDragEvents(card, item.uid, vm.orderDraftUids, canInlineReorder);
 								card.appendChild(mkEl(doc, 'div', 'fss4-nodes-item-title', item.displayName));
-								card.appendChild(mkEl(doc, 'div', 'fss4-nodes-line',
-									item.shortProtocol + ' · ' + item.displayServer + ' · ' + item.identityLabel + (item.hasDuplicateName ? (' · ' + item.disambiguator) : '')));
+								var cardProtoLine = mkEl(doc, 'div', 'fss4-nodes-line',
+									(item.l3Badge ? (item.shortProtocol + ' [' + item.l3Badge.displayText + ']') : item.shortProtocol) +
+									' · ' + item.displayServer + ' · ' + item.identityLabel + (item.hasDuplicateName ? (' · ' + item.disambiguator) : ''));
+								if (item.l3Badge) cardProtoLine.setAttribute('data-fss4-nodes-l3-badge', item.l3Badge.carrierBadge);
+								card.appendChild(cardProtoLine);
 								var lt2 = item.latency.status === 'ok' ? (String(item.latency.ms) + 'ms') : (item.latency.errorText || '未测');
 								card.appendChild(mkEl(doc, 'div', 'fss4-nodes-line', '延迟：' + lt2 + (item.latency.sampledAt ? (' · ' + item.latency.sampledAt) : '')));
 								var badgeEl = mkEl(doc, 'div', 'fss4-nodes-badges');
@@ -4571,6 +4700,7 @@
 		ROLE_ACTIONS: ROLE_ACTIONS.slice(),
 		DETAIL_ENTRIES: DETAIL_ENTRIES.slice(),
 		ROLE_LABELS: deepClone(ROLE_LABELS),
+		computeL3NodeBadge: computeL3NodeBadge,
 		getProtocolCapability: getProtocolCapability,
 		detectStorageSchema: detectStorageSchema,
 		parseLibraryNodes: parseLibraryNodes,

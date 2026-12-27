@@ -68,9 +68,9 @@ function makeVerifiedEpochAndEvidence(kv, rev) {
 {
 	const fullSyn = Editor.getSynonymFieldMap('full');
 	const liteSyn = Editor.getSynonymFieldMap('lite');
-	assert.equal(fullSyn.length, 90, 'Full must unify exact 90 synonym field pairs');
-	assert.equal(liteSyn.length, 79, 'Lite must unify exact 79 synonym field pairs');
-	assert.equal(Editor.CHECKLIST_98.length, 98, '3.6.10 checklist must account for exact 98 items');
+	assert.equal(fullSyn.length, 118, 'Full must unify exact 118 synonym field pairs (90 baseline + 28 L3)');
+	assert.equal(liteSyn.length, 107, 'Lite must unify exact 107 synonym field pairs (79 baseline + 28 L3)');
+	assert.equal(Editor.CHECKLIST_98.length, 98, '3.6.10 checklist must account for exact 98 historical items');
 
 	// Every synonym pair maps BOTH ss_node_table_* and ss_basic_* to the SAME canonical key
 	for (const f of fullSyn) {
@@ -106,19 +106,19 @@ function makeVerifiedEpochAndEvidence(kv, rev) {
 }
 
 // =========================================================================
-// 3. 6-Dimensional Protocol Capability Matrix (S106-16, SS HTTP vs TLS, AnyTLS UDP)
+// 3. 6-Dimensional Protocol Capability Matrix (S106-16, SS HTTP vs TLS, AnyTLS UDP, L3 Tunnel D2)
 // =========================================================================
 {
 	const matFull = Editor.buildCapabilityMatrix('full', {anytlsUdp: '0'});
 	const matLite = Editor.buildCapabilityMatrix('lite', {anytlsUdp: '0'});
-	assert.equal(matFull.supportedTypes.length, 9);
-	assert.equal(matLite.supportedTypes.length, 6);
-	assert.deepEqual(matFull.supportedTypes, [0, 1, 3, 4, 5, 6, 7, 8, 9]);
-	assert.deepEqual(matLite.supportedTypes, [0, 1, 3, 4, 5, 8]);
+	assert.equal(matFull.supportedTypes.length, 10);
+	assert.equal(matLite.supportedTypes.length, 7);
+	assert.deepEqual(matFull.supportedTypes, [0, 1, 3, 4, 5, 6, 7, 8, 9, 10]);
+	assert.deepEqual(matLite.supportedTypes, [0, 1, 3, 4, 5, 8, 10]);
 
-	// Exact parity with Fss4Refs.capForType across all 9 protocols in Full & Lite
+	// Exact parity with Fss4Refs.capForType across all 10 protocols in Full & Lite
 	for (const ed of ['full', 'lite']) {
-		for (const t of [0, 1, 3, 4, 5, 6, 7, 8, 9]) {
+		for (const t of [0, 1, 3, 4, 5, 6, 7, 8, 9, 10]) {
 			const c = Editor.getProtocolCapability(t, ed, {anytlsUdp: '0'});
 			const ref = Refs.capForType(t, '0', ed, '0', false);
 			assert.equal(c.save, ref.save);
@@ -157,7 +157,7 @@ function makeVerifiedEpochAndEvidence(kv, rev) {
 }
 
 // =========================================================================
-// 4. All 9 Full & 6 Lite Protocols: Add -> Rename -> Validate -> Stage -> Readback
+// 4. All 10 Full & 7 Lite Protocols: Add -> Rename -> Validate -> Stage -> Readback
 // =========================================================================
 {
 	const fixtures = {
@@ -169,7 +169,8 @@ function makeVerifiedEpochAndEvidence(kv, rev) {
 		'6': {name: 'Add-Naive', naive_prot: 'https', naive_server: 'nv.example.invalid', naive_port: '443', naive_user: 'user1', naive_pass: 'nv-pass-01'},
 		'7': {name: 'Add-TUIC', tuic_json: JSON.stringify({relay: {server: 'tuic.example.invalid:443', uuid: 'tuic-u', password: 'tuic-p'}})},
 		'8': {name: 'Add-Hy2', hy2_server: 'hy2.example.invalid', hy2_port: '443/8443:8445', hy2_pass: 'hy2-pass-01', hy2_obfs: '1', hy2_obfs_pass: 'salamander-pw', hy2_cg: 'bbr', hy2_sni: 'hy2.example.invalid'},
-		'9': {name: 'Add-AnyTLS', anytls_server: 'at.example.invalid', anytls_port: '8443', anytls_pass: 'at-pass-01', anytls_sni: 'at.example.invalid'}
+		'9': {name: 'Add-AnyTLS', anytls_server: 'at.example.invalid', anytls_port: '8443', anytls_pass: 'at-pass-01', anytls_sni: 'at.example.invalid'},
+		'10': {name: 'Add-L3-WG', server: 'wg.example.invalid', port: '51820', l3_proto: 'wireguard', wg_secret_key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', wg_public_key: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=', wg_local_addr: '10.66.0.2/32,fd42::2/128', wg_mtu: '1280', wg_keepalive: '25'}
 	};
 
 	for (const [edition, types] of [['full', Editor.FULL_TYPES], ['lite', Editor.LITE_TYPES]]) {

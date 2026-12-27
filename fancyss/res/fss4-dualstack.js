@@ -554,6 +554,60 @@
 		return out;
 	}
 
+	function extractL3Meta(typeNum, rawNode, refsApi) {
+		var Refs = refsApi || DefaultRefs || (root && root.Fss4Refs) || null;
+		var n = isObj(rawNode) ? rawNode : {};
+		if (isObj(n.l3Meta) && n.l3Meta.isL3) return deepClone(n.l3Meta);
+		if (Refs && typeof Refs.l3MetaForNode === 'function') {
+			var lm = Refs.l3MetaForNode(extendObj({}, n, {type: typeNum}), {});
+			if (lm && lm.isL3) {
+				return {
+					isL3: true,
+					l3Proto: lm.proto,
+					masqueMode: lm.masqueMode || '',
+					masqueAlpn: lm.masqueAlpn || '',
+					requiresUdpFront: Boolean(lm.requiresUdpFront),
+					v6Ready: Boolean(lm.v6Ready),
+					wgMtu: (lm.mtu !== null && lm.mtu !== undefined) ? lm.mtu : 1280,
+					hasFinalmask: Boolean(lm.hasFinalMask),
+					customL3Proto: trim(n.customL3Proto || '')
+				};
+			}
+		}
+		if (typeNum === 10 || n.l3Tunnel === true) {
+			var l3p = lower(trim(n.l3_proto || n.l3Proto || 'wireguard')) === 'masque' ? 'masque' : 'wireguard';
+			var mm = lower(trim(n.masque_mode || n.masqueMode || 'standard')) === 'warp' ? 'warp' : 'standard';
+			var ma = lower(trim(n.masque_alpn || n.masqueAlpn || 'h3')) === 'h2' ? 'h2' : 'h3';
+			var v6r;
+			if (typeof n.v6Ready === 'boolean') {
+				v6r = n.v6Ready;
+			} else if (l3p === 'masque') {
+				v6r = mm === 'warp'
+					? (String(n.masque_local_addr || '').indexOf(':') !== -1)
+					: (lower(trim(n.masque_ip_stack || 'dual')) !== 'v4only');
+			} else {
+				v6r = String(n.wg_local_addr || '').indexOf(':') !== -1;
+			}
+			var mtuN = parseInt(trim(n.wg_mtu !== undefined ? n.wg_mtu : (n.wgMtu !== undefined ? n.wgMtu : '1280')), 10);
+			if (isNaN(mtuN)) mtuN = 1280;
+			var hasFm = typeof n.hasFinalmask === 'boolean'
+				? n.hasFinalmask
+				: Boolean((l3p !== 'masque' && trim(n.wg_fm_mode || '0') !== '' && trim(n.wg_fm_mode || '0') !== '0') || trim(n.l3_finalmask_json || ''));
+			return {
+				isL3: true,
+				l3Proto: l3p,
+				masqueMode: l3p === 'masque' ? mm : '',
+				masqueAlpn: l3p === 'masque' ? ma : '',
+				requiresUdpFront: typeof n.requiresUdpFront === 'boolean' ? n.requiresUdpFront : (l3p !== 'masque' || ma !== 'h2'),
+				v6Ready: Boolean(v6r),
+				wgMtu: mtuN,
+				hasFinalmask: hasFm,
+				customL3Proto: trim(n.customL3Proto || '')
+			};
+		}
+		return null;
+	}
+
 	/* Protocol capability matrix (#106 Decision C, delegated to Fss4Refs when available) */
 	function nodeCapability(node, edition, anytlsUdp, refsApi) {
 		var Refs = refsApi || DefaultRefs || (root && root.Fss4Refs) || null;
@@ -562,27 +616,32 @@
 		var au = String(anytlsUdp || '0') === '1' ? '1' : '0';
 		var ssObfs = trim(n.ssObfs !== undefined ? n.ssObfs : (n.ss_obfs !== undefined ? n.ss_obfs : ''));
 		var useJson = Boolean(n.useJson || n.use_json === '1' || n.v2ray_use_json === '1' || n.xray_use_json === '1');
-		if (Refs && typeof Refs.capForType === 'function') {
-			return Refs.capForType(n.type, ssObfs, ed, au, useJson);
-		}
 		var tn = (typeof n.type === 'number' && isFinite(n.type)) ? n.type
 			: (/^[0-9]{1,3}$/.test(String(n.type || '')) ? parseInt(String(n.type), 10) : null);
-		var fullTypes = [0, 1, 3, 4, 5, 6, 7, 8, 9];
-		var liteTypes = [0, 1, 3, 4, 5, 8];
-		var inPkg = tn !== null && (ed === 'lite' ? liteTypes.indexOf(tn) !== -1 : fullTypes.indexOf(tn) !== -1);
-		if (!inPkg) {
-			return {save: false, run: false, shunt: false, front: false, udp: false, share: false};
+		var l3m = extractL3Meta(tn, n, Refs);
+		var cap;
+		if (Refs && typeof Refs.capForType === 'function') {
+			cap = deepClone(Refs.capForType(n.type, ssObfs, ed, au, useJson));
+		} else {
+			var fullTypes = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10];
+			var liteTypes = [0, 1, 3, 4, 5, 8, 10];
+			var inPkg = tn !== null && (ed === 'lite' ? liteTypes.indexOf(tn) !== -1 : fullTypes.indexOf(tn) !== -1);
+			if (!inPkg) {
+				return {save: false, run: false, shunt: false, front: false, udp: false, share: false};
+			}
+			var ssOk = ssObfs === '' || ssObfs === '0' || ssObfs === 'http';
+			var multi = (tn === 0 && ssOk) || tn === 3 || tn === 4 || tn === 5 || tn === 8;
+			cap = {
+				save: true,
+				run: true,
+				shunt: multi || tn === 10,
+				front: multi,
+				udp: tn === 6 ? false : (tn === 9 ? au === '1' : true),
+				share: !useJson
+			};
 		}
-		var ssOk = ssObfs === '' || ssObfs === '0' || ssObfs === 'http';
-		var multi = (tn === 0 && ssOk) || tn === 3 || tn === 4 || tn === 5 || tn === 8;
-		return {
-			save: true,
-			run: true,
-			shunt: multi,
-			front: multi,
-			udp: tn === 6 ? false : (tn === 9 ? au === '1' : true),
-			share: !useJson
-		};
+		if (l3m && l3m.isL3) cap.front = false;
+		return cap;
 	}
 
 	/* Node & Rule normalization */
@@ -616,6 +675,7 @@
 			sni: trim(n.sni || ''),
 			alpn: trim(n.alpn || '')
 		}).slice(0, 16);
+		var l3m = extractL3Meta(typeNum, n, DefaultRefs);
 
 		var out = {
 			locator: loc,
@@ -635,6 +695,7 @@
 			dialerUid: dialerUid,
 			useJson: Boolean(n.useJson || n.use_json === '1' || n.v2ray_use_json === '1' || n.xray_use_json === '1')
 		};
+		if (l3m && l3m.isL3) out.l3Meta = l3m;
 		/* Keep DNS lookup metadata for #108 NO_NODE_A validation without leaking raw credentials into ViewModels. */
 		var srvVal = (typeof n.server === 'string' && n.server) ? n.server : (typeof n._server === 'string' && n._server ? n._server : '');
 		if (srvVal) out._server = srvVal;
@@ -949,6 +1010,7 @@
 		);
 
 		var errors = [];
+		var warnings = [];
 		function pushErr(code, nodeObj, detail) {
 			errors.push(extendObj({
 				code: code,
@@ -984,6 +1046,7 @@
 				maxHops: MAX_CHAIN_HOPS,
 				cycle: [],
 				dnsChecks: [],
+				warnings: warnings,
 				errors: errors
 			};
 		}
@@ -994,6 +1057,17 @@
 			pushErr(edition === 'lite' && !landCap.run ? 'ACTIVE_UNSUPPORTED' : 'CAPABILITY_LOSS', landing, {
 				hopRole: 'landing',
 				message: family.toUpperCase() + ' 落地节点「' + landing.name + '」不支持分流落地（协议类型 ' + landing.type + (landing.ssObfs ? (' / obfs=' + landing.ssObfs) : '') + '）'
+			});
+		}
+		var landL3 = landing.l3Meta || extractL3Meta(landing.type, landing, refsApi);
+		var isLandingL3 = Boolean(landL3 && landL3.isL3);
+		var requiresUdpFront = isLandingL3 ? Boolean(landL3.requiresUdpFront) : false;
+		/* D4: IPv4-only L3 landing assigned to any IPv6 exit path -> HARD BLOCK */
+		if (family === 'ipv6' && isLandingL3 && landL3.v6Ready === false) {
+			pushErr('L3_NO_V6_LOCAL_ADDR', landing, {
+				hopRole: 'landing',
+				remediationAction: 'set_ipv6_reject',
+				message: '规则 D4 阻断：L3 隧道节点「' + landing.name + '」仅配置 IPv4 隧道地址，无法承载 IPv6 流量；请补充 IPv6 本地地址或一键将此 IPv6 路径设为拒绝 (reject)。'
 			});
 		}
 
@@ -1058,12 +1132,35 @@
 				});
 				break;
 			}
+			var fL3 = curFront.l3Meta || extractL3Meta(curFront.type, curFront, refsApi);
 			var fCap = nodeCapability(curFront, edition, anytlsUdp, refsApi);
-			if (!fCap.front) {
+			if (curFront.type === 10 || (fL3 && fL3.isL3)) {
+				pushErr('L3_FRONT_DISALLOWED', curFront, {
+					hopRole: 'front',
+					message: family.toUpperCase() + ' 规则 D2 阻断：L3 隧道节点「' + curFront.name + '」禁止作为链式前置跳'
+				});
+			} else if (!fCap.front) {
 				pushErr(edition === 'lite' && !fCap.run ? 'ACTIVE_UNSUPPORTED' : 'CAPABILITY_LOSS', curFront, {
 					hopRole: 'front',
 					message: family.toUpperCase() + ' 前置节点「' + curFront.name + '」不支持作为前置跳（协议 ' + curFront.type + (curFront.ssObfs ? (' / obfs=' + curFront.ssObfs) : '') + '）'
 				});
+			} else if (requiresUdpFront) {
+				if (!fCap.udp) {
+					pushErr('FRONT_NO_UDP', curFront, {
+						hopRole: 'front',
+						message: family.toUpperCase() + ' L3 载体（' + (landL3.l3Proto === 'masque' ? 'MASQUE/H3' : 'WireGuard') + '）需要前置支持 UDP，但节点「' + curFront.name + '」不支持 UDP'
+					});
+				} else if (curFront.type === 0) {
+					warnings.push({
+						code: 'FRONT_SS_NATIVE_UDP',
+						family: family,
+						nodeUid: curFront.uid || null,
+						nodeLocator: curFront.locator !== undefined ? curFront.locator : null,
+						nodeName: curFront.name || '',
+						hopRole: 'front',
+						message: '规则 D3 提示：前置节点「' + curFront.name + '」为 Shadowsocks，请确认对端已开启 UDP 转发，否则 ' + (landL3.l3Proto === 'masque' ? 'MASQUE/H3' : 'WireGuard') + ' 握手将超时。'
+					});
+				}
 			}
 			seqNodes.push(curFront);
 			seqKeys.push(curKey);
@@ -1100,6 +1197,30 @@
 
 		/* Reverse to actual dial order: outerFront -> ... -> innerFront -> landing */
 		var orderedHops = seqNodes.slice().reverse();
+		if (isLandingL3 && orderedHops.length > 1) {
+			if (landing.type === 10 && landL3.l3Proto !== 'masque' && landL3.wgMtu > 1280) {
+				warnings.push({
+					code: 'WG_CHAIN_MTU',
+					family: family,
+					nodeUid: landing.uid || null,
+					nodeLocator: landing.locator !== undefined ? landing.locator : null,
+					nodeName: landing.name || '',
+					hopRole: 'landing',
+					message: '链式 WireGuard 建议将 MTU 设为 1280（当前 ' + String(landL3.wgMtu) + '），以避免外层封装分片降速。'
+				});
+			}
+			if (landing.type === 10 && landL3.hasFinalmask) {
+				warnings.push({
+					code: 'L3_CHAIN_FM_SKIPPED',
+					family: family,
+					nodeUid: landing.uid || null,
+					nodeLocator: landing.locator !== undefined ? landing.locator : null,
+					nodeName: landing.name || '',
+					hopRole: 'landing',
+					message: '链式模式下 FinalMask UDP 伪装将自动跳过，仅在直连时生效。'
+				});
+			}
+		}
 		var path = [];
 		var pathLabels = [];
 		var dnsChecks = [];
@@ -1163,6 +1284,7 @@
 			maxHops: MAX_CHAIN_HOPS,
 			cycle: cycle,
 			dnsChecks: dnsChecks,
+			warnings: warnings,
 			errors: errors
 		};
 	}
@@ -1376,6 +1498,15 @@
 				if (nd.dialerRaw) ex.dialerRaw = nd.dialerRaw;
 				if (nd.dialerIdent) ex.dialerIdent = nd.dialerIdent;
 				if (nd.useJson) ex.useJson = true;
+				if (nd.l3Meta && nd.l3Meta.isL3) {
+					ex.l3Proto = nd.l3Meta.l3Proto;
+					if (nd.l3Meta.masqueMode) ex.masqueMode = nd.l3Meta.masqueMode;
+					if (nd.l3Meta.masqueAlpn) ex.masqueAlpn = nd.l3Meta.masqueAlpn;
+					ex.l3V6Ready = nd.l3Meta.v6Ready;
+					if (nd.l3Meta.wgMtu !== null && nd.l3Meta.wgMtu !== undefined) ex.wgMtu = nd.l3Meta.wgMtu;
+					if (nd.l3Meta.hasFinalmask) ex.l3HasFm = true;
+					if (nd.l3Meta.customL3Proto) ex.customL3Proto = nd.l3Meta.customL3Proto;
+				}
 				if (Object.keys(ex).length > 0) extras[String(nd.locator)] = ex;
 			}
 		}
@@ -3124,6 +3255,7 @@
 					compatible: compatible && n.state === 'ready',
 					shuntCapable: cap.shunt,
 					frontCapable: cap.front,
+					l3Meta: n.l3Meta ? deepClone(n.l3Meta) : null,
 					hasInheritedFront: Boolean(n.dialerRaw && upper(n.dialerRaw) !== 'NONE' && n.dialerRaw !== '0'),
 					inheritedFrontRaw: n.dialerRaw || ''
 				});
@@ -3940,6 +4072,7 @@
 			/* IPv4 Column Chain & Validation */
 			var ipv4Chain = null;
 			var ipv4Errors = [];
+			var ipv4Warnings = [];
 			if (r.action === 'proxy') {
 				ipv4Chain = resolveFrontChain(
 					state.nodes,
@@ -3948,11 +4081,13 @@
 					extendObj({}, chainOpts, {family: 'ipv4'})
 				);
 				ipv4Errors = ipv4Chain.errors.slice();
+				ipv4Warnings = Array.isArray(ipv4Chain.warnings) ? ipv4Chain.warnings.slice() : [];
 			}
 
 			/* IPv6 Column Chain & Validation */
 			var ipv6Chain = null;
 			var ipv6Errors = [];
+			var ipv6Warnings = [];
 			if (r.ipv6_mode === 'node') {
 				ipv6Chain = resolveFrontChain(
 					state.nodes,
@@ -3961,6 +4096,25 @@
 					extendObj({}, chainOpts, {family: 'ipv6'})
 				);
 				ipv6Errors = ipv6Chain.errors.slice();
+				ipv6Warnings = Array.isArray(ipv6Chain.warnings) ? ipv6Chain.warnings.slice() : [];
+			} else if (state.entry6 && r.ipv6_mode === 'inherit' && state.policy6 !== 'override' && r.action === 'proxy' && ipv4Chain && ipv4Chain.landingNode) {
+				var edNodeIdx = indexNodes(state.nodes);
+				var v4LandObj = (ipv4Chain.landingNode.locator !== null && ipv4Chain.landingNode.locator !== undefined)
+					? edNodeIdx.byLoc[String(ipv4Chain.landingNode.locator)]
+					: (ipv4Chain.landingNode.uid ? edNodeIdx.byUid[ipv4Chain.landingNode.uid] : null);
+				var v4LandL3 = v4LandObj ? (v4LandObj.l3Meta || extractL3Meta(v4LandObj.type, v4LandObj, state.refsApi)) : null;
+				if (v4LandL3 && v4LandL3.isL3 && v4LandL3.v6Ready === false) {
+					ipv6Errors.push({
+						code: 'L3_NO_V6_LOCAL_ADDR',
+						family: 'ipv6',
+						nodeUid: v4LandObj.uid || null,
+						nodeLocator: v4LandObj.locator !== undefined ? v4LandObj.locator : null,
+						nodeName: v4LandObj.name || '',
+						hopRole: 'landing',
+						remediationAction: 'set_ipv6_reject',
+						message: '规则 D4 阻断：IPv6 分支继承了仅配置 IPv4 的 L3 隧道节点「' + v4LandObj.name + '」，无法承载 IPv6 流量；请补充 IPv6 本地地址或一键将 IPv6 分支设为拒绝 (reject)。'
+					});
+				}
 			}
 
 			/* Compile candidate rules through #108 Fss4Routes (fail closed if absent!) */
@@ -4031,7 +4185,7 @@
 					for (var bi = 0; bi < blockingErrors.length; bi++) {
 						if (blockingErrors[bi].code === ci.code) { dup = true; break; }
 					}
-					if (!dup && ['NO_NODE_A', 'ROW_LIMIT', 'TARGET_LIMIT', 'EMPTY_DIRECT_FALLBACK', 'DUPLICATE_RULE_ID', 'WEBRTC_TARGET_INVALID'].indexOf(ci.code) !== -1) {
+					if (!dup && ['NO_NODE_A', 'ROW_LIMIT', 'TARGET_LIMIT', 'EMPTY_DIRECT_FALLBACK', 'DUPLICATE_RULE_ID', 'WEBRTC_TARGET_INVALID', 'L3_FRONT_DISALLOWED', 'FRONT_NO_UDP', 'L3_NO_V6_LOCAL_ADDR'].indexOf(ci.code) !== -1) {
 						blockingErrors.push({code: ci.code, family: 'both', nodeUid: null, message: ci.code});
 					}
 				}
@@ -4064,6 +4218,7 @@
 					frontMode: r.front4Mode,
 					chain: ipv4Chain,
 					errors: ipv4Errors,
+					warnings: ipv4Warnings,
 					effectivePathDisplay: r.action === 'direct' ? '直连 (DIRECT)' : (r.action === 'reject' ? '屏蔽 (REJECT)' : (ipv4Chain ? ipv4Chain.pathDisplay : '未选择节点')),
 					trace: dualTrace ? dualTrace.ipv4 : null
 				},
@@ -4077,6 +4232,7 @@
 					rejectExplanation: ipv6RejectNote,
 					chain: ipv6Chain,
 					errors: ipv6Errors,
+					warnings: ipv6Warnings,
 					effectivePathDisplay: !state.entry6
 						? ('IPv6 未启用（已保留配置：' + (r.ipv6_mode === 'node' ? (ipv6Chain ? ipv6Chain.pathDisplay : r.ipv6_node_id) : r.ipv6_mode) + '）')
 						: (r.ipv6_mode === 'reject' ? '拒绝 IPv6（过滤 AAAA / 保留 A）'
@@ -4084,6 +4240,7 @@
 								: (dualTrace && dualTrace.ipv6 ? (dualTrace.ipv6.action + ' [' + dualTrace.ipv6.source + '] ' + pathUidsToLabels(dualTrace.ipv6.path).join(' -> ')) : '继承 IPv4 / 全局策略'))),
 					trace: dualTrace ? dualTrace.ipv6 : null
 				},
+				warnings: ipv4Warnings.concat(ipv6Warnings),
 				quota: quota,
 				diff: diff,
 				loadedComparison: loadedComparison,
@@ -4515,6 +4672,15 @@
 				seen[k] = true;
 				blockingIssues.push(iss);
 			}
+			var warnings = [];
+			var seenWarn = Object.create(null);
+			function pushWarn(w) {
+				if (!w || !w.code) return;
+				var wk = w.code + '|' + (w.path || '') + '|' + (w.nodeUid || '');
+				if (seenWarn[wk]) return;
+				seenWarn[wk] = true;
+				warnings.push(w);
+			}
 
 			if (!comp.available) {
 				pushBlk({code: 'DEPENDENCY_MISSING', path: 'routesApi', retry: 'repair', writes: 0});
@@ -4526,7 +4692,8 @@
 				pushBlk({code: quota.issues[qi].code, path: quota.issues[qi].path, retry: 'repair', writes: 0});
 			}
 
-			/* Validate all enabled rule chains & NO_NODE_A */
+			/* Validate all enabled rule chains, D2/D3/D4 L3 rules, & NO_NODE_A */
+			var nodeIdxPre = indexNodes(state.nodes);
 			var chainOpts = {
 				edition: state.edition,
 				anytlsUdp: state.anytlsUdp,
@@ -4540,22 +4707,46 @@
 			for (var ri = 0; ri < state.rules.length; ri++) {
 				var r = state.rules[ri];
 				if (!r.enabled) continue;
+				var c4 = null;
 				if (r.action === 'proxy') {
-					var c4 = resolveFrontChain(state.nodes, {id: r.target_node_id, uid: r.target_node_uid, identity: r.target_node_identity}, {mode: r.front4Mode, id: r.dialer_node_id, uid: r.dialer_node_uid, identity: r.dialer_node_identity}, extendObj({}, chainOpts, {family: 'ipv4'}));
+					c4 = resolveFrontChain(state.nodes, {id: r.target_node_id, uid: r.target_node_uid, identity: r.target_node_identity}, {mode: r.front4Mode, id: r.dialer_node_id, uid: r.dialer_node_uid, identity: r.dialer_node_identity}, extendObj({}, chainOpts, {family: 'ipv4'}));
 					for (var e4 = 0; e4 < c4.errors.length; e4++) {
-						pushBlk({code: c4.errors[e4].code, path: 'rules.' + r.id + '.ipv4', family: 'ipv4', nodeUid: c4.errors[e4].nodeUid, message: c4.errors[e4].message, retry: 'repair', writes: 0});
+						pushBlk({code: c4.errors[e4].code, path: 'rules.' + r.id + '.ipv4', ruleId: r.id, family: 'ipv4', nodeUid: c4.errors[e4].nodeUid, message: c4.errors[e4].message, retry: 'repair', writes: 0});
+					}
+					for (var w4 = 0; w4 < (c4.warnings || []).length; w4++) {
+						pushWarn(extendObj({}, c4.warnings[w4], {path: 'rules.' + r.id + '.ipv4', ruleId: r.id}));
 					}
 				}
 				if (r.ipv6_mode === 'node') {
 					var c6 = resolveFrontChain(state.nodes, {id: r.ipv6_node_id, uid: r.ipv6_node_uid, identity: r.ipv6_node_identity}, {mode: r.front6Mode, id: r.ipv6_dialer_node_id, uid: r.ipv6_dialer_node_uid, identity: r.ipv6_dialer_node_identity}, extendObj({}, chainOpts, {family: 'ipv6'}));
 					for (var e6 = 0; e6 < c6.errors.length; e6++) {
-						pushBlk({code: c6.errors[e6].code, path: 'rules.' + r.id + '.ipv6', family: 'ipv6', nodeUid: c6.errors[e6].nodeUid, message: c6.errors[e6].message, retry: 'repair', writes: 0});
+						pushBlk({code: c6.errors[e6].code, path: 'rules.' + r.id + '.ipv6', ruleId: r.id, family: 'ipv6', nodeUid: c6.errors[e6].nodeUid, remediationAction: c6.errors[e6].remediationAction || null, message: c6.errors[e6].message, retry: 'repair', writes: 0});
+					}
+					for (var w6 = 0; w6 < (c6.warnings || []).length; w6++) {
+						pushWarn(extendObj({}, c6.warnings[w6], {path: 'rules.' + r.id + '.ipv6', ruleId: r.id}));
+					}
+				} else if (state.entry6 && r.ipv6_mode === 'inherit' && state.policy6 !== 'override' && r.action === 'proxy' && c4 && c4.landingNode) {
+					var land4Obj = (c4.landingNode.locator !== null && c4.landingNode.locator !== undefined)
+						? nodeIdxPre.byLoc[String(c4.landingNode.locator)]
+						: (c4.landingNode.uid ? nodeIdxPre.byUid[c4.landingNode.uid] : null);
+					var land4L3 = land4Obj ? (land4Obj.l3Meta || extractL3Meta(land4Obj.type, land4Obj, state.refsApi)) : null;
+					if (land4L3 && land4L3.isL3 && land4L3.v6Ready === false) {
+						pushBlk({
+							code: 'L3_NO_V6_LOCAL_ADDR',
+							path: 'rules.' + r.id + '.ipv6',
+							ruleId: r.id,
+							family: 'ipv6',
+							nodeUid: land4Obj.uid || null,
+							remediationAction: 'set_ipv6_reject',
+							message: '规则 D4 阻断：规则「' + r.id + '」的 IPv6 分支继承了仅配置 IPv4 的 L3 节点「' + land4Obj.name + '」，请补充 IPv6 本地地址或一键设为拒绝 (reject)。',
+							retry: 'repair',
+							writes: 0
+						});
 					}
 				}
 			}
 
 			/* Validate systemRef & fallback (including IDENTITY_MISMATCH, dangling refs, and follow + fixed front!) */
-			var nodeIdxPre = indexNodes(state.nodes);
 			var effSysPre = resolveEffectiveSystemRef(state, nodeIdxPre);
 			if (effSysPre.present && !effSysPre.resolved) {
 				pushBlk({
@@ -4581,6 +4772,9 @@
 				for (var efb = 0; efb < fbChainPre.errors.length; efb++) {
 					pushBlk({code: fbChainPre.errors[efb].code, path: 'fallback', family: 'both', nodeUid: fbChainPre.errors[efb].nodeUid, message: fbChainPre.errors[efb].message, retry: 'repair', writes: 0});
 				}
+				for (var wfb = 0; wfb < (fbChainPre.warnings || []).length; wfb++) {
+					pushWarn(extendObj({}, fbChainPre.warnings[wfb], {path: 'fallback'}));
+				}
 			} else if (fbBindPre === 'follow') {
 				if (!effSysPre.present) {
 					pushBlk({
@@ -4602,19 +4796,45 @@
 					for (var effb = 0; effb < fbFollowPre.errors.length; effb++) {
 						pushBlk({code: fbFollowPre.errors[effb].code, path: 'fallback', family: 'both', nodeUid: fbFollowPre.errors[effb].nodeUid, message: fbFollowPre.errors[effb].message, retry: 'repair', writes: 0});
 					}
+					for (var wff = 0; wff < (fbFollowPre.warnings || []).length; wff++) {
+						pushWarn(extendObj({}, fbFollowPre.warnings[wff], {path: 'fallback'}));
+					}
 				}
 			}
 
-			/* Validate global6 explicit node target when IPv6 enabled and outbound === 'node' */
-			if (state.entry6 && isObj(state.global6) && lower(state.global6.mode || '') === 'node') {
-				var g6c = resolveFrontChain(
-					state.nodes,
-					{id: state.global6.locator, uid: state.global6.targetUid || state.global6.uid, identity: state.global6.identity},
-					{mode: 'inherit'},
-					extendObj({}, chainOpts, {family: 'ipv6'})
-				);
-				for (var eg = 0; eg < g6c.errors.length; eg++) {
-					pushBlk({code: g6c.errors[eg].code, path: 'global6.node', family: 'ipv6', nodeUid: g6c.errors[eg].nodeUid, message: g6c.errors[eg].message, retry: 'repair', writes: 0});
+			/* Validate global6 explicit node or follow target when IPv6 enabled */
+			if (state.entry6 && isObj(state.global6)) {
+				var g6mPre = lower(state.global6.mode || 'follow');
+				if (g6mPre === 'node') {
+					var g6c = resolveFrontChain(
+						state.nodes,
+						{id: state.global6.locator, uid: state.global6.targetUid || state.global6.uid, identity: state.global6.identity},
+						{mode: 'inherit'},
+						extendObj({}, chainOpts, {family: 'ipv6'})
+					);
+					for (var eg = 0; eg < g6c.errors.length; eg++) {
+						pushBlk({code: g6c.errors[eg].code, path: 'global6.node', family: 'ipv6', nodeUid: g6c.errors[eg].nodeUid, remediationAction: g6c.errors[eg].remediationAction || null, message: g6c.errors[eg].message, retry: 'repair', writes: 0});
+					}
+					for (var wg = 0; wg < (g6c.warnings || []).length; wg++) {
+						pushWarn(extendObj({}, g6c.warnings[wg], {path: 'global6.node'}));
+					}
+				} else if (g6mPre === 'follow' && effSysPre.resolved && effSysPre.ref) {
+					var sysNodeObj = (effSysPre.ref.locator !== null && effSysPre.ref.locator !== undefined && own(nodeIdxPre.byLoc, String(effSysPre.ref.locator)))
+						? nodeIdxPre.byLoc[String(effSysPre.ref.locator)]
+						: (effSysPre.ref.uid && own(nodeIdxPre.byUid, effSysPre.ref.uid) ? nodeIdxPre.byUid[effSysPre.ref.uid] : null);
+					var sysL3 = sysNodeObj ? (sysNodeObj.l3Meta || extractL3Meta(sysNodeObj.type, sysNodeObj, state.refsApi)) : null;
+					if (sysL3 && sysL3.isL3 && sysL3.v6Ready === false) {
+						pushBlk({
+							code: 'L3_NO_V6_LOCAL_ADDR',
+							path: 'global6.follow',
+							family: 'ipv6',
+							nodeUid: sysNodeObj.uid || null,
+							remediationAction: 'set_global6_reject',
+							message: '规则 D4 阻断：全局 IPv6 出口跟随的系统主节点「' + sysNodeObj.name + '」仅配置 IPv4 隧道地址，请补充 IPv6 本地地址或一键将全局 IPv6 出口设为拒绝 (reject)。',
+							retry: 'repair',
+							writes: 0
+						});
+					}
 				}
 			}
 
@@ -4648,6 +4868,7 @@
 				dns6: comp.data ? comp.data.dns6.slice() : [],
 				quota: quota,
 				blockingIssues: blockingIssues,
+				warnings: warnings,
 				pendingProtection: state.pendingProtection ? deepClone(state.pendingProtection) : null,
 				writes: 0
 			}, state.secrets);
@@ -4878,6 +5099,52 @@
 			}, state.secrets);
 		}
 
+		/* 1-click D4 remediation: switch IPv6 rule branch or global6 outbound blocked by L3_NO_V6_LOCAL_ADDR to 'reject' */
+		function fixL3Ipv6BlockToReject(target) {
+			target = isObj(target) ? target : {};
+			var fixedPaths = [];
+			if (target.ruleId) {
+				var idx = findRuleIndex(target.ruleId);
+				if (idx !== -1) {
+					state.rules[idx].ipv6_mode = 'reject';
+					fixedPaths.push('rules.' + state.rules[idx].id + '.ipv6');
+				}
+				if (state.editor && state.editor.open && state.editor.draftRule && state.editor.draftRule.id === target.ruleId) {
+					setEditorIpv6({ipv6_mode: 'reject'});
+				}
+			} else if (target.scope === 'global6') {
+				updateGlobalIpv6({outbound: 'reject'});
+				fixedPaths.push('global6');
+			} else {
+				var preNow = precheck();
+				var issues = preNow.blockingIssues || [];
+				for (var ii = 0; ii < issues.length; ii++) {
+					var iss = issues[ii];
+					if (iss.code !== 'L3_NO_V6_LOCAL_ADDR') continue;
+					if (iss.ruleId) {
+						var rIdx = findRuleIndex(iss.ruleId);
+						if (rIdx !== -1) {
+							state.rules[rIdx].ipv6_mode = 'reject';
+							fixedPaths.push('rules.' + state.rules[rIdx].id + '.ipv6');
+						}
+					} else if (iss.path && iss.path.indexOf('global6') === 0) {
+						updateGlobalIpv6({outbound: 'reject'});
+						fixedPaths.push('global6');
+					}
+				}
+			}
+			if (fixedPaths.length > 0) {
+				syncDraftSessionFields();
+				state.lastNotice = '已将受 D4 阻断的 IPv6 路径切换为拒绝 (reject)：' + fixedPaths.join('、');
+			}
+			return {
+				ok: fixedPaths.length > 0,
+				fixedPaths: fixedPaths,
+				precheck: precheck(),
+				writes: 0
+			};
+		}
+
 		return {
 			getViewModel: getViewModel,
 			openRuleEditor: openRuleEditor,
@@ -4894,6 +5161,7 @@
 			setGlobalIpv6Node: function(spec) { return updateGlobalIpv6(isObj(spec) ? spec : {nodeId: spec}); },
 			setGlobalIpv6Priority: function(p) { return updateGlobalIpv6({priority: p}); },
 			cancelGlobalIpv6Draft: cancelGlobalIpv6Draft,
+			fixL3Ipv6BlockToReject: fixL3Ipv6BlockToReject,
 			setNodeIpv4Only: function(v) { state.nodeV4Only = Boolean(v); syncDraftSessionFields(); return precheck(); },
 			setResolver: function(res) { state.resolver = res === 'smart' ? 'smart' : 'china'; return precheck(); },
 			setFallback: function(fb) { state.fallback = isObj(fb) ? deepClone(fb) : {binding: String(fb || 'follow')}; syncDraftSessionFields(); return precheck(); },
@@ -5360,6 +5628,14 @@
 					col4.appendChild(mkEl(doc, 'div', 'fss4-ds-alert',
 						'[IPv4 · ' + ed.ipv4.errors[e4i].code + '] ' + ed.ipv4.errors[e4i].message));
 				}
+				if (Array.isArray(ed.ipv4.warnings)) {
+					for (var w4i = 0; w4i < ed.ipv4.warnings.length; w4i++) {
+						var w4El = mkEl(doc, 'div', 'fss4-ds-warn',
+							'[IPv4 · ' + ed.ipv4.warnings[w4i].code + '] ' + ed.ipv4.warnings[w4i].message);
+						w4El.setAttribute('data-fss4-ds-warn-code', ed.ipv4.warnings[w4i].code);
+						col4.appendChild(w4El);
+					}
+				}
 				cols.appendChild(col4);
 
 				/* Column 2: IPv6 */
@@ -5435,9 +5711,25 @@
 				col6.appendChild(mkEl(doc, 'div', 'fss4-ds-path-box',
 					'IPv6 最终顺序：' + ed.ipv6.effectivePathDisplay +
 					(ed.ipv6.chain ? ('（共 ' + ed.ipv6.chain.hopCount + '/' + MAX_CHAIN_HOPS + ' 跳）') : '')));
+				var hasD4V6Block = false;
 				for (var e6i = 0; e6i < ed.ipv6.errors.length; e6i++) {
+					if (ed.ipv6.errors[e6i].code === 'L3_NO_V6_LOCAL_ADDR') hasD4V6Block = true;
 					col6.appendChild(mkEl(doc, 'div', 'fss4-ds-alert',
 						'[IPv6 · ' + ed.ipv6.errors[e6i].code + '] ' + ed.ipv6.errors[e6i].message));
+				}
+				if (hasD4V6Block) {
+					col6.appendChild(mkBtn(doc, '一键将此 IPv6 分支设为拒绝 (reject)', 'fss4-ds-btn', function() {
+						manager.setEditorIpv6({ipv6_mode: 'reject'});
+						notifyChange();
+					}, {'data-fss4-ds-action': 'fix-l3-v6-reject'}));
+				}
+				if (Array.isArray(ed.ipv6.warnings)) {
+					for (var w6i = 0; w6i < ed.ipv6.warnings.length; w6i++) {
+						var w6El = mkEl(doc, 'div', 'fss4-ds-warn',
+							'[IPv6 · ' + ed.ipv6.warnings[w6i].code + '] ' + ed.ipv6.warnings[w6i].message);
+						w6El.setAttribute('data-fss4-ds-warn-code', ed.ipv6.warnings[w6i].code);
+						col6.appendChild(w6El);
+					}
 				}
 				cols.appendChild(col6);
 				edBox.appendChild(cols);

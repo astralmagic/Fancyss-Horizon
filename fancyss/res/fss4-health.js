@@ -593,13 +593,13 @@
 	function capForType(t, obfs0, ed, au) {
 		var tn = numVal(t);
 		var obfs = String(alt(obfs0, ''));
-		var full = [0, 1, 3, 4, 5, 6, 7, 8, 9], lite = [0, 1, 3, 4, 5, 8];
+		var full = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10], lite = [0, 1, 3, 4, 5, 8, 10];
 		var inPkg = ed === 'lite' ? includes(lite, tn) : includes(full, tn);
 		var ssOk = obfs === '' || obfs === '0' || obfs === 'http';
 		if (!inPkg || tn === null) return {save: false, run: false, shunt: false, front: false};
 		return {
 			save: true, run: true,
-			shunt: (tn === 0 && ssOk) || includes([3, 4, 5, 8], tn),
+			shunt: (tn === 0 && ssOk) || includes([3, 4, 5, 8, 10], tn),
 			front: (tn === 0 && ssOk) || includes([3, 4, 5, 8], tn)
 		};
 	}

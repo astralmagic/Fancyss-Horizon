@@ -598,7 +598,63 @@
 		return alt(ex.ssObfs, '');
 	}
 	function nodeCapAt(g, n) {
-		return Refs.capForType(n ? n.type : null, n ? ssObfsAt(g, n.locator) : '', g.edition, g.anytlsUdp);
+		return Refs.nodeCap(n || {type: null}, g.extras, g.edition, g.anytlsUdp);
+	}
+	function l3MetaAt(g, n) {
+		return Refs.l3MetaForNode(n || {type: null}, g.extras);
+	}
+	function l3ChainDiagnostics(g, seq) {
+		var list = Array.isArray(seq) ? seq : [];
+		var warnings = [];
+		if (list.length === 0) return {blocked: false, blockCode: null, warnings: warnings};
+		var ln = g.byLoc[String(list[0])] || null;
+		var l3m = l3MetaAt(g, ln);
+		if (!l3m.isL3) return {blocked: false, blockCode: null, warnings: warnings};
+		for (var i = 1; i < list.length; i++) {
+			var fn = g.byLoc[String(list[i])] || null;
+			if (!fn) continue;
+			if (l3MetaAt(g, fn).isL3) return {blocked: true, blockCode: 'L3_FRONT_DISALLOWED', warnings: warnings};
+			var fcap = nodeCapAt(g, fn);
+			if (l3m.requiresUdpFront && fcap.udp !== true) {
+				return {blocked: true, blockCode: 'FRONT_NO_UDP', warnings: warnings};
+			}
+			if (l3m.requiresUdpFront && Refs.normType(fn.type) === 0 && fcap.front === true) {
+				warnings.push('FRONT_SS_NATIVE_UDP');
+			}
+		}
+		if (list.length > 1) {
+			if (l3m.proto === 'wireguard' && l3m.mtu !== null && l3m.mtu > 1280) warnings.push('WG_CHAIN_MTU');
+			if (l3m.hasFinalMask) warnings.push('L3_CHAIN_FM_SKIPPED');
+		}
+		return {blocked: false, blockCode: null, warnings: uniq(warnings)};
+	}
+	function egressProfile(node, extras, chainPath) {
+		var l3m = Refs.l3MetaForNode(node || {type: null}, extras || {});
+		var chained = Array.isArray(chainPath) && chainPath.length > 1;
+		if (l3m.isL3) {
+			var carrier = l3m.proto === 'masque' ? (l3m.masqueAlpn === 'h2' ? 'masque_h2' : 'masque_h3') : 'wireguard';
+			var label = l3m.proto === 'masque'
+				? (l3m.masqueMode === 'warp' ? ('MASQUE WARP (' + (l3m.masqueAlpn || 'h3').toUpperCase() + ')') : ('MASQUE RFC 9484 (' + (l3m.masqueAlpn || 'h3').toUpperCase() + ')'))
+				: (l3m.hasFinalMask ? 'WireGuard L3 + FinalMask' : 'WireGuard L3');
+			return {
+				carrier: carrier,
+				protocolLabel: label,
+				transportLayer: 'L3 IP',
+				eliminatesRttScissors: true,
+				requiresUdpFront: l3m.requiresUdpFront,
+				v6Ready: l3m.v6Ready,
+				chained: chained
+			};
+		}
+		return {
+			carrier: 'l4_proxy',
+			protocolLabel: 'L4 TCP/UDP Proxy',
+			transportLayer: 'L4 TCP/UDP',
+			eliminatesRttScissors: false,
+			requiresUdpFront: false,
+			v6Ready: true,
+			chained: chained
+		};
 	}
 	function chainCapOk(g, cr, needShunt) {
 		var seq = cr.seq || [], foundCnt = 0;
@@ -620,10 +676,14 @@
 		var cr = Refs.expandRefChainForView(viewEff, r, g.anytlsUdp, g.edition);
 		var capBad = cr.kind === 'node' && cr.code === null && !chainCapOk(g, cr, needShunt);
 		var seq = Array.isArray(cr.seq) ? cr.seq : [], lloc = seq.length ? seq[0] : null, ln = lloc !== null ? (g.byLoc[String(lloc)] || null) : null;
-		var code = cr.code !== null && cr.code !== undefined ? cr.code : (capBad ? 'CAPABILITY_LOSS' : null);
+		var l3Diag = (cr.kind === 'node' && cr.code === null && !capBad) ? l3ChainDiagnostics(g, seq) : {blocked: false, blockCode: null, warnings: []};
+		var l3V6Block = (cr.kind === 'node' && cr.code === null && !capBad && !l3Diag.blocked && (r.family === '6' || r.role === 'ipv6') && ln !== null)
+			? (l3MetaAt(g, ln).isL3 && !l3MetaAt(g, ln).v6Ready) : false;
+		var code = cr.code !== null && cr.code !== undefined ? cr.code
+			: (capBad ? 'CAPABILITY_LOSS' : (l3Diag.blocked ? l3Diag.blockCode : (l3V6Block ? 'L3_NO_V6_LOCAL_ADDR' : null)));
 		var landingUid = ln && ln.uid ? ln.uid : (lloc !== null ? 'loc:' + String(lloc) : null);
 		return {path: Array.isArray(cr.path) ? cr.path : [], seq: seq, code: code, loc: cr.loc === undefined ? null : cr.loc,
-			landingUid: landingUid, landingLocator: lloc, ok: cr.code === null && !capBad && cr.kind === 'node'};
+			landingUid: landingUid, landingLocator: lloc, ok: code === null && cr.kind === 'node'};
 	}
 	function fixedRefFor(target, frontRaw, nodes) {
 		var ts = target === null || target === undefined ? '' : String(target), tl = locOf(ts), tn = null;
@@ -816,11 +876,11 @@
 			ci = {path: g6o.path, code: null, ok: true, landingUid: g6o.path[g6o.path.length - 1], landingLocator: null};
 		} else if (g6o && altN(g6o.targetUid, g6o.uid, g6o.locator, g6o.target, g6o.nodeId) !== null) {
 			var tv = altN(g6o.targetUid, g6o.uid, g6o.locator, g6o.target, g6o.nodeId);
-			ci = chainInfo(g, fixedRefFor(tv, alt(g6o.front, null), g.nodes), true);
+			ci = chainInfo(g, Object.assign(fixedRefFor(tv, alt(g6o.front, null), g.nodes), {role: 'ipv6', family: '6'}), true);
 		} else if (g6ref !== null) ci = chainInfo(g, g6ref, true);
 		else {
 			var gn = alt(kv.ss_basic_proxy_ipv6_node, '');
-			ci = gn !== '' ? chainInfo(g, fixedRefFor(gn, alt(kv.ss_basic_proxy_ipv6_dialer, null), g.nodes), true)
+			ci = gn !== '' ? chainInfo(g, Object.assign(fixedRefFor(gn, alt(kv.ss_basic_proxy_ipv6_dialer, null), g.nodes), {role: 'ipv6', family: '6'}), true)
 				: {path: [], code: 'REFERENCE_DANGLING', ok: false, landingUid: null, landingLocator: null};
 		}
 		var ln = ci.landingLocator !== null && ci.landingLocator !== undefined ? (g.byLoc[String(ci.landingLocator)] || null) : null;
@@ -929,9 +989,11 @@
 		} else if (b === 'reject') t = {action: 'reject', path: [], landingUid: null, landingLocator: null, blocked: false, err: null, skipped: false, src: 'explicit6', inh: null, fAaaa: true};
 		else if (b === 'direct') t = {action: 'direct', path: [], landingUid: null, landingLocator: null, blocked: false, err: null, skipped: false, src: 'explicit6', inh: null, fAaaa: false};
 		else if (b === 'follow') {
-			t = sysInfo.path.length > 0 && sysInfo.code === null
+			var sysLn = (sysInfo.landingLocator !== null && sysInfo.landingLocator !== undefined) ? (g.byLoc[String(sysInfo.landingLocator)] || null) : null;
+			var sysL3Blk = sysInfo.path.length > 0 && sysInfo.code === null && sysLn !== null && l3MetaAt(g, sysLn).isL3 && !l3MetaAt(g, sysLn).v6Ready;
+			t = sysInfo.path.length > 0 && sysInfo.code === null && !sysL3Blk
 				? {action: 'proxy', path: sysInfo.path, landingUid: sysInfo.landingUid, landingLocator: sysInfo.landingLocator, blocked: false, err: null, skipped: false, src: 'follow6', inh: 'system', fAaaa: false}
-				: {action: 'reject', path: [], landingUid: null, landingLocator: null, blocked: true, err: sysInfo.code || 'REFERENCE_DANGLING', skipped: false, src: 'follow6', inh: 'system', fAaaa: false};
+				: {action: 'reject', path: sysL3Blk ? sysInfo.path : [], landingUid: null, landingLocator: null, blocked: true, err: sysL3Blk ? 'L3_NO_V6_LOCAL_ADDR' : (sysInfo.code || 'REFERENCE_DANGLING'), skipped: false, src: 'follow6', inh: 'system', fAaaa: false};
 		} else {
 			if ((b4.action === 'direct' || b4.action === 'reject') && !b4.blocked) {
 				t = {action: b4.action, path: [], landingUid: null, landingLocator: null, blocked: false, err: null, skipped: false, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false};
@@ -940,7 +1002,11 @@
 			} else if (skipByOverride) {
 				t = {action: 'proxy', path: b4.path || [], landingUid: b4.landingUid, landingLocator: b4.landingLocator, blocked: false, err: null, skipped: true, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false};
 			} else {
-				t = {action: 'proxy', path: b4.path || [], landingUid: b4.landingUid, landingLocator: b4.landingLocator, blocked: false, err: null, skipped: false, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false};
+				var inhLn = (b4.landingLocator !== null && b4.landingLocator !== undefined) ? (g.byLoc[String(b4.landingLocator)] || null) : null;
+				var inhL3Blk = inhLn !== null && l3MetaAt(g, inhLn).isL3 && !l3MetaAt(g, inhLn).v6Ready;
+				t = inhL3Blk
+					? {action: 'reject', path: b4.path || [], landingUid: null, landingLocator: null, blocked: true, err: 'L3_NO_V6_LOCAL_ADDR', skipped: false, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false}
+					: {action: 'proxy', path: b4.path || [], landingUid: b4.landingUid, landingLocator: b4.landingLocator, blocked: false, err: null, skipped: false, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false};
 			}
 		}
 		var cfgInst = en && hasMatch && !t.skipped, inst = entry6Eff && !wanP && cfgInst;
@@ -1921,6 +1987,7 @@
 		computeRoutesTraceModel: computeRoutesTraceModel, computeRoutesTraceDetailed: computeRoutesTraceDetailed, computeRoutesTraceEnvelope: computeRoutesTraceEnvelope,
 		computeCompile: computeRoutesCompileEnvelope, computeTrace: computeRoutesTraceEnvelope, computeModel: computeRoutesCompileModel,
 		compileResult: compileResult, traceStatus: traceStatus, traceResultLabel: traceResultLabel,
+		egressProfile: egressProfile, l3ChainDiagnostics: l3ChainDiagnostics,
 		faultEnvelope: faultEnvelope, hasDuplicateJsonKey: function(text) { return Txn.hasDuplicateJsonKey(text); },
 		createRoutesAdapter: createRoutesAdapter,
 	};

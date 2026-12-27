@@ -263,7 +263,8 @@
 		'6': 'NaïveProxy',
 		'7': 'TUIC',
 		'8': 'Hysteria2 (HY2)',
-		'9': 'AnyTLS'
+		'9': 'AnyTLS',
+		'10': 'L3 隧道 (WireGuard / MASQUE)'
 	};
 
 	/* Known IANA zones mapped to exact fixed offsets or POSIX DST transition rules. */

@@ -67,7 +67,8 @@
 		'6': 'NaïveProxy',
 		'7': 'TUIC',
 		'8': 'Hysteria2 (HY2)',
-		'9': 'AnyTLS'
+		'9': 'AnyTLS',
+		'10': 'L3 隧道 (WireGuard / MASQUE)'
 	};
 	var QUIC_DISABLE_PROMPTS = {
 		udpOff: '不代理 UDP 的情况下，关闭 QUIC 屏蔽会导致访问 HTTP/3 网站走直连，可能导致 ChatGPT、Gemini 等网站检测到国内 IP 而不可用。请确认是否关闭 QUIC 屏蔽？（取消将恢复屏蔽 QUIC）',
@@ -75,7 +76,7 @@
 	};
 	var UDP_DISABLE_QUIC_REVERT_NOTICE = '已关闭 UDP 代理：因原未屏蔽 QUIC，为防止 HTTP/3 流量绕过代理走直连，已自动恢复“屏蔽 QUIC”为开启状态。';
 	var IP_MAC_TO_IP_WARNING = '由“单 IPv4 + MAC”改为“仅 IP/CIDR”后，确认提交将清空并解除 MAC 绑定（ss_acl_mac_N 置空，不自动补回 MAC），且本行不生成 MAC 专属 IPv6 规则；取消将恢复原字段。';
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|^ssconf_basic_(password|naive_pass|v2ray_json|xray_json|tuic_json|naive_json|hy2_pass|hy2_obfs_pass|anytls_pass|v2ray_uuid|xray_uuid|trojan_uuid)_|^(v2ray|xray|tuic|naive)_json$|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|credential|(^|[_.-])(pass|auth|private|rss|link|links|url|server|pbk|sid|pwd|pw)($|[_.-]))/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|^ssconf_basic_(password|naive_pass|v2ray_json|xray_json|tuic_json|naive_json|hy2_pass|hy2_obfs_pass|anytls_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|v2ray_uuid|xray_uuid|trojan_uuid)_|^(v2ray|xray|tuic|naive|l3_finalmask)_json$|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|privkey|preshared|fmpass|finalmask|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|credential|(^|[_.-])(pass|auth|private|rss|link|links|url|server|pbk|sid|psk|pwd|pw)($|[_.-]))/i;
 	var NODE_JSON_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_basic_.*_json$|^ssconf_basic_(?:v2ray|xray|tuic|naive)_json_\d+$|^(?:v2ray|xray|tuic|naive)_json$)/i;
 	var NODE_JSON_SENSITIVE_KEY_RE = /^(?:id|uuid|password|passwd|pass|secret|token|key|privatekey|publickey|shortid|address|server|url|authorization|cookie|email)$/i;
 	var hasOwn = Object.prototype.hasOwnProperty;

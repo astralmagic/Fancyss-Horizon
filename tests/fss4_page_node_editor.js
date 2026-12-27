@@ -499,7 +499,7 @@ function makePageSandbox({pkgType = 'full', hash = '', navEnabled = false, dbSs 
 	assert.equal(st.getViewModel().edition, 'lite');
 	assert.equal(st.getViewModel().uid, 'subS1:u5');
 	assert.equal(st.getViewModel().fullOnlyDormantCount, 1);
-	assert.equal(st.getViewModel().supportedProtocols.length, 6);
+	assert.equal(st.getViewModel().supportedProtocols.length, 7);
 	const cfgEl = pS1.doc.getElementById('fss4-node-editor-config');
 	assert.ok(!cfgEl.textContent.includes('S1_PW_SECRET'));
 	assert.ok(!cfgEl.textContent.includes(SECRET_ANYTLS));
