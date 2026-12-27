@@ -353,7 +353,7 @@ body.node-card-drag-active .node-card:not(.is-card-dragging):hover{transform:non
 .node-table-state-tag.is-running{display:inline-flex;background:rgba(34,197,94,0.22);border:1px solid rgba(74,222,128,0.48);color:#bbf7d0;}
 .node-table-state-tag.is-pending{display:inline-flex;background:rgba(245,158,11,0.24);border:1px solid rgba(251,191,36,0.55);color:#fde68a;}
 .node-table-state-tag.is-switching{display:inline-flex;background:rgba(14,165,233,0.26);border:1px solid rgba(56,189,248,0.62);color:#bae6fd;}
-.node-table-quick-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;margin:-2px 2px 0 0;border-radius:5px;vertical-align:middle;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.3);color:#fde68a;text-decoration:none;cursor:pointer;transition:all .16s ease;}
+.node-table-quick-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;box-sizing:border-box;margin:-2px 2px 0 0;border-radius:5px;vertical-align:middle;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.3);color:#fde68a;text-decoration:none;cursor:pointer;transition:all .16s ease;}
 .node-table-quick-btn:hover{background:rgba(16,185,129,0.32);border-color:rgba(52,211,153,0.65);color:#fff;}
 .node-table-quick-btn svg{width:11px;height:11px;display:block;pointer-events:none;}
 #ss_node_list_table tr.is-table-current .node-table-quick-btn{background:rgba(34,197,94,0.16);border-color:rgba(74,222,128,0.38);color:#86efac;opacity:.75;}
@@ -7729,6 +7729,9 @@ function validate_static_ip_cidr_textarea(rawText, label) {
 }
 
 function save() {
+	if ((typeof hotSwitchInFlight != "undefined" && hotSwitchInFlight) || (typeof activeFastActionSession != "undefined" && activeFastActionSession && !activeFastActionSession.finished)) {
+		return false;
+	}
 	var dbus = {};
 	var node_sel = resolve_node_id(E("ssconf_basic_node").value);
 	var saveMainPanelNode = false;
@@ -8433,15 +8436,28 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 	var wsFallbackStarted = false;
 	var wsFallbackToHttpTriggered = false;
 	var wsReceivedAnyLine = false;
+	var wsConnectTimer = null;
 	var wsFallbackTimer = null;
 	var sock = null;
 	var fastSession = (typeof begin_fast_action_session == "function") ? begin_fast_action_session(script, arg, obj, flag) : null;
 	var isSessionCurrent = function() {
-		return !fastSession || !activeFastActionSession || fastSession.seq === activeFastActionSession.seq;
+		if (!fastSession) {
+			return true;
+		}
+		if (typeof is_fast_action_session_current == "function") {
+			return is_fast_action_session_current(fastSession);
+		}
+		return !fastSession.finished && typeof activeFastActionSession != "undefined" && activeFastActionSession && fastSession.seq === activeFastActionSession.seq;
 	};
 	var closeOwnSocket = function() {
 		if (sock) {
 			try { sock.close(); } catch (e) {}
+		}
+	};
+	var clearWsConnectTimer = function() {
+		if (wsConnectTimer) {
+			clearTimeout(wsConnectTimer);
+			wsConnectTimer = null;
 		}
 	};
 	var clearWsFallbackTimer = function() {
@@ -8455,6 +8471,7 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 			return;
 		}
 		wsFallbackToHttpTriggered = true;
+		clearWsConnectTimer();
 		clearWsFallbackTimer();
 		closeOwnSocket();
 		push_data(script, arg, obj, flag, fastSession);
@@ -8464,6 +8481,7 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 			return;
 		}
 		wsFallbackStarted = true;
+		clearWsConnectTimer();
 		clearWsFallbackTimer();
 		closeOwnSocket();
 		if (reason && E('log_content3')) {
@@ -8512,20 +8530,41 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 			}
 			if(response && response.result == id){
 				// run command through ws
-				sock = new WebSocket("ws://" + hostname + ":803/");
+				try {
+					sock = new WebSocket("ws://" + hostname + ":803/");
+				} catch (e) {
+					fallbackToHttp();
+					return;
+				}
 				ws = sock;
-				sock.onopen = function() {
+				wsConnectTimer = setTimeout(function() {
+					wsConnectTimer = null;
 					if (!isSessionCurrent()) {
 						closeOwnSocket();
 						return;
 					}
+					if (!wsCommandStarted && !wsCommandFinished) {
+						fallbackToHttp();
+					}
+				}, 2500);
+				sock.onopen = function() {
+					clearWsConnectTimer();
+					if (!isSessionCurrent() || wsFallbackToHttpTriggered || wsCommandFinished) {
+						closeOwnSocket();
+						return;
+					}
 					//console.log('ws：成功建立websocket链接，开始获取启动日志...');
-					if (resolvedWsCmd) {
-						sock.send(resolvedWsCmd);
-					} else if (script == "ss_config.sh") {
-						sock.send(script + " " + arg);
-					} else {
-						sock.send(". " + script + " " + arg);
+					try {
+						if (resolvedWsCmd) {
+							sock.send(resolvedWsCmd);
+						} else if (script == "ss_config.sh") {
+							sock.send(script + " " + arg);
+						} else {
+							sock.send(". " + script + " " + arg);
+						}
+					} catch (e) {
+						fallbackToHttp();
+						return;
 					}
 					wsCommandStarted = true;
 					armWsFallbackTimer();
@@ -8534,7 +8573,8 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 					}
 				};
 				sock.onclose = function() {
-					if (!isSessionCurrent()) {
+					clearWsConnectTimer();
+					if (!isSessionCurrent() || wsFallbackToHttpTriggered) {
 						clearWsFallbackTimer();
 						return;
 					}
@@ -8545,7 +8585,8 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 					}
 				};
 				sock.onerror = function(event) {
-					if (!isSessionCurrent()) {
+					clearWsConnectTimer();
+					if (!isSessionCurrent() || wsFallbackToHttpTriggered) {
 						clearWsFallbackTimer();
 						return;
 					}
@@ -8556,7 +8597,8 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 					}
 				};
 				sock.onmessage = function(event) {
-					if (!isSessionCurrent()) {
+					clearWsConnectTimer();
+					if (!isSessionCurrent() || wsFallbackToHttpTriggered) {
 						clearWsFallbackTimer();
 						closeOwnSocket();
 						return;
@@ -8599,13 +8641,12 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 						clearWsFallbackTimer();
 						closeOwnSocket();
 						if (flag == "1"){
-							submit_flag = "0";
 							refreshpage();
 						} else if (flag == "2") {
-							submit_flag = "0";
+							// silent background write; never clobber an unrelated in-flight submit_flag
 						} else if (fastSession && !fastSession.finished && typeof complete_fast_action_session == "function") {
 							complete_fast_action_session(fastSession, E("log_content3") ? E("log_content3").value : "");
-						} else {
+						} else if ((typeof hotSwitchInFlight == "undefined" || !hotSwitchInFlight) && (typeof activeFastActionSession == "undefined" || !activeFastActionSession || activeFastActionSession.finished)) {
 							submit_flag = "0";
 						}
 						return;
@@ -9013,7 +9054,11 @@ function schedule_realtime_log_start(delayMs, ownerToken, sessionOpt){
 		realtimeLogStartTimer = null;
 		realtimeLogStartOwner = null;
 		if (sessionOpt) {
-			if (sessionOpt.finished || (typeof activeFastActionSession != "undefined" && activeFastActionSession && sessionOpt.seq !== activeFastActionSession.seq)) {
+			if (typeof is_fast_action_session_current == "function") {
+				if (!is_fast_action_session_current(sessionOpt)) {
+					return;
+				}
+			} else if (sessionOpt.finished || typeof activeFastActionSession == "undefined" || !activeFastActionSession || sessionOpt.seq !== activeFastActionSession.seq) {
 				return;
 			}
 			get_realtime_log(sessionOpt);
@@ -9028,7 +9073,8 @@ function get_text_file_poll_state(key){
 			timer: null,
 			responseLen: -1,
 			noChange: 0,
-			attempt: 0
+			attempt: 0,
+			token: 0
 		};
 	}
 	return textFilePollStates[key];
@@ -9066,11 +9112,13 @@ function poll_text_file(opts){
 		state.responseLen = -1;
 		state.noChange = 0;
 		state.attempt = 0;
+		state.token = (state.token || 0) + 1;
 		if (state.timer){
 			clearTimeout(state.timer);
 			state.timer = null;
 		}
 	}
+	var pollToken = state.token || 0;
 	$.ajax({
 		url: opts.url,
 		type: opts.type || "GET",
@@ -9079,10 +9127,19 @@ function poll_text_file(opts){
 		cache: false,
 		timeout: opts.timeout,
 		success: function(response) {
+			if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+				return;
+			}
 			state.attempt++;
 			var result = opts.onSuccess ? opts.onSuccess(response, state) : null;
+			if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+				return;
+			}
 			if (result && result.done === false){
 				schedule_text_file_poll(key, result.delay || 0, function() {
+					if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+						return;
+					}
 					poll_text_file($.extend({}, opts, {reset: false}));
 				});
 				return;
@@ -9092,10 +9149,19 @@ function poll_text_file(opts){
 			}
 		},
 		error: function(xhr) {
+			if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+				return;
+			}
 			state.attempt++;
 			var result = opts.onError ? opts.onError(xhr, state) : null;
+			if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+				return;
+			}
 			if (result && result.done === false){
 				schedule_text_file_poll(key, result.delay || 0, function() {
+					if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+						return;
+					}
 					poll_text_file($.extend({}, opts, {reset: false}));
 				});
 				return;
@@ -9123,6 +9189,9 @@ function push_data(script, arg, obj, flag, existingSession){
 		data: JSON.stringify(postData),
 		dataType: "json",
 		beforeSend: function() {
+			if (fastSession && typeof is_fast_action_session_current == "function" && !is_fast_action_session_current(fastSession)) {
+				return;
+			}
 			if (actionProfile.logMode == "realtime") {
 				if (E('log_content3')) {
 					E('log_content3').value = "";
@@ -9131,6 +9200,9 @@ function push_data(script, arg, obj, flag, existingSession){
 			}
 		},
 		success: function(response){
+			if (fastSession && typeof is_fast_action_session_current == "function" && !is_fast_action_session_current(fastSession)) {
+				return;
+			}
 			if(response && response.result == id){
 				if(flag && flag == "1"){
 					refreshpage();
@@ -9165,6 +9237,9 @@ function push_data(script, arg, obj, flag, existingSession){
 			}
 		},
 		error: function() {
+			if (fastSession && typeof is_fast_action_session_current == "function" && !is_fast_action_session_current(fastSession)) {
+				return;
+			}
 			if (!flag && fastSession && typeof handle_fast_action_request_error == "function") {
 				if (realtimeLogStartTimer && realtimeLogStartOwner === reqToken) {
 					clearTimeout(realtimeLogStartTimer);
@@ -10858,6 +10933,14 @@ function remove_conf_table(o) {
 	var ids = id.split("_");
 	var p = "ssconf_basic";
 	id = ids[ids.length - 1];
+	if (typeof hotSwitchInFlight != "undefined" && hotSwitchInFlight) {
+		if (typeof activeFastActionSession != "undefined" && activeFastActionSession && String(activeFastActionSession.targetNodeId || "") == String(id)) {
+			alert("警告：正在切换至此节点，请等待切换完成后再操作！");
+		} else {
+			alert("警告：正在切换节点，请等待切换完成后再删除节点！");
+		}
+		return false;
+	}
 	if((String(get_saved_current_node_id()) == String(id)) && db_ss["ss_basic_enable"] == "1"){
 		alert("警告：这个节点正在运行，无法删除！")
 		return false;
@@ -12990,19 +13073,19 @@ function refresh_html() {
 		//开启延迟测试
 		if(noserver == "1"){
 			//关闭server
-			var width = ["", "5%", "53%", "0%", "10%", "10%", "16%", ];
+			var width = ["", "5%", "56%", "0%", "10%", "10%", "19%"];
 		}else{
 			//开启server
-			var width = ["", "5%", "27%", "28%", "10%", "10%", "16%", ];
+			var width = ["", "5%", "29%", "27%", "10%", "10%", "19%"];
 		}
 	}else{
 		//关闭延迟测试
 		if(noserver == "1"){
 			//关闭server
-			var width = ["", "5%", "63%", "0%", "16%", "0%", "16%" ];
+			var width = ["", "5%", "62%", "0%", "16%", "0%", "17%"];
 		}else{
 			//开启server
-			var width = ["", "5%", "34%", "31%", "10%", "0%", "16%" ];
+			var width = ["", "5%", "36%", "32%", "10%", "0%", "17%"];
 		}
 	}
 	// make dynamic element
@@ -15413,14 +15496,21 @@ function download_route_file(arg, cb) {
 		}
 		if (showRouteLog) {
 			prepared_route_files[arg] = false;
+			if (typeof invalidate_active_fast_action_session == "function") {
+				invalidate_active_fast_action_session();
+			} else {
+				activeFastActionSession = null;
+			}
 			if (typeof hide_hot_switch_toast == "function") {
 				hide_hot_switch_toast();
 			}
 			if (typeof clear_count_down_close_timer == "function") {
 				clear_count_down_close_timer();
 			}
+			if (typeof sync_node_card_current_state == "function") {
+				sync_node_card_current_state();
+			}
 			loadingBarSkipRefreshOnClose = false;
-			activeFastActionSession = null;
 			db_ss["ss_basic_action"] = (arg == 1 ? "25" : (arg == 12 ? "26" : "27"));
 			_responseLen = 0;
 			noChange = 0;
@@ -15428,7 +15518,11 @@ function download_route_file(arg, cb) {
 			E("log_content3").value = "";
 			E("ok_button").style.display = "none";
 			showSSLoadingBar();
-			setTimeout(get_realtime_log, routeMeta.logDelay || 800);
+			if (typeof schedule_realtime_log_start == "function") {
+				schedule_realtime_log_start(routeMeta.logDelay || 800, { routeExportArg: arg });
+			} else {
+				setTimeout(get_realtime_log, routeMeta.logDelay || 800);
+			}
 		}
 		prepare_route_file(arg, function(ok) {
 			if (ok) {
@@ -15453,14 +15547,21 @@ function download_route_file(arg, cb) {
 	}
 	var dbus_tmp={};
 	if(arg == 2){
+		if (typeof invalidate_active_fast_action_session == "function") {
+			invalidate_active_fast_action_session();
+		} else {
+			activeFastActionSession = null;
+		}
 		if (typeof hide_hot_switch_toast == "function") {
 			hide_hot_switch_toast();
 		}
 		if (typeof clear_count_down_close_timer == "function") {
 			clear_count_down_close_timer();
 		}
+		if (typeof sync_node_card_current_state == "function") {
+			sync_node_card_current_state();
+		}
 		loadingBarSkipRefreshOnClose = false;
-		activeFastActionSession = null;
 		x = 5;
 		if (E("log_content3")) {
 			E("log_content3").value = "";
@@ -15470,7 +15571,11 @@ function download_route_file(arg, cb) {
 		}
 		db_ss["ss_basic_action"] = "11";
 		showSSLoadingBar();
-		setTimeout(get_realtime_log, 600);
+		if (typeof schedule_realtime_log_start == "function") {
+			schedule_realtime_log_start(600, { routeExportArg: 2 });
+		} else {
+			setTimeout(get_realtime_log, 600);
+		}
 	}
 	if(arg == 10){
 		var dbus_tmp = dns_log;
@@ -16829,7 +16934,7 @@ function get_realtime_log(sessionOpt) {
 		dataType: 'text',
 		onSuccess: function(response, state) {
 			var retArea = E("log_content3");
-			if (targetSession && (targetSession.finished || (activeFastActionSession && targetSession.seq !== activeFastActionSession.seq))) {
+			if (targetSession && !is_fast_action_session_current(targetSession)) {
 				return {done: true, keepState: true};
 			}
 			consecutiveErrors = 0;
@@ -16848,7 +16953,7 @@ function get_realtime_log(sessionOpt) {
 			note_text_file_poll_progress(state, response);
 			if (state.noChange > 1000) {
 				console.log("log time out!!");
-				if (!targetSession || !activeFastActionSession || targetSession.seq === activeFastActionSession.seq) {
+				if (!targetSession || is_fast_action_session_current(targetSession)) {
 					submit_flag = "0";
 				}
 				if (targetSession && !targetSession.finished) {
@@ -16887,7 +16992,7 @@ function get_realtime_log(sessionOpt) {
 			return {done: false, delay: 100};
 		},
 		onError: function(xhr, state) {
-			if (targetSession && (targetSession.finished || (activeFastActionSession && targetSession.seq !== activeFastActionSession.seq))) {
+			if (targetSession && !is_fast_action_session_current(targetSession)) {
 				return {done: true, keepState: true};
 			}
 			consecutiveErrors++;
@@ -17020,12 +17125,10 @@ function classify_fast_action_log(arg, logText, targetNodeId) {
 	var actionArg = String(arg || "");
 	var text = String(logText || "");
 	var hasFullFallback = (
-		text.indexOf("自动回退到完整重启") != -1 ||
-		text.indexOf("回退到完整重启") != -1 ||
-		text.indexOf("回退完整重启") != -1 ||
+		text.indexOf("【科学上网】 启动完毕") != -1 ||
+		/\[(partial-reload|reload-node|reload-proxy|hot-reload)\][^\r\n]*(?:自动)?回退(?:到)?\s*(?:Fail-Closed\s*)?(?:完整)?重启/.test(text) ||
 		text.indexOf("回退 Fail-Closed 完整重启") != -1 ||
-		text.indexOf("回退 Fail-Closed 重启") != -1 ||
-		text.indexOf("【科学上网】 启动完毕") != -1
+		text.indexOf("回退 Fail-Closed 重启") != -1
 	);
 	if (actionArg == "reload_node") {
 		var hasPartialDone = text.indexOf("局部重载完毕") != -1;
@@ -17195,14 +17298,15 @@ function start_hot_switch_elapsed_ticker(session) {
 	};
 	hotSwitchToastElapsedTimer = setTimeout(tick, 200);
 }
-function begin_fast_action_session(script, arg, obj, flag, existingSession) {
-	if (flag) {
-		return null;
+function is_fast_action_session_current(session) {
+	return !!(session && !session.finished && typeof activeFastActionSession != "undefined" && activeFastActionSession && activeFastActionSession.seq === session.seq);
+}
+function invalidate_active_fast_action_session() {
+	if (typeof activeFastActionSession != "undefined" && activeFastActionSession) {
+		activeFastActionSession.finished = true;
+		activeFastActionSession = null;
 	}
-	if (existingSession && activeFastActionSession === existingSession && !existingSession.finished) {
-		return existingSession;
-	}
-	clear_count_down_close_timer();
+	hotSwitchInFlight = false;
 	clear_hot_switch_toast_timers();
 	if (typeof realtimeLogStartTimer != "undefined" && realtimeLogStartTimer) {
 		clearTimeout(realtimeLogStartTimer);
@@ -17211,6 +17315,19 @@ function begin_fast_action_session(script, arg, obj, flag, existingSession) {
 			realtimeLogStartOwner = null;
 		}
 	}
+	if (typeof clear_text_file_poll_state == "function") {
+		clear_text_file_poll_state("realtime_log");
+	}
+}
+function begin_fast_action_session(script, arg, obj, flag, existingSession) {
+	if (flag) {
+		return null;
+	}
+	if (existingSession && is_fast_action_session_current(existingSession)) {
+		return existingSession;
+	}
+	clear_count_down_close_timer();
+	invalidate_active_fast_action_session();
 	loadingBarSkipRefreshOnClose = false;
 	x = 5;
 	if (E("ok_button")) {
@@ -17409,7 +17526,7 @@ function complete_fast_action_session(sessionOpt, logText) {
 		start_count_down_close(5);
 		return;
 	}
-	if (session.finished || (activeFastActionSession && session.seq !== activeFastActionSession.seq)) {
+	if (!is_fast_action_session_current(session)) {
 		return;
 	}
 	session.finished = true;
@@ -17484,7 +17601,7 @@ function complete_fast_action_session(sessionOpt, logText) {
 }
 function handle_fast_action_request_error(sessionOpt, message) {
 	var session = (sessionOpt && typeof sessionOpt == "object") ? sessionOpt : null;
-	if (!session || session.finished || (activeFastActionSession && session.seq !== activeFastActionSession.seq)) {
+	if (!is_fast_action_session_current(session)) {
 		return;
 	}
 	session.finished = true;
@@ -17529,7 +17646,7 @@ function quick_switch_node(nodeId, fromCardDblClick) {
 	if (fromCardDblClick && typeof nodeCardSuppressSelectUntil != "undefined" && new Date().getTime() < nodeCardSuppressSelectUntil) {
 		return false;
 	}
-	if (hotSwitchInFlight || submit_flag == "1") {
+	if (hotSwitchInFlight || submit_flag == "1" || (typeof activeFastActionSession != "undefined" && activeFastActionSession && !activeFastActionSession.finished)) {
 		return false;
 	}
 	nodeId = resolve_node_id(nodeId, true);
