@@ -128,5 +128,15 @@
         }
         return {run:run,cancel:cancel};
     }
-    return {createProbe:createProbe,trace:trace, inspect:inspect, aggregate:aggregate, session:session};
+    // A control result never participates in inspect() or session.receive().
+    function routerControl(p) {
+        if (!p || p.kind !== 'router-socks-control' || p.schema !== 1 || p.target !== 'google204' ||
+            p.writes !== 0 || p.samePath !== false || !Routes.isUint(p.sampledAt) || !p.sampledAt ||
+            ['ok','timeout','tls','dns','proxy','http','failed'].indexOf(p.result) < 0 ||
+            (p.elapsedMs !== null && (!Routes.isUint(p.elapsedMs) || p.elapsedMs > 10000)) ||
+            (p.result === 'ok' && p.elapsedMs === null)) return null;
+        return {result:p.result,elapsedMs:p.elapsedMs,sampledAt:p.sampledAt,
+            samePath:false,clientVerified:false,writes:0};
+    }
+    return {routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, aggregate:aggregate, session:session};
 }));
