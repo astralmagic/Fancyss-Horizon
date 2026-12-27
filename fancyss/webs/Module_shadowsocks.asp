@@ -779,6 +779,7 @@ var node_idx;
 var sel_mode;
 var edit_id;
 var nodeEditPending = false;
+var nodeOrderPending = false;
 var isMenuopen = 0;
 var _responseLen;
 var noChange = 0;
@@ -7525,7 +7526,11 @@ function ss_node_sel(preserveMode) {
 		return;
 	}
 	E("ssconf_basic_node").value = node_sel;
-	fill_main_panel_node(node_sel, preserveMode === true);
+	// Re-selecting the already loaded target must not discard editor drafts.
+	// Loading the saved node must not replace the global mode with its history.
+	if (preserveMode !== true || String(prevMainPanelNodeId) != String(node_sel)) {
+		fill_main_panel_node(node_sel, preserveMode === true || String(prevNodeId) == String(node_sel));
+	}
 	verifyFields();
 	refresh_basic_method_width();
 	refresh_basic_input_width();
@@ -7731,7 +7736,7 @@ function validate_static_ip_cidr_textarea(rawText, label) {
 }
 
 function save() {
-	if (typeof schema2NodeDeleteInFlight != "undefined" && schema2NodeDeleteInFlight) return false;
+	if (typeof node_table_write_pending == "function" && node_table_write_pending()) return false;
 	if ((typeof hotSwitchInFlight != "undefined" && hotSwitchInFlight) || (typeof activeFastActionSession != "undefined" && activeFastActionSession && (!activeFastActionSession.finished || activeFastActionSession.requiresRefresh))) {
 		return false;
 	}
@@ -11754,6 +11759,10 @@ function node_edits_match(nodeId, fields, stored, schema2) {
 }
 
 function save_node_edits(postData, nodeId, scrollTop) {
+	if (typeof node_switch_busy == "function" && node_switch_busy()) {
+		alert("请等待节点切换完成后再保存编辑。");
+		return false;
+	}
 	if (nodeEditPending) return false;
 	nodeEditPending = true;
 	var schema2 = get_node_storage_schema() == 2;
@@ -12826,12 +12835,10 @@ function toggle_node_card_section(sectionKey) {
 	}
 	return false;
 }
-function sync_node_table_current_state(switchingNodeId) {
-	var isSavedEnabled = db_ss.ss_basic_enable == "1" && db_ss.ss_basic_status == "1";
-	var currentId = isSavedEnabled ? String(get_saved_current_node_id() || "") : "";
-	var uiEnabled = !!(E("ss_basic_enable") && E("ss_basic_enable").checked);
-	var selectedId = uiEnabled ? String(resolve_node_id(E("ssconf_basic_node") ? E("ssconf_basic_node").value : "", true) || "") : "";
-	var switchingId = switchingNodeId ? String(switchingNodeId) : ((typeof activeFastActionSession != "undefined" && activeFastActionSession && !activeFastActionSession.finished && activeFastActionSession.pureNodeSwitch) ? String(activeFastActionSession.targetNodeId || "") : "");
+function is_saved_service_running() {
+	return db_ss.ss_basic_enable == "1" && db_ss.ss_basic_status == "1";
+}
+function sync_node_table_current_state(currentId, selectedId, switchingId) {
 	if (!$("#ss_node_list_table").length) {
 		return;
 	}
@@ -12861,14 +12868,13 @@ function sync_node_table_current_state(switchingNodeId) {
 		}
 	}
 }
-function sync_node_card_current_state(nodeId, switchingNodeId) {
-	var isSavedEnabled = db_ss.ss_basic_enable == "1" && db_ss.ss_basic_status == "1";
-	var currentId = isSavedEnabled ? String(get_saved_current_node_id() || "") : "";
+function sync_node_card_current_state(switchingNodeId) {
+	var currentId = is_saved_service_running() ? String(get_saved_current_node_id() || "") : "";
 	var uiEnabled = !!(E("ss_basic_enable") && E("ss_basic_enable").checked);
 	var selectedId = uiEnabled ? String(resolve_node_id(E("ssconf_basic_node") ? E("ssconf_basic_node").value : "", true) || "") : "";
 	var switchingId = switchingNodeId ? String(switchingNodeId) : ((typeof activeFastActionSession != "undefined" && activeFastActionSession && !activeFastActionSession.finished && activeFastActionSession.pureNodeSwitch) ? String(activeFastActionSession.targetNodeId || "") : "");
 	if (!get_node_view_prefers_cards()) {
-		sync_node_table_current_state(switchingId);
+		sync_node_table_current_state(currentId, selectedId, switchingId);
 		return;
 	}
 	$(".node-card").removeClass("is-current is-selected is-switching");
@@ -12975,7 +12981,7 @@ function render_node_list_footer_html() {
 function render_node_cards_html(nodeH, noserver, hasLatency) {
 	var html = '';
 	var currentNodeId = String(get_saved_current_node_id() || "");
-	var currentEnabled = db_ss.ss_basic_enable == "1" && db_ss.ss_basic_status == "1";
+	var currentEnabled = is_saved_service_running();
 	var sections = get_node_card_sections();
 	html += '<div class="nodeTable node-card-shell" style="height:' + nodeH + 'px;">';
 	html += '<div id="ss_node_list_table_main" class="node-card-sections" style="height:' + nodeH + 'px;overflow:hidden scroll;">';
@@ -13430,10 +13436,23 @@ function order_adjustment(){
 	});
 }
 function save_new_order(){
+	// Schema 1 renumbers the nodes themselves. Even in Schema 2 the
+	// follow-up table refresh can overwrite an in-flight switch.
+	if (node_switch_busy() || node_table_write_pending()) {
+		refresh_html();
+		alert("节点操作尚未完成，请稍后再调整顺序。");
+		return false;
+	}
 	getNowFormatDate();
 	var nodeTableScrollTop = get_node_table_scroll_top();
 	var table = E("ss_node_list_table");
 	var tr = table.getElementsByTagName("tr");
+	nodeOrderPending = true;
+	function orderFailed() {
+		nodeOrderPending = false;
+		refresh_html();
+		alert("无法确认排序结果，请刷新页面后重试。");
+	}
 	if (get_node_storage_schema() == 2) {
 		var order = [];
 		for (var k = 0; k < tr.length; k++) {
@@ -13449,9 +13468,12 @@ function save_new_order(){
 			url: "/_api/",
 			data: JSON.stringify(postData_v2),
 			dataType: "json",
+			timeout: 15000,
+			error: orderFailed,
 			success: function(response) {
 				schedule_schema2_webtest_warm();
 				refresh_table(function() {
+					nodeOrderPending = false;
 					getNowFormatDate();
 					ss_node_sel();
 					set_node_table_scroll_top(nodeTableScrollTop);
@@ -13502,8 +13524,11 @@ function save_new_order(){
 		url: "/_api/",
 		data: JSON.stringify(postData),
 		dataType: "json",
+		timeout: 15000,
+		error: orderFailed,
 		success: function(response) {
 			refresh_dbss(function() {
+				nodeOrderPending = false;
 				reorder_trs();
 				refresh_options();
 				getNowFormatDate();
@@ -13621,7 +13646,7 @@ function select_default_node(o, opts){
 			}
 		}
 	}
-	sync_node_card_current_state(E("ss_basic_enable").checked ? sel_node : "");
+	sync_node_card_current_state();
 }
 function apply_this_ss_node(rowdata) {
 	cancel_add_node();
@@ -13657,7 +13682,7 @@ function apply_this_ss_node(rowdata) {
 	}
 	E("ssconf_basic_node").value = enable_id;
 	ss_node_sel();
-	sync_node_card_current_state(E("ss_basic_enable").checked ? enable_id : "");
+	sync_node_card_current_state();
 }
 function render_allow_insecure_notice(showExpr) {
 	return '&nbsp;&nbsp;<span data-show="' + showExpr + '" style="font-size:11px;color:#FFB300;line-height:1.8;">' + ALLOW_INSECURE_NOTICE + '</span>';
@@ -15520,6 +15545,21 @@ function download_route_file(arg, cb) {
 		if (typeof cb == "function") cb(false);
 		return false;
 	}
+	function showExportLog(action, delay) {
+		invalidate_active_fast_action_session();
+		hide_hot_switch_toast();
+		clear_count_down_close_timer();
+		sync_node_card_current_state();
+		loadingBarSkipRefreshOnClose = false;
+		db_ss.ss_basic_action = action;
+		_responseLen = 0;
+		noChange = 0;
+		x = 5;
+		E("log_content3").value = "";
+		E("ok_button").style.display = "none";
+		showSSLoadingBar();
+		schedule_realtime_log_start(delay, {routeExportArg: arg});
+	}
 	var routeMeta = get_route_file_meta(arg);
 	if (routeMeta) {
 		var showRouteLog = (arg == 1 || arg == 12);
@@ -15535,33 +15575,7 @@ function download_route_file(arg, cb) {
 		}
 		if (showRouteLog) {
 			prepared_route_files[arg] = false;
-			if (typeof invalidate_active_fast_action_session == "function") {
-				invalidate_active_fast_action_session();
-			} else {
-				activeFastActionSession = null;
-			}
-			if (typeof hide_hot_switch_toast == "function") {
-				hide_hot_switch_toast();
-			}
-			if (typeof clear_count_down_close_timer == "function") {
-				clear_count_down_close_timer();
-			}
-			if (typeof sync_node_card_current_state == "function") {
-				sync_node_card_current_state();
-			}
-			loadingBarSkipRefreshOnClose = false;
-			db_ss["ss_basic_action"] = (arg == 1 ? "25" : (arg == 12 ? "26" : "27"));
-			_responseLen = 0;
-			noChange = 0;
-			x = 5;
-			E("log_content3").value = "";
-			E("ok_button").style.display = "none";
-			showSSLoadingBar();
-			if (typeof schedule_realtime_log_start == "function") {
-				schedule_realtime_log_start(routeMeta.logDelay || 800, { routeExportArg: arg });
-			} else {
-				setTimeout(get_realtime_log, routeMeta.logDelay || 800);
-			}
+			showExportLog(arg == 1 ? "25" : "26", routeMeta.logDelay || 800);
 		}
 		prepare_route_file(arg, function(ok) {
 			if (ok) {
@@ -15586,35 +15600,7 @@ function download_route_file(arg, cb) {
 	}
 	var dbus_tmp={};
 	if(arg == 2){
-		if (typeof invalidate_active_fast_action_session == "function") {
-			invalidate_active_fast_action_session();
-		} else {
-			activeFastActionSession = null;
-		}
-		if (typeof hide_hot_switch_toast == "function") {
-			hide_hot_switch_toast();
-		}
-		if (typeof clear_count_down_close_timer == "function") {
-			clear_count_down_close_timer();
-		}
-		if (typeof sync_node_card_current_state == "function") {
-			sync_node_card_current_state();
-		}
-		loadingBarSkipRefreshOnClose = false;
-		x = 5;
-		if (E("log_content3")) {
-			E("log_content3").value = "";
-		}
-		if (E("ok_button")) {
-			E("ok_button").style.display = "none";
-		}
-		db_ss["ss_basic_action"] = "11";
-		showSSLoadingBar();
-		if (typeof schedule_realtime_log_start == "function") {
-			schedule_realtime_log_start(600, { routeExportArg: 2 });
-		} else {
-			setTimeout(get_realtime_log, 600);
-		}
+		showExportLog("11", 600);
 	}
 	if(arg == 10){
 		var dbus_tmp = dns_log;
@@ -16155,11 +16141,14 @@ function set_ss_status_waiting(text) {
 	update_ss_status_tip("", "", ipv6Mode);
 }
 
-function handle_ss_status_heartbeat(showRefreshPrompt) {
+function handle_ss_status_heartbeat(showRefreshPrompt, sample) {
 	// A shared heartbeat carries no origin. Never acknowledge it during a
 	// switch. A subsequent status poll will see it again after completion.
 	if (hotSwitchInFlight) return false;
 	var session = activeFastActionSession;
+	// ss_status.txt includes the probe timestamp and can be served repeatedly
+	// until the next probe. Only acknowledge a given snapshot once.
+	if (session && sample && session.acknowledgedHeartbeat === sample) return false;
 	if (session && session.pureNodeSwitch && session.lastResult && session.lastResult.canSkipRefresh &&
 		new Date().getTime() < localSwitchHeartbeatSuppressUntil) {
 		if (session.checkingHeartbeat) return false;
@@ -16171,14 +16160,16 @@ function handle_ss_status_heartbeat(showRefreshPrompt) {
 			var saved = data && data.result && data.result[0];
 			var current = saved && (schema2 ? saved.fss_node_current : saved.ssconf_basic_node);
 			var identity = session.obj.fss_node_current_identity;
+			if (!saved && !sample) return; // Retry on the next actual heartbeat.
 			if (String(current || "") == session.targetNodeId &&
 				(!schema2 || !identity || saved.fss_node_current_identity === identity)) {
+				session.acknowledgedHeartbeat = sample;
 				push_data("dummy_script.sh", "", {"ss_heart_beat": "0"}, "2");
 				return;
 			}
 			// A changed or unreadable node must not be mistaken for our own switch.
 			localSwitchHeartbeatSuppressUntil = 0;
-			handle_ss_status_heartbeat(showRefreshPrompt);
+			handle_ss_status_heartbeat(showRefreshPrompt, sample);
 		};
 		$.ajax({
 			type: "GET", url: schema2 ? "/_api/fss_node" : "/_api/ss",
@@ -16187,6 +16178,7 @@ function handle_ss_status_heartbeat(showRefreshPrompt) {
 		});
 		return false;
 	}
+	if (session) session.acknowledgedHeartbeat = sample;
 	push_data("dummy_script.sh", "", {"ss_heart_beat": "0"}, "2");
 	if (showRefreshPrompt) {
 		layer.confirm('<li>科学上网插件页面需要刷新！</li><br /><li>由于故障转移功能已经在后台切换了节点，为了保证页面显示正确配置！需要刷新此页面！</li><br /><li>确定现在刷新吗？</li>', {
@@ -16252,8 +16244,9 @@ function apply_ss_status(res, with_heartbeat, showRefreshPrompt) {
 			statusFrontHasValidPayload = true;
 		}
 		if (with_heartbeat && arr[expect] == "1") {
-			handle_ss_status_heartbeat(showRefreshPrompt);
+			handle_ss_status_heartbeat(showRefreshPrompt, arr.join("@@"));
 		} else if (with_heartbeat && arr[expect] == "0") {
+			if (activeFastActionSession) activeFastActionSession.acknowledgedHeartbeat = "";
 			if ((typeof hotSwitchInFlight == "undefined" || !hotSwitchInFlight) && typeof localSwitchHeartbeatSuppressUntil != "undefined" && localSwitchHeartbeatSuppressUntil > 0) {
 				var hbGraceUntil = (typeof localSwitchHeartbeatSuppressGraceUntil != "undefined") ? localSwitchHeartbeatSuppressGraceUntil : 0;
 				if (new Date().getTime() >= hbGraceUntil) {
@@ -16989,6 +16982,9 @@ function get_log_httpd() {
 		}
 	});
 }
+function node_table_write_pending() {
+	return nodeOrderPending || nodeEditPending || schema2NodeDeleteInFlight;
+}
 function node_switch_busy() {
 	return !!(activeFastActionSession && activeFastActionSession.pureNodeSwitch &&
 		(!activeFastActionSession.finished || activeFastActionSession.requiresRefresh));
@@ -17058,13 +17054,24 @@ function get_realtime_log(sessionOpt) {
 			}
 			consecutiveErrors = 0;
 			var pure = targetSession && targetSession.pureNodeSwitch;
-			// An early poll can race the POST and see the previous file.
-			if (pure && targetSession.awaitingAck) {
-				return {done: false, delay: 250};
-			}
 			var complete = response.indexOf("XU6J03M6") !== -1;
 			var cleaned = response.myReplace("XU6J03M6", " ");
-			render_action_log(targetSession, cleaned);
+			if (pure) {
+				// Buffer our own diagnostics even before ACK. A replaced or
+				// truncated shared file must not erase already received lines.
+				var header = "[node-request] " + targetSession.logId + " begin\n";
+				var own = response.replace(/\r/g, "").indexOf(header) === 0;
+				if (own) {
+					targetSession.hasOwnLog = true;
+					render_action_log(targetSession, cleaned);
+				} else if (!targetSession.awaitingAck && !targetSession.hasOwnLog &&
+					response && response.indexOf("[node-request]") === -1) {
+					render_action_log(targetSession, cleaned);
+				}
+				if (targetSession.awaitingAck) return {done: false, delay: 250};
+			} else {
+				render_action_log(targetSession, cleaned);
+			}
 			if (complete) {
 				var evidence = pure ? node_file_result(targetSession, response) : cleaned;
 				if (pure && !evidence) {
@@ -17182,11 +17189,7 @@ function is_pure_node_switch_request(script, arg, obj, flag) {
 	if (!obj || typeof obj != "object") {
 		return false;
 	}
-	if (typeof db_ss != "undefined" && db_ss) {
-		if (String(db_ss["ss_basic_enable"] || "") != "1" || String(db_ss["ss_basic_status"] || "") != "1") {
-			return false;
-		}
-	}
+	if (!is_saved_service_running()) return false;
 	var targetId = extract_switch_target_node_id(obj);
 	if (!targetId) {
 		return false;
@@ -17472,7 +17475,7 @@ function begin_fast_action_session(script, arg, obj, flag, existingSession) {
 		});
 		start_hot_switch_elapsed_ticker(session);
 		if (typeof sync_node_card_current_state == "function") {
-			sync_node_card_current_state("", targetId);
+			sync_node_card_current_state(targetId);
 		}
 	} else {
 		hotSwitchInFlight = false;
@@ -17582,7 +17585,11 @@ function commit_in_place_node_switch(session) {
 	var hbNow = new Date().getTime();
 	localSwitchHeartbeatSuppressUntil = hbNow + get_local_switch_heartbeat_suppress_ms();
 	localSwitchHeartbeatSuppressGraceUntil = hbNow + 2500;
-	if (db_ss.ss_failover_enable != "1" && typeof push_data == "function") {
+	// Clear our own bit before a slow backend probe can publish it outside
+	// the 8s window. Verify the node first when failover is enabled.
+	if (db_ss.ss_failover_enable == "1") {
+		handle_ss_status_heartbeat(true, "");
+	} else if (typeof push_data == "function") {
 		push_data("dummy_script.sh", "", {"ss_heart_beat": "0"}, "2");
 	}
 	if (String(db_ss["ss_basic_enable"] || "") == "1" && String(db_ss["ss_failover_enable"] || "") != "1") {
@@ -17680,7 +17687,8 @@ function complete_fast_action_session(sessionOpt, logText) {
 	if (E("ok_button")) {
 		E("ok_button").style.display = "";
 	}
-	start_count_down_close(result.countdown);
+	// A node edit can also use reload_node. It always needs a full refresh.
+	start_count_down_close(session.arg == "reload_node" ? 5 : result.countdown);
 }
 function handle_fast_action_request_error(sessionOpt, message) {
 	var session = (sessionOpt && typeof sessionOpt == "object") ? sessionOpt : null;
@@ -17717,7 +17725,7 @@ function quick_switch_node(nodeId, fromCardDblClick) {
 	if (fromCardDblClick && typeof nodeCardSuppressSelectUntil != "undefined" && new Date().getTime() < nodeCardSuppressSelectUntil) {
 		return false;
 	}
-	if (typeof schema2NodeDeleteInFlight != "undefined" && schema2NodeDeleteInFlight) return false;
+	if (node_table_write_pending()) return false;
 	if (hotSwitchInFlight || submit_flag == "1" || (typeof activeFastActionSession != "undefined" && activeFastActionSession && (!activeFastActionSession.finished || activeFastActionSession.requiresRefresh))) {
 		return false;
 	}
@@ -17730,7 +17738,7 @@ function quick_switch_node(nodeId, fromCardDblClick) {
 		show_shunt_node_block_layer(nodeId);
 		return false;
 	}
-	var running = db_ss["ss_basic_enable"] == "1" && db_ss["ss_basic_status"] == "1";
+	var running = is_saved_service_running();
 	if (running && String(get_saved_current_node_id()) == nodeId) {
 		render_hot_switch_toast("info", "当前已在使用节点 " + get_node_display_name(nodeId), {
 			showLogBtn: false, autoHideMs: 2200

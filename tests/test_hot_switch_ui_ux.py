@@ -176,6 +176,7 @@ class HotSwitchUiUxTests(unittest.TestCase):
                     "get_node_storage_schema",
                     "should_save_main_panel_node",
                     "extract_switch_target_node_id",
+                    "is_saved_service_running",
                     "is_pure_node_switch_request",
                 ],
             )
@@ -418,7 +419,7 @@ process.stdout.write(JSON.stringify({{ titles, afterSkipOpt, afterSkipFlag, afte
     def test_pure_switch_detection_and_log_classification_including_h1_light_id(self) -> None:
         js_code = extract_top_level_functions(
             self.asp_text,
-            ["extract_switch_target_node_id", "is_pure_node_switch_request", "classify_fast_action_log"],
+            ["extract_switch_target_node_id", "is_saved_service_running", "is_pure_node_switch_request", "classify_fast_action_log"],
         )
         harness = f"""
 var db_ss = {{ ss_basic_enable: "1", ss_basic_status: "1" }};
@@ -553,6 +554,8 @@ process.stdout.write(JSON.stringify({{ pureCases, logCases }}));
             self.asp_text,
             [
                 "node_switch_busy",
+                "node_table_write_pending",
+                "is_saved_service_running",
                 "finish_fast_action",
                 "node_file_result",
                 "render_action_log",
@@ -726,6 +729,7 @@ var hotSwitchToastElapsedTimer = null;
 var hotSwitchToastHovering = false;
 var hotSwitchInFlight = false;
 var hotSwitchSeq = 0;
+var nodeOrderPending = false, nodeEditPending = false, schema2NodeDeleteInFlight = false;
 var nodeCardSuppressSelectUntil = 0;
 
 let wsAvailable = true;
@@ -1346,6 +1350,24 @@ process.stdout.write(JSON.stringify({{
                 assert.equal(get_saved_current_node_id(), "1");
                 assert.equal(dom.LoadingBar.style.visibility, "visible");
             """,
+            "our log arrives before POST fails": """
+                const post=startHttp(false);
+                runTimersByDelay(1500);
+                ajaxQueue.shift().success(receipt("http-"+JSON.parse(post.data).id,"early line\\nXU6J03M6"));
+                post.error({status:503});
+                assert.ok(dom.log_content3.value.includes("early line"));
+                assert.equal(get_saved_current_node_id(),"1");
+                assert.ok(activeFastActionSession.requiresRefresh);
+            """,
+            "another writer replaces current log": """
+                const post=startHttp(true);
+                ajaxQueue.shift().success("[node-request] http-"+JSON.parse(post.data).id+" begin\\nour line\\n");
+                runTimersByDelay(100);
+                ajaxQueue.shift().success(receipt("http-9999999999","foreign line\\n"+successLog));
+                assert.ok(dom.log_content3.value.includes("our line"));
+                assert.ok(!dom.log_content3.value.includes("foreign line"));
+                assert.ok(activeFastActionSession.requiresRefresh);
+            """,
             "same target wrong receipt after ACK": """
                 const post = startHttp(true);
                 ajaxQueue.shift().success(receipt("http-9999999999", successLog));
@@ -1406,6 +1428,52 @@ process.stdout.write(JSON.stringify({{
                 assert.match(socket.sent[0], /^ss_config\\.sh reload_node( |$)/);
                 assert.equal(ajaxQueue.length,0);
             """,
+            "edited node uses full countdown": """
+                push_data("ss_config.sh","reload_node",{...target,ssconf_basic_server_2:"edit.example"});
+                const post=ajaxQueue.shift();
+                post.beforeSend();
+                post.success({result:JSON.parse(post.data).id});
+                ajaxQueue.shift().success(successLog);
+                assert.equal(dom.LoadingBar.style.visibility,"visible");
+                for(let i=0;i<4;i++) runTimersByDelay(1000);
+                assert.equal(refreshPageCount,0);
+                runTimersByDelay(1000);
+                assert.equal(refreshPageCount,1);
+            """,
+            "package after completion": """
+                const post=startHttp(true);
+                ajaxQueue.shift().success(receipt("http-"+JSON.parse(post.data).id,successLog));
+                ajaxQueue.length=0;
+                download_route_file(2);
+                assert.equal(activeFastActionSession,null);
+                assert.equal(JSON.parse(ajaxQueue.shift().data).method,"ss_conf.sh");
+                runTimersByDelay(600);
+                ajaxQueue.shift().success("done\\nXU6J03M6");
+                for (let i=0; i<5; i++) runTimersByDelay(1000);
+                assert.equal(refreshPageCount,1);
+            """,
+            "quick switch waits for pending table writes": """
+                nodeOrderPending=true;
+                quick_switch_node("2");
+                nodeOrderPending=false;
+                nodeEditPending=true;
+                quick_switch_node("2");
+                assert.equal(ajaxQueue.length,0);
+            """,
+            "schema 1 reorder during WS connection": """
+                db_fss.fss_data_schema="1";
+                db_ss.ssconf_basic_node="1";
+                push_data_ws("ss_config.sh","reload_node",{ssconf_basic_node:"2"});
+                const post=ajaxQueue.shift();
+                post.success({result:JSON.parse(post.data).id});
+                let restored=false;
+                function refresh_html(){restored=true}
+                save_new_order();
+                assert.ok(restored);
+                assert.equal(ajaxQueue.length,0);
+                createdSockets[0].onopen();
+                assert.equal(createdSockets[0].sent.length,1);
+            """,
             "disconnect preserves both logs": """
                 const socket = startWs();
                 socket.onopen();
@@ -1429,14 +1497,24 @@ process.stdout.write(JSON.stringify({{
                 db_ss.ss_failover_enable="1";
                 const post=startHttp(true);
                 ajaxQueue.shift().success(receipt("http-"+JSON.parse(post.data).id,successLog));
-                apply_ss_status("ok@@ok@@1\\n",true,true);
+                // Even a 63s probe interval must not leave our heartbeat set.
                 const read=ajaxQueue.shift();
                 assert.equal(read.url,"/_api/fss_node");
                 read.success({result:[target]});
                 assert.equal(JSON.parse(ajaxQueue.shift().data).fields.ss_heart_beat,"0");
+                apply_ss_status("ok@@ok@@1\\n",true,true);
+                ajaxQueue.shift().success({result:[target]});
+                ajaxQueue.shift();
+                const until=localSwitchHeartbeatSuppressUntil;
+                localSwitchHeartbeatSuppressUntil=Date.now()-1;
+                apply_ss_status("ok@@ok@@1",true,true);
+                assert.equal(ajaxQueue.length,0);
                 assert.equal(layerConfirmCount,0);
+                localSwitchHeartbeatSuppressUntil=until;
                 apply_ss_status("new@@ok@@1",true,true);
                 ajaxQueue.shift().success({result:[{...target,fss_node_current_identity:"changed"}]});
+                assert.equal(layerConfirmCount,1);
+                apply_ss_status("new@@ok@@1",true,true);
                 assert.equal(layerConfirmCount,1);
             """,
             "Mode 7 linked fallback leaves new selection pending": """
@@ -1500,8 +1578,50 @@ process.stdout.write(JSON.stringify({{
             with self.subTest(name=name):
                 self.run_transport_case(script)
 
+    def test_quick_switch_keeps_target_draft_and_saved_global_mode(self) -> None:
+        panel = extract_top_level_functions(self.asp_text, [
+            "ss_node_sel", "fill_main_panel_node", "ssconf_node2obj", "conf2obj",
+        ])
+        self.run_transport_case(panel + r"""
+var NODE_FIELD_REWRITE_LIST = ["mode","server"];
+var mainPanelNodeId = "";
+function is_node_runtime_field(){return false}
+function is_node_bool_field(){return false}
+function verifyFields(){}
+function get_node_dialer_raw_meta(){return {}}
+function refresh_dialer_proxy_select(){}
+function refresh_basic_method_width(){}
+function refresh_basic_input_width(){}
+function refresh_shunt_ui(){}
+wsAvailable=false;
+db_fss.fss_data_schema="1";
+db_ss.ssconf_basic_node="1";
+db_ss.ssconf_basic_mode_2="1";
+db_ss.ssconf_basic_server_2="example.test";
+dom.ss_basic_mode={value:"2",getAttribute:()=>"select"};
+dom.ss_basic_server={value:"",getAttribute:()=>"text"};
+dom.ssconf_basic_node.getAttribute=()=>"select";
+select_node_card("2");
+assert.equal(dom.ss_basic_mode.value,"2");
+dom.ss_basic_server.value="draft.example";
+quick_switch_node("2");
+const post=ajaxQueue.shift();
+const req=JSON.parse(post.data);
+assert.deepEqual(req.fields,{ssconf_basic_node:"2"});
+post.beforeSend();
+post.success({result:req.id});
+ajaxQueue.shift().success(receipt("http-"+req.id,successLog));
+assert.equal(dom.ss_basic_server.value,"draft.example");
+assert.equal(db_ss.ssconf_basic_node,"2");
+// Reopening the page fills the saved node without importing its old mode.
+mainPanelNodeId="";
+ss_node_sel();
+assert.equal(dom.ss_basic_server.value,"example.test");
+assert.equal(dom.ss_basic_mode.value,"2");
+""")
+
     def run_transport_case(self, script: str) -> None:
-        extras = extract_top_level_functions(self.asp_text, ["download_route_file", "select_node_card"])
+        extras = extract_top_level_functions(self.asp_text, ["download_route_file", "select_node_card", "save_new_order"])
         run_node_json(self.transport_fixture() + extras + r"""
 const assert = require("node:assert/strict");
 const target = {fss_node_current:"2",fss_node_current_identity:"id-2"};
@@ -1537,6 +1657,7 @@ function startWs(){
                 "save",
                 "extract_switch_target_node_id",
                 "is_pure_node_switch_request",
+                "is_saved_service_running",
                 "get_local_switch_heartbeat_suppress_ms",
                 "commit_in_place_node_switch",
             ],
@@ -1680,7 +1801,7 @@ process.stdout.write(JSON.stringify({{
     def test_card_and_table_running_vs_pending_vs_switching_state_sync(self) -> None:
         js_code = extract_top_level_functions(
             self.asp_text,
-            ["sync_node_table_current_state", "sync_node_card_current_state"],
+            ["is_saved_service_running", "sync_node_table_current_state", "sync_node_card_current_state"],
         )
         harness = f"""
 function makeEl() {{
@@ -1754,7 +1875,7 @@ const cardPending = {{
     c2: {{ cls: [...cards["2"].classes], badge: cards["2"].children[".node-card-state-badge"].textVal, swTitle: cards["2"].children[".node-card-switch"].attrs.title }}
 }};
 
-sync_node_card_current_state("", "3");
+sync_node_card_current_state("3");
 const cardSwitching = {{
     c3: {{ cls: [...cards["3"].classes], badge: cards["3"].children[".node-card-state-badge"].textVal }}
 }};
@@ -1766,7 +1887,7 @@ const tablePending = {{
     r2: {{ cls: [...rows["2"].classes], tag: rows["2"].children[".node-table-state-tag"].textVal }}
 }};
 
-sync_node_card_current_state("", "3");
+sync_node_card_current_state("3");
 const tableSwitching = {{
     r3: {{ cls: [...rows["3"].classes], tag: rows["3"].children[".node-table-state-tag"].textVal }}
 }};
