@@ -7483,7 +7483,8 @@ function init_global_form_options(obj) {
 	if (E("ss_basic_block_webrtc_ipv6") && typeof obj["ss_basic_block_webrtc_ipv6"] == "undefined") {
 		E("ss_basic_block_webrtc_ipv6").checked = true;
 	}
-	if (typeof obj["ss_basic_xray_node_hot_switch"] == "undefined") {
+	// Match the shell default for absent and empty settings from older backups.
+	if (obj.ss_basic_xray_node_hot_switch == null || obj.ss_basic_xray_node_hot_switch === "") {
 		obj["ss_basic_xray_node_hot_switch"] = "1";
 		if (E("ss_basic_xray_node_hot_switch")) {
 			E("ss_basic_xray_node_hot_switch").checked = true;
@@ -8386,7 +8387,7 @@ function save() {
 		strip_legacy_node_fields(dbus, node_sel);
 	}
 	var post_dbus = compfilter(get_compare_store(), dbus);
-	if (typeof db_ss["ss_basic_xray_node_hot_switch"] == "undefined" && post_dbus["ss_basic_xray_node_hot_switch"] == "1") {
+	if ((db_ss.ss_basic_xray_node_hot_switch == null || db_ss.ss_basic_xray_node_hot_switch === "") && post_dbus.ss_basic_xray_node_hot_switch == "1") {
 		delete post_dbus["ss_basic_xray_node_hot_switch"];
 	}
 	if (typeof db_acl !== "undefined" && db_acl) {
