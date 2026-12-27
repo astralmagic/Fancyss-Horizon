@@ -12,12 +12,14 @@
 (function(root, factory) {
 	if (typeof module === 'object' && module.exports) {
 		var routesMod = null;
+		var refsMod = null;
 		try { routesMod = require('./fss4-routes.js'); } catch (e1) {}
-		module.exports = factory(root, routesMod);
+		try { refsMod = require('./fss4-refs.js'); } catch (e2) {}
+		module.exports = factory(root, routesMod, refsMod);
 	} else {
-		root.Fss4ShuntRules = factory(root, root.Fss4Routes || null);
+		root.Fss4ShuntRules = factory(root, root.Fss4Routes || null, root.Fss4Refs || null);
 	}
-}(typeof globalThis !== 'undefined' ? globalThis : this, function(root, DefaultRoutes) {
+}(typeof globalThis !== 'undefined' ? globalThis : this, function(root, DefaultRoutes, DefaultRefs) {
 	'use strict';
 
 	var MAX_STORED_RULES = 16;
@@ -1922,7 +1924,28 @@
 		if (state.wan6Ready !== undefined) snap.wan6Ready = state.wan6Ready;
 		if (state.dnsRecords) snap.dnsRecords = deepClone(state.dnsRecords);
 		if (state.cacheAAAA) snap.cacheAAAA = deepClone(state.cacheAAAA);
-		if (state.extras) snap.extras = deepClone(state.extras);
+		var mergedExtras = isObj(state.extras) ? deepClone(state.extras) : {};
+		var RefsApi = opts.refsApi || state.refsApi || DefaultRefs || (root && root.Fss4Refs) || null;
+		for (var exi = 0; exi < nodes.length; exi++) {
+			var exn = nodes[exi];
+			if (!isObj(exn)) continue;
+			var exLoc = exn.locator !== undefined && exn.locator !== null ? exn.locator : (exn._id !== undefined ? exn._id : exn.id);
+			if (exLoc === undefined || exLoc === null || !/^[0-9]+$/.test(String(exLoc))) continue;
+			var exKey = String(exLoc);
+			var lm = (RefsApi && typeof RefsApi.l3MetaForNode === 'function') ? RefsApi.l3MetaForNode(exn, mergedExtras) : null;
+			if (lm && lm.isL3) {
+				var curEx = isObj(mergedExtras[exKey]) ? mergedExtras[exKey] : {};
+				curEx.l3Proto = lm.proto;
+				if (lm.masqueMode) curEx.masqueMode = lm.masqueMode;
+				if (lm.masqueAlpn) curEx.masqueAlpn = lm.masqueAlpn;
+				curEx.l3V6Ready = lm.v6Ready;
+				if (lm.mtu !== null && lm.mtu !== undefined) curEx.wgMtu = lm.mtu;
+				if (lm.hasFinalMask) curEx.l3HasFm = true;
+				if (exn.customL3Proto) curEx.customL3Proto = exn.customL3Proto;
+				mergedExtras[exKey] = curEx;
+			}
+		}
+		if (Object.keys(mergedExtras).length > 0) snap.extras = mergedExtras;
 		if (state.loadedEvidence) snap.loadedEvidence = deepClone(state.loadedEvidence);
 
 		var compileData = {

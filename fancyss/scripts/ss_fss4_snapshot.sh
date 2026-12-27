@@ -247,6 +247,17 @@ def default_fields:
 		.naive_prot = (if ((.naive_prot // "") == "") then "https" else .naive_prot end)
 	elif $t == "8" then
 		.hy2_obfs = (if ((.hy2_obfs // "") == "") then "0" else .hy2_obfs end)
+	elif $t == "10" then
+		.l3_proto = (if ((.l3_proto // "") == "") then "wireguard" else .l3_proto end)
+		| .l3_domain_strategy = (if ((.l3_domain_strategy // "") == "") then "ForceIP" else .l3_domain_strategy end)
+		| .wg_mtu = (if ((.wg_mtu // "") == "") then "1280" else .wg_mtu end)
+		| .wg_keepalive = (if ((.wg_keepalive // "") == "") then "25" else .wg_keepalive end)
+		| .wg_no_kernel_tun = (if ((.wg_no_kernel_tun // "") == "") then "1" else .wg_no_kernel_tun end)
+		| .wg_fm_mode = (if ((.wg_fm_mode // "") == "") then "0" else .wg_fm_mode end)
+		| .masque_mode = (if ((.masque_mode // "") == "") then "standard" else .masque_mode end)
+		| .masque_alpn = (if ((.masque_alpn // "") == "") then "h3" else .masque_alpn end)
+		| .masque_fingerprint = (if ((.masque_fingerprint // "") == "") then "chrome" else .masque_fingerprint end)
+		| .masque_ip_stack = (if ((.masque_ip_stack // "") == "") then "dual" else .masque_ip_stack end)
 	else .
 	end
 	| if $t == "4" and ((.xray_prot // "") == "") then .xray_prot = "vless" else . end;
@@ -277,7 +288,7 @@ def conn_norm($legacy; $b64set; $boolset; $keep):
 	| sort_obj
 	| tojson;
 
-set_of(["password", "naive_pass", "v2ray_json", "xray_json", "tuic_json"]) as $b64set
+set_of(["password", "naive_pass", "v2ray_json", "xray_json", "tuic_json", "l3_finalmask_json", "wg_secret_key", "wg_preshared_key", "wg_fm_pass", "masque_pass", "masque_warp_privkey"]) as $b64set
 | set_of(["v2ray_use_json", "v2ray_mux_enable", "v2ray_network_security_ai", "v2ray_network_security_alpn_h2", "v2ray_network_security_alpn_http",
           "xray_use_json", "xray_network_security_ai", "xray_network_security_alpn_h2", "xray_network_security_alpn_h3", "xray_network_security_alpn_http",
           "xray_show", "trojan_ai", "trojan_tfo", "hy2_ai", "hy2_tfo", "anytls_ai"]) as $boolset
@@ -299,7 +310,13 @@ set_of(["password", "naive_pass", "v2ray_json", "xray_json", "tuic_json"]) as $b
 	"7": ["tuic_json"],
 	"8": ["hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs",
 	      "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg"],
-	"9": ["anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai"]
+	"9": ["anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai"],
+	"10": ["server", "port", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "l3_finalmask_json",
+	       "wg_secret_key", "wg_public_key", "wg_preshared_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive",
+	       "wg_no_kernel_tun", "wg_fm_mode", "wg_fm_pass",
+	       "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn",
+	       "masque_host", "masque_path", "masque_user", "masque_pass", "masque_warp_privkey", "masque_warp_pubkey",
+	       "masque_local_addr", "masque_ip_stack"]
 } | with_entries(.value = set_of(.value))) as $keep
 | .schema as $schema
 | [ .items[] | select(.status == "ok") | {l:.locator, d:(.doc | conn_norm($schema == 1; $b64set; $boolset; $keep))} ]
@@ -436,14 +453,14 @@ def id_scope_key($src; $idty):
 	(($src // "") | tostring) + "\u0000" + ($idty | tostring);
 def sens_key_text($s):
 	((if $s == null then "" elif ($s | type) == "string" then $s else ($s | tostring) end) | ascii_downcase | [scan("[a-z0-9]+")]) as $parts
-	| any($parts[]; . as $p | ((["password","passwd","pass","passphrase","secret","token","uuid","apikey","privatekey","privkey"] | index($p)) != null or ($p | test("password$|passwd$|passphrase$|secret$|uuid$|token$|apikey$"))));
+	| any($parts[]; . as $p | ((["password","passwd","pass","passphrase","secret","token","uuid","apikey","privatekey","privkey","psk","preshared","fmpass","finalmask"] | index($p)) != null or ($p | test("password$|passwd$|passphrase$|secret$|uuid$|token$|apikey$|privkey$|preshared$"))));
 def has_ctrl($s):
 	($s | type) == "string" and (any($s | explode[]; . < 32 or . == 127));
 def sens_val_text($s):
 	($s | type) == "string"
 	and (($s | contains("://"))
 	     or has_ctrl($s)
-	     or ($s | ascii_downcase | test("(^|[^a-z0-9])(password|passwd|passphrase|secret|token|apikey|privatekey|privkey)([^a-z0-9]|$)")));
+	     or ($s | ascii_downcase | test("(^|[^a-z0-9])(password|passwd|passphrase|secret|token|apikey|privatekey|privkey|preshared|fmpass)([^a-z0-9]|$)")));
 def clean_prim($v; $max):
 	if $v == null or ($v | type) == "boolean" or ($v | type) == "number" then $v
 	elif ($v | type) == "string" then

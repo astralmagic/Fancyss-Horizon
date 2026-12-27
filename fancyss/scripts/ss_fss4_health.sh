@@ -286,10 +286,10 @@ def hl_classify($sample; $prior):
 def hl_cap_for_type($t; $obfs0; $ed):
 	($t | hl_numval) as $tn | ($obfs0 // "" | tostring) as $obfs
 	| ($ed == "lite") as $isLite
-	| (((if $isLite then [0,1,3,4,5,8] else [0,1,3,4,5,6,7,8,9] end | index($tn)) != null)) as $inPkg
+	| (((if $isLite then [0,1,3,4,5,8,10] else [0,1,3,4,5,6,7,8,9,10] end | index($tn)) != null)) as $inPkg
 	| (($obfs == "" or $obfs == "0" or $obfs == "http")) as $ssOk
 	| if ($inPkg and $tn != null) then
-		{save:true, run:true, shunt:(($tn == 0 and $ssOk) or hl_in([3,4,5,8]; $tn)), front:(($tn == 0 and $ssOk) or hl_in([3,4,5,8]; $tn))}
+		{save:true, run:true, shunt:(($tn == 0 and $ssOk) or hl_in([3,4,5,8,10]; $tn)), front:(($tn == 0 and $ssOk) or hl_in([3,4,5,8]; $tn))}
 	  else {save:false, run:false, shunt:false, front:false} end;
 
 def hl_parse_dialer($raw):

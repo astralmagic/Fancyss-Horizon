@@ -471,6 +471,53 @@ def rt_ref_find($refs; $owner; $fam):
 def rt_sys_ref($g):
 	($g.sysRef // ([ $g.refs[]? | select(.role == "system") ][0] // null));
 
+def rt_l3_chain_diag($g; $seq):
+	if (($seq | length) == 0) then {blocked:false, blockCode:null, warnings:[]}
+	else
+		($g.byLoc[($seq[0] | tostring)] // null) as $ln
+		| (l3_meta_for_node($ln; $g.extras)) as $l3m
+		| if ($l3m.isL3 | not) then {blocked:false, blockCode:null, warnings:[]}
+		  else
+			(reduce ($seq[1:][]) as $l ({blocked:false, blockCode:null, warnings:[]};
+				if .blocked then .
+				else
+					($g.byLoc[($l | tostring)] // null) as $fn
+					| if $fn == null then .
+					  elif (l3_meta_for_node($fn; $g.extras).isL3) then {blocked:true, blockCode:"L3_FRONT_DISALLOWED", warnings:.warnings}
+					  else
+						(node_cap($fn; $g.extras; $g.edition; $g.anytlsUdp)) as $fcap
+						| if ($l3m.requiresUdpFront and ($fcap.udp != true)) then {blocked:true, blockCode:"FRONT_NO_UDP", warnings:.warnings}
+						  elif ($l3m.requiresUdpFront and (norm_type($fn.type // null) == 0) and ($fcap.front == true)) then .warnings += ["FRONT_SS_NATIVE_UDP"]
+						  else . end
+					  end
+				end)) as $base
+			| if $base.blocked then $base
+			  else
+				($base.warnings
+				 + (if (($seq | length) > 1 and $l3m.proto == "wireguard" and $l3m.mtu != null and $l3m.mtu > 1280) then ["WG_CHAIN_MTU"] else [] end)
+				 + (if (($seq | length) > 1 and $l3m.hasFinalMask) then ["L3_CHAIN_FM_SKIPPED"] else [] end)
+				 | rt_uniq) as $ws
+				| {blocked:false, blockCode:null, warnings:$ws}
+			  end
+		  end
+	end;
+
+def rt_egress_profile($n; $extras; $chainPath):
+	(l3_meta_for_node($n; $extras)) as $l3m
+	| (($chainPath | type) == "array" and (($chainPath | length) > 1)) as $chained
+	| if $l3m.isL3 then
+		(if $l3m.proto == "masque" then (if $l3m.masqueAlpn == "h2" then "masque_h2" else "masque_h3" end) else "wireguard" end) as $carrier
+		| (if $l3m.proto == "masque" then
+			(if $l3m.masqueMode == "warp" then ("MASQUE WARP (" + (($l3m.masqueAlpn // "h3") | ascii_upcase) + ")")
+			 else ("MASQUE RFC 9484 (" + (($l3m.masqueAlpn // "h3") | ascii_upcase) + ")") end)
+		   else (if $l3m.hasFinalMask then "WireGuard L3 + FinalMask" else "WireGuard L3" end) end) as $label
+		| {carrier:$carrier, protocolLabel:$label, transportLayer:"L3 IP", eliminatesRttScissors:true,
+		   requiresUdpFront:$l3m.requiresUdpFront, v6Ready:$l3m.v6Ready, chained:$chained}
+	  else
+		{carrier:"l4_proxy", protocolLabel:"L4 TCP/UDP Proxy", transportLayer:"L4 TCP/UDP",
+		 eliminatesRttScissors:false, requiresUdpFront:false, v6Ready:true, chained:$chained}
+	  end;
+
 def rt_chain_cap_ok($g; $cr; $needShunt):
 	([ $cr.seq[]? | . as $l | ($g.byLoc[($l | tostring)] // null) | select(. != null) ] | length) as $foundCnt
 	| ($cr.seq | length) as $seqCnt
@@ -490,10 +537,19 @@ def rt_chain_info($g; $r; $needShunt):
 		| (if $cr.kind == "node" and $cr.code == null then (rt_chain_cap_ok($g; $cr; $needShunt) | not) else false end) as $capBad
 		| ($cr.seq[0] // null) as $lloc
 		| ($g.byLoc[($lloc // 0 | tostring)] // null) as $ln
+		| (if $cr.kind == "node" and $cr.code == null and ($capBad | not) then rt_l3_chain_diag($g; ($cr.seq // [])) else {blocked:false, blockCode:null, warnings:[]} end) as $l3Diag
+		| (if $cr.kind == "node" and $cr.code == null and ($capBad | not) and ($l3Diag.blocked | not) and (($r.family == "6") or ($r.role == "ipv6")) and ($ln != null) then
+			(l3_meta_for_node($ln; $g.extras) | (.isL3 and (.v6Ready | not)))
+		   else false end) as $l3V6Block
+		| (if $cr.code != null then $cr.code
+		   elif $capBad then "CAPABILITY_LOSS"
+		   elif $l3Diag.blocked then $l3Diag.blockCode
+		   elif $l3V6Block then "L3_NO_V6_LOCAL_ADDR"
+		   else null end) as $code
 		| {path:($cr.path // []), seq:($cr.seq // []),
-		   code:(if $cr.code != null then $cr.code elif $capBad then "CAPABILITY_LOSS" else null end),
+		   code:$code,
 		   loc:$cr.loc, landingUid:(if $ln != null then $ln.uid elif $lloc != null then ("loc:" + ($lloc | tostring)) else null end),
-		   landingLocator:$lloc, ok:($cr.code == null and ($capBad | not) and $cr.kind == "node")}
+		   landingLocator:$lloc, ok:($code == null and $cr.kind == "node")}
 	end;
 
 
@@ -696,11 +752,11 @@ def rt_global6_info($v; $snap; $kv; $g):
 		(if $g6o != null and ($g6o.path | type) == "array" and ($g6o.path | length) > 0 and ($g6o.targetUid == null and $g6o.locator == null and $g6o.target == null) then
 			{path:$g6o.path, code:null, ok:true, landingUid:$g6o.path[-1], landingLocator:null}
 		 elif $g6o != null and ($g6o.targetUid // $g6o.uid // $g6o.locator // $g6o.target // $g6o.nodeId // null) != null then
-			rt_chain_info($g; rt_fixed_ref_for($g6o.targetUid // $g6o.uid // $g6o.locator // $g6o.target // $g6o.nodeId; ($g6o.front // null); $g.nodes); true)
+			rt_chain_info($g; (rt_fixed_ref_for($g6o.targetUid // $g6o.uid // $g6o.locator // $g6o.target // $g6o.nodeId; ($g6o.front // null); $g.nodes) + {role:"ipv6", family:"6"}); true)
 		 elif $g6ref != null then rt_chain_info($g; $g6ref; true)
 		 else
 			($kv.ss_basic_proxy_ipv6_node // "") as $gn
-			| if $gn != "" then rt_chain_info($g; rt_fixed_ref_for($gn; ($kv.ss_basic_proxy_ipv6_dialer // null); $g.nodes); true)
+			| if $gn != "" then rt_chain_info($g; (rt_fixed_ref_for($gn; ($kv.ss_basic_proxy_ipv6_dialer // null); $g.nodes) + {role:"ipv6", family:"6"}); true)
 			  else {path:[], code:"REFERENCE_DANGLING", ok:false, landingUid:null, landingLocator:null} end
 		 end) as $ci
 		| ($g.byLoc[($ci.landingLocator // 0 | tostring)] // null) as $ln
@@ -821,9 +877,11 @@ def rt_build_v6_row($g; $v; $snap; $r; $i; $ref6; $b4; $g6; $sysInfo; $entry6Eff
 	   elif $b == "reject" then {action:"reject", path:[], landingUid:null, landingLocator:null, blocked:false, err:null, skipped:false, src:"explicit6", inh:null, fAaaa:true}
 	   elif $b == "direct" then {action:"direct", path:[], landingUid:null, landingLocator:null, blocked:false, err:null, skipped:false, src:"explicit6", inh:null, fAaaa:false}
 	   elif $b == "follow" then
-		(if ($sysInfo.path | length) > 0 and $sysInfo.code == null then
+		(($g.byLoc[($sysInfo.landingLocator // 0 | tostring)] // null) as $sysLn
+		 | (($sysInfo.path | length) > 0 and $sysInfo.code == null and $sysLn != null and (l3_meta_for_node($sysLn; $g.extras) | (.isL3 and (.v6Ready | not)))) as $sysL3Blk
+		 | if ($sysInfo.path | length) > 0 and $sysInfo.code == null and ($sysL3Blk | not) then
 			{action:"proxy", path:$sysInfo.path, landingUid:$sysInfo.landingUid, landingLocator:$sysInfo.landingLocator, blocked:false, err:null, skipped:false, src:"follow6", inh:"system", fAaaa:false}
-		 else {action:"reject", path:[], landingUid:null, landingLocator:null, blocked:true, err:($sysInfo.code // "REFERENCE_DANGLING"), skipped:false, src:"follow6", inh:"system", fAaaa:false} end)
+		   else {action:"reject", path:(if $sysL3Blk then $sysInfo.path else [] end), landingUid:null, landingLocator:null, blocked:true, err:(if $sysL3Blk then "L3_NO_V6_LOCAL_ADDR" else ($sysInfo.code // "REFERENCE_DANGLING") end), skipped:false, src:"follow6", inh:"system", fAaaa:false} end)
 	   else
 		(if ($b4.action == "direct" or $b4.action == "reject") and ($b4.blocked | not) then
 			{action:$b4.action, path:[], landingUid:null, landingLocator:null, blocked:false, err:null, skipped:false, src:"inherit4", inh:("v4:" + $rid), fAaaa:false}
@@ -832,7 +890,12 @@ def rt_build_v6_row($g; $v; $snap; $r; $i; $ref6; $b4; $g6; $sysInfo; $entry6Eff
 		 elif $skipByOverride then
 			{action:"proxy", path:($b4.path // []), landingUid:$b4.landingUid, landingLocator:$b4.landingLocator, blocked:false, err:null, skipped:true, src:"inherit4", inh:("v4:" + $rid), fAaaa:false}
 		 else
-			{action:"proxy", path:($b4.path // []), landingUid:$b4.landingUid, landingLocator:$b4.landingLocator, blocked:false, err:null, skipped:false, src:"inherit4", inh:("v4:" + $rid), fAaaa:false}
+			(($g.byLoc[($b4.landingLocator // 0 | tostring)] // null) as $inhLn
+			 | if ($inhLn != null and (l3_meta_for_node($inhLn; $g.extras) | (.isL3 and (.v6Ready | not)))) then
+				{action:"reject", path:($b4.path // []), landingUid:null, landingLocator:null, blocked:true, err:"L3_NO_V6_LOCAL_ADDR", skipped:false, src:"inherit4", inh:("v4:" + $rid), fAaaa:false}
+			   else
+				{action:"proxy", path:($b4.path // []), landingUid:$b4.landingUid, landingLocator:$b4.landingLocator, blocked:false, err:null, skipped:false, src:"inherit4", inh:("v4:" + $rid), fAaaa:false}
+			   end)
 		 end)
 	   end) as $t
 	| ($en and $hasMatch and ($t.skipped | not)) as $cfgInst
