@@ -15,28 +15,37 @@ if (process.platform==='linux') {
     const root=fs.mkdtempSync('/tmp/fss4-dig-');
     try {
         fs.mkdirSync(root+'/koolshare/bin',{recursive:true});
+        fs.mkdirSync(root+'/tmp');
+        fs.writeFileSync(root+'/tmp/dnsmasq.log','');
         fs.writeFileSync(root+'/koolshare/bin/dig',[
             '#!/bin/sh','set -eu','read -r query','[ "$query" = "$EXPECT" ] || exit 1',
             '[ "$*" = "-r @127.0.0.1 -p 53 +noall +comments +answer +stats +time=2 +tries=1 +ignore +nosearch -f -" ] || exit 1',
             'if [ "$DRIFT" = 1 ]; then echo "{}" > "$FSS4_BR_WORK/state"; fi',
+            'echo "$TRACE" >> "$FSS4_BR_WORK/tmp/dnsmasq.log"',
             'echo "$ANSWER"','exit "$CODE"'].join('\n')+'\n',{mode:0o700});
         const epoch={bootId:'b',wanEpoch:3,runEpoch:4,loadedRevision:5,savedRevision:6};
         const runtimeEvidence={...epoch,source:'real_dns_executor',kind:'fss4-real-dns-runtime',schema:1,dnsPlan:'2',
             verified:true,udpVerified:true,tcpVerified:true,queryVerified:true,udp:'verified',tcp:'verified',query:'verified',lastRequestId:'R'};
         const state={...epoch,epoch,serviceEnabled:true,externalDrift:false,guardState:'unchanged',loadedDns:'2',runtimeEvidence};
-        function run(answer,{group='cdn',type='A',code=0,drift=0,live=state}={}) {
+        function run(answer,{group='cdn',type='A',code=0,drift=0,live=state,trace=''}={}) {
             fs.writeFileSync(root+'/state',JSON.stringify(live));
             const out=execFileSync('sh',['-c',[
                 '. "$1"','fss4_rt_root() { echo "$FSS4_BR_WORK"; }',
                 'fss4_br_read_live_state() { cat "$FSS4_BR_WORK/state" > "$1"; }','fss4_dig_sample "$2" "$3"'
             ].join('\n'),'dig',script,group,type],{encoding:'utf8',env:{...process.env,FSS4_BR_WORK:root,FSS4_BR_JQ:'jq',
-                EXPECT:L.sampleName(group)+'. '+type,ANSWER:answer,CODE:String(code),DRIFT:String(drift)}});
+                EXPECT:L.sampleName(group)+'. '+type,TRACE:trace,ANSWER:answer,CODE:String(code),DRIFT:String(drift)}});
             assert.doesNotMatch(out,/192\.0|example|::1|qq\.com/);
             const r=L.sample(JSON.parse(out),group,type);
             assert(r && r.revision===5 && r.plan==='2');
             return r;
         }
         const good=';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra;\nexample. 30 IN A 192.0.2.1\n;; Query time: 3 msec';
+        const start='27 127.0.0.1/5050 query[A] www.qq.com from 127.0.0.1\n';
+        const sent='27 127.0.0.1/5050 forwarded www.qq.com to 127.0.0.1#7913\n';
+        assert.equal(run(good,{trace:start+sent}).upstream,'loopback');
+        assert.equal(run(good,{trace:start+sent+sent}).upstream,null);
+        assert.equal(run(good,{trace:start+sent.replace('5050','5051')}).upstream,null);
+        assert.equal(run(good,{trace:start+'27 127.0.0.1/5050 cached www.qq.com is 192.0.2.1'}).upstream,'cache');
         for (const group of L.groups) {
             assert.equal(run(good,{group}).result,'ok');
             assert.equal(run(good,{group,type:'AAAA'}).result,'empty');
