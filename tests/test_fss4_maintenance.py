@@ -710,6 +710,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/scripts/ss_fss4_bridge.sh",
             "shadowsocks/scripts/ss_fss4_update_read.sh",
             "shadowsocks/scripts/ss_fss4_runtime.sh",
+            "shadowsocks/scripts/ss_fss4_status_read.sh",
             "shadowsocks/scripts/ss_fss4_control.sh",
             "shadowsocks/scripts/ss_fss4_dig.sh",
         ])

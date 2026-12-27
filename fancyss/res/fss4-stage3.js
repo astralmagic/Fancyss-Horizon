@@ -149,7 +149,12 @@
                 return api.queryInstall(task.value);
             },function(r) {
                 if (r.requestId !== task.value) return null;
-                return '版本 ' + r.version + ' · 原服务' + (r.originalEnabled ? '开启' : '停用') +
+                var boot = r.bootRelation === 'same' ? '同次启动' :
+                    r.bootRelation === 'changed' ? '已跨重启' : '启动关系未知';
+                var next = r.interrupted ? ' · 安装阶段中断，请先核对文件与登记，勿重复安装' :
+                    r.registration === 'repair' ? ' · 请先修复版本登记' :
+                    r.service === 'failed' ? ' · 服务启动失败，请核对原版本恢复点' : '';
+                return boot + next + ' · 版本 ' + r.version + ' · 原服务' + (r.originalEnabled ? '开启' : '停用') +
                     ' · 阶段 ' + show(r.phase) + ' · 登记 ' + show(r.registration) +
                     ' · 服务交接 ' + show(r.service) + ' · 通信交接 ' + show(r.communication) +
                     (r.current ? ' ｜ 当前文件 ' + show(r.filesNow) + ' · 当前登记 ' + show(r.registrationNow) +
@@ -183,6 +188,11 @@
                 return v && 'Xray 双端口归属 ' + (v.owner ? '已核对' : '未知') +
                     ' · 路由标签与出站顺序 ' + show(v.order) + ' · 规则 ' + show(v.rules) +
                     ' · 去重出站 ' + show(v.outbounds) + ' · ' + sampleTime(v.sampledAt) +
+                    (v.traffic ? ' ｜ 代理出站 ' + v.traffic.targets + ' 个 · 累计上传 ' + v.traffic.upload +
+                        ' B · 下载 ' + v.traffic.download + ' B' : ' ｜ 代理流量未知') +
+                    (v.samples ? ' ｜ 系统检测 ' + v.samples.source + ' · ' + sampleTime(v.samples.at) +
+                        ' · 国内 ' + show(v.samples.china) + ' · 国外 IPv4 ' + show(v.samples.foreign4) +
+                        ' · 国外 IPv6 ' + show(v.samples.foreign6) : ' ｜ 系统检测未知') +
                     ' · 未验证匹配条件和终端访问';
             },'无法核对 Xray 运行证据');
             if (page === 'plan-overview') {
@@ -258,7 +268,10 @@
             }
             var probe = D.createProbe(q.probe,function() { return box.isConnected ? selection(false) : null; });
             var generation = 0;
-            stop = function() { generation++; probe.cancel(); test.disabled = false; };
+            stop = function() {
+                generation++; probe.cancel(); test.disabled = false;
+                browser.cancel(); activeBrowser.disabled = false; compared.textContent = '';
+            };
             box.addEventListener('input',stop);
             box.addEventListener('change',stop);
             action('解释所选路径',function() {
@@ -290,6 +303,36 @@
                 return v && '路由器对照 ' + show(v.result) + ' · ' + show(v.elapsedMs) + ' ms · ' +
                     sampleTime(v.sampledAt) + ' · 不能验证所选设备路径';
             },'无法确认路由器对照结果，请核对 Xray 归属和工具');
+            var browser = D.browserControl(w);
+            var compared = output(), activeBrowser = action('从当前浏览器对照',function() {
+                var current = generation;
+                activeBrowser.disabled = true;
+                compared.textContent = '正在从当前浏览器请求固定 HTTPS 目标';
+                browser.run().then(function(status) {
+                    if (current !== generation || !box.isConnected) return;
+                    activeBrowser.disabled = false;
+                    compared.textContent = (status === 'received' ? '当前浏览器收到 HTTP 204' :
+                        status === 'timeout' ? '当前浏览器请求超时' : '无法读取响应，可能受浏览器跨域策略或网络影响') +
+                        ' · 未核实所选设备或出口';
+                });
+            });
+            title('核对终端 HAR');
+            item('范围','仅在本页读取最近五分钟的网络记录，文件大小上限 4 MiB。按主机、端口、协议和对端地址族匹配。');
+            item('隐私','请选择已脱敏的 HAR，文件不会上传。记录无法证明来源设备或实际代理链。');
+            var file = element(box,'input');
+            file.type = 'file'; file.accept = '.har,.json'; file.setAttribute('aria-label','终端 HAR 文件');
+            readAction('在本页核对 HAR',function() {
+                var picked = file.files && file.files[0];
+                if (!picked || picked.size > 4194304 || !picked.text) return null;
+                var tuple = {domain:target.value,port:Number(port.value),protocol:proto.value,family:family.value};
+                var reading = picked.text();
+                file.value = '';
+                return reading.then(function(raw) { return D.terminalSummary(raw,tuple,Date.now()); });
+            },function(v) {
+                return !v.latest ? '近五分钟未找到匹配的网络记录' :
+                    '终端记录 ' + v.matches + ' 条 · 最近 HTTP ' + v.latest.status + ' · ' + v.latest.elapsedMs +
+                    ' ms · ' + sampleTime(v.latest.at/1000) + ' · 设备和出口待核实';
+            },'请核对目标条件、文件大小与 HAR 格式',[source,target,port,proto,family,file]);
         } else if (page === 'dns-test') {
             title('DNS 独立测试预检与单次查询');
             var dns = data.dns || {}, host = textInput('自定义域名','host');
@@ -304,21 +347,42 @@
                 status.textContent = (p.draftExcluded ? '不含未应用修改 · ' : '') + p.type + ' · ' +
                     (p.error || (p.needsConfirm ? '需确认缓存影响' : '可按已加载版本测试')) + ' · 未发送请求';
             });
-            var hint = element(box,'p','');
+            var hint = element(box,'p',''), customApi = null;
+            function describeDns(raw) {
+                var v = L.sample(raw,group.value,type.value,host.value);
+                var trace = {cache:'本机缓存命中',loopback:'转发到本机解析器',external:'转发到外部解析器'};
+                return v && v.target + ' · ' + v.type + ' · ' + show(v.result) + ' · 记录数 ' + v.count +
+                    ' · ' + show(v.elapsedMs) + ' ms · 方案 ' + v.plan + ' · 加载版 ' + v.revision +
+                    ' · ' + (trace[v.upstream] || '上游未知') + ' · ' + sampleTime(v.sampledAt) + ' · 不含草稿，未验证业务访问';
+            }
             var send = readAction('查询本组单个样本',function(api) {
                 if (!L.sampleName(group.value)) return null;
                 return api.observe('dig-sample',[group.value,type.value]);
-            },function(raw) {
-                var v = L.sample(raw,group.value,type.value);
-                return v && v.target + ' · ' + v.type + ' · ' + show(v.result) + ' · 记录数 ' + v.count +
-                    ' · ' + show(v.elapsedMs) + ' ms · 方案 ' + v.plan + ' · 加载版 ' + v.revision +
-                    ' · 上游未知 · ' + sampleTime(v.sampledAt) + ' · 不含草稿，未验证业务访问';
-            },'结果不可用，请核对持久版 dig、服务状态和同代 DNS 回执',[group,type]);
+            },describeDns,'结果不可用，请核对持久版 dig、服务状态和同代 DNS 回执',[group,type]);
+            function closeCustom() {
+                if (customApi) customApi.close();
+                customApi = null;
+            }
+            stop = closeCustom;
+            [host,group,type].forEach(function(el) {
+                el.addEventListener('input',closeCustom);
+                el.addEventListener('change',closeCustom);
+            });
+            var custom = readAction('查询自定义域名',function(api) {
+                if (group.value !== 'custom' || !host.value) return null;
+                var client = customApi = api.createRouterTransport();
+                function finish(value) {
+                    if (client === customApi) closeCustom();
+                    return value;
+                }
+                return client.sampleDns(host.value,type.value).then(finish,function() { return finish(null); });
+            },describeDns,'无法查询，请检查域名、WebSocket 会话、持久版 dig 和 DNS 加载回执',[group,type,host]);
             function targetNote() {
                 var name = L.sampleName(group.value);
                 send.hidden = !name;
+                custom.hidden = !!name;
                 hint.textContent = name ? '单次查询 ' + name + ' · 本机解析，可能命中缓存，不安装工具或清缓存' :
-                    '自定义域名仅在本页预检，不发送请求';
+                    '点击查询将通过管理会话把域名发送至路由器，由本机解析。仅支持 ASCII 域名，不清缓存。';
             }
             group.addEventListener('change',targetNote);
             targetNote();
