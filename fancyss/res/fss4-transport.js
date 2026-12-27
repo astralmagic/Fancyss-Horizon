@@ -827,6 +827,27 @@
 			});
 		}
 
+		// Never downgrade a custom domain to HTTP params, a draft or a log.
+		function sampleDns(host, type) {
+			if (typeof host !== 'string' || host.length > 253 || !/^[a-z0-9.-]+$/i.test(host) ||
+				host.indexOf('.') < 0 || !/[a-z]/i.test(host.split('.').pop()) ||
+				!host.split('.').every(function(s) { return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(s); }) ||
+				(type !== 'A' && type !== 'AAAA')) return Promise.resolve(null);
+			var id = 'D' + nextHttpId();
+			return probe().then(function(p) {
+				if (closed || !p.ok || p.transport !== 'ws' || !p.epoch || p.epoch.loadedRevision === null ||
+					!p.capabilities.sameOrigin || !p.capabilities.authenticated || !p.capabilities.prewriteIsolated) return null;
+				return sendWsRpcSerialized('dns.sample',{v:1,kind:'request',method:'dns.sample',
+					data:{requestId:id,type:type,domain:host.toLowerCase(),epoch:p.epoch}}).then(function(r) {
+					var d = r && r.data;
+					if (closed || !d || r.method !== 'dns.sample' || r.kind !== 'response' || r.v !== 1 ||
+						d.requestId !== id || d.type !== type || d.group !== 'custom' || d.writes !== 0 ||
+						d.loadedRevision !== p.epoch.loadedRevision) return null;
+					return d;
+				});
+			}).catch(function() { return null; });
+		}
+
 		function queryViaHttp(requestId) {
 			if (!isId(requestId)) {
 				return Promise.resolve(faultEnvelope(QUERY_METHOD, 'INVALID_REQUEST', 'requestId', 'repair', 0, null, null, null));
@@ -1038,6 +1059,7 @@
 
 		return {
 			probe: probe,
+			sampleDns: sampleDns,
 			refreshRuntimeEvidence: refreshRuntimeEvidence,
 			send: send,
 			queryViaHttp: queryViaHttp,
