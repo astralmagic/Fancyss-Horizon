@@ -944,6 +944,37 @@ class Fss4DnsRealTransportTests(unittest.TestCase):
         self.assertEqual(rt["lastRequestId"], "U_REAL_APPLY_2")
         self.assertEqual(stat.S_IMODE((sb.txn / "dns-runtime.json").stat().st_mode), 0o600)
 
+        # #103 uses the authenticated frame only, never HTTP params or dig argv.
+        _, live = sb.http_probe("4031")
+        tool = sb.dir / "koolshare/bin/dig"
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        tool.write_text("""#!/bin/sh
+read -r query
+[ "$query" = "sample.invalid. AAAA" ] || exit 1
+case "$*" in *sample.invalid*) exit 1 ;; esac
+echo ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 5'
+echo 'sample.invalid. 120 IN AAAA 2001:db8::12'
+echo ';; Query time: 7 msec'
+""")
+        tool.chmod(0o700)
+        args = dict(requestId="D123", domain="sample.invalid", type="AAAA", epoch=live["data"]["epoch"])
+        def custom(**kwargs):
+            req = dict(v=1, method="dns.sample", kind="request", data={**args, **kwargs})
+            return sb.ws_rpc("dns.sample", live["data"]["sessionToken"], req,
+                             extra_env={"FSS4_TEST_ROOT": str(sb.dir)})
+        answer = custom()
+        self.assertEqual(answer["kind"], "response", answer)
+        self.assertEqual(answer["data"]["result"], "ok")
+        self.assertEqual(answer["data"]["requestId"], "D123")
+        self.assertNotIn("sample.invalid", json.dumps(answer))
+        self.assertNotIn("2001:db8", json.dumps(answer))
+        for bad in ({"domain":"sample.invalid\\n+trace"}, {"domain":"-bad.invalid"}, {"type":"TXT"},
+                    {"epoch":pr2["data"]["epoch"]}, {"other":True}):
+            self.assertEqual(custom(**bad)["kind"], "error")
+        self.assertNotIn("sample.invalid", sb.jq_argv_log.read_text())
+        self.assertEqual(sb.dbus_set_calls(), ["set ss_basic_dns_plan=2"])
+        self.assertEqual(sb.reload_calls(), ["reload_dns_process plan=2 port=7913"])
+
         # 3) Port 53 (ss_basic_dns_serverx=1) + dig & nslookup fallbacks (no dnsclient) + immediate second confirm
         #    proves background sleeper did NOT inherit fd 9 writer lock!
         st = sb.read_dbus()

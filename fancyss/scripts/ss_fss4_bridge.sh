@@ -2901,7 +2901,7 @@ fss4_br_rpc() (
 	umask 077
 	local method="${1:-}"
 	case "${method}" in
-		change.preview|change.confirm|change.query) ;;
+		change.preview|change.confirm|change.query|dns.sample) ;;
 		*)
 			fss4_br_emit_rpc_frame "$(fss4_br_static_fault "change.preview" "INVALID_REQUEST" "method" "repair")"
 			return 0
@@ -3020,6 +3020,13 @@ fss4_br_rpc() (
 
 	local resp_out="${FSS4_BR_WORK}/rpc_resp.json"
 	case "${method}" in
+		dns.sample)
+			if ! (
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_runtime.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_dig.sh" && fss4_dig_custom
+			) > "$resp_out" 2>/dev/null; then
+				fss4_br_static_fault "dns.sample" "UNKNOWN" "sample" "repair" > "$resp_out"
+			fi ;;
 		change.preview) fss4_br_change_preview "${FSS4_BR_WORK}/env.raw" > "${resp_out}" ;;
 		change.confirm) fss4_br_change_confirm "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 		change.query)   fss4_br_change_query   "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
