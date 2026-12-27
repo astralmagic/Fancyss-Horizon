@@ -345,8 +345,21 @@ fields.ssconf_basic_node.value = "2";
 save();
 const case6AfterFinished = calls.pop();
 
+const restored = ["", null, "0", "1"].map(value => {{
+    db_ss.ss_basic_xray_node_hot_switch = value;
+    fields.ss_basic_xray_node_hot_switch.checked = value === "1";
+    init_global_form_options(db_ss);
+    const normalized = db_ss.ss_basic_xray_node_hot_switch;
+    // A later background refresh can restore the raw, unnormalized key.
+    db_ss.ss_basic_xray_node_hot_switch = value;
+    save();
+    const request = calls.pop();
+    return [normalized, fields.ss_basic_xray_node_hot_switch.checked, request.arg,
+            Object.hasOwn(request.obj, "ss_basic_xray_node_hot_switch")];
+}});
+
 process.stdout.write(JSON.stringify({{
-    case1, normalizedVal, normalizedChecked, case3, case4, failedRet, submitFlagAfterValidationFail,
+    case1, normalizedVal, normalizedChecked, case3, case4, failedRet, submitFlagAfterValidationFail, restored,
     h1: {{
         blockedWhileHot,
         blockedWhileActive,
@@ -363,6 +376,12 @@ process.stdout.write(JSON.stringify({{
         self.assertEqual(out["case1"]["statusWaitingCalls"], 0)
         self.assertEqual(out["normalizedVal"], "1")
         self.assertTrue(out["normalizedChecked"])
+        self.assertEqual(out["restored"], [
+            ["1", True, "reload_node", False],
+            ["1", True, "reload_node", False],
+            ["0", False, "reload_node", False],
+            ["1", True, "reload_node", False],
+        ])
         self.assertEqual(out["case3"]["arg"], "start")
         self.assertEqual(out["case3"]["obj"]["ss_basic_xray_node_hot_switch"], "0")
         self.assertEqual(out["case3"]["actionCode"], "2")
