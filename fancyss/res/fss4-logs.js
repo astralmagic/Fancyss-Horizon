@@ -108,6 +108,11 @@
         Object.keys(downloads).forEach(function(name) {
             state[name] = {items:[], paused:false, status:'empty', truncated:false, cursor:null};
         });
+        function resetSource(name) {
+            if (!state[name]) return;
+            seq++;
+            state[name] = {items:[], paused:state[name].paused, status:'empty', truncated:false, cursor:null};
+        }
         function select(name) {
             if (!state[name]) return false;
             selected = name; seq++; return true;
@@ -171,7 +176,7 @@
                 items:v.items.filter(function(r) { return r.at === null ?
                     from === 0 && to === 9007199254740991 : r.at >= from && r.at <= to; })};
         }
-        return {select:select,pause:pause,poll:poll,accept:accept,read:read,refresh:refresh,download:download};
+        return {select:select,resetSource:resetSource,pause:pause,poll:poll,accept:accept,read:read,refresh:refresh,download:download};
     }
     return {groups:groups.slice(),sources:Object.keys(downloads),prepare:prepare,dns:dns,restart:restart,logs:logs};
 }));
