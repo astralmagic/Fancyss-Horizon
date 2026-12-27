@@ -192,9 +192,25 @@ reload_fancyss_scopes(){
 	fi
 }
 
+# The HTTP log file is shared by tabs and can survive a failed lock attempt.
+# Only put the numeric request receipt in that file. The live WS stream is
+# already bound to its command and keeps its existing output format.
+begin_node_receipt() {
+	NODE_LOG_RECEIPT=""
+	[ "$1" = "reload_node" ] || return 0
+	case "$3" in
+		''|*[!0-9]*) return 0 ;;
+	esac
+	NODE_LOG_RECEIPT="$2-$3"
+	printf '[node-request] %s begin\n' "$NODE_LOG_RECEIPT" >> /tmp/upload/ss_log.txt
+}
+
 run_logged_start() {
 	local rc=0
 	fss_run_logged /tmp/upload/ss_log.txt "" "$@" || rc=$?
+	if [ -n "${NODE_LOG_RECEIPT:-}" ]; then
+		printf '[node-request] %s end %s\n' "$NODE_LOG_RECEIPT" "$rc" >> /tmp/upload/ss_log.txt
+	fi
 	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
 	unset_lock
 	return "${rc}"
@@ -227,6 +243,7 @@ save_only)
 reload_*)
 	set_lock
 	true > /tmp/upload/ss_log.txt
+	begin_node_receipt "$1" ws "${2:-}"
 	pre_start
 	run_logged_start reload_fancyss_scopes "$1"
 	exit $?
@@ -281,6 +298,7 @@ save_only)
 reload_*)
 	set_lock
 	true > /tmp/upload/ss_log.txt
+	begin_node_receipt "$2" http "$1"
 	http_response "$1"
 	pre_start
 	run_logged_start reload_fancyss_scopes "$2"

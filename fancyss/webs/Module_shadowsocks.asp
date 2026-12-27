@@ -7509,13 +7509,15 @@ function ssconf_node2obj(node_sel) {
 	obj_node["ssconf_basic_node"] = node_sel;
 	return obj_node;
 }
-function fill_main_panel_node(nodeId) {
-	conf2obj(ssconf_node2obj(nodeId));
+function fill_main_panel_node(nodeId, preserveMode) {
+	var fields = ssconf_node2obj(nodeId);
+	if (preserveMode) delete fields.ss_basic_mode;
+	conf2obj(fields);
 	mainPanelNodeId = nodeId;
 	var meta = get_node_dialer_raw_meta(nodeId);
 	refresh_dialer_proxy_select("ss_basic_dialer_proxy", nodeId, meta.dialer, meta.unresolved ? (meta.name || "未知") : "");
 }
-function ss_node_sel() {
+function ss_node_sel(preserveMode) {
 	var node_sel = resolve_node_id(E("ssconf_basic_node").value);
 	var prevNodeId = get_saved_current_node_id();
 	var prevMainPanelNodeId = mainPanelNodeId;
@@ -7523,7 +7525,7 @@ function ss_node_sel() {
 		return;
 	}
 	E("ssconf_basic_node").value = node_sel;
-	fill_main_panel_node(node_sel);
+	fill_main_panel_node(node_sel, preserveMode === true);
 	verifyFields();
 	refresh_basic_method_width();
 	refresh_basic_input_width();
@@ -7729,7 +7731,8 @@ function validate_static_ip_cidr_textarea(rawText, label) {
 }
 
 function save() {
-	if ((typeof hotSwitchInFlight != "undefined" && hotSwitchInFlight) || (typeof activeFastActionSession != "undefined" && activeFastActionSession && !activeFastActionSession.finished)) {
+	if (typeof schema2NodeDeleteInFlight != "undefined" && schema2NodeDeleteInFlight) return false;
+	if ((typeof hotSwitchInFlight != "undefined" && hotSwitchInFlight) || (typeof activeFastActionSession != "undefined" && activeFastActionSession && (!activeFastActionSession.finished || activeFastActionSession.requiresRefresh))) {
 		return false;
 	}
 	var dbus = {};
@@ -8427,6 +8430,7 @@ function save() {
 	}
 }
 function push_data_ws(script, arg, obj, flag, ws_cmd){
+	if (flag != "2" && node_switch_busy()) return false;
 	// just push data, show log through ws
 	var id = parseInt(Math.random() * 100000000);
 	var postData;
@@ -8484,6 +8488,10 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 		clearWsConnectTimer();
 		clearWsFallbackTimer();
 		closeOwnSocket();
+		if (fastSession) {
+			fastSession.wsLog = fastSession.logBuffer;
+			fastSession.disconnectReason = reason;
+		}
 		if (reason && E('log_content3')) {
 			E('log_content3').value += reason + '\n';
 			E("log_content3").scrollTop = E("log_content3").scrollHeight;
@@ -8512,6 +8520,14 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 		fallbackToHttp();
 		return;
 	}
+	if (fastSession && fastSession.pureNodeSwitch) {
+		fastSession.logId = "ws-" + id;
+		fastSession.closeTransport = function() {
+			clearWsConnectTimer();
+			clearWsFallbackTimer();
+			closeOwnSocket();
+		};
+	}
 	if (script == "ss_config.sh") {
 		attach_schema2_postsave_marker(obj);
 		postData = {"id": id, "method": "dummy_script.sh", "params":[], "fields": obj};
@@ -8520,6 +8536,7 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 	}
 	$.ajax({
 		type: "POST",
+		timeout: fastSession && fastSession.pureNodeSwitch ? 15000 : 0,
 		cache:false,
 		url: "/_api/",
 		data: JSON.stringify(postData),
@@ -8558,7 +8575,7 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 						if (resolvedWsCmd) {
 							sock.send(resolvedWsCmd);
 						} else if (script == "ss_config.sh") {
-							sock.send(script + " " + arg);
+							sock.send(script + " " + arg + (fastSession && fastSession.pureNodeSwitch ? " " + id : ""));
 						} else {
 							sock.send(". " + script + " " + arg);
 						}
@@ -8663,12 +8680,18 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 						E("log_content3").scrollTop = E("log_content3").scrollHeight;
 					}
 				};
-			}else{
+			} else if (fastSession && fastSession.pureNodeSwitch) {
+				handle_fast_action_request_error(fastSession, "节点配置写入未获确认。");
+			} else {
 				fallbackToHttp();
 			}
 		},
 		error: function() {
-			fallbackToHttp();
+			if (fastSession && fastSession.pureNodeSwitch) {
+				handle_fast_action_request_error(fastSession, "节点配置写入超时或网络异常。");
+			} else {
+				fallbackToHttp();
+			}
 		}
 	});
 }
@@ -9173,6 +9196,7 @@ function poll_text_file(opts){
 	});
 }
 function push_data(script, arg, obj, flag, existingSession){
+	if (!existingSession && flag != "2" && typeof node_switch_busy == "function" && node_switch_busy()) return false;
 	var fastSession = (typeof begin_fast_action_session == "function") ? begin_fast_action_session(script, arg, obj, flag, existingSession) : null;
 	if (!flag && !(fastSession && fastSession.toastMode)) showSSLoadingBar();
 	var id = parseInt(Math.random() * 100000000);
@@ -9181,9 +9205,14 @@ function push_data(script, arg, obj, flag, existingSession){
 	if (script == "ss_config.sh") {
 		attach_schema2_postsave_marker(obj);
 	}
+	if (fastSession && fastSession.pureNodeSwitch) {
+		fastSession.logId = "http-" + id;
+		fastSession.awaitingAck = true;
+	}
 	var postData = {"id": id, "method": script, "params":[arg], "fields": obj};
 	$.ajax({
 		type: "POST",
+		timeout: fastSession && fastSession.pureNodeSwitch ? 15000 : 0,
 		cache:false,
 		url: "/_api/",
 		data: JSON.stringify(postData),
@@ -9204,6 +9233,7 @@ function push_data(script, arg, obj, flag, existingSession){
 				return;
 			}
 			if(response && response.result == id){
+				if (fastSession) fastSession.awaitingAck = false;
 				if(flag && flag == "1"){
 					refreshpage();
 				}else if(flag && flag == "2"){
@@ -10933,6 +10963,10 @@ function remove_conf_table(o) {
 	var ids = id.split("_");
 	var p = "ssconf_basic";
 	id = ids[ids.length - 1];
+	if (typeof activeFastActionSession != "undefined" && activeFastActionSession && activeFastActionSession.requiresRefresh) {
+		alert("切换结果尚未核实，请刷新后再删除节点。");
+		return false;
+	}
 	if (typeof hotSwitchInFlight != "undefined" && hotSwitchInFlight) {
 		if (typeof activeFastActionSession != "undefined" && activeFastActionSession && String(activeFastActionSession.targetNodeId || "") == String(id)) {
 			alert("警告：正在切换至此节点，请等待切换完成后再操作！");
@@ -12793,7 +12827,7 @@ function toggle_node_card_section(sectionKey) {
 	return false;
 }
 function sync_node_table_current_state(switchingNodeId) {
-	var isSavedEnabled = String(db_ss["ss_basic_enable"] || "") == "1";
+	var isSavedEnabled = db_ss.ss_basic_enable == "1" && db_ss.ss_basic_status == "1";
 	var currentId = isSavedEnabled ? String(get_saved_current_node_id() || "") : "";
 	var uiEnabled = !!(E("ss_basic_enable") && E("ss_basic_enable").checked);
 	var selectedId = uiEnabled ? String(resolve_node_id(E("ssconf_basic_node") ? E("ssconf_basic_node").value : "", true) || "") : "";
@@ -12828,7 +12862,7 @@ function sync_node_table_current_state(switchingNodeId) {
 	}
 }
 function sync_node_card_current_state(nodeId, switchingNodeId) {
-	var isSavedEnabled = String(db_ss["ss_basic_enable"] || "") == "1";
+	var isSavedEnabled = db_ss.ss_basic_enable == "1" && db_ss.ss_basic_status == "1";
 	var currentId = isSavedEnabled ? String(get_saved_current_node_id() || "") : "";
 	var uiEnabled = !!(E("ss_basic_enable") && E("ss_basic_enable").checked);
 	var selectedId = uiEnabled ? String(resolve_node_id(E("ssconf_basic_node") ? E("ssconf_basic_node").value : "", true) || "") : "";
@@ -12887,7 +12921,7 @@ function select_node_card(nodeId) {
 		return false;
 	}
 	E("ssconf_basic_node").value = nodeId;
-	ss_node_sel();
+	ss_node_sel(true);
 	select_default_node(2, {scroll: false});
 	return false;
 }
@@ -12941,7 +12975,7 @@ function render_node_list_footer_html() {
 function render_node_cards_html(nodeH, noserver, hasLatency) {
 	var html = '';
 	var currentNodeId = String(get_saved_current_node_id() || "");
-	var currentEnabled = String(db_ss["ss_basic_enable"] || "") == "1";
+	var currentEnabled = db_ss.ss_basic_enable == "1" && db_ss.ss_basic_status == "1";
 	var sections = get_node_card_sections();
 	html += '<div class="nodeTable node-card-shell" style="height:' + nodeH + 'px;">';
 	html += '<div id="ss_node_list_table_main" class="node-card-sections" style="height:' + nodeH + 'px;overflow:hidden scroll;">';
@@ -15481,6 +15515,11 @@ function save_row(action) {
 	});
 }
 function download_route_file(arg, cb) {
+	if ((arg == 1 || arg == 2 || arg == 12) && node_switch_busy()) {
+		alert("请等待节点切换完成后再导出或打包。");
+		if (typeof cb == "function") cb(false);
+		return false;
+	}
 	var routeMeta = get_route_file_meta(arg);
 	if (routeMeta) {
 		var showRouteLog = (arg == 1 || arg == 12);
@@ -16117,13 +16156,39 @@ function set_ss_status_waiting(text) {
 }
 
 function handle_ss_status_heartbeat(showRefreshPrompt) {
-	var dbus_post = {};
-	dbus_post["ss_heart_beat"] = "0";
-	push_data("dummy_script.sh", "", dbus_post, "2");
+	// A shared heartbeat carries no origin. Never acknowledge it during a
+	// switch. A subsequent status poll will see it again after completion.
+	if (hotSwitchInFlight) return false;
+	var session = activeFastActionSession;
+	if (session && session.pureNodeSwitch && session.lastResult && session.lastResult.canSkipRefresh &&
+		new Date().getTime() < localSwitchHeartbeatSuppressUntil) {
+		if (session.checkingHeartbeat) return false;
+		session.checkingHeartbeat = true;
+		var schema2 = get_node_storage_schema() == 2;
+		var check = function(data) {
+			session.checkingHeartbeat = false;
+			if (activeFastActionSession !== session || hotSwitchInFlight) return;
+			var saved = data && data.result && data.result[0];
+			var current = saved && (schema2 ? saved.fss_node_current : saved.ssconf_basic_node);
+			var identity = session.obj.fss_node_current_identity;
+			if (String(current || "") == session.targetNodeId &&
+				(!schema2 || !identity || saved.fss_node_current_identity === identity)) {
+				push_data("dummy_script.sh", "", {"ss_heart_beat": "0"}, "2");
+				return;
+			}
+			// A changed or unreadable node must not be mistaken for our own switch.
+			localSwitchHeartbeatSuppressUntil = 0;
+			handle_ss_status_heartbeat(showRefreshPrompt);
+		};
+		$.ajax({
+			type: "GET", url: schema2 ? "/_api/fss_node" : "/_api/ss",
+			cache: false, timeout: 4000, dataType: "json", success: check,
+			error: function() { check(null); }
+		});
+		return false;
+	}
+	push_data("dummy_script.sh", "", {"ss_heart_beat": "0"}, "2");
 	if (showRefreshPrompt) {
-		if ((typeof hotSwitchInFlight != "undefined" && hotSwitchInFlight) || (typeof localSwitchHeartbeatSuppressUntil != "undefined" && new Date().getTime() < localSwitchHeartbeatSuppressUntil)) {
-			return false;
-		}
 		layer.confirm('<li>科学上网插件页面需要刷新！</li><br /><li>由于故障转移功能已经在后台切换了节点，为了保证页面显示正确配置！需要刷新此页面！</li><br /><li>确定现在刷新吗？</li>', {
 			time: 3e4,
 			shade: 0.8
@@ -16166,7 +16231,7 @@ function apply_ss_status(res, with_heartbeat, showRefreshPrompt) {
 		if (!with_heartbeat && !status_payload_matches_current_mode(res)) {
 			return false;
 		}
-		var arr = res.split("@@");
+		var arr = res.replace(/[\r\n]+$/, "").split("@@");
 		var ipv6Mode = with_heartbeat ? (arr.length >= 4) : (arr.length >= 3);
 		var expect = ipv6Mode ? 3 : 2;
 		if (arr.length < expect || arr[0] == "" || arr[expect - 1] == "") {
@@ -16242,7 +16307,7 @@ function setup_status_ws(onFail, with_heartbeat, onReady) {
 				get_ss_status_front_httpd();
 				return;
 			}
-			apply_ss_status(event.data, with_heartbeat);
+			apply_ss_status(event.data, with_heartbeat, with_heartbeat);
 			if (!with_heartbeat && statusFrontPending) {
 				finish_front_status_poll();
 			}
@@ -16322,7 +16387,7 @@ function setup_status_ws(onFail, with_heartbeat, onReady) {
 			get_ss_status_front_httpd();
 			return;
 		}
-		apply_ss_status(event.data, with_heartbeat);
+		apply_ss_status(event.data, with_heartbeat, with_heartbeat);
 		if (!with_heartbeat && statusFrontPending) {
 			finish_front_status_poll();
 		}
@@ -16924,6 +16989,60 @@ function get_log_httpd() {
 		}
 	});
 }
+function node_switch_busy() {
+	return !!(activeFastActionSession && activeFastActionSession.pureNodeSwitch &&
+		(!activeFastActionSession.finished || activeFastActionSession.requiresRefresh));
+}
+function finish_fast_action(session) {
+	session.finished = true;
+	if (session.deadline) {
+		clearTimeout(session.deadline);
+		session.deadline = null;
+	}
+	if (session.closeTransport) {
+		session.closeTransport();
+		session.closeTransport = null;
+	}
+	submit_flag = "0";
+	hotSwitchInFlight = false;
+	clear_hot_switch_toast_timers();
+	clear_text_file_poll_state("realtime_log");
+}
+function node_file_result(session, response) {
+	// A completed file can still belong to another tab, including a retry of
+	// the same node. Only classify a complete receipt for this invocation.
+	var marker = "[node-request] " + session.logId;
+	var text = response.replace(/\r/g, "");
+	var begin = marker + " begin\n";
+	var end = "\n" + marker + " end 0\nXU6J03M6";
+	if (text.indexOf(begin) !== 0 || text.replace(/\s+$/, "").slice(-end.length) !== end) {
+		return "";
+	}
+	var body = text.slice(begin.length, text.lastIndexOf(end));
+	if (body.indexOf("[node-request]") !== -1 || body.indexOf("XU6J03M6") !== -1) {
+		return "";
+	}
+	return body;
+}
+function render_action_log(session, text) {
+	// Keep diagnostics separate from the file used to decide success.
+	if (session && session.disconnectReason) {
+		var received = session.wsLog || "";
+		var file = text.replace(/^\[node-request\] [^\n]* begin\r?\n/, "");
+		if (file.indexOf(received) === 0) {
+			file = file.slice(received.length);
+		} else if (received.indexOf(file) === 0) {
+			file = "";
+		}
+		text = received + session.disconnectReason + "\n" + file;
+	}
+	if (session) session.logBuffer = text;
+	var area = E("log_content3");
+	if (area) {
+		area.value = text;
+		area.scrollTop = area.scrollHeight;
+	}
+}
 function get_realtime_log(sessionOpt) {
 	var targetSession = (sessionOpt && typeof sessionOpt == "object") ? sessionOpt : null;
 	var consecutiveErrors = 0;
@@ -16932,62 +17051,37 @@ function get_realtime_log(sessionOpt) {
 		reset: true,
 		url: '/_temp/ss_log.txt',
 		dataType: 'text',
+		timeout: targetSession && targetSession.pureNodeSwitch ? 10000 : 0,
 		onSuccess: function(response, state) {
-			var retArea = E("log_content3");
 			if (targetSession && !is_fast_action_session_current(targetSession)) {
 				return {done: true, keepState: true};
 			}
 			consecutiveErrors = 0;
-			if (response.search("XU6J03M6") != -1) {
-				var cleaned = response.myReplace("XU6J03M6", " ");
-				if (retArea) {
-					retArea.value = cleaned;
-					retArea.scrollTop = retArea.scrollHeight;
+			var pure = targetSession && targetSession.pureNodeSwitch;
+			// An early poll can race the POST and see the previous file.
+			if (pure && targetSession.awaitingAck) {
+				return {done: false, delay: 250};
+			}
+			var complete = response.indexOf("XU6J03M6") !== -1;
+			var cleaned = response.myReplace("XU6J03M6", " ");
+			render_action_log(targetSession, cleaned);
+			if (complete) {
+				var evidence = pure ? node_file_result(targetSession, response) : cleaned;
+				if (pure && !evidence) {
+					handle_fast_action_request_error(targetSession, "无法确认本次节点切换结果，请查看日志并刷新。");
+				} else {
+					complete_fast_action_session(targetSession, evidence);
 				}
-				if (targetSession) {
-					targetSession.logBuffer = cleaned;
-				}
-				complete_fast_action_session(targetSession, cleaned);
 				return {done: true};
 			}
 			note_text_file_poll_progress(state, response);
 			if (state.noChange > 1000) {
-				console.log("log time out!!");
-				if (!targetSession || is_fast_action_session_current(targetSession)) {
-					submit_flag = "0";
-				}
-				if (targetSession && !targetSession.finished) {
-					hotSwitchInFlight = false;
-					targetSession.finished = true;
-					clear_hot_switch_toast_timers();
-					if (typeof sync_node_card_current_state == "function") {
-						sync_node_card_current_state();
-					}
-					if (targetSession.toastMode) {
-						promote_hot_switch_to_modal(targetSession, "节点切换超时，请查看日志确认运行状态", true);
-					} else {
-						loadingBarSkipRefreshOnClose = false;
-						if (E("ok_button")) {
-							E("ok_button").style.display = "";
-						}
-						start_count_down_close(5);
-					}
-				} else if (!targetSession) {
-					loadingBarSkipRefreshOnClose = false;
-					if (E("ok_button")) {
-						E("ok_button").style.display = "";
-					}
-					start_count_down_close(5);
+				if (targetSession) {
+					handle_fast_action_request_error(targetSession, "操作超时，请查看日志确认运行状态。");
+				} else {
+					complete_fast_action_session(null, cleaned);
 				}
 				return {done: true};
-			}
-			var partial = response.myReplace("XU6J03M6", " ");
-			if (retArea) {
-				retArea.value = partial;
-				retArea.scrollTop = retArea.scrollHeight;
-			}
-			if (targetSession) {
-				targetSession.logBuffer = partial;
 			}
 			return {done: false, delay: 100};
 		},
@@ -17303,7 +17397,7 @@ function is_fast_action_session_current(session) {
 }
 function invalidate_active_fast_action_session() {
 	if (typeof activeFastActionSession != "undefined" && activeFastActionSession) {
-		activeFastActionSession.finished = true;
+		if (!activeFastActionSession.finished) finish_fast_action(activeFastActionSession);
 		activeFastActionSession = null;
 	}
 	hotSwitchInFlight = false;
@@ -17353,6 +17447,8 @@ function begin_fast_action_session(script, arg, obj, flag, existingSession) {
 		arg: String(arg || ""),
 		obj: copiedObj,
 		pureNodeSwitch: pure,
+		selectionAtSubmit: E("ssconf_basic_node") ? String(E("ssconf_basic_node").value || "") : null,
+		enabledAtSubmit: E("ss_basic_enable") && E("ss_basic_enable").checked,
 		targetNodeId: targetId,
 		targetNodeName: targetName,
 		toastMode: pure,
@@ -17364,6 +17460,9 @@ function begin_fast_action_session(script, arg, obj, flag, existingSession) {
 	};
 	activeFastActionSession = session;
 	if (pure) {
+		session.deadline = setTimeout(function() {
+			handle_fast_action_request_error(session, "节点切换超时，请查看日志确认运行状态。");
+		}, 120000);
 		hotSwitchInFlight = true;
 		submit_flag = "1";
 		render_hot_switch_toast("switching", "正在切换至 " + targetName + "...", {
@@ -17424,18 +17523,7 @@ function promote_hot_switch_to_modal(sessionOpt, titleOverride, forceRefreshOnCl
 	return false;
 }
 function get_local_switch_heartbeat_suppress_ms() {
-	var intervalVal = "";
-	if (E("ss_basic_interval") && E("ss_basic_interval").value) {
-		intervalVal = String(E("ss_basic_interval").value);
-	} else if (typeof db_ss != "undefined" && db_ss && db_ss["ss_basic_interval"]) {
-		intervalVal = String(db_ss["ss_basic_interval"]);
-	}
-	if (intervalVal == "1") return 12000;
-	if (intervalVal == "2") return 16000;
-	if (intervalVal == "3") return 24000;
-	if (intervalVal == "4") return 40000;
-	if (intervalVal == "5") return 72000;
-	return 16000;
+	return 8000;
 }
 function commit_in_place_node_switch(session) {
 	if (!session || !session.targetNodeId) {
@@ -17468,33 +17556,33 @@ function commit_in_place_node_switch(session) {
 			db_ss[k] = obj[k];
 		}
 	}
-	if (obj.hasOwnProperty("ss_basic_shunt_default_node") && typeof shuntFallbackNodeId != "undefined" && /^\d+$/.test(String(obj["ss_basic_shunt_default_node"] || ""))) {
-		shuntFallbackNodeId = String(obj["ss_basic_shunt_default_node"]);
-	}
 	if (typeof ss_nodes != "undefined" && ss_nodes && typeof $ != "undefined" && $.inArray) {
 		node_idx = $.inArray(targetId, ss_nodes) + 1;
 	}
-	if (E("ssconf_basic_node")) {
-		E("ssconf_basic_node").value = targetId;
+	var selector = E("ssconf_basic_node");
+	var enabled = E("ss_basic_enable");
+	var selected = selector && String(selector.value || "");
+	var changed = session.selectionAtSubmit != null && selected !== session.selectionAtSubmit;
+	if (!changed && typeof shuntFallbackNodeId != "undefined" && /^\d+$/.test(String(obj.ss_basic_shunt_default_node || ""))) {
+		shuntFallbackNodeId = String(obj.ss_basic_shunt_default_node);
 	}
-	if (E("ss_basic_enable")) {
-		E("ss_basic_enable").checked = true;
-	}
-	if (typeof ss_node_sel == "function") {
-		ss_node_sel();
+	if (!changed && selector) {
+		selector.value = targetId;
+		if (enabled && enabled.checked === session.enabledAtSubmit) enabled.checked = true;
+		if (typeof ss_node_sel == "function") ss_node_sel(true);
 	}
 	if (typeof select_default_node == "function") {
 		select_default_node(2, {scroll: false});
 	} else if (typeof sync_node_card_current_state == "function") {
-		sync_node_card_current_state(targetId, "");
+		sync_node_card_current_state();
 	}
 	if (E("reset_select")) {
-		E("reset_select").style.display = "none";
+		E("reset_select").style.display = (selector && selector.value != targetId) || (enabled && !enabled.checked) ? "" : "none";
 	}
 	var hbNow = new Date().getTime();
 	localSwitchHeartbeatSuppressUntil = hbNow + get_local_switch_heartbeat_suppress_ms();
 	localSwitchHeartbeatSuppressGraceUntil = hbNow + 2500;
-	if (typeof push_data == "function") {
+	if (db_ss.ss_failover_enable != "1" && typeof push_data == "function") {
 		push_data("dummy_script.sh", "", {"ss_heart_beat": "0"}, "2");
 	}
 	if (String(db_ss["ss_basic_enable"] || "") == "1" && String(db_ss["ss_failover_enable"] || "") != "1") {
@@ -17529,16 +17617,10 @@ function complete_fast_action_session(sessionOpt, logText) {
 	if (!is_fast_action_session_current(session)) {
 		return;
 	}
-	session.finished = true;
-	session.logBuffer = String(logText || "");
-	submit_flag = "0";
-	hotSwitchInFlight = false;
-	clear_hot_switch_toast_timers();
-	if (typeof clear_text_file_poll_state == "function") {
-		clear_text_file_poll_state("realtime_log");
-	}
+	finish_fast_action(session);
+	if (!session.logBuffer) session.logBuffer = String(logText || "");
 	var elapsedSec = Math.max(0.1, (new Date().getTime() - session.startedAt) / 1000);
-	var result = classify_fast_action_log(session.arg, session.logBuffer, session.targetNodeId);
+	var result = classify_fast_action_log(session.arg, logText, session.targetNodeId);
 	session.lastResult = result;
 	if (session.pureNodeSwitch && result.ok && result.canSkipRefresh) {
 		commit_in_place_node_switch(session);
@@ -17573,6 +17655,7 @@ function complete_fast_action_session(sessionOpt, logText) {
 	}
 	loadingBarSkipRefreshOnClose = false;
 	if (session.pureNodeSwitch) {
+		session.requiresRefresh = true;
 		var failTitle = (result.tier == "fallback") ? "节点切换已回退完整重启" : "节点切换未确认完成，请查看日志";
 		if (session.toastMode) {
 			promote_hot_switch_to_modal(session, failTitle, true);
@@ -17604,37 +17687,25 @@ function handle_fast_action_request_error(sessionOpt, message) {
 	if (!is_fast_action_session_current(session)) {
 		return;
 	}
-	session.finished = true;
-	submit_flag = "0";
-	hotSwitchInFlight = false;
-	clear_hot_switch_toast_timers();
-	if (typeof clear_text_file_poll_state == "function") {
-		clear_text_file_poll_state("realtime_log");
-	}
-	if (typeof sync_node_card_current_state == "function") {
-		sync_node_card_current_state();
-	}
+	finish_fast_action(session);
 	var errMsg = String(message || "请求提交失败，请重试。");
-	if (session.toastMode) {
-		render_hot_switch_toast("error", errMsg, {
-			showLogBtn: false,
-			autoHideMs: 5000
-		});
-		return;
-	}
-	loadingBarSkipRefreshOnClose = false;
+	session.logBuffer += "\n" + errMsg + "\n";
 	if (E("log_content3")) {
-		E("log_content3").value += errMsg + "\n";
+		E("log_content3").value = session.logBuffer;
 		E("log_content3").scrollTop = E("log_content3").scrollHeight;
 	}
-	if (E("ok_button")) {
-		E("ok_button").style.display = "";
+	sync_node_card_current_state();
+	loadingBarSkipRefreshOnClose = false;
+	if (session.pureNodeSwitch) {
+		session.requiresRefresh = true;
+		if (session.toastMode) {
+			promote_hot_switch_to_modal(session, errMsg, true);
+			return;
+		}
+		if (E("loading_block3")) E("loading_block3").innerHTML = escape_hot_switch_html(errMsg);
 	}
-	clear_count_down_close_timer();
-	x = -1;
-	if (E("ok_button1")) {
-		E("ok_button1").value = "手动关闭";
-	}
+	if (E("ok_button")) E("ok_button").style.display = "";
+	start_count_down_close(5);
 }
 function handle_node_card_dblclick(ev, nodeId) {
 	if (ev && ev.target && typeof node_card_drag_is_blocked == "function" && node_card_drag_is_blocked(ev.target)) {
@@ -17646,52 +17717,54 @@ function quick_switch_node(nodeId, fromCardDblClick) {
 	if (fromCardDblClick && typeof nodeCardSuppressSelectUntil != "undefined" && new Date().getTime() < nodeCardSuppressSelectUntil) {
 		return false;
 	}
-	if (hotSwitchInFlight || submit_flag == "1" || (typeof activeFastActionSession != "undefined" && activeFastActionSession && !activeFastActionSession.finished)) {
+	if (typeof schema2NodeDeleteInFlight != "undefined" && schema2NodeDeleteInFlight) return false;
+	if (hotSwitchInFlight || submit_flag == "1" || (typeof activeFastActionSession != "undefined" && activeFastActionSession && (!activeFastActionSession.finished || activeFastActionSession.requiresRefresh))) {
 		return false;
 	}
 	nodeId = resolve_node_id(nodeId, true);
 	if (!nodeId || !confs || !confs[nodeId]) {
 		return false;
 	}
-	if (typeof current_mode_is_shunt == "function" && current_mode_is_shunt() && typeof is_shunt_supported_node == "function" && !is_shunt_supported_node(nodeId)) {
-		if (typeof show_shunt_node_block_layer == "function") {
-			show_shunt_node_block_layer(nodeId);
-		}
+	var mode = String(db_ss["ss_basic_mode"] || "2");
+	if (mode == "7" && !is_shunt_supported_node(nodeId)) {
+		show_shunt_node_block_layer(nodeId);
 		return false;
 	}
-	var isSavedRunning = (String(db_ss["ss_basic_enable"] || "") == "1" && String(db_ss["ss_basic_status"] || "") == "1");
-	if (isSavedRunning && String(get_saved_current_node_id() || "") == String(nodeId)) {
-		if (E("ss_basic_enable")) {
-			E("ss_basic_enable").checked = true;
-		}
-		if (E("ssconf_basic_node")) {
-			E("ssconf_basic_node").value = nodeId;
-		}
-		if (typeof ss_node_sel == "function") {
-			ss_node_sel();
-		}
-		if (typeof select_default_node == "function") {
-			select_default_node(2, {scroll: false});
-		}
+	var running = db_ss["ss_basic_enable"] == "1" && db_ss["ss_basic_status"] == "1";
+	if (running && String(get_saved_current_node_id()) == nodeId) {
 		render_hot_switch_toast("info", "当前已在使用节点 " + get_node_display_name(nodeId), {
-			showLogBtn: false,
-			autoHideMs: 2200
+			showLogBtn: false, autoHideMs: 2200
 		});
 		return false;
 	}
-	if (E("ss_basic_enable")) {
-		E("ss_basic_enable").checked = true;
+	// Quick switch changes the saved node, never serializes the page's drafts.
+	var fields = {};
+	if (get_node_storage_schema() == 2) {
+		fields.fss_node_current = nodeId;
+		fields.fss_node_current_identity = get_node_identity(nodeId) || "";
+	} else {
+		fields.ssconf_basic_node = nodeId;
 	}
-	if (E("ssconf_basic_node")) {
-		E("ssconf_basic_node").value = nodeId;
+	if (mode == "7" && !is_shunt_direct_target(db_ss.ss_basic_shunt_default_node)) {
+		var dialer = db_ss.ss_basic_shunt_default_dialer_node || "";
+		var check = validate_shunt_branch_dialer(nodeId, dialer, db_ss.ss_basic_shunt_default_dialer_node_identity || "");
+		if (!check.ok) {
+			alert("分流兜底出站：" + check.reason);
+			return false;
+		}
+		fields.ss_basic_shunt_default_node = nodeId;
+		fields.ss_basic_shunt_default_node_identity = get_node_identity(nodeId) || "";
+		fields.ss_basic_shunt_rule_ts = String(new Date().getTime());
 	}
-	if (typeof ss_node_sel == "function") {
-		ss_node_sel();
+	if (!running) {
+		fields.ss_basic_enable = "1";
+		set_ss_status_waiting("Waiting....");
 	}
-	if (typeof select_default_node == "function") {
-		select_default_node(2, {scroll: false});
-	}
-	return save();
+	db_ss.ss_basic_action = running ? "29" : (mode == "7" ? "28" : mode);
+	submit_flag = "1";
+	var send = is_ws_available() ? push_data_ws : push_data;
+	send("ss_config.sh", running ? "reload_node" : "start", fields);
+	return false;
 }
 function reload_Soft_Center() {
 	location.href = "/Module_Softcenter.asp";
