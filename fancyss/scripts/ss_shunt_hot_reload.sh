@@ -921,6 +921,8 @@ hot_commit_routes() {
 	# 在子 shell 中管理私有事务目录；配置备份含节点凭据。
 	(
 		umask 077
+		pending_manifest="$1"
+		shift
 		work="$(fss_mktemp_dir "${XRAY_RUNTIME_CONF##*/}.switch" "$(dirname "${XRAY_RUNTIME_CONF}")")" || exit 1
 		trap 'rm -rf "${work}"' EXIT
 		trap 'exit 1' INT TERM
@@ -954,6 +956,10 @@ hot_commit_routes() {
 		trap 'rollback_routes' EXIT
 		mv -f "${work}/next.json" "${XRAY_RUNTIME_CONF}" || exit 1
 		apply_routes || exit 1
+		# Publish only after readback. A failed rename must also undo the route change.
+		if [ -n "${pending_manifest}" ]; then
+			mv -f "${pending_manifest}" "${HOT_LAST_FILE}" || exit 1
+		fi
 		trap 'rm -rf "${work}"' EXIT
 	)
 }
@@ -983,12 +989,25 @@ hot_render_default_routes() {
 }
 
 hot_replace_default_routes() {
-	hot_commit_routes hot_render_default_routes "$1" "${2:-$1}"
+	local spec="${3:-}" pending=""
+	# A failover can run without a hot-reload seed. Never invent a partial
+	# manifest or overwrite the original revert baseline. Keep generation tags.
+	if [ -n "${spec}" ] && [ -f "${HOT_LAST_FILE:-}" ]; then
+		pending="${HOT_NEXT_FILE}"
+		awk -F '|' -v spec="${spec}" '
+			BEGIN { OFS="|" }
+			NF != 7 || $2 == "" || seen { exit 1 }
+			$1 ~ /^fss_default(__[0-9_]+)?$/ && $7 == "append" { $2=spec; seen=1 }
+			{ print }
+			END { if (!seen) exit 1 }
+		' "${HOT_LAST_FILE}" > "${pending}" || return 1
+	fi
+	hot_commit_routes "${pending}" hot_render_default_routes "$1" "${2:-$1}"
 }
 
 hot_apply_retarget() {
 	local rc=0
-	hot_commit_routes hot_render_retarget || rc=$?
+	hot_commit_routes "" hot_render_retarget || rc=$?
 	case "$rc" in
 	0)
 		hot_mark_applied_state "${HOT_NEXT_FILE}" "$1" || return 1
@@ -1041,7 +1060,7 @@ hot_only_rule_targets_changed() {
 }
 
 hot_switch_default_node() {
-	local target_node_id="$1" default_spec="" default_tag=""
+	local target_node_id="$1" default_spec="" default_tag="" rule_ts=""
 	local switch_targets="${HOT_STATE_DIR}/switch_targets.$$"
 	case "${target_node_id}" in ''|*[!0-9]*) return 1 ;; esac
 	if hot_ipv6_recovery_pending; then
@@ -1076,7 +1095,7 @@ hot_switch_default_node() {
 	*) return 1 ;;
 	esac
 	default_tag="$(fss_shunt_target_outbound_tag "${default_spec}")" || return 1
-	if ! hot_replace_default_routes "proxy${target_node_id}" "${default_tag}"; then
+	if ! hot_replace_default_routes "proxy${target_node_id}" "${default_tag}" "${default_spec}"; then
 		hot_log "整表切换或配置持久化失败，回退重载。"
 		return 1
 	fi
@@ -1086,7 +1105,11 @@ hot_switch_default_node() {
 		rm -f "${HOT_NEED_DNS_RELOAD_FILE}" || return 1
 	fi
 	fss_shunt_store_default_node "${target_node_id}" || return 1
-	dbus set ss_basic_shunt_rule_ts="$(date +%s)_$$" || return 1
+	rule_ts="$(date +%s)_$$"
+	dbus set ss_basic_shunt_rule_ts="${rule_ts}" || return 1
+	if [ -f "${HOT_APPLIED_RULE_TS_FILE}" ]; then
+		printf '%s\n' "${rule_ts}" > "${HOT_APPLIED_RULE_TS_FILE}" || return 1
+	fi
 	hot_log "兜底出站已切换至 ${default_tag}，健康探测与 DNS 中继使用 proxy${target_node_id}。"
 }
 

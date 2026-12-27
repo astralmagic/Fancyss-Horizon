@@ -14938,6 +14938,7 @@ reload_node_only() {
 failover_switch() {
 	local reason="$1" previous="$2" target="$3"
 	local next_rule_ts="" actual_node=""
+	local applied_ts_file="${HOT_APPLIED_RULE_TS_FILE:-${HOT_STATE_DIR:-/tmp/fancyss_shunt_hot_reload}/applied_rule_ts}"
 	local FSS_FAILOVER_TARGET_NODE="" default_spec=""
 	local ss_basic_shunt_default_node="${ss_basic_shunt_default_node}"
 	local rollback_ok=1 old_default="" old_identity="" recovery="" hot="/koolshare/scripts/ss_shunt_hot_reload.sh"
@@ -15010,7 +15011,13 @@ failover_switch() {
 		{ [ "${ss_basic_mode}" != "7" ] || dbus set ss_basic_shunt_rule_ts="${next_rule_ts}"; }; then
 		if [ "${ss_basic_mode}" = "7" ]; then
 			rm -f "${dns_flag}"
-			if [ "${ss_basic_shunt_hot_reload}" = "1" ] && [ "${recovery}" != "hot" ]; then
+			# stage_default_node already published the verified default. Only
+			# advance its timestamp once all persistent selections have committed.
+			if [ "${recovery}" = "hot" ]; then
+				if [ -f "${applied_ts_file}" ]; then
+					printf '%s\n' "${next_rule_ts}" > "${applied_ts_file}" || echo_date "[failover] 分流规则时间戳写入失败，需重建热更新基线。"
+				fi
+			elif [ "${ss_basic_shunt_hot_reload}" = "1" ]; then
 				sh "${hot}" seed || echo_date "[failover] 分流热更新基线需重建。"
 			fi
 		fi
