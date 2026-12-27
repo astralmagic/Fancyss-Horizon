@@ -48,7 +48,7 @@ ws_owner() {
 
 install_query() {
 	local dir="$ks/configs/fancyss/install-v1" path row latest=no ws=unknown files=unknown reg=unknown
-	local id version enabled digest phase registration service comm extra first
+	local id version enabled digest phase registration service comm extra first boot live epoch=unknown
 	printf '%s\n' "$rid" | grep -Eq '^[0-9]{1,20}-[0-9]{1,10}$' || fail INVALID_TASK
 	[ "$(readlink -f "$dir")" = "$dir" ] && [ "$(stat -c '%a' "$dir")" = 700 ] &&
 		[ "$(stat -c '%u' "$dir")" = "$(id -u)" ] || fail UNTRUSTED_STAGE
@@ -61,6 +61,13 @@ install_query() {
 $row
 EOF
 	[ "$id" = "$rid" ] || fail TASK_UNKNOWN
+	case "$digest" in
+		*:*) boot="${digest#*:}"; digest="${digest%%:*}"
+			live="$(cat "$root/proc/sys/kernel/random/boot_id" 2>/dev/null)" || live=
+			if printf '%s\n' "$boot" "$live" | grep -Ec '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' | grep -qx 2; then
+				if [ "$boot" = "$live" ]; then epoch=same; else epoch=changed; fi
+			fi ;;
+	esac
 	[ -z "$extra" ] && [ "${#digest}" = 32 ] || fail INVALID_RECEIPT
 	case "$digest" in *[!a-f0-9]*) fail INVALID_RECEIPT ;; esac
 	case "$version" in ''|*[!a-zA-Z0-9.+_-]*) fail INVALID_RECEIPT ;; esac
@@ -85,11 +92,12 @@ EOF
 		fi
 		[ "$(cat "$dir/latest")" = "$row" ] && [ "$(cat "$path")" = "$row" ] || fail TASK_CHANGED
 	fi
-	jq -cn --arg id "$id" --arg ver "$version" --arg en "$enabled" --arg phase "$phase" \
+	jq -cn --arg boot "$epoch" --arg id "$id" --arg ver "$version" --arg en "$enabled" --arg phase "$phase" \
 		--arg reg "$registration" --arg srv "$service" --arg comm "$comm" --arg latest "$latest" \
 		--arg files "$files" --arg currentReg "$reg" --arg ws "$ws" \
 		'{v:1,method:"install.query",kind:"response",data:{requestId:$id,version:$ver,originalEnabled:($en=="1"),
-			phase:$phase,registration:$reg,service:$srv,communication:$comm,current:($latest=="yes"),
+			bootRelation:$boot,interrupted:($boot=="changed" and ($phase=="prepared" or $phase=="files_verified")),
+		  phase:$phase,registration:$reg,service:$srv,communication:$comm,current:($latest=="yes"),
 			filesNow:$files,registrationNow:$currentReg,websocketNow:$ws,nextAction:"reconcile",writes:0}}'
 }
 if [ "${1:-}" = install-query ]; then install_query; exit 0; fi

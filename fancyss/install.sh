@@ -1971,11 +1971,14 @@ install_checkpoint(){
 				fi
 			fi
 		fi
+		local boot
+		boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" || boot=
+		case "$boot" in ''|*[!a-f0-9-]*) boot=unknown ;; esac
 		(set -C
-			printf '%s %s %s %s %s %s %s %s\n' "$install_id" "$PLVER" "${ENABLE:-0}" "$payload_sum" "$1" "$2" "$3" "$4" > "$tmp"
+			printf '%s %s %s %s:%s %s %s %s %s\n' "$install_id" "$PLVER" "${ENABLE:-0}" "$payload_sum" "$boot" "$1" "$2" "$3" "$4" > "$tmp"
 		) && ln "$tmp" "$link" && mv -f "$tmp" "$dst" && mv -f "$link" "$root/latest" || exit 1
-		# Persist the pre-stop marker before any destructive install step.
-		if [ "$1" = prepared ]; then sync || exit 1; fi
+		# Keep the most recent stage across power loss, including the terminal receipt.
+		sync || exit 1
 	)
 }
 
