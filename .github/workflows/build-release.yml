@@ -33,8 +33,10 @@ jobs:
           sh -n build.sh
           sh -n scripts/update_geodata_assets.sh
           sh -n fancyss/scripts/ss_base.sh
+          sh -n fancyss/scripts/ss_conf.sh
           sh -n fancyss/scripts/ss_config.sh
           sh -n fancyss/scripts/ss_shunt_hot_reload.sh
+          sh -n fancyss/scripts/ss_xray_hot_switch.sh
           sh -n fancyss/scripts/ss_run_logged.sh
           sh -n fancyss/scripts/ss_node_common.sh
           sh -n fancyss/scripts/ss_node_subscribe.sh
@@ -44,6 +46,7 @@ jobs:
           sh -n fancyss/scripts/ss_rule_update.sh
           sh -n fancyss/ss/ssconfig.sh
           sh -n fancyss/install.sh
+          node --check fancyss/res/ss-menu.js
           bash -n binaries/zig-linux-compat.sh
           bash -n binaries/tuic-client/get_latest.sh
           bash -n binaries/smartdns/get_smartdns.sh
@@ -58,6 +61,11 @@ jobs:
           FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_wan_ipv6_recovery.py -v TestLoggedStart TestIPv6RuntimeTransitions
           python3 tests/test_fail_closed_failover.py -v
           python3 tests/test_partial_reload.py -v
+          PYTHONPATH=tests python3 tests/test_fast_node_switch.py -v
+          PYTHONPATH=tests python3 tests/test_xray_node_hot_switch.py -v
+          PYTHONPATH=tests python3 tests/test_hot_switch_ui_ux.py -v
+          node tests/proxy_form_save.js
+          node tests/node_edit_save.js
           python3 tests/test_webrtc_block.py -v
           python3 tests/test_game_partitions.py -v
           python3 tests/test_longrun_tuning.py -v
