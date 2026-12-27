@@ -1,5 +1,5 @@
 'use strict';
-const stage3 = ['b32-overview','b32-setup','b32-flow','b32-failover','b32-shared','b32-diag','b32-dns','b32-history','b32-update','b33-component','b33-probe','b33-logs'];
+const stage3 = ['b32-overview','b32-setup','b32-flow','b32-failover','b32-shared','b32-diag','b32-dns','b32-history','b32-update','b33-component','b33-probe','b33-logs','b34-install','b34-runtime','b34-control','b34-dig'];
 
 async function exerciseStage3(id) {
     const ok = (v, label) => { if (!v) throw new Error(id + ' ' + label); };
@@ -28,7 +28,69 @@ async function exerciseStage3(id) {
     const click = () => root.querySelector('button').click();
     const flush = () => new Promise(resolve=>setTimeout(resolve,0));
     const button = name=>Array.from(root.querySelectorAll('button')).find(b=>b.textContent===name);
-    if (id === 'b33-component') {
+    if (id === 'b34-install') {
+        let calls=0,finish;
+        window.Fss4Transport={queryInstall:task=>{
+            calls++;
+            return new Promise(resolve=>{ finish=()=>resolve({requestId:task,version:task,phase:'returned',
+                registration:'verified',service:'disabled',communication:'pending',current:false}); });
+        }};
+        page('versions-rules');
+        ok(!calls,'no automatic lookup');
+        set('installTask','100-1'); click(); click(); await flush();
+        ok(calls===1,'single query');
+        set('installTask','100-2'); finish(); await flush();
+        ok(!root.textContent.includes('100-1'),'stale task');
+        page('history-logs'); page('versions-rules'); click(); await flush(); finish(); await flush();
+        ok(root.textContent.includes('版本 100-2') && root.textContent.includes('历史记录') &&
+            !root.textContent.includes('当前文件'),'historical receipt');
+    } else if (id === 'b34-runtime') {
+        let calls=0;
+        window.Fss4Transport={observe:async(method,args)=>{
+            ok(method==='runtime-read' && !args.length,'fixed observation');
+            calls++;
+            return {schema:1,writes:0,kind:'xray-observation',sampledAt:12,listenerOwner:true,order:'different',rules:9,outbounds:3};
+        }};
+        page('run-detail');
+        ok(!calls,'no automatic checks');
+        button('核对 Xray 进程与路由').click(); await flush();
+        ok(calls===1 && root.textContent.includes('顺序 不一致') && root.textContent.includes('去重出站 3') &&
+            root.textContent.includes('未验证匹配条件和终端访问'),'limited comparison');
+        ok(!page('shunt-status').includes('顺序 不一致'),'no implicit reuse');
+    } else if (id === 'b34-control') {
+        let calls=0,finish;
+        window.Fss4Transport={observe:(method,args)=>{
+            ok(method==='router-control' && !args.length,'no device or target in request');
+            calls++;
+            return new Promise(resolve=>{ finish=()=>resolve({schema:1,writes:0,kind:'router-socks-control',target:'google204',
+                result:'ok',sampledAt:12,elapsedMs:32,samePath:false}); });
+        }};
+        page('diag-path'); set('target','example.invalid');
+        button('发起路由器对照请求').click(); await flush();
+        page('plan-overview'); finish(); await flush();
+        ok(!root.textContent.includes('32 ms'),'late reply');
+        page('diag-path'); button('发起路由器对照请求').click(); await flush(); finish(); await flush();
+        ok(calls===2 && root.textContent.includes('路由器对照 通过') && root.textContent.includes('不能验证所选设备路径') &&
+            !root.textContent.includes('主动请求 通过'),'control separated');
+    } else if (id === 'b34-dig') {
+        let calls=0,finish;
+        window.Fss4Transport={observe:(method,[group,type])=>{
+            ok(method==='dig-sample' && group==='cdn','preset only'); calls++;
+            return new Promise(resolve=>{ finish=()=>resolve({schema:1,writes:0,kind:'dns-sample',group,type,
+                plan:'1',loadedRevision:8,upstream:null,result:'empty',count:0,sampledAt:12,elapsedMs:4}); });
+        }};
+        page('dns-test');
+        const run=button('查询本组单个样本');
+        run.click(); await flush(); set('type','AAAA'); finish(); await flush();
+        ok(!root.textContent.includes('加载版 8'),'late answer');
+        run.click(); await flush(); finish(); await flush();
+        ok(root.textContent.includes('AAAA · 无记录') && root.textContent.includes('加载版 8') &&
+            root.textContent.includes('上游未知'),'family and receipt');
+        set('group','custom'); set('host','example.invalid'); run.click(); await flush();
+        ok(run.hidden && calls===2 && !root.textContent.includes('加载版 8'),'no arbitrary requests');
+        page('history-logs'); page('dns-test');
+        ok(root.querySelector('[data-option=type]').value==='AAAA','family retained');
+    } else if (id === 'b33-component') {
         let calls=0;
         const epoch=Fss4Routes.makeEpoch();
         const runtimeEvidence={...epoch,schema:1,kind:'fss4-real-dns-runtime',source:'real_dns_executor',

@@ -3,8 +3,11 @@
     'use strict';
     var O = w.Fss4Overview, F = w.Fss4Failover, D = w.Fss4Diagnostics, L = w.Fss4Logs;
     var stop = null, draft = {}, preview = null, book = null, limit = null;
-    var pages = ['plan-overview','first-setup','run-detail','shunt-status','failover','check-settings','diag-path','dns-test','history-logs'];
-    var labels = {yes:'是',no:'否',unknown:'未知',running:'运行中',stopped:'已停止',failed:'失败',expired:'已过期',
+    var pages = ['plan-overview','first-setup','run-detail','shunt-status','failover','check-settings','diag-path','dns-test','history-logs','versions-rules'];
+    var labels = {matched:'一致',different:'不一致',nxdomain:'域名不存在',tls:'TLS 失败',http:'非 204 响应',proxy:'代理失败',dns:'解析失败',
+        verified:'已核对',prepared:'准备完成',files_failed:'文件失败',files_verified:'文件已核对',returned:'安装返回',
+        restart_returned:'重启返回',pending:'待核对',unchanged:'未变更',repair:'待修复',disabled:'已停用',listening:'已监听',
+        yes:'是',no:'否',unknown:'未知',running:'运行中',stopped:'已停止',failed:'失败',expired:'已过期',
         not_started:'未发起',limited:'不能验证此路径',import:'请先添加节点',single:'单节点',shunt:'分流',notify:'只提醒',
         off:'关闭',auto:'自动处理',ok:'通过',success:'成功',registration:'登记',start:'开始',protected:'保护',rollback:'回退',timeout:'超时',empty:'无记录',refused:'拒绝',paused:'已暂停',live:'实时',history:'历史'};
     function show(v) {
@@ -107,6 +110,30 @@
             return field;
         }
         function output() { var p = element(box,'p',''); p.setAttribute('role','status'); return p; }
+        function sampleTime(sec) { return new Date(sec*1000).toLocaleString(); }
+        function readAction(label,request,describe,unavailable,fields) {
+            var note = output(), serial = 0;
+            function clear() { serial++; note.textContent = ''; }
+            (fields || []).forEach(function(field) {
+                field.addEventListener('input',clear);
+                field.addEventListener('change',clear);
+            });
+            var btn = action(label,function() {
+                var id = ++serial;
+                btn.disabled = true;
+                note.textContent = '正在核对';
+                Promise.resolve().then(function() {
+                    if (!box.isConnected || id !== serial) return null;
+                    return request(w.Fss4Transport);
+                }).then(function(r) {
+                    if (!box.isConnected || id !== serial) return;
+                    note.textContent = r && describe(r) || unavailable;
+                }).catch(function() {
+                    if (box.isConnected && id === serial) note.textContent = unavailable;
+                }).then(function() { btn.disabled = false; });
+            });
+            return btn;
+        }
         function settings() {
             var t = shared.interval;
             item('采样间隔',t ? t.minSec + '–' + t.maxSec + ' 秒' : null);
@@ -114,7 +141,21 @@
             item('处理方式',shared.policy.mode);
             item('备用身份',shared.backup || (shared.reason === 'IDENTITY_MISMATCH' ? '身份不符' : '未选或待核对'));
         }
-        if (page === 'plan-overview' || page === 'run-detail' || page === 'shunt-status') {
+        if (page === 'versions-rules') {
+            title('安装记录查询');
+            var task = textInput('原安装任务号','installTask');
+            task.placeholder = '时间戳-进程号';
+            readAction('查询安装记录',function(api) {
+                return api.queryInstall(task.value);
+            },function(r) {
+                if (r.requestId !== task.value) return null;
+                return '版本 ' + r.version + ' · 原服务' + (r.originalEnabled ? '开启' : '停用') +
+                    ' · 阶段 ' + show(r.phase) + ' · 登记 ' + show(r.registration) +
+                    ' · 服务交接 ' + show(r.service) + ' · 通信交接 ' + show(r.communication) +
+                    (r.current ? ' ｜ 当前文件 ' + show(r.filesNow) + ' · 当前登记 ' + show(r.registrationNow) +
+                        ' · 803 端口 ' + show(r.websocketNow) + ' · 通信可用性待验证' : ' ｜ 历史记录，不代表当前状态');
+            },'请核对原任务号或安装记录，勿重复安装',[task]);
+        } else if (page === 'plan-overview' || page === 'run-detail' || page === 'shunt-status') {
             title('已加载方案与运行证据');
             item('服务',ov.state); item('保存版 / 加载版',show(ov.saved) + ' / ' + show(ov.loaded));
             item('证据来源 / 采样时间',show(ov.source) + ' / ' + show(ov.sampledAt));
@@ -135,6 +176,15 @@
                     dnsInfo.textContent = '未能核对 DNS 回执，运行状态未知';
                 }).then(function() { readDns.disabled = false; });
             });
+            readAction('核对 Xray 进程与路由',function(api) {
+                return api.observe('runtime-read',[]);
+            },function(raw) {
+                var v = O.runtimeReadback(raw);
+                return v && 'Xray 双端口归属 ' + (v.owner ? '已核对' : '未知') +
+                    ' · 路由标签与出站顺序 ' + show(v.order) + ' · 规则 ' + show(v.rules) +
+                    ' · 去重出站 ' + show(v.outbounds) + ' · ' + sampleTime(v.sampledAt) +
+                    ' · 未验证匹配条件和终端访问';
+            },'无法核对 Xray 运行证据');
             if (page === 'plan-overview') {
                 item('模式',ov.mode); item('入口',ov.entry); item('系统代理',ov.system); item('未命中',ov.fallback);
                 item('设备数',ov.devices); item('端口',ov.ports); item('失效引用数',ov.targets === null ? null : ov.invalid);
@@ -231,8 +281,17 @@
                     result.textContent = '主动请求 ' + show(status) + ' · 终端仍需独立验证';
                 });
             });
+            title('路由器对照请求');
+            item('固定目标','www.google.com/generate_204 · HTTPS · 通过路由器 SOCKS');
+            readAction('发起路由器对照请求',function(api) {
+                return api.observe('router-control',[]);
+            },function(raw) {
+                var v = D.routerControl(raw);
+                return v && '路由器对照 ' + show(v.result) + ' · ' + show(v.elapsedMs) + ' ms · ' +
+                    sampleTime(v.sampledAt) + ' · 不能验证所选设备路径';
+            },'无法确认路由器对照结果，请核对 Xray 归属和工具');
         } else if (page === 'dns-test') {
-            title('DNS 独立测试预检');
+            title('DNS 独立测试预检与单次查询');
             var dns = data.dns || {}, host = textInput('自定义域名','host');
             var group = select('目标',L.groups.concat('custom').map(function(k,i) {
                 return [k,['CDN','Apple 中国','Google 中国','GFWList','CHNList','自定义'][i]];
@@ -245,6 +304,24 @@
                 status.textContent = (p.draftExcluded ? '不含未应用修改 · ' : '') + p.type + ' · ' +
                     (p.error || (p.needsConfirm ? '需确认缓存影响' : '可按已加载版本测试')) + ' · 未发送请求';
             });
+            var hint = element(box,'p','');
+            var send = readAction('查询本组单个样本',function(api) {
+                if (!L.sampleName(group.value)) return null;
+                return api.observe('dig-sample',[group.value,type.value]);
+            },function(raw) {
+                var v = L.sample(raw,group.value,type.value);
+                return v && v.target + ' · ' + v.type + ' · ' + show(v.result) + ' · 记录数 ' + v.count +
+                    ' · ' + show(v.elapsedMs) + ' ms · 方案 ' + v.plan + ' · 加载版 ' + v.revision +
+                    ' · 上游未知 · ' + sampleTime(v.sampledAt) + ' · 不含草稿，未验证业务访问';
+            },'结果不可用，请核对持久版 dig、服务状态和同代 DNS 回执',[group,type]);
+            function targetNote() {
+                var name = L.sampleName(group.value);
+                send.hidden = !name;
+                hint.textContent = name ? '单次查询 ' + name + ' · 本机解析，可能命中缓存，不安装工具或清缓存' :
+                    '自定义域名仅在本页预检，不发送请求';
+            }
+            group.addEventListener('change',targetNote);
+            targetNote();
             item('dnsmasq',L.restart(dns) ? '重启将短暂中断解析，需另行确认' : '未启用、已替换或状态未知');
         } else {
             title('脱敏事件 · 仅时间、版本和事件类型');
