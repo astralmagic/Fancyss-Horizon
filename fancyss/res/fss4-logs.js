@@ -180,17 +180,18 @@
     }
     var presets = ['www.qq.com','www.apple.com.cn','www.google.cn','www.google.com','www.baidu.com'];
     function sampleName(group) { return presets[groups.indexOf(group)] || null; }
-    function sample(p,group,type) {
-        if (!p || !sampleName(group) || (type !== 'A' && type !== 'AAAA') || p.group !== group ||
+    function sample(p,group,type,host) {
+        var name = group === 'custom' && domain(host) ? host.toLowerCase() : sampleName(group);
+        if (!p || !name || (type !== 'A' && type !== 'AAAA') || p.group !== group ||
             p.type !== type || p.schema !== 1 || p.kind !== 'dns-sample' || p.writes !== 0 ||
-            !uint(p.loadedRevision) || !uint(p.sampledAt) || !p.sampledAt || p.upstream !== null ||
+            !uint(p.loadedRevision) || !uint(p.sampledAt) || !p.sampledAt || [null,'cache','loopback','external'].indexOf(p.upstream) < 0 ||
             ['1','2'].indexOf(p.plan) < 0 || !uint(p.count) || p.count > 4096 ||
             (p.elapsedMs !== null && (!uint(p.elapsedMs) || p.elapsedMs > 10000)) ||
             ['ok','failed','timeout','refused','nxdomain','empty'].indexOf(p.result) < 0 ||
             (p.result === 'ok') !== (p.count > 0)) return null;
-        return {target:sampleName(group),type:type,plan:p.plan,revision:p.loadedRevision,
+        return {target:name,type:type,plan:p.plan,revision:p.loadedRevision,
             sampledAt:p.sampledAt,result:p.result,count:p.count,elapsedMs:p.elapsedMs,
-            upstream:null,clientVerified:false,writes:0};
+            upstream:p.upstream,clientVerified:false,writes:0};
     }
     return {sampleName:sampleName,sample:sample,groups:groups.slice(),sources:Object.keys(downloads),prepare:prepare,dns:dns,restart:restart,logs:logs};
 }));
