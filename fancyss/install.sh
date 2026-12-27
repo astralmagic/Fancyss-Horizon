@@ -316,7 +316,7 @@ schedule_websocketd_after_self_update() {
 		rm -f "$0" >/dev/null 2>&1
 		rmdir "$(dirname "$0")" >/dev/null 2>&1 || true
 	EOF
-	date +%s 2>/dev/null > /tmp/fancyss_pending_websocketd_restart
+	date +%s 2>/dev/null > /tmp/fancyss_pending_websocketd_restart || return 1
 	sh "${helper}" >/dev/null 2>&1 &
 }
 
@@ -327,7 +327,7 @@ handle_websocketd_after_install() {
 	if is_fancyss_self_update_install; then
 		if [ -x "/tmp/fancyss_deferred_websocketd/websocketd" ]; then
 			echo_date "检测到 fancyss 自更新场景，延后静默切换 websocketd，避免中断当前 WebSocket 日志。"
-			schedule_websocketd_after_self_update
+			schedule_websocketd_after_self_update || return 1
 		else
 			echo_date "检测到 fancyss 自更新场景，本次无需切换 websocketd。"
 		fi
@@ -1193,7 +1193,7 @@ exit_install(){
 	cleanup_install_tmp
 	case $state in
 		1)
-			if is_fancyss_self_update_install; then
+			if is_fancyss_self_update_install && [ ! -f /tmp/fancyss_pending_websocketd_restart ]; then
 				rm -f /tmp/fancyss_self_update_installing /tmp/fancyss_pending_websocketd_restart >/dev/null 2>&1 || true
 				rm -rf /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || true
 			fi
@@ -1946,9 +1946,83 @@ install_copy(){
 	}
 }
 
+# The installer replaces its own scripts. Keep a private, bounded receipt outside
+# the payload. Never source it or use its contents as a command or a path.
+install_checkpoint(){
+	(
+		umask 077
+		local root=/koolshare/configs/fancyss/install-v1
+		[ ! -L /koolshare/configs ] && [ ! -L /koolshare/configs/fancyss ] &&
+			[ ! -L "$root" ] && mkdir -p "$root" && chmod 700 "$root" || exit 1
+		[ ! -L "$root/latest" ] && [ ! -d "$root/latest" ] || exit 1
+		local tmp="$root/.next.$$"
+		(set -C
+			printf '%s %s %s %s %s %s %s %s\n' "$install_id" "$PLVER" "${ENABLE:-0}" "$payload_sum" "$1" "$2" "$3" "$4" > "$tmp"
+		) && mv -f "$tmp" "$root/latest"
+	)
+}
+
+install_verify_key(){
+	local actual
+	actual="$(dbus get "$1")" && [ "$actual" = "$2" ] && return 0
+	# Repair this registration only. A lost ack still requires a fresh read.
+	dbus set "$1=$2" || :
+	actual="$(dbus get "$1")" && [ "$actual" = "$2" ]
+}
+
+install_finish(){
+	local registration=verified service=disabled ws=unchanged rc=0
+	install_verify_key ss_basic_version_local "$PLVER" &&
+	install_verify_key "softcenter_module_${module}_version" "$PLVER" &&
+	install_verify_key "softcenter_module_${module}_install" 4 &&
+	install_verify_key "softcenter_module_${module}_name" "$module" &&
+	install_verify_key "softcenter_module_${module}_title" "$TITLE_NEW" &&
+	install_verify_key "softcenter_module_${module}_description" "$DESCR" || {
+		registration=repair
+		echo_date "文件已更新，登记待修复。请勿重复安装。"
+		rc=1
+	}
+	install_checkpoint files_verified "$registration" pending pending || rc=1
+	# Even on a registration fault, attempt to restore the original service
+	# and management channel. A zero exit status alone cannot prove liveness.
+	if [ "$ENABLE" = 1 ]; then
+		if [ "$(dbus get ss_basic_enable)" = 1 ] &&
+			sh /koolshare/ss/ssconfig.sh restart && [ "$(dbus get ss_basic_enable)" = 1 ]; then
+			service=restart_returned
+			restart_status_runtime_async || rc=1
+		else
+			service=failed
+			echo_date "文件已更新，服务启动失败或被保护性停用。"
+			rc=1
+		fi
+	else
+		local now
+		if ! now="$(dbus get ss_basic_enable)" || { [ -n "$now" ] && [ "$now" != 0 ]; }; then
+			service=unknown
+			rc=1
+		fi
+	fi
+	if [ -f /tmp/fancyss_websocketd_changed ]; then
+		ws=pending
+	fi
+	handle_websocketd_after_install || { ws=failed; rc=1; }
+	local result=returned
+	[ "$rc" = 0 ] || result=repair
+	install_checkpoint "$result" "$registration" "$service" "$ws" || return 1
+	[ "$rc" = 0 ] || return 1
+	echo_date "文件和登记已核验。服务状态 $service，管理通信 $ws，运行结果需独立核验。"
+}
+
 install_now(){
 	# default value
-	local PLVER=$(cat ${DIR}/ss/version)
+	local PLVER payload_sum install_id
+	PLVER="$(cat "$DIR/ss/version")" || exit_install 1
+	case "$PLVER" in ""|*[!0-9A-Za-z.+_-]*) exit_install 1 ;; esac
+	[ -s "$DIR/ss/ssconfig.sh" ] || exit_install 1
+	payload_sum="$(md5sum "$DIR/ss/ssconfig.sh")" || exit_install 1
+	payload_sum="${payload_sum%% *}"
+	install_id="$(date +%s)-$$"
+	echo_date "安装核验任务 $install_id"
 	local OLD_VER="$(dbus get ss_basic_version_local)"
 	local FORCE_LEGACY_CACHE_RESET=0
 	local FORCE_SCHEMA2_SECRET_NORMALIZE=0
@@ -1989,10 +2063,13 @@ install_now(){
 	fi
 
 	# stop first
-	local ENABLE=$(dbus get ss_basic_enable)
-	if [ "${ENABLE}" == "1" -a -f "/koolshare/ss/ssconfig.sh" ];then
-		echo_date "安装前先关闭${TITLE_OLD}插件，保证文件更新成功！"
-		sh /koolshare/ss/ssconfig.sh stop >/dev/null 2>&1
+	local ENABLE
+	ENABLE="$(dbus get ss_basic_enable)" || exit_install 1
+	case "$ENABLE" in 0|1|"") ;; *) exit_install 1 ;; esac
+	install_checkpoint prepared pending pending pending || exit_install 1
+	if [ "$ENABLE" = 1 ]; then
+		[ -s /koolshare/ss/ssconfig.sh ] &&
+			sh /koolshare/ss/ssconfig.sh stop >/dev/null 2>&1 || exit_install 1
 	fi
 
 	# backup some file first
@@ -2489,6 +2566,14 @@ install_now(){
 		echo_date "Xray 最终检查失败，正在回滚核心。"
 		exit_install 1
 	fi
+	local installed_sum
+	installed_sum="$(md5sum /koolshare/ss/ssconfig.sh)" &&
+		[ "${installed_sum%% *}" = "$payload_sum" ] &&
+		[ "$(cat /koolshare/ss/version)" = "$PLVER" ] || {
+		echo_date "安装文件回读不一致，停止登记并保留恢复提示。"
+		install_checkpoint files_failed pending unknown unknown
+		exit_install 1
+	}
 	xri_commit
 
 	# dbus value
@@ -2500,20 +2585,7 @@ install_now(){
 	dbus set softcenter_module_${module}_title="${TITLE_NEW}"
 	dbus set softcenter_module_${module}_description="${DESCR}"
 	
-	# finish
-	echo_date "${TITLE_NEW}插件安装安装成功！"
-
-	# restart
-	if [ "${ENABLE}" == "1" -a -f "/koolshare/ss/ssconfig.sh" ];then
-		echo_date 重启科学上网插件！
-		sh /koolshare/ss/ssconfig.sh restart
-		restart_status_runtime_async
-		handle_websocketd_after_install
-	else
-		handle_websocketd_after_install
-	fi
-
-	echo_date "更新完毕，请等待网页自动刷新！"
+	install_finish || exit_install 1
 	exit_install
 }
 
@@ -2521,7 +2593,14 @@ install(){
 	get_model
 	get_fw_type
 	platform_test
-	install_now
+	# Use the same lock as #107. Only the waiting parent owns descriptor 9.
+	local lock=/var/lock/fss4.writer
+	if [ -d /tmp/var ] && [ ! -L /tmp/var ]; then lock=/tmp/var/lock/fss4.writer; fi
+	[ ! -L "$lock" ] && [ ! -L "${lock%/*}" ] && mkdir -p "${lock%/*}" || exit_install 1
+	(
+		flock -n 9 || { echo_date "写入锁不可用，已中止安装。"; exit 1; }
+		(install_now) 9>&-
+	) 9>>"$lock"
 }
 
 install
