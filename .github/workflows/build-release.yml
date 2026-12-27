@@ -468,9 +468,7 @@ jobs:
           - roles
           - ref-lifecycle
           - maintenance
-          - phase2-batch1
-          - phase2-batch2
-          - phase2-batch3
+          - phase2-workbenches
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -626,7 +624,7 @@ jobs:
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_maintenance.py -v
               python3 tests/test_fss4_acceptance_baseline.py -v
               ;;
-            phase2-batch1)
+            phase2-workbenches)
               node tests/fss4_latency.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_LATENCY_JS_BUSYBOX=1 node tests/fss4_latency.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_LATENCY_JS_BUSYBOX=1 node tests/fss4_latency.js
@@ -639,8 +637,6 @@ jobs:
               node tests/fss4_page_nodes.js
               node tests/fss4_shunt_rules.js
               node tests/fss4_page_shunt_rules.js
-              ;;
-            phase2-batch2)
               node tests/fss4_node_editor.js
               node tests/fss4_page_node_editor.js
               node tests/fss4_acl_editor.js
@@ -653,8 +649,6 @@ jobs:
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DUALSTACK_JS_BUSYBOX=1 node tests/fss4_dualstack.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DUALSTACK_JS_BUSYBOX=1 node tests/fss4_dualstack.js
               node tests/fss4_page_dualstack.js
-              ;;
-            phase2-batch3)
               node tests/fss4_wblist.js
               node tests/fss4_page_wblist.js
               node tests/fss4_dns_config.js

@@ -255,17 +255,31 @@ class Fss4MaintenanceTests(unittest.TestCase):
         self.assertIn("node tests/fss4_maintenance.js", wf)
         self.assertIn("node tests/fss4_page_maintenance.js", wf)
         self.assertIn("python3 tests/test_fss4_maintenance.py -v", wf)
-        # Count PR jobs: build(1) + fss4-tests matrix shards + ss-obfs-protocol(1) <= 20 (expected 18).
+        # Count PR jobs: build(1) + fss4-tests matrix shards + ss-obfs-protocol(1) <= 20 (expected 16).
         matrix_block = re.search(r"matrix:\s*\n\s*suite:\s*\n((?:\s*-\s+[A-Za-z0-9_-]+\s*\n)+)", wf)
         self.assertIsNotNone(matrix_block, "fss4-tests matrix.suite block missing")
         shards = re.findall(r"-\s+([A-Za-z0-9_-]+)", matrix_block.group(1))
-        self.assertIn("phase2-batch1", shards)
-        self.assertIn("phase2-batch2", shards)
-        self.assertIn("phase2-batch3", shards)
-        self.assertEqual(len(shards), 16, f"expected 16 fss4-tests shards, got {shards}")
+        self.assertIn("phase2-workbenches", shards)
+        self.assertEqual(len(shards), 14, f"expected 14 fss4-tests shards, got {shards}")
         total_pr_jobs = 1 + len(shards) + 1
         self.assertLessEqual(total_pr_jobs, 20)
-        self.assertEqual(total_pr_jobs, 18)
+        self.assertEqual(total_pr_jobs, 16)
+        p2_arm = re.search(r"\n\s+phase2-workbenches\)\n([\s\S]*?)\n\s+;;", wf)
+        self.assertIsNotNone(p2_arm, "phase2-workbenches case arm missing")
+        for req_test in (
+            "tests/fss4_latency.js", "tests/fss4_page_latency.js",
+            "tests/fss4_network.js", "tests/fss4_page_network.js",
+            "tests/fss4_nodes.js", "tests/fss4_page_nodes.js",
+            "tests/fss4_shunt_rules.js", "tests/fss4_page_shunt_rules.js",
+            "tests/fss4_node_editor.js", "tests/fss4_page_node_editor.js",
+            "tests/fss4_acl_editor.js", "tests/fss4_page_acl_editor.js",
+            "tests/fss4_subscribe.js", "tests/fss4_page_subscribe.js",
+            "tests/fss4_dualstack.js", "tests/fss4_page_dualstack.js",
+            "tests/fss4_wblist.js", "tests/fss4_page_wblist.js",
+            "tests/fss4_dns_config.js", "tests/fss4_page_dns_config.js",
+            "tests/fss4_imports.js", "tests/fss4_page_imports.js",
+        ):
+            self.assertIn(req_test, p2_arm.group(1))
 
     def test_02_s107_05_backup_half_commit_guard_restored_real_shell(self) -> None:
         sc, plan, env, gf = self.make_backup_sandbox("s05", fault="mid_write")

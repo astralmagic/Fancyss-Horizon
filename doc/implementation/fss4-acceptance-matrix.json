@@ -4,7 +4,7 @@
     "project": "Fancyss Horizon",
     "repository": "astralmagic/Fancyss-Horizon",
     "branch": "next/4.0",
-    "commit": "30c6264",
+    "commit": "b015d19",
     "legacyBaselineVersion": "3.6.10",
     "epicIssue": 80,
     "acceptanceIssue": 93,
@@ -46,22 +46,21 @@
     "releaseReady": false,
     "verdict": "BLOCKED",
     "blockingReasons": [
-      "phase2_incomplete",
       "phase3_incomplete",
       "real_router_hardware_untested",
       "performance_thresholds_unconfirmed"
     ],
     "summaryCountsByLayer": {
       "source": {
-        "pass": 9,
+        "pass": 20,
         "fail": 0,
-        "untested": 21,
+        "untested": 10,
         "not_applicable": 0
       },
       "packaged": {
-        "pass": 7,
+        "pass": 18,
         "fail": 0,
-        "untested": 21,
+        "untested": 10,
         "not_applicable": 2
       },
       "runtime_loaded": {
@@ -227,10 +226,12 @@
       },
       "evidenceTests": [
         "tests/test_fss4_drafts_txn.py",
+        "tests/test_fss4_dns_real_transport.py",
         "tests/fss4_drafts.js",
-        "tests/fss4_page_drafts.js"
+        "tests/fss4_page_drafts.js",
+        "tests/fss4_transport.js"
       ],
-      "notes": "Mock-storage draft/preview/confirm/query closure passes source and packaged asset checks; real router controlled channel for dns.plan -> ss_basic_dns_plan remains pending (opt-in Fail-Closed on live pages)."
+      "notes": "Draft/preview/confirm/query closure and controlled router transport bridge for dns.plan -> ss_basic_dns_plan (PR #136/#143) pass source and 4-package CI; live router runtime_loaded and hardware remain untested."
     },
     {
       "issue": 89,
@@ -291,13 +292,16 @@
         89
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_nodes.js",
+        "tests/fss4_page_nodes.js"
+      ],
+      "notes": "Node library & prefs workbench (#86, PR #147) verified in Linux CI and shipped in all 4 packages."
     },
     {
       "issue": 96,
@@ -310,13 +314,16 @@
         106
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_node_editor.js",
+        "tests/fss4_page_node_editor.js"
+      ],
+      "notes": "9-protocol node editor (#96, PR #157/#168/#169) verified in Linux CI and shipped in all 4 packages."
     },
     {
       "issue": 87,
@@ -329,13 +336,17 @@
         108
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_shunt_rules.js",
+        "tests/fss4_page_shunt_rules.js",
+        "tests/fss4_shunt_refresh.js"
+      ],
+      "notes": "Shunt rules, 40-preset library & custom collections workbench (#87, PR #148/#151) verified in Linux CI and shipped in all 4 packages."
     },
     {
       "issue": 88,
@@ -348,13 +359,16 @@
         108
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_dualstack.js",
+        "tests/fss4_page_dualstack.js"
+      ],
+      "notes": "Dual-stack rule editor, global IPv6 & last-rule protection (#88, PR #160/#167) verified in Linux CI (default/BusyBox/applets) and shipped in all 4 packages."
     },
     {
       "issue": 90,
@@ -368,13 +382,17 @@
         108
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_network.js",
+        "tests/fss4_page_network.js",
+        "tests/fss4_rtc_identity.js"
+      ],
+      "notes": "Network ingress & WebRTC workbench (#90, PR #145/#152/#170) verified in Linux CI (default/BusyBox/applets) and shipped in all 4 packages."
     },
     {
       "issue": 100,
@@ -386,13 +404,16 @@
         108
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_acl_editor.js",
+        "tests/fss4_page_acl_editor.js"
+      ],
+      "notes": "Access control ACL & UDP/QUIC workbench (#100, PR #158/#170) verified in Linux CI (default/BusyBox/applets) and shipped in all 4 packages."
     },
     {
       "issue": 101,
@@ -404,13 +425,16 @@
         108
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_wblist.js",
+        "tests/fss4_page_wblist.js"
+      ],
+      "notes": "Direct/proxy whitelist & blacklist workbench (#101, PR #161) verified in Linux CI and shipped in all 4 packages."
     },
     {
       "issue": 102,
@@ -423,13 +447,16 @@
         108
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_dns_config.js",
+        "tests/fss4_page_dns_config.js"
+      ],
+      "notes": "DNS main plan, ChinaDNS-NG 6-slot & SmartDNS groups workbench (#102, PR #162) verified in Linux CI (default/BusyBox/applets) and shipped in all 4 packages."
     },
     {
       "issue": 97,
@@ -442,13 +469,17 @@
         109
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_latency.js",
+        "tests/fss4_page_latency.js",
+        "tests/fss4_latency_async.js"
+      ],
+      "notes": "Latency test, schedule & result isolation workbench (#97, PR #144/#153/#156) verified in Linux CI (default/BusyBox/applets) and shipped in all 4 packages."
     },
     {
       "issue": 98,
@@ -462,13 +493,16 @@
         107
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_subscribe.js",
+        "tests/fss4_page_subscribe.js"
+      ],
+      "notes": "Subscription profiles, defaults & schedule workbench (#98, PR #159/#163) verified in Linux CI and shipped in all 4 packages."
     },
     {
       "issue": 99,
@@ -480,13 +514,16 @@
         96
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
-      "notes": "Phase 2 implementation pending."
+      "evidenceTests": [
+        "tests/fss4_imports.js",
+        "tests/fss4_page_imports.js"
+      ],
+      "notes": "Share link, local YAML/TXT import & ssLinks login workbench (#99, PR #163) verified in Linux CI and shipped in all 4 packages."
     },
     {
       "issue": 124,
@@ -2436,7 +2473,7 @@
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "notes": "ss_fss4_change.sh currently returns SCOPE_DENIED for profile:A/sync pending Phase 2 #98 (only JS draft preview exists)."
+      "notes": "Phase 2 #98 JS workbench (tests/fss4_subscribe.js) passes source and packaged checks; shell ss_fss4_change.sh mock scope still returns SCOPE_DENIED so S107-10 stays honestly untested at shell layer."
     },
     {
       "id": "S107-11",
