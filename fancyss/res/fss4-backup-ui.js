@@ -3168,6 +3168,7 @@
 			json: {status: 'idle', lastResult: null, lastTimestamp: ''},
 			package: {status: 'idle', lastResult: null, lastTimestamp: ''}
 		};
+		var pendingOperation = null;
 		var receiptState = {
 			latest: null,
 			viewModel: null,
@@ -3926,7 +3927,7 @@
 			}
 
 			var isProt = data.state === 'protected' || data.guardState === 'active' || refEscalatedProtected;
-			var isUnk = data.state === 'unknown' || data.nextAction === 'reconcile';
+			var isUnk = needsOriginalQuery(data);
 
 			receiptState = {
 				latest: deepClone(data),
@@ -3950,6 +3951,36 @@
 			}
 			emit();
 			return redactTree(receiptState, allSecrets());
+		}
+
+		/* Keep private restore material out of the public receipt, even after a lost reply. */
+		function needsOriginalQuery(data) {
+			return includes(['accepted', 'saved', 'loading', 'unknown'], data.state) || data.nextAction === 'reconcile';
+		}
+
+		function validReply(data, requestId) {
+			return isObj(data) && data.requestId === requestId &&
+				(!Txn || typeof Txn.validateReceipt !== 'function' || Txn.validateReceipt(data, requestId));
+		}
+
+		function sendConfirmation(plan, requestId, meta) {
+			accounting.confirmCalls += 1;
+			var response;
+			try {
+				response = backupAdapter.confirm({planId: plan.planId, requestId: requestId, inputDigest: plan.inputDigest});
+			} catch (ignore) { response = null; }
+			if (response && isObj(response.data)) {
+				if (response.kind === 'error' && response.data.retry !== 'query') return response;
+				if (response.kind === 'response' && validReply(response.data, requestId)) {
+					if (needsOriginalQuery(response.data)) {
+						pendingOperation = {requestId: requestId, meta: meta};
+					}
+					return response;
+				}
+			}
+			pendingOperation = {requestId: requestId, meta: meta};
+			applyReceipt({state: 'unknown', requestId: requestId, nextAction: 'reconcile'}, meta);
+			return {kind: 'error', data: {code: 'UNKNOWN', path: 'requestId', requestId: requestId, retry: 'query'}};
 		}
 
 		function confirmRestore(cfOpts) {
@@ -3988,12 +4019,7 @@
 				return {ok: false, code: 'REAL_WRITE_CLOSED', path: 'transport', writes: 0, clears: 0};
 			}
 			var reqId = nstr(cfOpts.requestId || ('U_BAK_' + String(nowMsFn())));
-			accounting.confirmCalls += 1;
-			var resp = backupAdapter.confirm({
-				planId: restorePlan.planId,
-				requestId: reqId,
-				inputDigest: restorePlan.inputDigest
-			});
+			var resp = sendConfirmation(restorePlan, reqId, {scope: 'backup.restore', candidateKv: restorePlan._candidateKv});
 			if (resp && resp.kind === 'error') {
 				setError(resp.data.code, resp.data.path, '恢复确认未执行（' + resp.data.code + '）', resp.data.retry === 'query' ? '#main' : '#backup');
 				emit();
@@ -4202,16 +4228,11 @@
 				return {ok: false, code: 'REAL_WRITE_CLOSED', path: 'transport', writes: 0, clears: 0};
 			}
 			var reqId = nstr(cfOpts.requestId || ('U_CLR_' + String(nowMsFn())));
-			accounting.confirmCalls += 1;
-			var resp = backupAdapter.confirm({
-				planId: clearState.plan.planId,
-				requestId: reqId,
-				inputDigest: clearState.plan.inputDigest
-			});
+			var resp = sendConfirmation(clearState.plan, reqId, {scope: 'backup.clear', clearMode: clearState.mode});
 			if (resp && resp.kind === 'error') {
 				setError(resp.data.code, resp.data.path, '清空执行被拒绝（' + resp.data.code + '）', '#main');
 				emit();
-				return redactTree({ok: false, code: resp.data.code, path: resp.data.path, fault: resp.data, writes: resp.data.writes, clears: 0}, allSecrets());
+				return redactTree({ok: false, code: resp.data.code, path: resp.data.path, retry: resp.data.retry, requestId: reqId, fault: resp.data, writes: resp.data.writes, clears: 0}, allSecrets());
 			}
 			if (resp && resp.kind === 'response') {
 				var applied = applyReceipt(resp, {scope: 'backup.clear', clearMode: clearState.mode});
@@ -4248,15 +4269,30 @@
 				emit();
 				return {ok: false, code: 'TRANSPORT_UNAVAILABLE', writes: 0};
 			}
+			var expected = pendingOperation ? pendingOperation.requestId : (receiptState.latest && receiptState.latest.requestId);
+			if (expected && rid !== expected) return {ok: false, code: 'REQUEST_MISMATCH', writes: 0};
 			accounting.queryCalls += 1;
-			var resp = backupAdapter.query(rid);
+			var resp;
+			try { resp = backupAdapter.query(rid); }
+			catch (ignore) { return {ok: false, code: 'UNKNOWN', retry: 'query', requestId: rid, writes: 0}; }
 			if (resp && resp.kind === 'error') {
 				setError(resp.data.code, resp.data.path, '按原任务号查单失败（' + resp.data.code + '）', '#main');
 				emit();
 				return redactTree({ok: false, code: resp.data.code, path: resp.data.path, fault: resp.data, writes: 0}, allSecrets());
 			}
 			if (resp && resp.kind === 'response') {
-				var applied = applyReceipt(resp, {scope: 'query'});
+				if (!validReply(resp.data, rid)) return {ok: false, code: 'REQUEST_MISMATCH', writes: 0};
+				/* A duplicate terminal query must not erase a protected reference check or clear twice. */
+				if (!pendingOperation && expected) {
+					return redactTree({ok: true, receipt: receiptState.latest, receiptState: receiptState, writes: 0}, allSecrets());
+				}
+				var meta = pendingOperation ? pendingOperation.meta : {scope: 'query'};
+				if (!needsOriginalQuery(resp.data)) pendingOperation = null;
+				if (meta.scope === 'backup.clear' && resp.data.state === 'loaded') {
+					clearState.phase = 'completed';
+					accounting.clears += 1;
+				}
+				var applied = applyReceipt(resp, meta);
 				return redactTree({ok: true, receipt: resp.data, receiptState: applied, writes: 0}, allSecrets());
 			}
 			return {ok: false, code: 'INVALID_RESPONSE', writes: 0};
