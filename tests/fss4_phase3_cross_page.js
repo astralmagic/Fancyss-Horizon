@@ -47,20 +47,31 @@ async function exercisePhase3(id) {
                 send(raw, meta) {
                     const data = JSON.parse(raw).data;
                     check(data.requestId === requestId, 'wrong task');
-                    methods.push(meta.method);
+                    methods.push(meta.transport + ':' + meta.method);
                     if (meta.method === 'change.confirm') {
                         receipt = run(null).txnReceipt;
                         throw Error('reply lost');
                     }
                     return {v: 1, method: 'change.query', kind: 'response', data: receipt};
                 }};
-            const result = Fss4Txn.createTxnAdapter(channel).confirm({planId: 'P_HOT', requestId, inputDigest: 'a'.repeat(64)});
+            const result = Fss4Txn.createTxnAdapter({...channel, transport: 'ws'}).confirm({planId: 'P_HOT', requestId, inputDigest: 'a'.repeat(64)});
             check(result.kind === 'error' && result.data.retry === 'query', 'lost reply');
             const reconnected = Fss4Drafts.createDraftSession({...channel, kv, epoch, schema: 2});
+            const reply = Fss4Txn.createTxnAdapter(channel).query(requestId);
+            const shuntView = reconnected.presentShuntExecReceipt(reply);
+            check(reply.kind === 'response' && shuntView.loadedVerified && shuntView.taskId === requestId &&
+                shuntView.loadedRevision === 13, 'shunt query lost original loaded version');
+            // Scope-specific shunt evidence cannot verify the separate DNS draft.
+            reconnected.setFieldDraft('ss_basic_dns_plan', '2');
+            const pendingDns = JSON.stringify(reconnected.listDrafts());
             const lookup = await reconnected.queryOriginal(requestId);
+            check(!lookup.loadedVerified && lookup.state === 'unknown' && lookup.loadedRevision === null,
+                'foreign receipt promoted DNS');
+            check(reconnected.listDrafts().length === 1 && JSON.stringify(reconnected.listDrafts()) === pendingDns,
+                'foreign receipt discarded DNS draft');
             const again = await reconnected.confirm({confirmed: true, requestId});
             check(lookup.requestId === requestId && lookup.queryOnly && !again.ok, 'original read-only task');
-            check(methods.join(',') === 'change.confirm,change.query' && receipt.loadedRevision === 13, 'confirmation replayed');
+            check(methods.join(',') === 'ws:change.confirm,http:change.query,http:change.query', 'confirmation replayed');
         } else {
             const rollback = id === 'shunt-rollback';
             const out = run(rollback ? 'table2' : null);
