@@ -1,7 +1,7 @@
 'use strict';
-const stage3 = ['b32-overview','b32-setup','b32-flow','b32-failover','b32-shared','b32-diag','b32-dns','b32-history','b32-update'];
+const stage3 = ['b32-overview','b32-setup','b32-flow','b32-failover','b32-shared','b32-diag','b32-dns','b32-history','b32-update','b33-component','b33-probe','b33-logs'];
 
-function exerciseStage3(id) {
+async function exerciseStage3(id) {
     const ok = (v, label) => { if (!v) throw new Error(id + ' ' + label); };
     const root = document.createElement('section');
     document.body.appendChild(root);
@@ -26,7 +26,63 @@ function exerciseStage3(id) {
         e.value = value; e.dispatchEvent(new Event(e.tagName==='INPUT'?'input':'change'));
     };
     const click = () => root.querySelector('button').click();
-    if (id === 'b32-overview') {
+    const flush = () => new Promise(resolve=>setTimeout(resolve,0));
+    const button = name=>Array.from(root.querySelectorAll('button')).find(b=>b.textContent===name);
+    if (id === 'b33-component') {
+        let calls=0;
+        const epoch=Fss4Routes.makeEpoch();
+        const runtimeEvidence={...epoch,schema:1,kind:'fss4-real-dns-runtime',source:'real_dns_executor',
+            dnsPlan:'2',udp:'verified',tcp:'verified',query:'verified',verified:true,
+            tcpVerified:true,udpVerified:true,queryVerified:true,lastRequestId:'R12'};
+        window.Fss4Transport={probeRouterTransport:async()=>{
+            calls++;
+            return {...epoch,epoch,ok:true,realWriteScope:'dns.plan',writes:0,runtimeEvidence,
+                guardState:'unchanged',externalDrift:false,serviceEnabled:true,loadedDns:'2'};
+        }};
+        page('run-detail');
+        ok(!calls,'no read on entry');
+        button('核对 DNS 加载回执').click(); await flush();
+        ok(calls===1 && root.textContent.includes('12 / 12') && root.textContent.includes('6 / 5'),'isolated readback');
+        runtimeEvidence.runEpoch++;
+        button('核对 DNS 加载回执').click(); await flush();
+        ok(root.textContent.includes('缺少同代回执') && !root.textContent.includes('12 / 12'),'discard stale');
+    } else if (id === 'b33-probe') {
+        const R=Fss4Routes, epoch=R.makeEpoch();
+        const snapshot={epoch,snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
+            refs:['system','fallback'].map(role=>({owner:role==='system'?'sys':'def',role,family:'both',binding:'fixed',
+                uid:'N:1',locator:1,active:true,front:'inherit',frontUid:null})),
+            rules:[],kv:{ss_basic_mode:'7'},acl:{mainMode:7,rows:[]},capabilities:{udp:true,ext:true,mangle:true}};
+        const table=R.computeRoutesCompileDetailed(R.makeCompileData({view:'loaded'}),snapshot).table;
+        let calls=0,abort=0;
+        sample.diagnostic={devices:[{...R.makeDevice(),label:'test'}],epoch,table,probe:task=>{
+            calls++;
+            if (calls===1) return {promise:new Promise(()=>{}),abort:()=>abort++};
+            return {kind:'request',id:task.id,query:task.query,route:Fss4Diagnostics.trace(task.query,table),
+                at:Date.now(),samePath:true,result:'ok'};
+        }};
+        page('diag-path'); set('target','sample.invalid'); click();
+        ok(!calls && root.textContent.includes('预测 · 版本'),root.textContent);
+        button('检测所选路径').click(); button('检测所选路径').click();
+        ok(calls===1,'single flight ' + calls + root.textContent);
+        page('dns-test'); ok(abort===1,'leave abort');
+        page('diag-path'); button('检测所选路径').click(); await flush();
+        ok(root.textContent.includes('主动请求 通过') && root.textContent.includes('终端仍需独立验证'),'same path');
+        delete sample.diagnostic;
+    } else if (id === 'b33-logs') {
+        let calls=0;
+        window.fetch=async url=>{
+            calls++;
+            ok(url==='/_temp/dns_cdn.txt','fixed source');
+            return {status:200,text:async()=>'1 192.0.2.3 mainland_ip! private.invalid'};
+        };
+        page('history-logs'); set('log','resolver');
+        ok(!calls,'manual refresh');
+        button('读取当前来源的历史').click(); await flush();
+        ok(calls===1 && root.textContent.includes('版本 未知') && root.textContent.includes('成功'),'legacy event');
+        ok(!/private|192\.0/.test(root.textContent),'redaction');
+        set('resolverGroup','chnlist');
+        ok(!root.textContent.includes('版本 未知'),'separate group');
+    } else if (id === 'b32-overview') {
         ok(page('plan-overview').includes('current') && root.textContent.includes('6 / 5'),'revision');
         ok(page('run-detail').includes('业务 IPv6未知'),'WAN6');
     } else if (id === 'b32-setup') {

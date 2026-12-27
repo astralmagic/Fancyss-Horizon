@@ -2,11 +2,11 @@
 (function(w) {
     'use strict';
     var O = w.Fss4Overview, F = w.Fss4Failover, D = w.Fss4Diagnostics, L = w.Fss4Logs;
-    var draft = {}, preview = null, book = null, limit = null;
+    var stop = null, draft = {}, preview = null, book = null, limit = null;
     var pages = ['plan-overview','first-setup','run-detail','shunt-status','failover','check-settings','diag-path','dns-test','history-logs'];
     var labels = {yes:'是',no:'否',unknown:'未知',running:'运行中',stopped:'已停止',failed:'失败',expired:'已过期',
         not_started:'未发起',limited:'不能验证此路径',import:'请先添加节点',single:'单节点',shunt:'分流',notify:'只提醒',
-        off:'关闭',auto:'自动处理',ok:'通过',timeout:'超时',empty:'无记录',refused:'拒绝',paused:'已暂停',live:'实时',history:'历史'};
+        off:'关闭',auto:'自动处理',ok:'通过',success:'成功',registration:'登记',start:'开始',protected:'保护',rollback:'回退',timeout:'超时',empty:'无记录',refused:'拒绝',paused:'已暂停',live:'实时',history:'历史'};
     function show(v) {
         if (v === null || v === undefined || v === '') return '未知';
         return Object.prototype.hasOwnProperty.call(labels,v) ? labels[v] : String(v);
@@ -65,6 +65,8 @@
         return {table:compiled.table,epoch:request.epoch};
     }
     function render(root, page, data) {
+        if (stop) { stop(); stop = null; }
+        preview = null;
         if (pages.indexOf(page) < 0) return;
         data = data || {};
         var box = element(root,'section',undefined,'fss4-notice fss4-stage3');
@@ -117,6 +119,22 @@
             item('服务',ov.state); item('保存版 / 加载版',show(ov.saved) + ' / ' + show(ov.loaded));
             item('证据来源 / 采样时间',show(ov.source) + ' / ' + show(ov.sampledAt));
             if (ov.draft || ov.pending) item('待处理',ov.draft ? '有未提交草稿' : '已保存，等待应用');
+            var dnsInfo = output();
+            var readDns = action('核对 DNS 加载回执',function() {
+                var get = w.Fss4Transport && w.Fss4Transport.probeRouterTransport;
+                if (!get) { dnsInfo.textContent = '当前环境无法读取 DNS 回执'; return; }
+                readDns.disabled = true;
+                dnsInfo.textContent = '正在核对 DNS 组件';
+                Promise.resolve().then(function() { return get(); }).then(function(probe) {
+                    var r = O.dnsReadback(probe);
+                    if (!r) throw new Error('unavailable');
+                    dnsInfo.textContent = 'DNS 保存版 / 加载版 ' + show(r.saved) + ' / ' + show(r.loaded) +
+                        (r.plan ? ' · 方案 ' + r.plan + ' · UDP、TCP 和查询已回读' : ' · 缺少同代回执') +
+                        (r.state === 'pending' ? ' · 有待应用修改' : '') + ' · 仅限 DNS 组件';
+                }).catch(function() {
+                    dnsInfo.textContent = '未能核对 DNS 回执，运行状态未知';
+                }).then(function() { readDns.disabled = false; });
+            });
             if (page === 'plan-overview') {
                 item('模式',ov.mode); item('入口',ov.entry); item('系统代理',ov.system); item('未命中',ov.fallback);
                 item('设备数',ov.devices); item('端口',ov.ports); item('失效引用数',ov.targets === null ? null : ov.invalid);
@@ -180,16 +198,38 @@
             if (!port.value) port.value = '443';
             var family = select('地址族',[['4','IPv4'],['6','IPv6']],'family','4');
             var proto = select('协议',[['tcp','TCP'],['udp','UDP']],'protocol','tcp');
-            action('解释所选路径',function() {
+            function selection(allowSaved) {
                 var dev = targets[source.value];
-                var snapshot = q.table ? q : prediction();
-                if (!dev || !snapshot.table || !target.value) { result.textContent = '缺少设备、目标或路由表，未发起检测'; return; }
-                var req = {tableId:snapshot.table.tableId,epoch:snapshot.epoch,device:{entry:dev.entry,source4:dev.source4,mac:dev.mac,
-                    transport:proto.value,port:Number(port.value),family:family.value,domain:target.value,address:null,dnsSource:dev.dnsSource}};
+                var snapshot = q.table ? q : allowSaved ? prediction() : {};
+                if (!dev || !snapshot.table || !target.value) return null;
+                return {table:snapshot.table,query:{tableId:snapshot.table.tableId,epoch:snapshot.epoch,
+                    device:{entry:dev.entry,source4:dev.source4,mac:dev.mac,transport:proto.value,port:Number(port.value),
+                        family:family.value,domain:target.value,address:null,dnsSource:dev.dnsSource}}};
+            }
+            var probe = D.createProbe(q.probe,function() { return box.isConnected ? selection(false) : null; });
+            var generation = 0;
+            stop = function() { generation++; probe.cancel(); test.disabled = false; };
+            box.addEventListener('input',stop);
+            box.addEventListener('change',stop);
+            action('解释所选路径',function() {
+                stop();
+                var x = selection(true);
+                if (!x) { result.textContent = '缺少设备、目标或路由表，未发起检测'; return; }
+                var req = x.query, snapshot = x;
                 var v = D.inspect(req,snapshot.table,q.table ? q.observations : null,Date.now(),q.maxAgeMs || 60000), r = v.route;
                 result.textContent = r.error ? '路径不可用 · ' + r.error : (q.table ? '预测 · 版本 ' + r.revision : '已保存配置预测') + ' · ' + r.reason +
                     (r.status === 'not_entered' ? ' · 未进入' : ' · ' + (r.rule || '无规则') + ' · ' + r.path.join(' → ')) +
                     ' ｜ 已加载路由 ' + show(v.installed) + ' ｜ 主动请求 ' + show(v.request) + ' ｜ 终端 ' + show(v.client);
+            });
+            var test = action('检测所选路径',function() {
+                var current = ++generation;
+                test.disabled = true;
+                result.textContent = '正在核对所选路径';
+                probe.run().then(function(status) {
+                    if (current !== generation || !box.isConnected) return;
+                    test.disabled = false;
+                    result.textContent = '主动请求 ' + show(status) + ' · 终端仍需独立验证';
+                });
             });
         } else if (page === 'dns-test') {
             title('DNS 独立测试预检');
@@ -210,24 +250,52 @@
             title('脱敏事件 · 仅时间、版本和事件类型');
             if (!book || limit !== shared.historyLines) { limit = shared.historyLines; book = L.logs(limit); }
             var list = output();
-            function update(name) {
-                book.select(name);
-                var token = book.poll(), rows = data.events && data.events[name];
-                if (token && rows) book.accept({id:token.id,source:name,rows:rows,history:true});
+            var groupMenu, menu, sequence = 0;
+            function paint() {
                 var view = book.read();
-                list.textContent = (!rows && view.status !== 'paused' ? '未接入' : show(view.status)) +
-                    (view.truncated ? ' · 已截断' : '') + ' · ' + view.items.length + ' 条\n' +
-                    view.items.slice(-20).map(function(r) {return [r.at,r.version,r.event].join(' · ');}).join('\n');
+                list.textContent = show(view.status) + (view.truncated ? ' · 已截断' : '') +
+                    ' · ' + view.items.length + ' 条\n' + view.items.slice(-20).map(function(r) {
+                        return [show(r.time || r.at),'版本 ' + show(r.version),show(r.event)].join(' · ');
+                    }).join('\n');
                 list.style.whiteSpace = 'pre-wrap';
             }
-            var menu = select('来源',L.sources.map(function(k,i) {
+            function update(name) {
+                sequence++;
+                book.select(name);
+                if (groupMenu) groupMenu.parentNode.hidden = name !== 'resolver';
+                var token = book.poll(), rows = data.events && data.events[name];
+                if (token && rows) book.accept({id:token.id,source:name,rows:rows,history:true});
+                paint();
+                if (token && !rows && book.read().status === 'empty') list.textContent = '点击读取当前来源的历史';
+            }
+            function refresh() {
+                if (book.read().status === 'paused') return;
+                var id = ++sequence;
+                list.textContent = '正在读取脱敏历史';
+                book.refresh(w.fetch && w.fetch.bind(w),groupMenu.value).then(function() {
+                    if (id === sequence && box.isConnected) paint();
+                });
+            }
+            menu = select('来源',L.sources.map(function(k,i) {
                 return [k,['插件','订阅','国外','国内','DIG','解析'][i]];
             }),'log','plugin',update);
+            groupMenu = select('解析分组',L.groups.map(function(k,i) {
+                return [k,['CDN','Apple 中国','Google 中国','GFWList','CHNList'][i]];
+            }),'resolverGroup','cdn',function() {
+                sequence++;
+                book.resetSource('resolver');
+                update(menu.value);
+            });
             update(menu.value);
-            action('暂停 / 恢复',function() { book.pause(book.read().status !== 'paused'); update(menu.value); });
+            stop = function() { sequence++; book.select(menu.value); };
+            action('暂停 / 恢复',function() {
+                book.pause(book.read().status !== 'paused');
+                update(menu.value);
+            });
+            action('读取当前来源的历史',refresh);
             action('下载当前来源的脱敏历史',function() {
                 var file = book.download(0,9007199254740991);
-                if (!file || !file.items.length || !data.events || !data.events[menu.value]) { list.textContent = '当前来源无可下载的历史'; return; }
+                if (!file || !file.items.length) { list.textContent = '当前来源无可下载的历史'; return; }
                 var a = box.ownerDocument.createElement('a');
                 a.href = w.URL.createObjectURL(new w.Blob([JSON.stringify(file)],{type:'application/json'}));
                 a.download = 'history-' + file.source + '.json'; a.click();
