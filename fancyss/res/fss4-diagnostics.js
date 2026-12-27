@@ -84,7 +84,9 @@
     // selected host would test the browser, not the specified LAN device.
     function createProbe(send, current, clock) {
         var flow = session(), active = null;
-        clock = clock || {now:Date.now, set:setTimeout, clear:clearTimeout};
+        clock = clock || {now:Date.now,
+            set:function(fn,ms) { return setTimeout(fn,ms); },
+            clear:function(id) { clearTimeout(id); }};
         function cancel() {
             if (active) active.end('cancelled',true);
             flow.leave();
