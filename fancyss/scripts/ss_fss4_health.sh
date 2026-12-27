@@ -1519,6 +1519,102 @@ fss4_health_handoff() (
 	fss4_health_run_method "health.handoff"
 )
 
+# Bind a real status-tool snapshot to a trusted collector observation. The
+# public status file alone cannot select the policy, identity or generation.
+# Run with #107 fd 9 held. No URL, raw result or credentials go to the worker.
+fss4_health_status_tick() (
+	umask 077
+	local state="$1" context="$2" jq_bin work status digest lock
+	lock="$(fss4_pick_flock)" && "$lock" -n 9 || return 1
+	jq_bin="$(fss4_health_pick_jq)" || return 1
+	work="$(fss4_mktemp_dir fss4-collector)" || return 1
+	trap 'rm -rf "$work"' EXIT
+	status=/tmp/upload/ss_status_daemon.json
+	if [ "${FSS4_TEST_MODE:-0}" = 1 ]; then status="$3"; fi
+	fss4_health_read_json_file "$jq_bin" "$context" "$work/context" || return 1
+	digest=
+	if [ -f "$status" ] && [ ! -L "$status" ] && [ "$(stat -c %s "$status")" -le 131072 ] &&
+		cp "$status" "$work/input" && fss4_health_read_json_file "$jq_bin" "$work/input" "$work/result"; then
+		digest="$(fss4_sha256_stdin < "$work/input")" || return 1
+	else
+		printf '{}\n' > "$work/result"
+	fi
+	"$jq_bin" -ce --arg digest "$digest" --slurpfile snapshot "$work/result" '
+		. as $ctx | .statusBinding as $b | .meta[.system] as $m |
+		[$snapshot[0].results[]? | objects | select(.name=="foreign4")] as $rows |
+		$rows[0] as $r |
+		.currentSample = (if ($digest|length)!=64 or $digest!=$b.sha256 or
+			$b.epoch!=$ctx.currentEpoch or $b.uid!=$ctx.system or
+			$b.processVerified!=true or $b.listenerVerified!=true or $b.method!="http204" or
+			$b.connectionDigest!=$m.connectionDigest or $b.chainDigest!=$m.chainDigest or
+			($b.target|type)!="string" or ($b.target|test("^[A-Za-z0-9_-]{1,64}$")|not) or
+			($b.monoMs|type)!="number" or $b.monoMs>$ctx.nowMs or $ctx.nowMs-$b.monoMs>=10000 or
+			($rows|length)!=1 or
+			((($r.ok==true and ($r.status_code==200 or $r.status_code==204) and
+				($r.elapsed_ms|type)=="number" and $r.elapsed_ms>=0) or
+				($r.ok==false and $r.status_code==0 and $b.failure=="timeout"))|not)
+			then null
+			else {sampleId:$b.sampleId,seq:$b.seq,epoch:$b.epoch,source:"system",family:"4",batchId:null,
+				uid:$b.uid,target:$b.target,method:$b.method,protocol:$m.protocol,
+				connectionDigest:$m.connectionDigest,chainDigest:$m.chainDigest,
+				sampledAt:$b.sampledAt,monoMs:$b.monoMs,layer:"transport",
+				result:(if $r.ok then "ok" else "timeout" end),
+				latencyMs:(if $r.ok then ($r.elapsed_ms|round) else null end)} end)
+		| del(.statusBinding)' "$work/context" > "$work/tick" || return 1
+	fss4_health_worker_tick "$state" "$work/tick"
+)
+
+# Private #107 driver. This module and the executor are deliberately absent
+# from the device packages until the real write scope is separately accepted.
+# A durable claim precedes confirm. A replay can only query the original ID.
+fss4_health_dispatch_pending() (
+	umask 077
+	local state="$1" context="$2" jq_bin lock work txn
+	[ "${FSS4_TEST_MODE:-0}" = 1 ] && [ -n "${FSS4_MOCK_STORE_FILE:-}" ] || return 1
+	txn="${FSS4_TXN_SH:-}"
+	[ -f "$txn" ] && [ "${txn##*/}" = ss_fss4_txn.sh ] || return 1
+	jq_bin="$(fss4_health_pick_jq)" && lock="$(fss4_pick_flock)" || return 1
+	work="$(fss4_mktemp_dir fss4-dispatch)" || return 1
+	trap 'rm -rf "$work"' EXIT
+	fss4_health_read_json_file "$jq_bin" "$state" "$work/state" || return 1
+	"$jq_bin" -ce 'select(.format==1 and (.pending.requestId|type)=="string") |
+		{v:1,kind:"request",method:"change.query",data:{requestId:.pending.requestId}}' "$work/state" > "$work/query" || return 1
+	if ! "$jq_bin" -e '.dispatch != null' "$work/state" >/dev/null; then
+		fss4_health_read_json_file "$jq_bin" "$context" "$work/context" || return 1
+		printf '%s\n' "$FSS4_HEALTH_PURE_JQ" > "$work/recheck.jq" || return 1
+		cat >> "$work/recheck.jq" <<'JQ'
+.[0] as $st | .[1] as $c | $st.pending as $p |
+select($c.policyConfirmed==true and $c.policy==$st.policy and $c.policyVersion==$st.policyVersion and
+       $c.policy.mode=="auto" and $c.policy.action=="switch" and $c.policy.grantId==$c.grant.grantId and
+       $c.schema==$st.schema and $c.currentEpoch==$p.epoch and $c.nowMs >= $st.startedAtMs and
+       $c.nowMs-$st.startedAtMs < 10000 and $c.requestId==$p.requestId and ($c.round.eventId|hl_is_id) and $c.round.sampleId==$p.sampleId) |
+hl_handoff({ctx:$c,req:{eventId:$c.round.eventId,sampleId:$p.sampleId,epoch:$p.epoch,
+   grantId:$c.policy.grantId,candidate:$p.candidate,verifiedPathDigest:$p.verifiedPathDigest,
+   followOwners:$p.followOwners,proofId:$p.proofId}}) |
+select(.out.decision=="submitted" and .plan==$p and .previewRequest.data.scope==["shunt.apply"]) | .previewRequest
+JQ
+		"$jq_bin" -ces -f "$work/recheck.jq" "$work/state" "$work/context" > "$work/request" || return 1
+		sh "$txn" change.preview < "$work/request" > "$work/plan" || return 1
+		"$jq_bin" -ce --slurpfile s "$work/state" '
+			select(.kind=="response" and .method=="change.preview" and
+			   (.data.planId|type)=="string" and (.data.inputDigest|type)=="string") |
+			{v:1,kind:"request",method:"change.confirm",data:{planId:.data.planId,
+			 inputDigest:.data.inputDigest,requestId:$s[0].pending.requestId}}' "$work/plan" > "$work/confirm" || return 1
+		[ -n "$FSS4_LOCK_FILE" ] && [ ! -L "$FSS4_LOCK_FILE" ] || return 1
+		(
+			"$lock" -n 9 || exit 1
+			fss4_health_read_json_file "$jq_bin" "$state" "$work/locked" &&
+			fss4_health_read_json_file "$jq_bin" "$context" "$work/bound" &&
+			"$jq_bin" -es '.[0]==.[1] and .[2]==.[3]' "$work/state" "$work/locked" "$work/context" "$work/bound" >/dev/null &&
+			"$jq_bin" -ce --slurpfile claim "$work/confirm" '{nextCtx:(. + {dispatch:$claim[0].data})}' "$work/state" > "$work/next" &&
+			fss4_health_persist_state "$jq_bin" "$work/next" "$state"
+		) 9>>"$FSS4_LOCK_FILE" || return 1
+		# Let the transaction executor acquire the unified lock itself.
+		sh "$txn" change.confirm < "$work/confirm" > "$work/receipt" || :
+	fi
+	sh "$txn" change.query < "$work/query"
+)
+
 # One tick per completed server-side sample. This is a sourced helper for
 # the private #109 collector, never a browser RPC or a cron registration.
 # The collector holds #107 fd 9 while refreshing its trusted snapshot,
@@ -1560,8 +1656,8 @@ def tick_handoff($c; $s; $next; $d):
       else tick_result($next; "hold"; ($h.fault.code // "PROOF_REQUIRED")) end;
 def tick_reconcile($old; $c):
     $c.receipt as $r | $old.pending as $p
-    | if $r.requestId == $p.requestId and $r.planId == $p.planId and
-         $r.inputDigest == $p.inputDigest and $r.verified == true and
+    | if $r.requestId == $p.requestId and $r.planId == ($old.dispatch.planId // $p.planId) and
+         $r.inputDigest == ($old.dispatch.inputDigest // $p.inputDigest) and $r.verified == true and
          $r.followPathDigests == $p.followPathDigests and $r.fixedUnchanged == true and
          $r.epoch == $c.currentEpoch and $r.epoch.bootId == $p.epoch.bootId and
          ($r.endMonoMs | hl_is_uint) and $r.endMonoMs >= $old.startedAtMs and $r.endMonoMs <= $c.nowMs and
@@ -1571,7 +1667,7 @@ def tick_reconcile($old; $c):
           or ($r.status == "restored" and $r.system == $p.oldSystem and $r.backup == $p.oldBackup))
       then hl_action_outcome($old.health; {endMonoMs:$r.endMonoMs}) as $out
       | tick_result(($old | .health = $out.state | .lastRequestId = $p.requestId |
-          .pending = null | del(.startedAtMs)); "hold"; "COOLDOWN")
+          .pending = null | del(.startedAtMs,.dispatch)); "hold"; "COOLDOWN")
       else tick_result($old; "hold"; "QUERY_ORIGINAL") end;
 .[0] as $old | .[1] as $c | $c.policy as $p | $c.currentEpoch as $ep | $c.currentSample as $s
 | if ($old != null and ($old.format != 1 or ($old.health | type) != "object" or
