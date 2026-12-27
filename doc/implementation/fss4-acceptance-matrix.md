@@ -3,7 +3,7 @@
 This companion guide documents the machine-validated acceptance matrix in
 `doc/implementation/fss4-acceptance-matrix.json` and the deterministic fixed dataset
 library in `tests/fss4_baseline_fixtures.py` for **Epic `#80` / Issue `#93`**
-(baseline `next/4.0 @ b015d19`, compatibility target **3.6.10** across
+(baseline `next/4.0 @ 0628ef5`, compatibility target **3.6.10** across
 `hnd_full`, `hnd_lite`, `hnd_v8_full`, `hnd_v8_lite`).
 
 ## 1. Fixed Dataset Library (`tests/fss4_baseline_fixtures.py`)
@@ -67,20 +67,34 @@ Allowed status values are strictly `pass`, `fail`, `untested`, and `not_applicab
 - **Design/source pass != runtime or hardware pass**: `runtime_loaded: "pass"` requires non-empty non-TBD `runtimeEvidence` (`commit`, `device`, `firmware`, `loadedRevision`, `evidencePath`); `hardware: "pass"` requires non-empty non-TBD `hardwareEvidence` (`commit`, `packageDigest`, `device`, `firmware`, `evidencePath`).
 - **`releaseReady` stays `false` (`BLOCKED`)** until ALL 29 `#93` predecessors (P0 + P1), all 80 Phase 0 cases, all 9 scenarios, 7 decisions, 10 cross-page checks, 28 applicable lifecycle rows, confirmed 3.6.10 performance thresholds (`minRuns >= 5`), and authorized router hardware checks pass.
 
-### Snapshot Summary at `next/4.0 @ b015d19`
+### Snapshot Summary at `next/4.0 @ 0628ef5`
 
 | Scope | `source` | `packaged` | `runtime_loaded` | `hardware` |
 | --- | --- | --- | --- | --- |
 | Phase 0 (`#106`–`#109`, 4 issues / 80 cases) | 4 pass | 2 pass, 2 N/A | 4 untested | 4 untested |
 | Phase 1 (`#84`, `#81`, `#82`, `#89`, `#92`) | 5 pass | 5 pass | 5 untested | 5 untested |
 | Phase 2 (11 issues: `#86`–`#88`, `#90`, `#96`–`#102`) | 11 pass | 11 pass | 11 untested | 11 untested |
-| Phase 3 (9 issues: `#83`, `#85`, `#91`, `#103`–`#105`, `#124`–`#126`) | 9 untested | 9 untested | 9 untested | 9 untested |
+| Phase 3 (9 issues: `#83`, `#85`, `#91`, `#103`–`#105`, `#124`–`#126`) | 4 pass / 5 untested | 4 pass / 5 untested | 9 untested | 9 untested |
 | Phase 4 (`#93` release gate; PR1 scaffold + cross-page CI pass) | 1 untested | 1 untested | 1 untested | 1 untested |
-| **Total (30 sub-issues)** | **20 pass / 10 untested** | **18 pass / 2 N/A / 10 untested** | **30 untested** | **30 untested** |
+| **Total (30 sub-issues)** | **24 pass / 6 untested** | **22 pass / 2 N/A / 6 untested** | **30 untested** | **30 untested** |
 
 Note: Within the 80 Phase 0 cases, `S107-10` (`profile:A` save/sync) remains honestly marked `untested` for the shell executor (`ss_fss4_change.sh` mock scope) even though the `#98` JS workbench (`tests/fss4_subscribe.js`) passes; `S108-05..08` / `S108-20` mark `packaged: "not_applicable"` because live DNS/shunt execution exercises unpackaged mock executors (`ss_fss4_dns.sh`/`ss_fss4_shunt.sh`).
 
 Release Gate Verdict: **`BLOCKED`** (`phase3_incomplete`, `real_router_hardware_untested`, `performance_thresholds_unconfirmed`).
+
+### Batch 3.1-R · 复审与实机复核
+
+本轮只核对源码回放、受控故障注入和四包前端资产。模拟 Shell 执行器不随包发布。以各包的 `browser-evidence.json` 核对下面的 12 条用例，加上原 9 条，每包独立执行 21 条。每包 84 项导航检查另计。离线跨页结果不替代 9 个 Canvas 场景、10 项 Epic 检查、运行版回读或授权实机结果。
+
+| 关联与修复 | 离线跨页用例 | 实机操作与应保留的证据 | 实机状态 |
+| --- | --- | --- | --- |
+| #82 × #124 · #178 / #182 | `shunt-hot`、`shunt-rollback`、`shunt-reconnect` | 仅切换 IPv4 落地，核对共用前置、固定出口和 IPv6 标签。第二张表失败后核对逆序补偿、残留例外和保护链。断线查原单，确认执行至多一次。 | 未测 |
+| #102 × #125 · #176 / #181 | `dns-plan`、`dns-tcp-loss`、`dns-wan6` | 两套解析方案各测 A、AAAA、UDP、TCP 和真实应答。中断单协议保留旧组。重拨期间注入旧回调，恢复后仅发布当前代一次，持久开关保持。 | 未测 |
+| #104 × #89 · #177 / #180 | `backup-reference`、`backup-lite`、`backup-protected` | 两种存储各用旧格式与 JSON 导入失效引用，核对 Full→Lite 隔离与阻断。恢复中断后查原单，复检活动引用，无法证明时保留恢复点与保护。 | 未测 |
+| #105 × #124 · #175 / #183 | `cron-collision`、`cron-downgrade`、`cron-stopped` | 重启与同步相撞只排队或拒绝。禁用热重载能力，记录降级原因和实际路径。队列等待时停服，冲突解除后核对进程仍停用。 | 未测 |
+| #126 · #184 | 独立只读预检，另计 48 组组合 | 整包、Xray、规则分别核对原启停及 /data 可用性，保存三处分区预算与回退文件摘要。缺文件、错架构或不足一字节均应在停服、删除和登记前终止。跨进程交接、版本登记修复和旧程序恢复另行验收。 | 未测 |
+
+每条按下方模板填入提交、包摘要、机型、固件、存储、入口、操作、预期和实测路径，附脱敏回执及恢复证据。设备执行前确认独立恢复点和授权。任何未授权出口变化、无法验证回退或误报加载均阻断放行。
 
 ## 4. Authorized Router Hardware & Performance Record Template
 
