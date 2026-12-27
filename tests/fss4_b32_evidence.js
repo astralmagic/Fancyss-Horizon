@@ -1,0 +1,14 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {existsSync} = require('node:fs');
+const matrix = require('../doc/implementation/fss4-acceptance-matrix.json');
+const {stage3} = require('./fss4_stage3_browser');
+assert.equal(new Set(stage3).size,9);
+for (const issue of [126,83,85,91,103]) {
+    const row = matrix.subIssues.find(item => item.issue === issue);
+    assert.ok(row.partialEvidence.length >= 2);
+    for (const file of row.partialEvidence) assert.ok(existsSync(file),file);
+    assert.ok(Object.values(row.layers).every(s => s === 'untested'),issue);
+}
+assert.equal(matrix.releaseGate.releaseReady,false);
+console.log('PASS #93 partial results kept separate from hardware and release credit');

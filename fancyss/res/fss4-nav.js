@@ -41,7 +41,7 @@ var PAGE_ROWS = [
 	["ipv6", "network", "dual", "IPv6", 88, "IPv6 代理与出口优先级，并提供 DNS 页节点解析限制与 ChinaDNS 交叉入口。"],
 	["webrtc", "network", "rtc", "WebRTC", 90, "WebRTC 防泄漏行为、转发节点与 IPv6 联动范围。"],
 	["diag-path", "diag", "diag", "路径诊断", 91, "按入口、规则、出口与 DNS 分层核对预测、已加载与真实探测证据。"],
-	["failover", "diag", "fail", "故障转移", 83, "故障开关、触发阈值与切换动作；保留原保存本页设置按钮。"],
+	["failover", "diag", "fail", "故障转移", 83, "故障开关、触发阈值与切换动作；本页提供策略预演，未开放单独写入。"],
 	["check-settings", "diag", "checks", "检测设置", 91, "检测间隔、状态历史保留数与运行状态检测模式。"],
 	["dns-test", "diag", "dig", "DNS 测试", 103, "五组快捷解析测试、DIG 自定义测试与 dnsmasq 重启入口。"],
 	["history-logs", "diag", "logs", "历史与日志", 103, "插件/订阅日志切换、国内外历史状态及 DIG/解析日志下载。"],
@@ -1653,6 +1653,9 @@ function createController(env) {
 			html += '<div class="fss4-notice ' + (skipCount ? "fss4-notice-warn" : "") + '"><strong>[' + (skipCount ? "提示" : "状态") + ']</strong> 当前勾选了 ' + skipCount + ' 项“跳过启动检查”。跳过的检查会减少启动成功证据，文案明确标记，不只靠颜色区分。</div>' + grid(optPairs);
 		}
 		slot.innerHTML = html;
+		if (win.Fss4Stage3 && typeof win.Fss4Stage3.render === "function") {
+			win.Fss4Stage3.render(slot, page.id, win.fss4Stage3Evidence);
+		}
 	}
 
 	function getAttrSafe(el, name) { return el && el.getAttribute ? (name === "value" ? el.value : el.getAttribute(name)) : ""; }
@@ -2021,7 +2024,10 @@ function createController(env) {
 		if (applyBtn && dock && applyBtn.parentNode !== dock) dock.appendChild(applyBtn);
 		if (dock) dock.style.display = page.showApply ? "block" : "none";
 		var failoverSave = byId("ss_failover_save");
-		if (failoverSave) failoverSave.style.display = page.id === "failover" ? "inline-block" : "none";
+		if (failoverSave) {
+			failoverSave.style.display = page.id === "failover" ? "inline-block" : "none";
+			if (win.Fss4Stage3) failoverSave.value = "预演本页设置";
+		}
 	}
 
 	function updatePrimaryNav() {
