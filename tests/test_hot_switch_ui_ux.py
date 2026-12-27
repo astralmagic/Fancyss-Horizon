@@ -124,12 +124,48 @@ class HotSwitchUiUxTests(unittest.TestCase):
                 self.assertIn("quick_switch_node", stripped_asp)
                 self.assertIn("classify_fast_action_log", stripped_asp)
 
+    def test_hot_switch_install_and_reset_preserve_opt_out(self) -> None:
+        install = (ROOT / "fancyss/install.sh").read_text(encoding="utf-8")
+        default = next(line for line in install.splitlines() if "dbus set ss_basic_xray_node_hot_switch=" in line)
+        reset = self.ss_conf_text.split("remove_now(){", 1)[1].split("\n}", 1)[0]
+        # ss_base.sh exported the old value before remove_now clears DBus.
+        # Exercise both paths without starting or stopping any actual service.
+        stubs = r"""
+dbus() {
+    case "$1:$2" in
+        get:ss_basic_xray_node_hot_switch) printf '%s' "$stored" ;;
+        set:ss_basic_xray_node_hot_switch=*) stored=${2#*=} ;;
+    esac
+}
+echo_date() { :; }
+sh() { :; }
+get_pkg_type() { :; }
+fss_cleanup_acl_default_port_keys() { :; }
+clear_ss_config_storage() { stored=""; }
+"""
+        for path, action in (("install", default), ("reset", reset)):
+            for old, expected in (("", "1"), ("0", "0"), ("1", "1")):
+                with self.subTest(path=path, old=old):
+                    script = stubs + f"""
+stored='{old}'
+export ss_basic_xray_node_hot_switch="$stored"
+apply_defaults() {{
+{action}
+}}
+apply_defaults
+printf '%s' "$stored"
+"""
+                    result = subprocess.run(["sh"], input=script, capture_output=True, text=True, timeout=10, check=True)
+                    self.assertEqual(result.stdout, expected)
+
     def test_skin_css_settings_toggle_and_backend_light_log_marker(self) -> None:
         self.assertRegex(
             self.asp_text,
-            r"id:'ss_basic_xray_node_hot_switch',\s*type:'checkbox',\s*value:false",
+            r"id:'ss_basic_xray_node_hot_switch',\s*type:'checkbox',\s*value:true",
         )
-        self.assertIn("dbus set ss_basic_xray_node_hot_switch=0", self.ss_conf_text)
+        self.assertIn("dbus set ss_basic_xray_node_hot_switch=1", self.ss_conf_text)
+        install_text = (ROOT / "fancyss/install.sh").read_text(encoding="utf-8")
+        self.assertIn("dbus set ss_basic_xray_node_hot_switch=1", install_text)
         self.assertIn('<div id="fss_hot_switch_toast" class="fss-hot-toast"', self.asp_text)
         self.assertIn(
             '[reload-node] 节点轻量切换完成（节点 #${target_id}，light，已复用防火墙、ipset 与 DNS 服务）。',
@@ -210,6 +246,7 @@ fields.ss_basic_proxy_ipv6_priority.value = "override";
 fields.ss_basic_block_webrtc_action.value = "reject";
 fields.ss_basic_block_webrtc_ports.value = "common";
 fields.ss_basic_block_webrtc_ipv6.checked = true;
+fields.ss_basic_xray_node_hot_switch.checked = true;
 
 var db_ss = {{
     ss_basic_enable: "1",
@@ -263,22 +300,24 @@ function push_data(script, arg, obj) {{
 {router_code}
 {js_code}
 
-// Case 1: Upgraded user without ss_basic_xray_node_hot_switch key; checkbox unchecked -> pure reload_node, no Waiting reset
+// Case 1: Upgraded user without ss_basic_xray_node_hot_switch key; checkbox checked (default true) -> pure reload_node, no Waiting reset
 save();
 const case1 = calls.pop();
 
-// Case 2: init_global_form_options normalizes undefined -> "0"
+// Case 2: init_global_form_options normalizes undefined -> "1" and checks the box
+fields.ss_basic_xray_node_hot_switch.checked = false;
 init_global_form_options(db_ss);
 const normalizedVal = db_ss["ss_basic_xray_node_hot_switch"];
+const normalizedChecked = fields.ss_basic_xray_node_hot_switch.checked;
 
-// Case 3: User checks ss_basic_xray_node_hot_switch -> forces full "start" and DOES call set_ss_status_waiting
-fields.ss_basic_xray_node_hot_switch.checked = true;
+// Case 3: User unchecks ss_basic_xray_node_hot_switch -> forces full "start" and DOES call set_ss_status_waiting
+fields.ss_basic_xray_node_hot_switch.checked = false;
 save();
 const case3 = calls.pop();
 
-// Case 4: Saved as "1", user unchecks -> forces full "start"
-db_ss["ss_basic_xray_node_hot_switch"] = "1";
-fields.ss_basic_xray_node_hot_switch.checked = false;
+// Case 4: Saved as "0", user re-checks -> forces full "start"
+db_ss["ss_basic_xray_node_hot_switch"] = "0";
+fields.ss_basic_xray_node_hot_switch.checked = true;
 fields.ssconf_basic_node.value = "1";
 save();
 const case4 = calls.pop();
@@ -306,8 +345,21 @@ fields.ssconf_basic_node.value = "2";
 save();
 const case6AfterFinished = calls.pop();
 
+const restored = ["", null, "0", "1"].map(value => {{
+    db_ss.ss_basic_xray_node_hot_switch = value;
+    fields.ss_basic_xray_node_hot_switch.checked = value === "1";
+    init_global_form_options(db_ss);
+    const normalized = db_ss.ss_basic_xray_node_hot_switch;
+    // A later background refresh can restore the raw, unnormalized key.
+    db_ss.ss_basic_xray_node_hot_switch = value;
+    save();
+    const request = calls.pop();
+    return [normalized, fields.ss_basic_xray_node_hot_switch.checked, request.arg,
+            Object.hasOwn(request.obj, "ss_basic_xray_node_hot_switch")];
+}});
+
 process.stdout.write(JSON.stringify({{
-    case1, normalizedVal, case3, case4, failedRet, submitFlagAfterValidationFail,
+    case1, normalizedVal, normalizedChecked, case3, case4, failedRet, submitFlagAfterValidationFail, restored,
     h1: {{
         blockedWhileHot,
         blockedWhileActive,
@@ -322,13 +374,20 @@ process.stdout.write(JSON.stringify({{
         self.assertEqual(out["case1"]["actionCode"], "29")
         self.assertEqual(out["case1"]["submitFlag"], "1")
         self.assertEqual(out["case1"]["statusWaitingCalls"], 0)
-        self.assertEqual(out["normalizedVal"], "0")
+        self.assertEqual(out["normalizedVal"], "1")
+        self.assertTrue(out["normalizedChecked"])
+        self.assertEqual(out["restored"], [
+            ["1", True, "reload_node", False],
+            ["1", True, "reload_node", False],
+            ["0", False, "reload_node", False],
+            ["1", True, "reload_node", False],
+        ])
         self.assertEqual(out["case3"]["arg"], "start")
-        self.assertEqual(out["case3"]["obj"]["ss_basic_xray_node_hot_switch"], "1")
+        self.assertEqual(out["case3"]["obj"]["ss_basic_xray_node_hot_switch"], "0")
         self.assertEqual(out["case3"]["actionCode"], "2")
         self.assertEqual(out["case3"]["statusWaitingCalls"], 1)
         self.assertEqual(out["case4"]["arg"], "start")
-        self.assertEqual(out["case4"]["obj"]["ss_basic_xray_node_hot_switch"], "0")
+        self.assertEqual(out["case4"]["obj"]["ss_basic_xray_node_hot_switch"], "1")
         self.assertFalse(out["failedRet"])
         self.assertEqual(out["submitFlagAfterValidationFail"], "0")
         self.assertFalse(out["h1"]["blockedWhileHot"])

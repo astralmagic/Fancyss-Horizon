@@ -1621,7 +1621,7 @@ prepare_system() {
 	set_default "ss_basic_fp_reuse_chnroute" "0"
 	set_default "ss_basic_fp_reuse_xray" "0"
 	set_default "ss_basic_fp_reuse_airport_dns" "0"
-	set_default "ss_basic_xray_node_hot_switch" "0"
+	set_default "ss_basic_xray_node_hot_switch" "1"
 	normalize_server_resolv_mode
 	
 	# 0. set skin, 不管是否能启动成功，都检测下皮肤是否正确，如果不对，则设置下皮肤
@@ -3739,7 +3739,7 @@ fss_fp_xray_input_sig() {
 		printf 'relays=%s\n' "${relays}"
 		printf 'memlim=%s\n' "${memlim}"
 		printf 'asset_dir=%s\n' "${asset_dir}"
-		printf 'hot_switch=%s\n' "${ss_basic_xray_node_hot_switch:-0}"
+		printf 'hot_switch=%s\n' "${ss_basic_xray_node_hot_switch:-1}"
 		printf 'json_sig=%s\n' "${s_json}"
 	} | fss_fp_hash_stdin
 }
@@ -6042,7 +6042,7 @@ can_reuse_wan_xray_config() {
 		return 1
 	fi
 	if [ "${ss_basic_mode:-2}" != "7" ]; then
-		if [ "${ss_basic_xray_node_hot_switch:-0}" = "1" ]; then
+		if [ "${ss_basic_xray_node_hot_switch:-1}" = "1" ]; then
 			if [ "${ss_basic_type:-}" != "0" ] || [ "${ss_basic_ss_obfs:-}" != "tls" ]; then
 				if ! run jq -e '
 					(.api.tag // "") == "api"
@@ -6450,7 +6450,7 @@ fss_xray_attach_hot_switch_skeleton() {
 
 	[ -f "${config_file}" ] || return 1
 	[ "${ss_basic_mode:-2}" != "7" ] || return 0
-	[ "${ss_basic_xray_node_hot_switch:-0}" = "1" ] || return 0
+	[ "${ss_basic_xray_node_hot_switch:-1}" = "1" ] || return 0
 	if [ "${ss_basic_type:-}" = "0" ] && [ "${ss_basic_ss_obfs:-}" = "tls" ]; then
 		return 0
 	fi
@@ -13733,7 +13733,7 @@ reload_iptables_only() {
 	set_default "ss_basic_fp_reuse_chnroute" "0"
 	set_default "ss_basic_fp_reuse_xray" "0"
 	set_default "ss_basic_fp_reuse_airport_dns" "0"
-	set_default "ss_basic_xray_node_hot_switch" "0"
+	set_default "ss_basic_xray_node_hot_switch" "1"
 	if [ "${ss_basic_udpoff}" != "1" -a "${ss_basic_udpall}" != "1" ]; then
 		ss_basic_udpoff=1
 		ss_basic_udpall=0
@@ -14482,7 +14482,7 @@ firewall_profile_matches() {
 	# Allow only when caller explicitly requests non-Mode-7 P1 zero-restart hot switch and both
 	# active and target firewall profiles remain on dedicated tproxy_v6 (port 3334 unchanged).
 	if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-}" = "node" ]; then
-		if [ "${allow_ipv6_node_hot}" != "1" ] || [ "${ss_basic_mode:-2}" = "7" ] || [ "${ss_basic_xray_node_hot_switch:-0}" != "1" ]; then
+		if [ "${allow_ipv6_node_hot}" != "1" ] || [ "${ss_basic_mode:-2}" = "7" ] || [ "${ss_basic_xray_node_hot_switch:-1}" != "1" ]; then
 			return 1
 		fi
 	fi
@@ -14778,7 +14778,7 @@ reload_node_only() {
 		echo_date "[reload-node] IPv6 运行状态目录预检未通过，回退完整重启。"
 		return 1
 	fi
-	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_xray_node_hot_switch:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-}" = "node" ]; then
+	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_xray_node_hot_switch:-1}" = "1" ] && [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && [ "${ss_basic_proxy_ipv6_outbound:-}" = "node" ]; then
 		_ipv6_node_hot_only="1"
 	fi
 	if ! firewall_profile_matches "${_ipv6_node_hot_only}"; then
@@ -14824,8 +14824,8 @@ reload_node_only() {
 		esac
 	fi
 
-	# Tier 1b (hot): Non-Mode-7 Xray API zero-restart single-node outbound switch (opt-in via ss_basic_xray_node_hot_switch=1)
-	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_xray_node_hot_switch:-0}" = "1" ] && [ -x "${hot_single}" ]; then
+	# Tier 1b (hot): Non-Mode-7 Xray API zero-restart single-node outbound switch (default on via ss_basic_xray_node_hot_switch=1)
+	if [ "${ss_basic_mode}" != "7" ] && [ "${ss_basic_xray_node_hot_switch:-1}" = "1" ] && [ -x "${hot_single}" ]; then
 		case "${target_id}" in
 		''|*[!0-9]*)
 			;;
