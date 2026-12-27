@@ -628,7 +628,7 @@ class Fss4UpdateTests(unittest.TestCase):
         self.assert_plan_valid(plan, scope)
         return plan
 
-    def start_hold_and_kill(self, sc: Scenario, plan: dict, rid: str, hold_stage: str, extra_env: dict | None = None):
+    def start_held_update(self, sc: Scenario, plan: dict, rid: str, hold_stage: str, extra_env: dict | None = None):
         token = sc.dir / f"hold_{rid}_{time.time_ns()}.token"
         env = dict(sc.env, FSS4_HOLD_TOKEN=str(token), FSS4_HOLD_STAGE=hold_stage, FSS4_TEST_MODE="1")
         if extra_env:
@@ -652,6 +652,10 @@ class Fss4UpdateTests(unittest.TestCase):
                 proc.wait()
                 self.fail("hold stage timeout")
             time.sleep(0.05)
+        return proc, token, req
+
+    def start_hold_and_kill(self, sc: Scenario, plan: dict, rid: str, hold_stage: str, extra_env: dict | None = None):
+        proc, token, _ = self.start_held_update(sc, plan, rid, hold_stage, extra_env)
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait(timeout=10)
         proc.stdout.close()
@@ -1441,9 +1445,51 @@ class Fss4UpdateTests(unittest.TestCase):
                 self.assertEqual(cs.read_store()["savedRevision"], 13)
                 self.assertEqual(cs.counters()["replacements"], 1)
                 if mode_name == "same_rid":
+                    # A duplicate can observe an active writer after the bounded
+                    # wait. Validate that progress, then demand the same final
+                    # receipt as the writer. Never count progress as success.
+                    completed = []
                     for o in outs:
-                        if o.get("kind") == "response":
-                            self.assert_receipt(o, "change.confirm", "loaded")
+                        receipt = self.assert_receipt(o, "change.confirm", rid=rids[0])
+                        if receipt["state"] == "loaded":
+                            completed.append(receipt)
+                        else:
+                            self.assertIn(receipt["state"], ("accepted", "saved", "loading"))
+                            self.assertEqual(receipt["nextAction"], "query")
+                            self.assertEqual(receipt["loadedRevision"], 12)
+                    self.assertTrue(completed, outs)
+                    final = self.assert_receipt(cs.query(rids[0])["out"], "change.query", "loaded", rid=rids[0])
+                    self.assertEqual((final["savedRevision"], final["loadedRevision"]), (13, 13))
+                    for receipt in completed:
+                        self.assertEqual(receipt, final)
+                    self.assertEqual(cs.counters()["replacements"], 1)
+
+    def test_duplicate_during_loading_queries_original(self) -> None:
+        sc = self.make_sandbox("duplicate_loading")
+        sc.set_task_id("UT-duplicate-loading")
+        plan = self.preview_ok(sc, "update.package")
+        rid = "U-duplicate-loading"
+        proc, token, payload = self.start_held_update(sc, plan, rid, "loading")
+        try:
+            # Freeze only the isolated writer group. Its descriptor still owns
+            # the lock while the second process observes the persisted stage.
+            os.killpg(proc.pid, signal.SIGSTOP)
+            duplicate = sc.call("change.confirm", raw=payload.decode(), check_scratch=False)
+            progress = self.assert_receipt(duplicate["out"], "change.confirm", "loading", rid=rid)
+            self.assertEqual(progress["nextAction"], "query")
+            self.assertEqual((progress["savedRevision"], progress["loadedRevision"]), (13, 12))
+            token.write_text("release\n")
+            os.killpg(proc.pid, signal.SIGCONT)
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+            done = self.assert_receipt(json.loads(out), "change.confirm", "loaded", rid=rid)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate(timeout=10)
+        final = self.assert_receipt(sc.query(rid)["out"], "change.query", "loaded", rid=rid)
+        self.assertEqual(done, final)
+        self.assertEqual(sc.counters()["replacements"], 1)
 
     def test_16_registration_failure_repair_scope_flow(self) -> None:
         # Transient registration failure repaired inline -> loaded, files not rolled back.
