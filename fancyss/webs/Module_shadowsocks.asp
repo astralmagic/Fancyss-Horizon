@@ -981,6 +981,7 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-dns-exec.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-backup.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-backup-ui.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-shunt-exec.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>

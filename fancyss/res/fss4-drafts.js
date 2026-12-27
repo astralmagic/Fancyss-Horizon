@@ -5,11 +5,11 @@
  */
 (function(root, factory) {
 	if (typeof module === 'object' && module.exports) {
-		module.exports = factory(require('./fss4-change.js'), require('./fss4-txn.js'));
+		module.exports = factory(require('./fss4-change.js'), require('./fss4-txn.js'), root);
 	} else {
-		root.Fss4Drafts = factory(root.Fss4Change, root.Fss4Txn);
+		root.Fss4Drafts = factory(root.Fss4Change, root.Fss4Txn, root);
 	}
-}(typeof globalThis !== 'undefined' ? globalThis : this, function(Change, Txn) {
+}(typeof globalThis !== 'undefined' ? globalThis : this, function(Change, Txn, root) {
 	'use strict';
 
 	var SCOPE_DNS_PLAN = 'dns.plan';
@@ -365,6 +365,95 @@
 		return {v: 1, method: 'change.confirm', kind: 'request', data: {
 			planId: planObj && planObj.planId, requestId: rid, inputDigest: planObj && planObj.inputDigest
 		}};
+	}
+
+	function resolveShuntExecApi(explicit) {
+		if (explicit && typeof explicit.buildCommitPreview === 'function') return explicit;
+		if (root && root.Fss4ShuntExec && typeof root.Fss4ShuntExec.buildCommitPreview === 'function') return root.Fss4ShuntExec;
+		if (typeof module === 'object' && module.exports) {
+			try {
+				var mod = require('./fss4-shunt-exec.js');
+				if (mod && typeof mod.buildCommitPreview === 'function') return mod;
+			} catch (e) { /* optional lazy linkage */ }
+		}
+		return null;
+	}
+
+	var SHUNT_EXEC_FIELD_RE = /^(ss_basic_shunt_|ss_basic_proxy_ipv6|ss_acl_|ss_basic_node_ipv4_only$|ss_basic_fw_batch_restore$|ss_basic_fp_reuse_)/;
+
+	function hasShuntExecIntents(sessionState) {
+		if (!isObj(sessionState) || !isObj(sessionState.intents)) return false;
+		var keys = Object.keys(sessionState.intents);
+		for (var i = 0; i < keys.length; i++) {
+			var it = sessionState.intents[keys[i]];
+			if (!isObj(it) || typeof it.field !== 'string') continue;
+			if (SHUNT_EXEC_FIELD_RE.test(it.field)) return true;
+		}
+		return false;
+	}
+
+	function buildDraftShuntExecPreview(sessionState, shuntCtx, overrideInput, explicitApi) {
+		var se = resolveShuntExecApi(explicitApi);
+		if (!se || typeof se.buildCommitPreview !== 'function') return null;
+		var src = isObj(overrideInput) ? overrideInput : (isObj(shuntCtx) ? shuntCtx : null);
+		if (!src && !hasShuntExecIntents(sessionState)) return null;
+		var changes = [];
+		if (isObj(sessionState) && isObj(sessionState.intents)) {
+			var iks = Object.keys(sessionState.intents).sort();
+			for (var i = 0; i < iks.length; i++) {
+				var it = sessionState.intents[iks[i]];
+				if (!isObj(it) || typeof it.field !== 'string') continue;
+				if (SHUNT_EXEC_FIELD_RE.test(it.field)) {
+					changes.push({field: it.field, before: it.before, after: it.after});
+				}
+			}
+		}
+		var planInput = src ? deepClone(src) : {
+			store: {
+				savedRevision: sessionState.savedRevision,
+				loadedRevision: sessionState.loadedRevision,
+				epoch: deepClone(sessionState.epoch),
+				kv: deepClone(sessionState.savedKv),
+				loadedKv: deepClone(sessionState.loadedKv)
+			},
+			changes: changes
+		};
+		if (src && changes.length > 0 && !Array.isArray(planInput.changes)) {
+			planInput.changes = changes;
+		}
+		var prev = se.buildCommitPreview(planInput);
+		if (typeof se.summarizePreviewForUi === 'function') {
+			return se.summarizePreviewForUi(prev);
+		}
+		return {available: true, ok: Boolean(prev.ok), writes: 0};
+	}
+
+	function buildDraftShuntExecReceipt(receipt, proof, shuntCtx, explicitApi) {
+		var se = resolveShuntExecApi(explicitApi);
+		if (!se || typeof se.normalizeReceipt !== 'function' || !isObj(receipt)) return null;
+		var ctx = isObj(shuntCtx) ? deepClone(shuntCtx) : {};
+		if (proof && typeof proof.ok === 'boolean') ctx.readbackVerified = proof.ok;
+		var norm = se.normalizeReceipt(receipt, ctx);
+		return {
+			available: true,
+			taskId: norm.taskId || norm.requestId || null,
+			requestId: norm.requestId || null,
+			state: norm.state || 'unknown',
+			targetRevision: norm.targetRevision,
+			savedRevision: norm.savedRevision,
+			loadedRevision: norm.loadedRevision,
+			loadedVerified: Boolean(norm.loadedVerified),
+			tables: Array.isArray(norm.tables) ? norm.tables : [],
+			frontIdentities: Array.isArray(norm.frontIdentities) ? norm.frontIdentities : [],
+			unreclaimedObjects: Array.isArray(norm.unreclaimedObjects) ? norm.unreclaimedObjects : [],
+			guardState: norm.guardState || 'unknown',
+			guards: norm.guards || null,
+			releaseGuard: Boolean(norm.releaseGuard),
+			rollback: norm.rollback || null,
+			evidenceLevel: norm.evidenceLevel || 'unknown',
+			nextAction: norm.nextAction || 'reconcile',
+			manualRepair: norm.manualRepair || null
+		};
 	}
 
 	function safeReceiptViewModel(env) {
@@ -957,6 +1046,8 @@
 		var lastReceiptView = null;
 		var lastReceiptTimestamp = null;
 		var lastProof = null;
+		var shuntExecCtx = isObj(opts.shuntExecContext) ? deepClone(opts.shuntExecContext) : null;
+		var shuntExecApiOpt = opts.shuntExec || null;
 		var lastPreviewEnvelope = null;
 		var lastFault = null;
 		var faultSummary = null;
@@ -1459,6 +1550,7 @@
 			copy.hotReloadFallback = fb.hotReloadFallback;
 			copy.readbackTimedOut = fb.readbackTimedOut;
 			copy.timestamp = ts;
+			copy.shuntExecReceipt = buildDraftShuntExecReceipt(receipt, proof, shuntExecCtx, shuntExecApiOpt);
 			return copy;
 		}
 
@@ -1789,6 +1881,8 @@
 				loadedRevision: lastReceiptView && own(lastReceiptView, 'loadedRevision') && lastReceiptView.kind !== 'fault' ? lastReceiptView.loadedRevision : state.loadedRevision,
 				receipt: lastReceipt ? deepClone(lastReceipt) : null,
 				receiptView: lastReceiptView ? deepClone(lastReceiptView) : null,
+				shuntExecPreview: buildDraftShuntExecPreview(state, shuntExecCtx, null, shuntExecApiOpt),
+				shuntExecReceipt: lastReceipt ? buildDraftShuntExecReceipt(lastReceipt, lastProof, shuntExecCtx, shuntExecApiOpt) : null,
 				runtimeEvidence: lastReceipt ? computeRuntimeEvidenceView(lastReceipt, lastProof) : null,
 				conflictDiffs: deepClone(conflictDiffs),
 				fault: faultSummary ? deepClone(faultSummary) : null,
@@ -2557,6 +2651,13 @@
 			getConflictDiffs: function() { return deepClone(conflictDiffs); },
 			getLastResult: function() { return lastResult; },
 			getConfirmViewModel: function(op) { return buildConfirmViewModel(op); },
+			setShuntExecContext: function(ctx) { shuntExecCtx = isObj(ctx) ? deepClone(ctx) : null; return {ok: true, writes: 0}; },
+			getShuntExecPreview: function(overrideInput) { return buildDraftShuntExecPreview(state, shuntExecCtx, overrideInput || null, shuntExecApiOpt); },
+			presentShuntExecReceipt: function(rawReceipt, execCtx) {
+				var se = resolveShuntExecApi(shuntExecApiOpt);
+				if (!se || typeof se.normalizeReceipt !== 'function') return null;
+				return se.normalizeReceipt(rawReceipt || lastReceipt, execCtx || shuntExecCtx || {});
+			},
 			buildPreviewData: function(op, popts) { return buildWritePlanData(state, op, popts).data; },
 			buildWriteSet: function(popts) {
 				var b = buildWritePlanData(state, 'save', popts || {});

@@ -2108,6 +2108,229 @@
 		};
 	}
 
+	function resolveShuntExecApi(explicit) {
+		if (explicit && typeof explicit.buildShuntExecPlan === 'function') return explicit;
+		if (root && root.Fss4ShuntExec && typeof root.Fss4ShuntExec.buildShuntExecPlan === 'function') return root.Fss4ShuntExec;
+		if (typeof module === 'object' && module.exports) {
+			try {
+				var mod = require('./fss4-shunt-exec.js');
+				if (mod && typeof mod.buildShuntExecPlan === 'function') return mod;
+			} catch (e) { /* optional lazy linkage */ }
+		}
+		return null;
+	}
+
+	function mapDualstackNodesForShuntExec(nodes) {
+		var list = Array.isArray(nodes) ? nodes : [];
+		var out = [];
+		for (var i = 0; i < list.length; i++) {
+			var n = list[i];
+			if (!isObj(n)) continue;
+			out.push({
+				_id: n.locator !== null && n.locator !== undefined ? String(n.locator) : '',
+				uid: n.uid || '',
+				_identity: n.identity || n.uid || '',
+				type: n.type !== undefined && n.type !== null ? String(n.type) : '4',
+				obfs: n.obfsParamSig || '',
+				_dialer_proxy: n.dialerRaw || n._dialer_proxy || '',
+				helper: Boolean(n.helper || n.needsHelper),
+				state: n.invalid ? 'invalid' : 'ready'
+			});
+		}
+		return out;
+	}
+
+	function resolveDualstackSystemMeta(stateObj) {
+		var nodeIdx = indexNodes((stateObj && stateObj.nodes) || []);
+		var sysRes = resolveEffectiveSystemRef(stateObj || {}, nodeIdx, (stateObj && stateObj.kv) || {});
+		var uid = (sysRes && sysRes.resolved && sysRes.ref && sysRes.ref.uid) ? String(sysRes.ref.uid) : '';
+		var loc = (sysRes && sysRes.resolved && sysRes.ref && sysRes.ref.locator !== null && sysRes.ref.locator !== undefined)
+			? String(sysRes.ref.locator) : '';
+		return {uid: uid, locator: loc};
+	}
+
+	function mapDualstackTableForShuntExec(stateObj, needsDedicated6, sysMeta) {
+		var rules = Array.isArray(stateObj && stateObj.rules) ? stateObj.rules : [];
+		var order4 = [];
+		var order6 = [];
+		var rows = [];
+		var policy6 = String((stateObj && stateObj.policy6) || 'fallback');
+		var g6 = isObj(stateObj && stateObj.global6) ? stateObj.global6 : {};
+		var g6Mode = lower(trim(g6.mode || 'follow'));
+		var g6Uid = trim(g6.targetUid || g6.uid || '');
+		var g6Loc = (g6.locator !== null && g6.locator !== undefined && String(g6.locator) !== '') ? String(g6.locator) : '';
+		var g6Ident = trim(g6.identity || '');
+		var g6Target = g6Uid || g6Loc;
+
+		for (var i = 0; i < rules.length; i++) {
+			var r = rules[i];
+			if (!isObj(r) || !r.enabled) continue;
+			var rid = String(r.id || ('r' + i));
+			var v4Act = lower(trim(r.action || 'proxy'));
+			var v4Uid = trim(r.target_node_uid || r.targetUid || '');
+			var v4Id = r.target_node_id !== undefined && r.target_node_id !== null ? String(r.target_node_id) : '';
+			var v4Ident = trim(r.target_node_identity || '');
+			var v4DialerUid = trim(r.dialer_node_uid || r.dialerUid || '');
+			var v4DialerId = r.dialer_node_id !== undefined && r.dialer_node_id !== null ? String(r.dialer_node_id) : '';
+			var v4DialerIdent = trim(r.dialer_node_identity || '');
+			var v4FrontMode = r.front4Mode || 'inherit';
+
+			order4.push(rid);
+			rows.push({
+				id: rid,
+				family: '4',
+				domains: [String(r.preset || rid) + '.rule'],
+				action: v4Act,
+				targetUid4: v4Uid,
+				target_node_id: v4Id,
+				target_node_identity: v4Ident,
+				front4Mode: v4FrontMode,
+				front_uid: v4DialerUid,
+				dialer_node_id: v4DialerId,
+				dialer_node_identity: v4DialerIdent
+			});
+
+			if (stateObj && stateObj.entry6) {
+				var rid6 = rid + '__v6';
+				var v6Mode = lower(trim(r.ipv6_mode || 'inherit'));
+				var v6Uid = trim(r.ipv6_node_uid || r.ipv6Uid || '');
+				var v6Id = r.ipv6_node_id !== undefined && r.ipv6_node_id !== null ? String(r.ipv6_node_id) : '';
+				var v6Ident = trim(r.ipv6_node_identity || '');
+				var v6DialerUid = trim(r.ipv6_dialer_node_uid || r.ipv6DialerUid || '');
+				var v6DialerId = r.ipv6_dialer_node_id !== undefined && r.ipv6_dialer_node_id !== null ? String(r.ipv6_dialer_node_id) : '';
+				var v6DialerIdent = trim(r.ipv6_dialer_node_identity || '');
+				var row6 = {
+					id: rid6,
+					family: '6',
+					domains: [String(r.preset || rid) + '.rule']
+				};
+
+				if (v6Mode === 'inherit') {
+					if (v4Act === 'direct' || v4Act === 'reject') {
+						row6.action = v4Act;
+						row6.ipv6_mode = v4Act;
+					} else if (policy6 === 'override' && g6Mode === 'node' && g6Target) {
+						row6.action = 'proxy';
+						row6.ipv6_mode = 'node';
+						row6.targetUid6 = g6Uid;
+						row6.ipv6_node_id = g6Loc || g6Uid;
+						row6.ipv6_node_identity = g6Ident;
+						row6.front6Mode = 'inherit';
+					} else if (policy6 === 'override' && (g6Mode === 'direct' || g6Mode === 'reject')) {
+						row6.action = g6Mode;
+						row6.ipv6_mode = g6Mode;
+					} else {
+						/* Inherit IPv4 target & IPv4 front mode/target cleanly (incl. global6.mode==='follow' per #108!) */
+						row6.action = v4Act;
+						row6.ipv6_mode = 'inherit';
+						row6.targetUid = v4Uid;
+						row6.target_node_id = v4Id;
+						row6.target_node_identity = v4Ident;
+						row6.front4Mode = v4FrontMode;
+						row6.front_uid = v4DialerUid;
+						row6.dialer_node_id = v4DialerId;
+						row6.dialer_node_identity = v4DialerIdent;
+					}
+				} else if (v6Mode === 'direct' || v6Mode === 'reject') {
+					row6.action = v6Mode;
+					row6.ipv6_mode = v6Mode;
+				} else if (v6Mode === 'follow') {
+					row6.action = 'follow';
+					row6.ipv6_mode = 'follow';
+					row6.front6Mode = r.front6Mode || 'inherit';
+					row6.ipv6_front_uid = v6DialerUid;
+					row6.ipv6_dialer_node_id = v6DialerId;
+					row6.ipv6_dialer_node_identity = v6DialerIdent;
+				} else {
+					row6.action = 'proxy';
+					row6.ipv6_mode = 'node';
+					row6.targetUid6 = v6Uid;
+					row6.ipv6_node_id = v6Id;
+					row6.ipv6_node_identity = v6Ident;
+					row6.front6Mode = r.front6Mode || 'inherit';
+					row6.ipv6_front_uid = v6DialerUid;
+					row6.ipv6_dialer_node_id = v6DialerId;
+					row6.ipv6_dialer_node_identity = v6DialerIdent;
+				}
+
+				order6.push(rid6);
+				rows.push(row6);
+			}
+		}
+
+		var tbl = {
+			entry6: Boolean(stateObj && stateObj.entry6),
+			needsDedicatedIpv6Inbound: Boolean(needsDedicated6),
+			order4: order4,
+			order6: order6,
+			rows: rows,
+			storedRows: rules.length
+		};
+		if (sysMeta && (sysMeta.uid || sysMeta.locator)) {
+			tbl.systemUid = sysMeta.uid || sysMeta.locator;
+		}
+		return tbl;
+	}
+
+	function buildDualstackShuntExecBridge(runningState, draftState, dualPlan, opts) {
+		var se = resolveShuntExecApi(opts && opts.shuntExec);
+		if (!se || typeof se.buildShuntExecPlan !== 'function' || typeof se.buildCommitPreview !== 'function') return null;
+		var baseKv = isObj(draftState && draftState.kv) ? deepClone(draftState.kv) : {};
+		var runSys = resolveDualstackSystemMeta(runningState);
+		var drSys = resolveDualstackSystemMeta(draftState);
+		var runG6 = isObj(runningState && runningState.global6) ? runningState.global6 : {};
+		var drG6 = isObj(draftState && draftState.global6) ? draftState.global6 : {};
+		var runG6Node = trim(runG6.targetUid || runG6.uid || (runG6.locator !== null && runG6.locator !== undefined ? String(runG6.locator) : '') || '');
+		var drG6Node = trim(drG6.targetUid || drG6.uid || (drG6.locator !== null && drG6.locator !== undefined ? String(drG6.locator) : '') || '');
+
+		var loadKv = extendObj({}, baseKv, {
+			fss_data_schema: '2',
+			fss_node_current: runSys.locator || runSys.uid || trim(baseKv.fss_node_current || ''),
+			fss_node_current_identity: runSys.uid || trim(baseKv.fss_node_current_identity || ''),
+			ss_basic_mode: String((runningState && runningState.mode) || '7'),
+			ss_basic_proxy_ipv6: (runningState && runningState.entry6) ? '1' : '0',
+			ss_basic_node_ipv4_only: (runningState && runningState.nodeV4Only) ? '1' : '0',
+			ss_basic_proxy_ipv6_priority: String((runningState && runningState.policy6) || 'fallback'),
+			ss_basic_proxy_ipv6_outbound: String(runG6.mode || 'follow'),
+			ss_basic_proxy_ipv6_node: runG6Node
+		});
+		var candKv = extendObj({}, baseKv, {
+			fss_data_schema: '2',
+			fss_node_current: drSys.locator || drSys.uid || trim(baseKv.fss_node_current || ''),
+			fss_node_current_identity: drSys.uid || trim(baseKv.fss_node_current_identity || ''),
+			ss_basic_mode: String((draftState && draftState.mode) || '7'),
+			ss_basic_proxy_ipv6: (draftState && draftState.entry6) ? '1' : '0',
+			ss_basic_node_ipv4_only: (draftState && draftState.nodeV4Only) ? '1' : '0',
+			ss_basic_proxy_ipv6_priority: String((draftState && draftState.policy6) || 'fallback'),
+			ss_basic_proxy_ipv6_outbound: String(drG6.mode || 'follow'),
+			ss_basic_proxy_ipv6_node: drG6Node
+		});
+		var secList = (opts && opts.secrets) || (draftState && draftState.secrets) || [];
+		var sePlan = se.buildShuntExecPlan({
+			loadedKv: loadKv,
+			candidateKv: candKv,
+			loadedNodes: mapDualstackNodesForShuntExec(runningState && runningState.nodes),
+			candidateNodes: mapDualstackNodesForShuntExec(draftState && draftState.nodes),
+			loadedTable: mapDualstackTableForShuntExec(runningState, dualPlan.ipv6InboundBefore, runSys),
+			candidateTable: mapDualstackTableForShuntExec(draftState, dualPlan.ipv6InboundAfter, drSys),
+			entry6: Boolean(draftState && draftState.entry6),
+			nodeV4Only: Boolean(draftState && draftState.nodeV4Only),
+			epoch: (draftState && draftState.epoch) || (runningState && runningState.epoch) || undefined,
+			dnsRecords: (draftState && draftState.dnsRecords) || {},
+			capabilities: {
+				hotReload: draftState.hotReloadEnabled !== false,
+				entry6: Boolean(draftState && draftState.entry6),
+				liveListQueryable: dualPlan.runtimeReuseProven !== false
+			},
+			secrets: secList
+		});
+		var prev = se.buildCommitPreview(sePlan, {secrets: secList});
+		var uiSummary = typeof se.summarizePreviewForUi === 'function'
+			? se.summarizePreviewForUi(prev, {secrets: secList})
+			: {available: true, ok: Boolean(prev.ok), writes: 0};
+		return redactTree(uiSummary, secList);
+	}
+
 	function buildRuntimeChangePlan(runningState, draftState, opts) {
 		opts = isObj(opts) ? opts : {};
 		var runRes = collectRuntimeObjects(runningState, opts);
@@ -2298,7 +2521,7 @@
 		var accountedRunningCount = updated.length + retained.length + removed.length;
 		var accountedTargetCount = added.length + updated.length + retained.length;
 
-		return redactTree({
+		var planOut = {
 			hasChanges: hasChanges,
 			reloadMode: reloadMode,
 			fullRestartRequired: reloadMode === 'full_restart',
@@ -2325,7 +2548,9 @@
 				runningBalanced: runningCount === accountedRunningCount,
 				targetBalanced: targetCount === accountedTargetCount
 			}
-		}, opts.secrets || draftState.secrets);
+		};
+		planOut.shuntExecPlan = buildDualstackShuntExecBridge(runningState, draftState, planOut, opts);
+		return redactTree(planOut, opts.secrets || draftState.secrets);
 	}
 
 	/* Unified Last-Rule Protection evaluator (shared across ALL 4 paths!) */
@@ -2682,6 +2907,8 @@
 				lastError: null
 			},
 			pendingProtection: null,
+			lastExecReceipt: null,
+			shuntExecApi: opts.shuntExec || null,
 			ruleSeq: initRules.length + 1,
 			lastNotice: '',
 			stats: {
@@ -4521,8 +4748,17 @@
 		}
 
 		function getRuntimeChangePlan(planOpts) {
-			var optsP = extendObj({wan6Pending: isWan6Pending(), secrets: state.secrets}, isObj(planOpts) ? planOpts : {});
+			var optsP = extendObj({wan6Pending: isWan6Pending(), secrets: state.secrets, shuntExec: state.shuntExecApi}, isObj(planOpts) ? planOpts : {});
 			return buildRuntimeChangePlan(savedStateView(), state, optsP);
+		}
+
+		function presentExecReceipt(rawReceipt, execCtx) {
+			var se = resolveShuntExecApi(state.shuntExecApi);
+			if (!se || typeof se.normalizeReceipt !== 'function') return null;
+			var ctxIn = isObj(execCtx) ? deepClone(execCtx) : {};
+			var norm = se.normalizeReceipt(rawReceipt, ctxIn, {secrets: state.secrets});
+			state.lastExecReceipt = redactTree(norm, state.secrets);
+			return deepClone(state.lastExecReceipt);
 		}
 
 		function updateNodeTransportParams(nodeIdOrUid, patch) {
@@ -4589,6 +4825,8 @@
 					matrix: matrix,
 					quota: pre.quota,
 					runtimePlan: plan,
+					shuntExecPreview: plan.shuntExecPlan || null,
+					shuntExecReceipt: state.lastExecReceipt ? deepClone(state.lastExecReceipt) : null,
 					precheck: pre,
 					draftDiff: buildDraftDiff(),
 					notice: state.lastNotice,
@@ -4631,6 +4869,8 @@
 				pendingProtection: state.pendingProtection ? deepClone(state.pendingProtection) : null,
 				quota: pre.quota,
 				runtimePlan: plan,
+				shuntExecPreview: plan.shuntExecPlan || null,
+				shuntExecReceipt: state.lastExecReceipt ? deepClone(state.lastExecReceipt) : null,
 				precheck: pre,
 				draftDiff: buildDraftDiff(),
 				notice: state.lastNotice,
@@ -4675,6 +4915,8 @@
 			traceDualstackDomain: traceDualstackDomain,
 			getServicePathMatrix: getServicePathMatrix,
 			getRuntimeChangePlan: getRuntimeChangePlan,
+			presentExecReceipt: presentExecReceipt,
+			getLastExecReceipt: function() { return state.lastExecReceipt ? deepClone(state.lastExecReceipt) : null; },
 			getDraftDiff: buildDraftDiff,
 			getRuleDraft: function() {
 				var delta = {};
@@ -4877,6 +5119,11 @@
 			if (plan.preservedLoadedPaths && plan.preservedLoadedPaths.length > 0) {
 				box.appendChild(mkEl(doc, 'div', 'fss4-ds-warn',
 					'引用失效保护：已保留 ' + plan.preservedLoadedPaths.length + ' 条已加载路径（evidence=' + plan.preservedLoadedPaths[0].evidence + ', verified=' + String(plan.preservedLoadedPaths[0].verified) + '）'));
+			}
+			if (plan.shuntExecPlan && plan.shuntExecPlan.available) {
+				var sep = plan.shuntExecPlan;
+				box.appendChild(mkEl(doc, 'div', 'fss4-ds-meta',
+					'联合提交四清单：新增(' + sep.added.length + ') · 复用(' + sep.reused.length + ') · 待回收(' + sep.toReclaim.length + ') · 受保护重启原因(' + sep.protectedRestartReasons.length + ') · 防火墙(' + sep.firewallMode + ')'));
 			}
 			wrap.appendChild(box);
 		}
