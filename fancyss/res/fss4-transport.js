@@ -428,6 +428,9 @@
 				['unchanged','pending','failed','unknown'].indexOf(d.communication) < 0) return null;
 			return {requestId:id, version:d.version, phase:d.phase, originalEnabled:d.originalEnabled,
 				registration:d.registration, service:d.service, communication:d.communication, current:d.current,
+				bootRelation:['same','changed'].indexOf(d.bootRelation) >= 0 ? d.bootRelation : 'unknown',
+				interrupted:d.bootRelation === 'changed' && d.interrupted === true &&
+					(d.phase === 'prepared' || d.phase === 'files_verified'),
 				filesNow:d.current && d.filesNow === 'verified' ? 'verified' : 'unknown',
 				registrationNow:d.current && d.registrationNow === 'verified' ? 'verified' : 'unknown',
 				websocketNow:d.current && d.websocketNow === 'listening' ? 'listening' : 'unknown',

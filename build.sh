@@ -479,7 +479,7 @@ gen_folder(){
 	for fss4_sh in ./shadowsocks/scripts/ss_fss4_*.sh; do
 		[ -e "$fss4_sh" ] || continue
 		case "${fss4_sh##*/}" in
-			ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh|ss_fss4_update_read.sh|ss_fss4_runtime.sh|ss_fss4_control.sh|ss_fss4_dig.sh)
+			ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh|ss_fss4_update_read.sh|ss_fss4_runtime.sh|ss_fss4_status_read.sh|ss_fss4_control.sh|ss_fss4_dig.sh)
 				continue
 				;;
 		esac

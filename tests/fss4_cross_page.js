@@ -174,7 +174,7 @@ const scenarios = [
 async function runCrossPage(browser, dir, arch, edition) {
     const assets = loadAssets(dir);
     const passed = [];
-    assert.equal(new Set([...scenarios, ...phase3, ...stage3]).size, 37);
+    assert.equal(new Set([...scenarios, ...phase3, ...stage3]).size, 42);
     for (const id of [...scenarios, ...phase3, ...stage3]) {
         const context = await browser.createBrowserContext();
         try {
@@ -202,7 +202,7 @@ async function runCrossPage(browser, dir, arch, edition) {
             await context.close();
         }
     }
-    assert.equal(passed.length, 37);
+    assert.equal(passed.length, 42);
     return passed;
 }
 
