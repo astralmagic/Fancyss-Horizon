@@ -505,6 +505,10 @@ class Fss4HealthReviewTests(unittest.TestCase):
                                       timeout=60)
                 self.assertEqual(proc.returncode, 0, proc)
                 return json.loads(proc.stdout)
+            # The draft handoff is not the plan actually issued by change.preview.
+            self.assertEqual(reconcile()["reason"], "QUERY_ORIGINAL")
+            self.assertEqual(state.read_bytes(), claim)
+            ctx["receipt"].update(json.loads(claim)["dispatch"])
             epoch["runEpoch"] += 1
             self.assertEqual(reconcile()["reason"], "QUERY_ORIGINAL")
             self.assertEqual(state.read_bytes(), claim)
