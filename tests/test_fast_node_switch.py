@@ -381,7 +381,7 @@ UDP_DNS_OK=0
             self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
 
     def test_reload_node_only_mode7_hot_and_dns_flag_and_fallback_to_light(self):
-        fn = functions(
+        fn = functions(ROOT / "fancyss/scripts/ss_node_common.sh", "fss_shunt_sync_applied_rule_ts") + "\n" + functions(
             SSCONFIG_PATH,
             "reload_node_only",
             "reload_scopes",

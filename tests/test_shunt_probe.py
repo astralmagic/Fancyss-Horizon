@@ -32,7 +32,7 @@ class ShuntProbeTests(unittest.TestCase):
         config = dict(routing=dict(rules=rules), outbounds=[
             {"tag": t} for t in ("api", "proxy44", "proxy44_d0", "proxy49", "proxy49_d0")
         ])
-        for fault in ("ok", "after_default", "revert", "ignored", "drift", "content", "missing"):
+        for fault in ("ok", "after_default", "pending", "revert", "ignored", "drift", "content", "missing"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / "xray.json").write_text(json.dumps(config))
@@ -81,13 +81,15 @@ echo domain:two.test > two.domains
 dest=44
 ss_basic_shunt_rule_ts=101
 hot_reload_seed
-if [ "$fault" = after_default ]; then
+if [ "$fault" = after_default ] || [ "$fault" = pending ]; then
     fallback=49
     hot_switch_default_node "$fallback" stage
     cp applied.tsv after_switch
 fi
 dest=53
 ss_basic_shunt_rule_ts=102
+# The default switch may have committed this timestamp before the rule edit ran.
+if [ "$fault" = pending ]; then echo 102 > applied_rule_ts; fi
 if [ "$fault" = content ]; then echo domain:changed.test > two.domains; fi
 if [ "$fault" = drift ]; then jq '.routing.rules[0].outboundTag="other"' live > drift && mv drift live; fi
 hot_reload_apply
@@ -100,7 +102,7 @@ fi
                     capture_output=True, text=True, timeout=15)
                 expected = json.loads(json.dumps(rules))
                 calls = (root / "calls").read_text().splitlines() if (root / "calls").exists() else []
-                if fault == "after_default":
+                if fault in ("after_default", "pending"):
                     # A subsequent rule-only edit must not replay the full domain lists.
                     baseline = (root / "base.tsv").read_text()
                     self.assertIn("fss_default|44:NONE|", baseline)
