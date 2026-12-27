@@ -106,6 +106,26 @@ Fill in only after authorized real-device execution; redact all credentials, rea
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `hnd_v8_full__schema2__upgrade_3610` | `TBD` | `fancyss_hnd_v8_full.tar.gz` (`TBD`) | `TBD` | `TBD` | `schema2` | `192.0.2.26` (`02:00:00:00:00:26`) | `TBD` | `TBD` | `TBD` | `untested` |
 
+### Batch 3.2 · 离线证据和实机待测项
+
+九条新增场景使用四包中的脚本、受控输入与隔离浏览器执行。每包合计 30 条跨页场景，另有 84 项导航检查。没有运行证据时，页面显示未知。设备写入、客户端结果和恢复演练均待实测。
+
+| 事项 | 浏览器用例 | 上机核验与保留证据 |
+| --- | --- | --- |
+| #126 | `b32-update` | 从 3.6.10 分别以开、停起步，核对 /data 可用与缺失、三分区空间和程序副本。交接前后断线查原号，替换至多一次。登记失败仅修复登记，服务失败比对五段回读及原配置、身份和入口。回退失败保留保护。 |
+| #83 | `b32-failover`、`b32-shared` | 备用 4 改 2 再清空，两入口一致。重拨和旧样本不得切换。固定、直连、拒绝及独立 IPv6 不变，跟随前置故障阻断交接。 |
+| #85 | `b32-overview`、`b32-setup`、`b32-flow` | 核对零节点、单兼容、多兼容与仅单节点模式。取消导入、取消启用分别检查零写入与仅保留已保存节点。记录保存版和加载版，按出站去重。 |
+| #91 | `b32-diag` | 电视和手机对照同一服务，检查入口停止点、双栈、前置、落地和实际请求。更换协议或加载代次使旧证据失效。 |
+| #103 | `b32-dns`、`b32-history` | 分别发 A 与 AAAA，缺工具、离线、取消及超时均核对写入范围。独立核对六来源暂停、恢复、迟到和四类下载。重启仅限已加载 DNS 参数。 |
+
+#### 同机对照数据
+
+在受限目录运行 `python3 tests/fss4_device_comparison.py --template`，输出四包、两种存储和 0 / 1 / 50 / 500 节点共 32 组空模板。每组 3.6.10 与候选版各五轮，按同一轮次配对。单独保存 16 条规则与 8 个目标边界的对照记录。
+
+- 同组固定设备、固件、输入、入口和客户端负载。设备匿名编号、固件标识、输入夹具和包文件均记录 SHA-256 小写摘要，源码使用完整提交号。不得记录地址、账号、密钥、原始配置或客户端标识。
+- 每轮统一记录首次绘制毫秒、进程峰值内存 KiB、应用导致的中断毫秒与 DNS 请求耗时毫秒。保留零值。缺证时移除整条缺失记录，禁止用零补齐。
+- 使用 `python3 tests/fss4_device_comparison.py paired.json` 汇总。混用设备、固件、输入、构建或重复轮次会报错。缺组显示 `untested`，齐全组仅进入 `awaiting_review`。需另行核对设备条件、阈值、原始测量和恢复证据，工具不修改放行状态。
+
 ### 3.6.10 Performance Comparison Template (`minRuns >= 5`, `device: TBD`, `tolerance: TBD`)
 
 | Package | Scale Tier | Runs | First Paint ms (Med / Max vs 3.6.10) | Peak Memory KB (Med / Max vs 3.6.10) | Apply Interruption ms (Med / Max vs 3.6.10) | DNS Latency ms (Med / Max vs 3.6.10) | Package Digest | Status |
