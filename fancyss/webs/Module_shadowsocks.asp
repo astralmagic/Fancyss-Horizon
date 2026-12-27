@@ -298,15 +298,23 @@ body .shunt-editor-layer .layui-layer-btn a{border-radius:5px !important;}
 .node-card-drag-placeholder{min-height:60px;border-radius:10px;border:1px dashed rgba(96,165,250,0.68);background:rgba(59,130,246,0.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,0.03);box-sizing:border-box;}
 body.node-card-drag-active,body.node-card-drag-active *{cursor:move!important;user-select:none!important;}
 body.node-card-drag-active .node-card:not(.is-card-dragging):hover{transform:none;}
-.node-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:4px;padding-right:6px;}
-.node-card-status{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;}
+.node-card-head{display:flex;align-items:center;justify-content:space-between;gap:4px;padding-right:10px;}
+.node-card-status{display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;max-width:100%;}
 .node-card-dot{width:6px;height:6px;border-radius:999px;background:rgba(110,168,254,0.8);flex:0 0 6px;box-shadow:0 0 6px rgba(110,168,254,0.45);}
-.node-card.is-current .node-card-dot{background:#2bff79;box-shadow:0 0 10px rgb(32 255 93 / 62%);}
-.node-card.is-selected .node-card-dot{background:#ffd1d1;box-shadow:0 0 12px rgba(255,209,209,0.7);}
+.node-card.is-current{box-shadow:inset 3px 0 0 #2bff79,0 8px 18px rgba(0,0,0,0.18);}
+.node-card.is-current .node-card-dot{background:#2bff79;box-shadow:0 0 10px rgba(43,255,121,0.72);}
+.node-card.is-selected{border:1px dashed rgba(251,191,36,0.88);background:linear-gradient(180deg,rgba(245,158,11,0.24),rgba(180,83,9,0.16));box-shadow:0 0 0 1px rgba(251,191,36,0.18);}
+.node-card.is-selected .node-card-dot{background:#fbbf24;box-shadow:0 0 10px rgba(251,191,36,0.75);}
+.node-card.is-switching{border:1px solid rgba(56,189,248,0.86);background:linear-gradient(180deg,rgba(14,165,233,0.24),rgba(3,105,161,0.22));box-shadow:0 0 0 1px rgba(56,189,248,0.28),0 10px 22px rgba(14,165,233,0.2);}
+.node-card.is-switching .node-card-dot{background:#38bdf8;box-shadow:0 0 10px rgba(56,189,248,0.85);}
+.node-card-state-badge{display:none;align-items:center;justify-content:center;flex:0 0 auto;padding:1px 6px;border-radius:999px;font-size:10px;line-height:1.35;font-weight:700;letter-spacing:.2px;white-space:nowrap;}
+.node-card.is-current .node-card-state-badge.is-running{display:inline-flex;background:rgba(34,197,94,0.22);border:1px solid rgba(74,222,128,0.52);color:#bbf7d0;}
+.node-card.is-selected .node-card-state-badge.is-pending{display:inline-flex;background:rgba(245,158,11,0.24);border:1px solid rgba(251,191,36,0.58);color:#fde68a;}
+.node-card.is-switching .node-card-state-badge.is-switching{display:inline-flex;background:rgba(14,165,233,0.26);border:1px solid rgba(56,189,248,0.62);color:#bae6fd;}
 .node-card-name{font-size:13px;line-height:1.2;color:#fff;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;min-height:auto;max-width:100%;}
 .node-card-subrow{display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:auto;}
 .node-card-type{display:inline-flex;align-items:center;justify-content:center;min-width:44px;padding:2px 6px;border-radius:999px;background:rgba(37,99,235,0.16);border:1px solid rgba(59,130,246,0.2);color:#bfdbfe;font-size:11px;line-height:1;font-weight:700;white-space:nowrap;box-sizing:border-box;}
-.node-card-type.current{background:rgba(255,122,122,0.2);border-color:rgba(255,122,122,0.3);color:#ffe2e2;}
+.node-card-type.current{background:rgba(34,197,94,0.2);border-color:rgba(74,222,128,0.42);color:#dcfce7;}
 .node-card-type.proto-ss{background:rgba(37,99,235,0.16);border-color:rgba(59,130,246,0.2);color:#bfdbfe;}
 .node-card-type.proto-ssr{background:rgba(16,185,129,0.16);border-color:rgba(16,185,129,0.22);color:#c8f7e8;}
 .node-card-type.proto-vmess{background:rgba(139,92,246,0.18);border-color:rgba(139,92,246,0.24);color:#e9ddff;}
@@ -326,11 +334,46 @@ body.node-card-drag-active .node-card:not(.is-card-dragging):hover{transform:non
 .node-card-tool{position:relative;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:5px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);cursor:pointer;transition:all .16s ease;color:#e6eef8;font-size:0;line-height:1;overflow:hidden;}
 .node-card-tool:hover{background:rgba(70,160,255,0.12);border-color:rgba(70,160,255,0.24);transform:translateY(-1px);}
 .node-card-tool img{width:11px;height:11px;display:block;opacity:.92;pointer-events:none;}
+.node-card-tool svg{width:11px;height:11px;display:block;pointer-events:none;}
+.node-card-tool.node-card-switch{color:#fde68a;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.26);}
+.node-card-tool.node-card-switch:hover{color:#fff;background:rgba(16,185,129,0.32);border-color:rgba(52,211,153,0.62);}
+.node-card.is-current .node-card-tool.node-card-switch{color:#86efac;background:rgba(34,197,94,0.16);border-color:rgba(74,222,128,0.36);opacity:.78;}
 .node-card-delete{position:absolute;top:-6px;right:-6px;width:17px;height:17px;border-radius:5px;display:flex;align-items:center;justify-content:center;background:#e54d4d;color:#fff;font-size:12px;line-height:1;text-decoration:none;opacity:0;transform:translate(4px,-4px) scale(.86);box-shadow:0 8px 16px rgba(159,38,38,0.28);transition:all .18s ease;z-index:3;}
 .node-card:hover .node-card-delete,.node-card-delete:focus{opacity:1;transform:translate(0,0) scale(1);}
 .node-card-delete:hover{background:#ff5f5f;color:#fff;box-shadow:0 10px 20px rgba(188,49,49,0.4);}
 .node-card:hover .node-card-delete[data-disable-hidden="1"],.node-card-delete[data-disable-hidden="1"]:focus{opacity:1;transform:translate(0,0) scale(1);background:#6b7280;color:#eef2f7;box-shadow:none;cursor:not-allowed;}
 .node-card-empty{padding:26px 20px;border:1px dashed rgba(255,255,255,0.1);border-radius:12px;background:rgba(18,24,34,0.44);color:#9fb6d1;line-height:1.9;text-align:center;}
+#ss_node_list_table tr.is-table-current td{background:rgba(34,197,94,0.12);}
+#ss_node_list_table tr.is-table-current td:first-child{box-shadow:inset 3px 0 0 #2bff79;}
+#ss_node_list_table tr.is-table-pending td{background:rgba(245,158,11,0.14);}
+#ss_node_list_table tr.is-table-pending td:first-child{box-shadow:inset 3px 0 0 #fbbf24;}
+#ss_node_list_table tr.is-table-switching td{background:rgba(14,165,233,0.16);}
+#ss_node_list_table tr.is-table-switching td:first-child{box-shadow:inset 3px 0 0 #38bdf8;}
+.node-table-state-tag{display:none;align-items:center;padding:1px 5px;margin-left:5px;border-radius:999px;font-size:10px;line-height:1.3;font-weight:700;vertical-align:middle;white-space:nowrap;}
+.node-table-state-tag.is-running{display:inline-flex;background:rgba(34,197,94,0.22);border:1px solid rgba(74,222,128,0.48);color:#bbf7d0;}
+.node-table-state-tag.is-pending{display:inline-flex;background:rgba(245,158,11,0.24);border:1px solid rgba(251,191,36,0.55);color:#fde68a;}
+.node-table-state-tag.is-switching{display:inline-flex;background:rgba(14,165,233,0.26);border:1px solid rgba(56,189,248,0.62);color:#bae6fd;}
+.node-table-quick-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;box-sizing:border-box;margin:-2px 2px 0 0;border-radius:5px;vertical-align:middle;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.3);color:#fde68a;text-decoration:none;cursor:pointer;transition:all .16s ease;}
+.node-table-quick-btn:hover{background:rgba(16,185,129,0.32);border-color:rgba(52,211,153,0.65);color:#fff;}
+.node-table-quick-btn svg{width:11px;height:11px;display:block;pointer-events:none;}
+#ss_node_list_table tr.is-table-current .node-table-quick-btn{background:rgba(34,197,94,0.16);border-color:rgba(74,222,128,0.38);color:#86efac;opacity:.75;}
+@keyframes fssHotSpin{from{transform:rotate(0deg);}to{transform:rotate(360deg);}}
+.fss-hot-toast{position:fixed;right:20px;bottom:20px;z-index:260;min-width:250px;max-width:440px;padding:10px 14px;border-radius:10px;border:1px solid rgba(96,165,250,0.4);background:rgba(15,23,36,0.96);color:#f3f7fb;box-shadow:0 14px 32px rgba(0,0,0,0.45);display:none;align-items:center;gap:10px;font-size:12px;line-height:1.45;box-sizing:border-box;}
+.fss-hot-toast.is-switching{border-color:rgba(56,189,248,0.58);}
+.fss-hot-toast.is-success{border-color:rgba(52,211,153,0.62);}
+.fss-hot-toast.is-info{border-color:rgba(251,191,36,0.56);}
+.fss-hot-toast.is-error{border-color:rgba(248,113,113,0.68);}
+.fss-hot-toast-icon{width:16px;height:16px;flex:0 0 16px;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;}
+.fss-hot-toast-spinner{width:14px;height:14px;border-radius:999px;border:2px solid rgba(56,189,248,0.28);border-top-color:#38bdf8;animation:fssHotSpin .8s linear infinite;box-sizing:border-box;}
+.fss-hot-toast.is-success .fss-hot-toast-icon{color:#4ade80;}
+.fss-hot-toast.is-info .fss-hot-toast-icon{color:#fbbf24;}
+.fss-hot-toast.is-error .fss-hot-toast-icon{color:#f87171;}
+.fss-hot-toast-body{flex:1;min-width:0;word-break:break-word;}
+.fss-hot-toast-actions{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;}
+.fss-hot-toast-log-btn{display:inline-flex;align-items:center;justify-content:center;height:24px;padding:0 9px;border-radius:5px;border:1px solid rgba(148,163,184,0.34);background:rgba(255,255,255,0.08);color:#e2e8f0;font-size:11px;font-weight:600;text-decoration:none;cursor:pointer;white-space:nowrap;}
+.fss-hot-toast-log-btn:hover{background:rgba(59,130,246,0.26);border-color:rgba(96,165,250,0.58);color:#fff;}
+.fss-hot-toast-close{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:5px;color:#94a3b8;font-size:14px;line-height:1;text-decoration:none;cursor:pointer;}
+.fss-hot-toast-close:hover{background:rgba(255,255,255,0.1);color:#fff;}
 .log-switch-bar{display:flex;gap:8px;align-items:center;justify-content:center;margin:10px 0 0 0;}
 .log-switch-btn{display:inline-flex;align-items:center;justify-content:center;min-width:88px;height:30px;padding:0 14px;border-radius:5px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#dce7f3;font-size:12px;line-height:1;cursor:pointer;transition:all .16s ease;}
 .log-switch-btn:hover{background:rgba(255,255,255,0.1);border-color:rgba(255,255,255,0.22);}
@@ -414,12 +457,12 @@ body[skin="ROG"] .node-card:hover {
 	border-color: rgba(255,70,70,0.42);
 }
 body[skin="ROG"] .node-card.is-current {
-	border-color: rgb(11 11 11 / 56%);
-	background: linear-gradient(180deg, rgb(178 23 23 / 50%), rgb(117 16 16 / 50%));
+	border-color: rgba(74,222,128,0.48);
+	background: linear-gradient(180deg, rgb(178 23 23 / 54%), rgb(117 16 16 / 54%));
 }
 body[skin="ROG"] .node-card.is-selected {
-	border-color: rgb(11 11 11 / 56%);
-	background: linear-gradient(180deg, rgb(178 23 23 / 70%), rgb(117 16 16 / 70%));
+	border: 1px dashed rgba(251,191,36,0.9);
+	background: linear-gradient(180deg, rgba(245,158,11,0.24), rgba(146,64,14,0.2));
 }
 body[skin="ROG"] .node-card-section-count {
 	background: rgba(255,70,70,0.12);
@@ -475,12 +518,12 @@ body[skin="ASUSWRT"] .node-card:hover {
 	border-color: rgba(59,130,246,0.42);
 }
 body[skin="ASUSWRT"] .node-card.is-current {
-	border-color: rgba(37,99,235,0.44);
-	background: linear-gradient(180deg, rgba(37,99,235,0.36), rgba(21,58,128,0.36));
+	border-color: rgba(74,222,128,0.5);
+	background: linear-gradient(180deg, rgba(37,99,235,0.4), rgba(21,58,128,0.4));
 }
 body[skin="ASUSWRT"] .node-card.is-selected {
-	border-color: rgba(37,99,235,0.56);
-	background: linear-gradient(180deg, rgba(37,99,235,0.56), rgba(21,58,128,0.56));
+	border: 1px dashed rgba(251,191,36,0.9);
+	background: linear-gradient(180deg, rgba(245,158,11,0.24), rgba(146,64,14,0.2));
 }
 body[skin="ASUSWRT"] .node-card-section-count {
 	background: rgba(59,130,246,0.14);
@@ -541,12 +584,12 @@ body[skin="TUF"] .node-card:hover {
 	border-color: rgba(251,146,60,0.42);
 }
 body[skin="TUF"] .node-card.is-current {
-	border-color: rgba(251,146,60,0.44);
+	border-color: rgba(74,222,128,0.52);
 	background: linear-gradient(180deg, rgba(251,146,60,0.36), rgba(194,65,12,0.36));
 }
 body[skin="TUF"] .node-card.is-selected {
-	border-color: rgba(251,146,60,0.56);
-	background: linear-gradient(180deg, rgba(251,146,60,0.56), rgba(194,65,12,0.56));
+	border: 1px dashed rgba(253,224,71,0.92);
+	background: linear-gradient(180deg, rgba(234,179,8,0.24), rgba(133,77,14,0.22));
 }
 body[skin="TUF"] .node-card-section-count {
 	background: rgba(251,146,60,0.14);
@@ -607,12 +650,12 @@ body[skin="TS"] .node-card:hover {
 	border-color: rgba(34,211,238,0.42);
 }
 body[skin="TS"] .node-card.is-current {
-	border-color: rgba(34,211,238,0.44);
+	border-color: rgba(74,222,128,0.52);
 	background: linear-gradient(180deg, rgba(34,211,238,0.34), rgba(8,145,178,0.34));
 }
 body[skin="TS"] .node-card.is-selected {
-	border-color: rgba(34,211,238,0.56);
-	background: linear-gradient(180deg, rgba(34,211,238,0.54), rgba(8,145,178,0.54));
+	border: 1px dashed rgba(251,191,36,0.9);
+	background: linear-gradient(180deg, rgba(245,158,11,0.24), rgba(146,64,14,0.2));
 }
 body[skin="TS"] .node-card-section-count {
 	background: rgba(34,211,238,0.14);
@@ -653,6 +696,25 @@ body[skin="TS"] .shunt-summary-card {
 	border-color: rgba(70,120,120,0.28);
 	background: linear-gradient(180deg,rgba(22,34,38,0.98),rgba(16,24,28,0.94));
 	border-radius: 8px;
+}
+body[skin="ROG"] .node-card.is-switching,
+body[skin="ASUSWRT"] .node-card.is-switching,
+body[skin="TUF"] .node-card.is-switching,
+body[skin="TS"] .node-card.is-switching {
+	border: 1px solid rgba(56,189,248,0.88);
+	background: linear-gradient(180deg, rgba(14,165,233,0.24), rgba(3,105,161,0.22));
+}
+body[skin="ROG"] .fss-hot-toast {
+	background: rgba(28,16,18,0.96);
+}
+body[skin="ASUSWRT"] .fss-hot-toast {
+	background: rgba(15,23,42,0.96);
+}
+body[skin="TUF"] .fss-hot-toast {
+	background: rgba(28,20,14,0.96);
+}
+body[skin="TS"] .fss-hot-toast {
+	background: rgba(14,26,30,0.96);
 }
 
 /* 通用优化：减小圆角 */
@@ -717,6 +779,7 @@ var node_idx;
 var sel_mode;
 var edit_id;
 var nodeEditPending = false;
+var nodeOrderPending = false;
 var isMenuopen = 0;
 var _responseLen;
 var noChange = 0;
@@ -726,6 +789,16 @@ var noChange_dns = 0;
 var poped = 0;
 var submit_flag = "0";
 var x = 5;
+var activeFastActionSession = null;
+var loadingBarSkipRefreshOnClose = false;
+var countDownCloseTimer = null;
+var localSwitchHeartbeatSuppressUntil = 0;
+var localSwitchHeartbeatSuppressGraceUntil = 0;
+var hotSwitchToastAutoHideTimer = null;
+var hotSwitchToastElapsedTimer = null;
+var hotSwitchToastHovering = false;
+var hotSwitchInFlight = false;
+var hotSwitchSeq = 0;
 var save_flag = "";
 var STATUS_FLAG;
 var refreshRate;
@@ -7410,6 +7483,12 @@ function init_global_form_options(obj) {
 	if (E("ss_basic_block_webrtc_ipv6") && typeof obj["ss_basic_block_webrtc_ipv6"] == "undefined") {
 		E("ss_basic_block_webrtc_ipv6").checked = true;
 	}
+	if (typeof obj["ss_basic_xray_node_hot_switch"] == "undefined") {
+		obj["ss_basic_xray_node_hot_switch"] = "0";
+		if (E("ss_basic_xray_node_hot_switch")) {
+			E("ss_basic_xray_node_hot_switch").checked = false;
+		}
+	}
 	refresh_webrtc_node_options(obj["ss_basic_block_webrtc_node"] || "");
 }
 function ssconf_node2obj(node_sel) {
@@ -7431,13 +7510,15 @@ function ssconf_node2obj(node_sel) {
 	obj_node["ssconf_basic_node"] = node_sel;
 	return obj_node;
 }
-function fill_main_panel_node(nodeId) {
-	conf2obj(ssconf_node2obj(nodeId));
+function fill_main_panel_node(nodeId, preserveMode) {
+	var fields = ssconf_node2obj(nodeId);
+	if (preserveMode) delete fields.ss_basic_mode;
+	conf2obj(fields);
 	mainPanelNodeId = nodeId;
 	var meta = get_node_dialer_raw_meta(nodeId);
 	refresh_dialer_proxy_select("ss_basic_dialer_proxy", nodeId, meta.dialer, meta.unresolved ? (meta.name || "未知") : "");
 }
-function ss_node_sel() {
+function ss_node_sel(preserveMode) {
 	var node_sel = resolve_node_id(E("ssconf_basic_node").value);
 	var prevNodeId = get_saved_current_node_id();
 	var prevMainPanelNodeId = mainPanelNodeId;
@@ -7445,7 +7526,11 @@ function ss_node_sel() {
 		return;
 	}
 	E("ssconf_basic_node").value = node_sel;
-	fill_main_panel_node(node_sel);
+	// Re-selecting the already loaded target must not discard editor drafts.
+	// Loading the saved node must not replace the global mode with its history.
+	if (preserveMode !== true || String(prevMainPanelNodeId) != String(node_sel)) {
+		fill_main_panel_node(node_sel, preserveMode === true || String(prevNodeId) == String(node_sel));
+	}
 	verifyFields();
 	refresh_basic_method_width();
 	refresh_basic_input_width();
@@ -7651,6 +7736,10 @@ function validate_static_ip_cidr_textarea(rawText, label) {
 }
 
 function save() {
+	if (typeof node_table_write_pending == "function" && node_table_write_pending()) return false;
+	if ((typeof hotSwitchInFlight != "undefined" && hotSwitchInFlight) || (typeof activeFastActionSession != "undefined" && activeFastActionSession && (!activeFastActionSession.finished || activeFastActionSession.requiresRefresh))) {
+		return false;
+	}
 	var dbus = {};
 	var node_sel = resolve_node_id(E("ssconf_basic_node").value);
 	var saveMainPanelNode = false;
@@ -7661,7 +7750,6 @@ function save() {
 	}
 	saveMainPanelNode = should_save_main_panel_node(node_sel);
 	var node_type = get_node_type(node_sel);
-	submit_flag="1";
 	if (E("ss_basic_mode") && E("ss_basic_mode").value == "7") {
 		if (node_sel && !is_shunt_supported_node(node_sel)) {
 			show_shunt_node_block_layer(node_sel);
@@ -7688,7 +7776,6 @@ function save() {
 	} else {
 		dbus["ssconf_basic_node"] = node_sel;
 	}
-	set_ss_status_waiting("Waiting....");
 	// key define
 	var params_input = [
 	  "ss_basic_mode",
@@ -7811,6 +7898,7 @@ function save() {
 	  "ss_basic_dns_hijack",
 	  "ss_basic_mcore",
 	  "ss_basic_shunt_hot_reload",
+	  "ss_basic_xray_node_hot_switch",
 	  "ss_basic_chng_china_dns_1_chk",
 	  "ss_basic_chng_china_dns_2_chk",
 	  "ss_basic_chng_china_dns_3_chk",
@@ -8298,6 +8386,9 @@ function save() {
 		strip_legacy_node_fields(dbus, node_sel);
 	}
 	var post_dbus = compfilter(get_compare_store(), dbus);
+	if (typeof db_ss["ss_basic_xray_node_hot_switch"] == "undefined" && post_dbus["ss_basic_xray_node_hot_switch"] == "0") {
+		delete post_dbus["ss_basic_xray_node_hot_switch"];
+	}
 	if (typeof db_acl !== "undefined" && db_acl) {
 		// 增删行会立即写库并刷新 db_acl。复用行号时，页面初始值可能已过期。
 		var aclRowRegex = /^ss_acl_(name|mode|port|udp|quic|ip|mac|match)_\d+$/;
@@ -8310,8 +8401,22 @@ function save() {
 	var submit_arg = "start";
 	if (dbus["ss_basic_enable"] == "1") {
 		submit_arg = resolve_config_submit_action(post_dbus);
+		if (submit_arg == "reload_node") {
+			db_ss["ss_basic_action"] = "29";
+		} else if (submit_arg == "start_shunt_hot") {
+			db_ss["ss_basic_action"] = "30";
+		} else if (submit_arg == "save_only") {
+			db_ss["ss_basic_action"] = "31";
+		} else if (/^reload_/.test(submit_arg)) {
+			db_ss["ss_basic_action"] = "32";
+		}
 	}
 	//console.log("post_dbus", post_dbus);
+	var isPureSwitch = (dbus["ss_basic_enable"] == "1" && typeof is_pure_node_switch_request == "function" && is_pure_node_switch_request("ss_config.sh", submit_arg, post_dbus));
+	if (!isPureSwitch && typeof set_ss_status_waiting == "function") {
+		set_ss_status_waiting("Waiting....");
+	}
+	submit_flag = "1";
 
 	if(dbus["ss_basic_enable"] == "1"){
 		if(is_ws_available()){
@@ -8330,6 +8435,7 @@ function save() {
 	}
 }
 function push_data_ws(script, arg, obj, flag, ws_cmd){
+	if (flag != "2" && node_switch_busy()) return false;
 	// just push data, show log through ws
 	var id = parseInt(Math.random() * 100000000);
 	var postData;
@@ -8337,9 +8443,31 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 	var wsCommandStarted = false;
 	var wsCommandFinished = false;
 	var wsFallbackStarted = false;
+	var wsFallbackToHttpTriggered = false;
+	var wsReceivedAnyLine = false;
+	var wsConnectTimer = null;
 	var wsFallbackTimer = null;
-	var fallbackToHttp = function() {
-		push_data(script, arg, obj, flag);
+	var sock = null;
+	var fastSession = (typeof begin_fast_action_session == "function") ? begin_fast_action_session(script, arg, obj, flag) : null;
+	var isSessionCurrent = function() {
+		if (!fastSession) {
+			return true;
+		}
+		if (typeof is_fast_action_session_current == "function") {
+			return is_fast_action_session_current(fastSession);
+		}
+		return !fastSession.finished && typeof activeFastActionSession != "undefined" && activeFastActionSession && fastSession.seq === activeFastActionSession.seq;
+	};
+	var closeOwnSocket = function() {
+		if (sock) {
+			try { sock.close(); } catch (e) {}
+		}
+	};
+	var clearWsConnectTimer = function() {
+		if (wsConnectTimer) {
+			clearTimeout(wsConnectTimer);
+			wsConnectTimer = null;
+		}
 	};
 	var clearWsFallbackTimer = function() {
 		if (wsFallbackTimer) {
@@ -8347,25 +8475,48 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 			wsFallbackTimer = null;
 		}
 	};
+	var fallbackToHttp = function() {
+		if (wsFallbackToHttpTriggered || wsCommandFinished || !isSessionCurrent()) {
+			return;
+		}
+		wsFallbackToHttpTriggered = true;
+		clearWsConnectTimer();
+		clearWsFallbackTimer();
+		closeOwnSocket();
+		push_data(script, arg, obj, flag, fastSession);
+	};
 	var startLogPollFallback = function(reason) {
-		if (wsFallbackStarted || wsCommandFinished) {
+		if (wsFallbackStarted || wsCommandFinished || !isSessionCurrent()) {
 			return;
 		}
 		wsFallbackStarted = true;
+		clearWsConnectTimer();
 		clearWsFallbackTimer();
-		if (reason) {
+		closeOwnSocket();
+		if (fastSession) {
+			fastSession.wsLog = fastSession.logBuffer;
+			fastSession.disconnectReason = reason;
+		}
+		if (reason && E('log_content3')) {
 			E('log_content3').value += reason + '\n';
 			E("log_content3").scrollTop = E("log_content3").scrollHeight;
+			if (fastSession) {
+				fastSession.logBuffer = E('log_content3').value;
+			}
 		}
-		get_realtime_log();
+		if (!wsReceivedAnyLine && typeof schedule_realtime_log_start == "function") {
+			schedule_realtime_log_start(350, { wsFallbackId: id }, fastSession);
+		} else {
+			get_realtime_log(fastSession);
+		}
 	};
 	var armWsFallbackTimer = function() {
 		clearWsFallbackTimer();
-		if (!wsCommandStarted || wsCommandFinished) {
+		if (!wsCommandStarted || wsCommandFinished || !isSessionCurrent()) {
 			return;
 		}
 		wsFallbackTimer = setTimeout(function() {
-			if (wsCommandStarted && !wsCommandFinished) {
+			if (wsCommandStarted && !wsCommandFinished && isSessionCurrent()) {
 				startLogPollFallback("WebSocket日志长时间无更新，切换为日志文件轮询...");
 			}
 		}, 15000);
@@ -8373,6 +8524,14 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 	if (!is_ws_available()) {
 		fallbackToHttp();
 		return;
+	}
+	if (fastSession && fastSession.pureNodeSwitch) {
+		fastSession.logId = "ws-" + id;
+		fastSession.closeTransport = function() {
+			clearWsConnectTimer();
+			clearWsFallbackTimer();
+			closeOwnSocket();
+		};
 	}
 	if (script == "ss_config.sh") {
 		attach_schema2_postsave_marker(obj);
@@ -8382,80 +8541,162 @@ function push_data_ws(script, arg, obj, flag, ws_cmd){
 	}
 	$.ajax({
 		type: "POST",
+		timeout: fastSession && fastSession.pureNodeSwitch ? 15000 : 0,
 		cache:false,
 		url: "/_api/",
 		data: JSON.stringify(postData),
 		dataType: "json",
 		success: function(response){
-			if(response.result == id){
+			if (!isSessionCurrent()) {
+				return;
+			}
+			if(response && response.result == id){
 				// run command through ws
-				ws = new WebSocket("ws://" + hostname + ":803/");
-				ws.onopen = function() {
+				try {
+					sock = new WebSocket("ws://" + hostname + ":803/");
+				} catch (e) {
+					fallbackToHttp();
+					return;
+				}
+				ws = sock;
+				wsConnectTimer = setTimeout(function() {
+					wsConnectTimer = null;
+					if (!isSessionCurrent()) {
+						closeOwnSocket();
+						return;
+					}
+					if (!wsCommandStarted && !wsCommandFinished) {
+						fallbackToHttp();
+					}
+				}, 2500);
+				sock.onopen = function() {
+					clearWsConnectTimer();
+					if (!isSessionCurrent() || wsFallbackToHttpTriggered || wsCommandFinished) {
+						closeOwnSocket();
+						return;
+					}
 					//console.log('ws：成功建立websocket链接，开始获取启动日志...');
-					if (resolvedWsCmd) {
-						ws.send(resolvedWsCmd);
-					} else if (script == "ss_config.sh") {
-						ws.send(script + " " + arg);
-					} else {
-						ws.send(". " + script + " " + arg);
+					try {
+						if (resolvedWsCmd) {
+							sock.send(resolvedWsCmd);
+						} else if (script == "ss_config.sh") {
+							sock.send(script + " " + arg + (fastSession && fastSession.pureNodeSwitch ? " " + id : ""));
+						} else {
+							sock.send(". " + script + " " + arg);
+						}
+					} catch (e) {
+						fallbackToHttp();
+						return;
 					}
 					wsCommandStarted = true;
 					armWsFallbackTimer();
-					if (flag != "1" && flag != "2"){
+					if (flag != "1" && flag != "2" && !(fastSession && fastSession.toastMode)){
 						showSSLoadingBar();
 					}
 				};
-				ws.onclose = function() {
+				sock.onclose = function() {
+					clearWsConnectTimer();
+					if (!isSessionCurrent() || wsFallbackToHttpTriggered) {
+						clearWsFallbackTimer();
+						return;
+					}
 					if (wsCommandStarted && !wsCommandFinished) {
 						startLogPollFallback("WebSocket日志连接已断开，切换为日志文件轮询...");
+					} else if (!wsCommandStarted && !wsCommandFinished) {
+						fallbackToHttp();
 					}
 				};
-				ws.onerror = function(event) {
+				sock.onerror = function(event) {
+					clearWsConnectTimer();
+					if (!isSessionCurrent() || wsFallbackToHttpTriggered) {
+						clearWsFallbackTimer();
+						return;
+					}
 					if (wsCommandStarted) {
 						startLogPollFallback("WebSocket日志连接异常，切换为日志文件轮询...");
 					} else {
 						fallbackToHttp();
 					}
 				};
-				ws.onmessage = function(event) {
+				sock.onmessage = function(event) {
+					clearWsConnectTimer();
+					if (!isSessionCurrent() || wsFallbackToHttpTriggered) {
+						clearWsFallbackTimer();
+						closeOwnSocket();
+						return;
+					}
 					armWsFallbackTimer();
 					var wsMsg = String(event.data || "");
 					if (wsFallbackStarted) {
 						if(wsMsg.indexOf("XU6J03M6") != -1 || wsMsg == "fancyss"){
 							wsCommandFinished = true;
 							clearWsFallbackTimer();
-							try { ws.close(); } catch (e) {}
+							closeOwnSocket();
 						}
 						return;
 					}
 					if(wsMsg.indexOf("XU6J03M6") != -1){
 						wsCommandFinished = true;
+						wsReceivedAnyLine = true;
 						clearWsFallbackTimer();
 						var cleanMsg = wsMsg.myReplace("XU6J03M6", " ").replace(/^\s+|\s+$/g, "");
-						if(cleanMsg){
+						if(cleanMsg && E('log_content3')){
 							E('log_content3').value += cleanMsg + '\n';
 						}
-						E("ok_button").style.display = "";
-						count_down_close();
-						ws.close();
+						if (E("log_content3")) {
+							E("log_content3").scrollTop = E("log_content3").scrollHeight;
+						}
+						if (fastSession && E("log_content3")) {
+							fastSession.logBuffer = E("log_content3").value;
+						}
+						closeOwnSocket();
+						if (typeof complete_fast_action_session == "function") {
+							complete_fast_action_session(fastSession, E("log_content3") ? E("log_content3").value : "");
+						} else {
+							E("ok_button").style.display = "";
+							count_down_close();
+							submit_flag = "0";
+						}
+						return;
 					}else if(wsMsg == "fancyss"){
 						wsCommandFinished = true;
 						clearWsFallbackTimer();
-						ws.close();
+						closeOwnSocket();
 						if (flag == "1"){
 							refreshpage();
+						} else if (flag == "2") {
+							// silent background write; never clobber an unrelated in-flight submit_flag
+						} else if (fastSession && !fastSession.finished && typeof complete_fast_action_session == "function") {
+							complete_fast_action_session(fastSession, E("log_content3") ? E("log_content3").value : "");
+						} else if ((typeof hotSwitchInFlight == "undefined" || !hotSwitchInFlight) && (typeof activeFastActionSession == "undefined" || !activeFastActionSession || activeFastActionSession.finished)) {
+							submit_flag = "0";
 						}
+						return;
 					}else{
-						E('log_content3').value += wsMsg + '\n';
+						wsReceivedAnyLine = true;
+						if (E('log_content3')) {
+							E('log_content3').value += wsMsg + '\n';
+							if (fastSession) {
+								fastSession.logBuffer = E('log_content3').value;
+							}
+						}
 					}
-					E("log_content3").scrollTop = E("log_content3").scrollHeight;
+					if (E("log_content3")) {
+						E("log_content3").scrollTop = E("log_content3").scrollHeight;
+					}
 				};
-			}else{
+			} else if (fastSession && fastSession.pureNodeSwitch) {
+				handle_fast_action_request_error(fastSession, "节点配置写入未获确认。");
+			} else {
 				fallbackToHttp();
 			}
 		},
 		error: function() {
-			fallbackToHttp();
+			if (fastSession && fastSession.pureNodeSwitch) {
+				handle_fast_action_request_error(fastSession, "节点配置写入超时或网络异常。");
+			} else {
+				fallbackToHttp();
+			}
 		}
 	});
 }
@@ -8587,7 +8828,8 @@ var PARTIAL_RELOAD_KEY_SCOPES = {
 	"ss_basic_proxy_ipv6_outbound": "full",
 	"ss_basic_proxy_ipv6_node": "full",
 	"ss_basic_proxy_ipv6_priority": "full",
-	"ss_basic_node_ipv4_only": "full"
+	"ss_basic_node_ipv4_only": "full",
+	"ss_basic_xray_node_hot_switch": "full"
 };
 
 function resolve_config_submit_action(post_dbus){
@@ -8831,7 +9073,7 @@ function get_backend_action_profile(script, flag, arg){
 function should_use_realtime_log(script, flag, arg){
 	return get_backend_action_profile(script, flag, arg).logMode == "realtime";
 }
-function schedule_realtime_log_start(delayMs, ownerToken){
+function schedule_realtime_log_start(delayMs, ownerToken, sessionOpt){
 	if (realtimeLogStartTimer){
 		clearTimeout(realtimeLogStartTimer);
 	}
@@ -8839,7 +9081,18 @@ function schedule_realtime_log_start(delayMs, ownerToken){
 	realtimeLogStartTimer = setTimeout(function() {
 		realtimeLogStartTimer = null;
 		realtimeLogStartOwner = null;
-		get_realtime_log();
+		if (sessionOpt) {
+			if (typeof is_fast_action_session_current == "function") {
+				if (!is_fast_action_session_current(sessionOpt)) {
+					return;
+				}
+			} else if (sessionOpt.finished || typeof activeFastActionSession == "undefined" || !activeFastActionSession || sessionOpt.seq !== activeFastActionSession.seq) {
+				return;
+			}
+			get_realtime_log(sessionOpt);
+		} else {
+			get_realtime_log();
+		}
 	}, delayMs || 1500);
 }
 function get_text_file_poll_state(key){
@@ -8848,7 +9101,8 @@ function get_text_file_poll_state(key){
 			timer: null,
 			responseLen: -1,
 			noChange: 0,
-			attempt: 0
+			attempt: 0,
+			token: 0
 		};
 	}
 	return textFilePollStates[key];
@@ -8886,11 +9140,13 @@ function poll_text_file(opts){
 		state.responseLen = -1;
 		state.noChange = 0;
 		state.attempt = 0;
+		state.token = (state.token || 0) + 1;
 		if (state.timer){
 			clearTimeout(state.timer);
 			state.timer = null;
 		}
 	}
+	var pollToken = state.token || 0;
 	$.ajax({
 		url: opts.url,
 		type: opts.type || "GET",
@@ -8899,10 +9155,19 @@ function poll_text_file(opts){
 		cache: false,
 		timeout: opts.timeout,
 		success: function(response) {
+			if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+				return;
+			}
 			state.attempt++;
 			var result = opts.onSuccess ? opts.onSuccess(response, state) : null;
+			if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+				return;
+			}
 			if (result && result.done === false){
 				schedule_text_file_poll(key, result.delay || 0, function() {
+					if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+						return;
+					}
 					poll_text_file($.extend({}, opts, {reset: false}));
 				});
 				return;
@@ -8912,10 +9177,19 @@ function poll_text_file(opts){
 			}
 		},
 		error: function(xhr) {
+			if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+				return;
+			}
 			state.attempt++;
 			var result = opts.onError ? opts.onError(xhr, state) : null;
+			if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+				return;
+			}
 			if (result && result.done === false){
 				schedule_text_file_poll(key, result.delay || 0, function() {
+					if (textFilePollStates[key] !== state || (state.token || 0) !== pollToken) {
+						return;
+					}
 					poll_text_file($.extend({}, opts, {reset: false}));
 				});
 				return;
@@ -8926,29 +9200,45 @@ function poll_text_file(opts){
 		}
 	});
 }
-function push_data(script, arg, obj, flag){
-	if (!flag) showSSLoadingBar();
+function push_data(script, arg, obj, flag, existingSession){
+	if (!existingSession && flag != "2" && typeof node_switch_busy == "function" && node_switch_busy()) return false;
+	var fastSession = (typeof begin_fast_action_session == "function") ? begin_fast_action_session(script, arg, obj, flag, existingSession) : null;
+	if (!flag && !(fastSession && fastSession.toastMode)) showSSLoadingBar();
 	var id = parseInt(Math.random() * 100000000);
 	var reqToken = { id: id };
 	var actionProfile = get_backend_action_profile(script, flag, arg);
 	if (script == "ss_config.sh") {
 		attach_schema2_postsave_marker(obj);
 	}
+	if (fastSession && fastSession.pureNodeSwitch) {
+		fastSession.logId = "http-" + id;
+		fastSession.awaitingAck = true;
+	}
 	var postData = {"id": id, "method": script, "params":[arg], "fields": obj};
 	$.ajax({
 		type: "POST",
+		timeout: fastSession && fastSession.pureNodeSwitch ? 15000 : 0,
 		cache:false,
 		url: "/_api/",
 		data: JSON.stringify(postData),
 		dataType: "json",
 		beforeSend: function() {
+			if (fastSession && typeof is_fast_action_session_current == "function" && !is_fast_action_session_current(fastSession)) {
+				return;
+			}
 			if (actionProfile.logMode == "realtime") {
-				E('log_content3').value = "";
-				schedule_realtime_log_start(actionProfile.logDelay, reqToken);
+				if (E('log_content3')) {
+					E('log_content3').value = "";
+				}
+				schedule_realtime_log_start(actionProfile.logDelay, reqToken, fastSession);
 			}
 		},
 		success: function(response){
-			if(response.result == id){
+			if (fastSession && typeof is_fast_action_session_current == "function" && !is_fast_action_session_current(fastSession)) {
+				return;
+			}
+			if(response && response.result == id){
+				if (fastSession) fastSession.awaitingAck = false;
 				if(flag && flag == "1"){
 					refreshpage();
 				}else if(flag && flag == "2"){
@@ -8956,14 +9246,42 @@ function push_data(script, arg, obj, flag){
 					//do nothing
 				}else{
 					if (actionProfile.logMode != "realtime") {
-						get_realtime_log();
+						if (fastSession) {
+							get_realtime_log(fastSession);
+						} else {
+							get_realtime_log();
+						}
 					} else if (actionProfile.startLogOnAck && realtimeLogStartTimer && realtimeLogStartOwner === reqToken) {
 						clearTimeout(realtimeLogStartTimer);
 						realtimeLogStartTimer = null;
 						realtimeLogStartOwner = null;
-						get_realtime_log();
+						if (fastSession) {
+							get_realtime_log(fastSession);
+						} else {
+							get_realtime_log();
+						}
 					}
 				}
+			} else if (!flag && fastSession && typeof handle_fast_action_request_error == "function") {
+				if (realtimeLogStartTimer && realtimeLogStartOwner === reqToken) {
+					clearTimeout(realtimeLogStartTimer);
+					realtimeLogStartTimer = null;
+					realtimeLogStartOwner = null;
+				}
+				handle_fast_action_request_error(fastSession, "提交请求未获路由器响应，请重试或查看日志。");
+			}
+		},
+		error: function() {
+			if (fastSession && typeof is_fast_action_session_current == "function" && !is_fast_action_session_current(fastSession)) {
+				return;
+			}
+			if (!flag && fastSession && typeof handle_fast_action_request_error == "function") {
+				if (realtimeLogStartTimer && realtimeLogStartOwner === reqToken) {
+					clearTimeout(realtimeLogStartTimer);
+					realtimeLogStartTimer = null;
+					realtimeLogStartOwner = null;
+				}
+				handle_fast_action_request_error(fastSession, "提交请求网络异常，请重试或刷新页面。");
 			}
 		}
 	});
@@ -10650,6 +10968,18 @@ function remove_conf_table(o) {
 	var ids = id.split("_");
 	var p = "ssconf_basic";
 	id = ids[ids.length - 1];
+	if (typeof activeFastActionSession != "undefined" && activeFastActionSession && activeFastActionSession.requiresRefresh) {
+		alert("切换结果尚未核实，请刷新后再删除节点。");
+		return false;
+	}
+	if (typeof hotSwitchInFlight != "undefined" && hotSwitchInFlight) {
+		if (typeof activeFastActionSession != "undefined" && activeFastActionSession && String(activeFastActionSession.targetNodeId || "") == String(id)) {
+			alert("警告：正在切换至此节点，请等待切换完成后再操作！");
+		} else {
+			alert("警告：正在切换节点，请等待切换完成后再删除节点！");
+		}
+		return false;
+	}
 	if((String(get_saved_current_node_id()) == String(id)) && db_ss["ss_basic_enable"] == "1"){
 		alert("警告：这个节点正在运行，无法删除！")
 		return false;
@@ -11429,6 +11759,10 @@ function node_edits_match(nodeId, fields, stored, schema2) {
 }
 
 function save_node_edits(postData, nodeId, scrollTop) {
+	if (typeof node_switch_busy == "function" && node_switch_busy()) {
+		alert("请等待节点切换完成后再保存编辑。");
+		return false;
+	}
 	if (nodeEditPending) return false;
 	nodeEditPending = true;
 	var schema2 = get_node_storage_schema() == 2;
@@ -12501,25 +12835,73 @@ function toggle_node_card_section(sectionKey) {
 	}
 	return false;
 }
-function sync_node_card_current_state(nodeId) {
-	var currentId = E("ss_basic_enable") && E("ss_basic_enable").checked ? String(get_saved_current_node_id() || "") : "";
-	var selectedId = String(resolve_node_id(E("ssconf_basic_node").value, true) || "");
-	if (!get_node_view_prefers_cards()) {
+function is_saved_service_running() {
+	return db_ss.ss_basic_enable == "1" && db_ss.ss_basic_status == "1";
+}
+function sync_node_table_current_state(currentId, selectedId, switchingId) {
+	if (!$("#ss_node_list_table").length) {
 		return;
 	}
-	$(".node-card").removeClass("is-current is-selected");
+	$("#ss_node_list_table tr").removeClass("is-table-current is-table-pending is-table-switching");
+	$("#ss_node_list_table .node-table-state-tag").removeClass("is-running is-pending is-switching").text("");
+	$("#ss_node_list_table .node-table-quick-btn").attr("title", "一键快速切换至此节点");
+	if (currentId) {
+		var $curRow = $("#ss_node_list_table #node_" + currentId);
+		if ($curRow.length) {
+			$curRow.addClass("is-table-current");
+			$curRow.find(".node-table-state-tag").addClass("is-running").text("运行中");
+			$curRow.find(".node-table-quick-btn").attr("title", "当前运行节点");
+		}
+	}
+	if (selectedId && selectedId != currentId) {
+		var $selRow = $("#ss_node_list_table #node_" + selectedId);
+		if ($selRow.length) {
+			$selRow.addClass("is-table-pending");
+			$selRow.find(".node-table-state-tag").removeClass("is-running").addClass("is-pending").text("待应用");
+		}
+	}
+	if (switchingId) {
+		var $swRow = $("#ss_node_list_table #node_" + switchingId);
+		if ($swRow.length) {
+			$swRow.removeClass("is-table-pending").addClass("is-table-switching");
+			$swRow.find(".node-table-state-tag").removeClass("is-running is-pending").addClass("is-switching").text("切换中...");
+		}
+	}
+}
+function sync_node_card_current_state(switchingNodeId) {
+	var currentId = is_saved_service_running() ? String(get_saved_current_node_id() || "") : "";
+	var uiEnabled = !!(E("ss_basic_enable") && E("ss_basic_enable").checked);
+	var selectedId = uiEnabled ? String(resolve_node_id(E("ssconf_basic_node") ? E("ssconf_basic_node").value : "", true) || "") : "";
+	var switchingId = switchingNodeId ? String(switchingNodeId) : ((typeof activeFastActionSession != "undefined" && activeFastActionSession && !activeFastActionSession.finished && activeFastActionSession.pureNodeSwitch) ? String(activeFastActionSession.targetNodeId || "") : "");
+	if (!get_node_view_prefers_cards()) {
+		sync_node_table_current_state(currentId, selectedId, switchingId);
+		return;
+	}
+	$(".node-card").removeClass("is-current is-selected is-switching");
 	$(".node-card-type").removeClass("current");
+	$(".node-card-state-badge").removeClass("is-running is-pending is-switching").text("");
+	$(".node-card-switch").attr("title", "一键快速切换至此节点");
 	if (currentId) {
 		var $currentCard = $("#node_" + currentId);
 		if ($currentCard.length) {
 			$currentCard.addClass("is-current");
 			$currentCard.find(".node-card-type").addClass("current");
+			$currentCard.find(".node-card-state-badge").addClass("is-running").text("运行中");
+			$currentCard.find(".node-card-switch").attr("title", "当前运行节点");
 		}
 	}
 	if (selectedId && selectedId != currentId) {
 		var $selectedCard = $("#node_" + selectedId);
 		if ($selectedCard.length) {
 			$selectedCard.addClass("is-selected");
+			$selectedCard.find(".node-card-state-badge").removeClass("is-running").addClass("is-pending").text("待应用");
+		}
+	}
+	if (switchingId) {
+		var $switchingCard = $("#node_" + switchingId);
+		if ($switchingCard.length) {
+			$switchingCard.removeClass("is-selected").addClass("is-switching");
+			$switchingCard.find(".node-card-state-badge").removeClass("is-running is-pending").addClass("is-switching").text("切换中...");
 		}
 	}
 }
@@ -12545,7 +12927,7 @@ function select_node_card(nodeId) {
 		return false;
 	}
 	E("ssconf_basic_node").value = nodeId;
-	ss_node_sel();
+	ss_node_sel(true);
 	select_default_node(2, {scroll: false});
 	return false;
 }
@@ -12599,7 +12981,7 @@ function render_node_list_footer_html() {
 function render_node_cards_html(nodeH, noserver, hasLatency) {
 	var html = '';
 	var currentNodeId = String(get_saved_current_node_id() || "");
-	var currentEnabled = !!(E("ss_basic_enable") && E("ss_basic_enable").checked);
+	var currentEnabled = is_saved_service_running();
 	var sections = get_node_card_sections();
 	html += '<div class="nodeTable node-card-shell" style="height:' + nodeH + 'px;">';
 	html += '<div id="ss_node_list_table_main" class="node-card-sections" style="height:' + nodeH + 'px;overflow:hidden scroll;">';
@@ -12623,15 +13005,17 @@ function render_node_cards_html(nodeH, noserver, hasLatency) {
 					var entry = section.nodes[n];
 					var c = entry.conf;
 					var isCurrent = currentEnabled && String(currentNodeId) == String(c["node"]);
+					var safeCardNodeId = htmlEscape(c["node"]);
 					var typeLabel = get_node_display_type_label(c);
 					var typeClass = get_node_card_protocol_class(c);
-					html += '<div class="node-card' + (isCurrent ? ' is-current' : '') + '" id="node_' + c["node"] + '" onclick="select_node_card(\'' + c["node"] + '\')">';
-					html += '<a href="javascript:void(0);" class="node-card-delete" id="td_node_' + c["node"] + '" onclick="event.stopPropagation();remove_conf_table(this);return false;" title="删除节点">&times;</a>';
+					html += '<div class="node-card' + (isCurrent ? ' is-current' : '') + '" id="node_' + safeCardNodeId + '" data-node="' + safeCardNodeId + '" onclick="select_node_card(this.getAttribute(\'data-node\'))" ondblclick="return handle_node_card_dblclick(event, this.getAttribute(\'data-node\'));">';
+					html += '<a href="javascript:void(0);" class="node-card-delete" id="td_node_' + safeCardNodeId + '" onclick="event.stopPropagation();remove_conf_table(this);return false;" title="删除节点">&times;</a>';
 					html += '<div class="node-card-head">';
 					html += '<div class="node-card-status">';
 					html += '<span class="node-card-dot"></span>';
 					html += '<div class="node-card-name" title="' + htmlEscape(c["group"] || "") + '&#10;' + htmlEscape(c["name"] || "") + '">' + htmlEscape(c["name"] || "") + '</div>';
 					html += '</div>';
+					html += '<span class="node-card-state-badge' + (isCurrent ? ' is-running' : '') + '">' + (isCurrent ? '运行中' : '') + '</span>';
 					html += '</div>';
 						html += '<div class="node-card-subrow">';
 						html += '<span class="node-card-type ' + typeClass + (isCurrent ? ' current' : '') + '">' + htmlEscape(typeLabel) + '</span>';
@@ -12640,14 +13024,15 @@ function render_node_cards_html(nodeH, noserver, hasLatency) {
 							html += '<span class="node-chain-badge' + (chainBadge.broken ? ' is-broken' : '') + '" title="' + htmlEscape(chainBadge.title) + '">' + htmlEscape(chainBadge.text) + '</span>';
 						}
 							if (hasLatency) {
-								html += '<div id="ss_node_lt_' + c["node"] + '" class="latency node-card-latency latency_btn" data-node="' + c["node"] + '" title="点击测试此节点延迟" onclick="event.stopPropagation();test_latency_single(' + c["node"] + ');return false;">';
+								html += '<div id="ss_node_lt_' + safeCardNodeId + '" class="latency node-card-latency latency_btn" data-node="' + safeCardNodeId + '" title="点击测试此节点延迟" onclick="event.stopPropagation();test_latency_single(' + safeCardNodeId + ');return false;">';
 								html += '<img class="node-card-latency-icon" src="/res/speed.png" alt="" />';
 								html += '<span class="latency_val"></span></div>';
 							}
 					html += '<div class="node-card-actions">';
-						html += '<a href="javascript:void(0);" class="node-card-tool node-card-qrcode" title="二维码" onclick="event.stopPropagation();open_node_card_qrcode(\'' + c["node"] + '\');return false;"><img src="/res/qrcode.png" alt="" /></a>';
-						html += '<a href="javascript:void(0);" class="node-card-tool node-card-edit" title="编辑节点" onclick="event.stopPropagation();open_node_card_editor(\'' + c["node"] + '\');return false;"><img src="/res/edit.png" alt="" /></a>';
-					html += '<div class="deactivate_icon" style="display:none;" id="apply_ss_node_' + c["node"] + '" onclick="event.stopPropagation();apply_this_ss_node(this);"></div>';
+						html += '<a href="javascript:void(0);" class="node-card-tool node-card-switch" data-node="' + safeCardNodeId + '" title="' + (isCurrent ? '当前运行节点' : '一键快速切换至此节点') + '" onclick="event.stopPropagation();quick_switch_node(this.getAttribute(\'data-node\'));return false;"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M9.5 1.5L3.5 9h4l-1 5.5L12.5 7h-4l1-5.5z"/></svg></a>';
+						html += '<a href="javascript:void(0);" class="node-card-tool node-card-qrcode" data-node="' + safeCardNodeId + '" title="二维码" onclick="event.stopPropagation();open_node_card_qrcode(this.getAttribute(\'data-node\'));return false;"><img src="/res/qrcode.png" alt="" /></a>';
+						html += '<a href="javascript:void(0);" class="node-card-tool node-card-edit" data-node="' + safeCardNodeId + '" title="编辑节点" onclick="event.stopPropagation();open_node_card_editor(this.getAttribute(\'data-node\'));return false;"><img src="/res/edit.png" alt="" /></a>';
+					html += '<div class="deactivate_icon" style="display:none;" id="apply_ss_node_' + safeCardNodeId + '" onclick="event.stopPropagation();apply_this_ss_node(this);"></div>';
 					html += '</div>';
 					html += '</div>';
 					html += '</div>';
@@ -12728,19 +13113,19 @@ function refresh_html() {
 		//开启延迟测试
 		if(noserver == "1"){
 			//关闭server
-			var width = ["", "5%", "53%", "0%", "10%", "10%", "16%", ];
+			var width = ["", "5%", "56%", "0%", "10%", "10%", "19%"];
 		}else{
 			//开启server
-			var width = ["", "5%", "27%", "28%", "10%", "10%", "16%", ];
+			var width = ["", "5%", "29%", "27%", "10%", "10%", "19%"];
 		}
 	}else{
 		//关闭延迟测试
 		if(noserver == "1"){
 			//关闭server
-			var width = ["", "5%", "63%", "0%", "16%", "0%", "16%" ];
+			var width = ["", "5%", "62%", "0%", "16%", "0%", "17%"];
 		}else{
 			//开启server
-			var width = ["", "5%", "34%", "31%", "10%", "0%", "16%" ];
+			var width = ["", "5%", "36%", "32%", "10%", "0%", "17%"];
 		}
 	}
 	// make dynamic element
@@ -12784,7 +13169,7 @@ function refresh_html() {
 		html += '<div class="shadow1" style="display: none;"></div>'
 		var tblChainBadge = (typeof get_node_chain_badge_info == "function") ? get_node_chain_badge_info(c["node"]) : null;
 		var tblChainHtml = (tblChainBadge && tblChainBadge.hasChain) ? ('<span class="node-chain-badge' + (tblChainBadge.broken ? ' is-broken' : '') + '" title="' + htmlEscape(tblChainBadge.title) + '">' + htmlEscape(tblChainBadge.text) + '</span>') : '';
-		html += '<div class="nickname">' + safeName + tblChainHtml + '</div>';
+		html += '<div class="nickname">' + safeName + tblChainHtml + '<span class="node-table-state-tag" id="node_state_tag_' + safeNodeId + '"></span></div>';
 		html += '</td>';
 		if(noserver != "1"){
 			//server
@@ -12906,6 +13291,7 @@ function refresh_html() {
 		}
 		html += '<input style="margin:-2px 0px -4px -2px;" id="dd_node_' + c["node"] + '" class="edit_btn" type="button" onclick="edit_conf_table(this);" value="">'
 		html += '<input style="margin:-2px 0px -4px -2px;" id="td_node_' + c["node"] + '" class="remove_btn" type="button" onclick="remove_conf_table(this);" value="">'
+		html += '<a href="javascript:void(0);" class="node-table-quick-btn" id="quick_switch_node_' + safeNodeId + '" data-node="' + safeNodeId + '" title="一键快速切换至此节点" onclick="event.stopPropagation();quick_switch_node(this.getAttribute(\'data-node\'));return false;"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M9.5 1.5L3.5 9h4l-1 5.5L12.5 7h-4l1-5.5z"/></svg></a>';
 		html += '<div class="deactivate_icon" style="display:inline-block;vertical-align:middle;margin:-2px 0px 0px -2px;width:26px;height:26px;" id="apply_ss_node_' + c["node"] + '" onclick="apply_this_ss_node(this);"></div>';
 		html += '</td>';
 		html += '</tr>';
@@ -13050,10 +13436,23 @@ function order_adjustment(){
 	});
 }
 function save_new_order(){
+	// Schema 1 renumbers the nodes themselves. Even in Schema 2 the
+	// follow-up table refresh can overwrite an in-flight switch.
+	if (node_switch_busy() || node_table_write_pending()) {
+		refresh_html();
+		alert("节点操作尚未完成，请稍后再调整顺序。");
+		return false;
+	}
 	getNowFormatDate();
 	var nodeTableScrollTop = get_node_table_scroll_top();
 	var table = E("ss_node_list_table");
 	var tr = table.getElementsByTagName("tr");
+	nodeOrderPending = true;
+	function orderFailed() {
+		nodeOrderPending = false;
+		refresh_html();
+		alert("无法确认排序结果，请刷新页面后重试。");
+	}
 	if (get_node_storage_schema() == 2) {
 		var order = [];
 		for (var k = 0; k < tr.length; k++) {
@@ -13069,9 +13468,12 @@ function save_new_order(){
 			url: "/_api/",
 			data: JSON.stringify(postData_v2),
 			dataType: "json",
+			timeout: 15000,
+			error: orderFailed,
 			success: function(response) {
 				schedule_schema2_webtest_warm();
 				refresh_table(function() {
+					nodeOrderPending = false;
 					getNowFormatDate();
 					ss_node_sel();
 					set_node_table_scroll_top(nodeTableScrollTop);
@@ -13122,8 +13524,11 @@ function save_new_order(){
 		url: "/_api/",
 		data: JSON.stringify(postData),
 		dataType: "json",
+		timeout: 15000,
+		error: orderFailed,
 		success: function(response) {
 			refresh_dbss(function() {
+				nodeOrderPending = false;
 				reorder_trs();
 				refresh_options();
 				getNowFormatDate();
@@ -13166,6 +13571,7 @@ function reorder_trs(){
 		$row.find('td:nth-child(' + idx_order + ')').html(String(new_nu));
 		//节点名称
 		$row.find('td:nth-child(' + idx_name + ')').attr("id", "ss_node_name_" + new_nu);
+		$row.find('span.node-table-state-tag').attr("id", "node_state_tag_" + new_nu);
 		//服务器地址
 		if(idx_server){
 			$row.find('td:nth-child(' + idx_server + ')').attr("id", "server_" + new_nu);
@@ -13178,8 +13584,10 @@ function reorder_trs(){
 		var $ops = $row.find('td:nth-child(' + idx_ops + ')');
 		$ops.find('input.edit_btn').attr("id", "dd_node_" + new_nu);
 		$ops.find('input.remove_btn').attr("id", "td_node_" + new_nu);
+		$ops.find('a.node-table-quick-btn').attr("id", "quick_switch_node_" + new_nu).attr("data-node", String(new_nu));
 		$ops.find('div.activate_icon, div.deactivate_icon').attr("id", "apply_ss_node_" + new_nu);
 	}
+	sync_node_card_current_state();
 	//console.log("更改顺序OK");
 }
 function select_default_node(o, opts){
@@ -13238,7 +13646,7 @@ function select_default_node(o, opts){
 			}
 		}
 	}
-	sync_node_card_current_state(E("ss_basic_enable").checked ? sel_node : "");
+	sync_node_card_current_state();
 }
 function apply_this_ss_node(rowdata) {
 	cancel_add_node();
@@ -13274,7 +13682,7 @@ function apply_this_ss_node(rowdata) {
 	}
 	E("ssconf_basic_node").value = enable_id;
 	ss_node_sel();
-	sync_node_card_current_state(E("ss_basic_enable").checked ? enable_id : "");
+	sync_node_card_current_state();
 }
 function render_allow_insecure_notice(showExpr) {
 	return '&nbsp;&nbsp;<span data-show="' + showExpr + '" style="font-size:11px;color:#FFB300;line-height:1.8;">' + ALLOW_INSECURE_NOTICE + '</span>';
@@ -15132,6 +15540,26 @@ function save_row(action) {
 	});
 }
 function download_route_file(arg, cb) {
+	if ((arg == 1 || arg == 2 || arg == 12) && node_switch_busy()) {
+		alert("请等待节点切换完成后再导出或打包。");
+		if (typeof cb == "function") cb(false);
+		return false;
+	}
+	function showExportLog(action, delay) {
+		invalidate_active_fast_action_session();
+		hide_hot_switch_toast();
+		clear_count_down_close_timer();
+		sync_node_card_current_state();
+		loadingBarSkipRefreshOnClose = false;
+		db_ss.ss_basic_action = action;
+		_responseLen = 0;
+		noChange = 0;
+		x = 5;
+		E("log_content3").value = "";
+		E("ok_button").style.display = "none";
+		showSSLoadingBar();
+		schedule_realtime_log_start(delay, {routeExportArg: arg});
+	}
 	var routeMeta = get_route_file_meta(arg);
 	if (routeMeta) {
 		var showRouteLog = (arg == 1 || arg == 12);
@@ -15147,14 +15575,7 @@ function download_route_file(arg, cb) {
 		}
 		if (showRouteLog) {
 			prepared_route_files[arg] = false;
-			db_ss["ss_basic_action"] = (arg == 1 ? "25" : (arg == 12 ? "26" : "27"));
-			_responseLen = 0;
-			noChange = 0;
-			x = 5;
-			E("log_content3").value = "";
-			E("ok_button").style.display = "none";
-			showSSLoadingBar();
-			setTimeout(get_realtime_log, routeMeta.logDelay || 800);
+			showExportLog(arg == 1 ? "25" : "26", routeMeta.logDelay || 800);
 		}
 		prepare_route_file(arg, function(ok) {
 			if (ok) {
@@ -15179,9 +15600,7 @@ function download_route_file(arg, cb) {
 	}
 	var dbus_tmp={};
 	if(arg == 2){
-		db_ss["ss_basic_action"] = "11";
-		showSSLoadingBar();
-		setTimeout(get_realtime_log, 600);
+		showExportLog("11", 600);
 	}
 	if(arg == 10){
 		var dbus_tmp = dns_log;
@@ -15722,10 +16141,45 @@ function set_ss_status_waiting(text) {
 	update_ss_status_tip("", "", ipv6Mode);
 }
 
-function handle_ss_status_heartbeat(showRefreshPrompt) {
-	var dbus_post = {};
-	dbus_post["ss_heart_beat"] = "0";
-	push_data("dummy_script.sh", "", dbus_post, "2");
+function handle_ss_status_heartbeat(showRefreshPrompt, sample) {
+	// A shared heartbeat carries no origin. Never acknowledge it during a
+	// switch. A subsequent status poll will see it again after completion.
+	if (hotSwitchInFlight) return false;
+	var session = activeFastActionSession;
+	// ss_status.txt includes the probe timestamp and can be served repeatedly
+	// until the next probe. Only acknowledge a given snapshot once.
+	if (session && sample && session.acknowledgedHeartbeat === sample) return false;
+	if (session && session.pureNodeSwitch && session.lastResult && session.lastResult.canSkipRefresh &&
+		new Date().getTime() < localSwitchHeartbeatSuppressUntil) {
+		if (session.checkingHeartbeat) return false;
+		session.checkingHeartbeat = true;
+		var schema2 = get_node_storage_schema() == 2;
+		var check = function(data) {
+			session.checkingHeartbeat = false;
+			if (activeFastActionSession !== session || hotSwitchInFlight) return;
+			var saved = data && data.result && data.result[0];
+			var current = saved && (schema2 ? saved.fss_node_current : saved.ssconf_basic_node);
+			var identity = session.obj.fss_node_current_identity;
+			if (!saved && !sample) return; // Retry on the next actual heartbeat.
+			if (String(current || "") == session.targetNodeId &&
+				(!schema2 || !identity || saved.fss_node_current_identity === identity)) {
+				session.acknowledgedHeartbeat = sample;
+				push_data("dummy_script.sh", "", {"ss_heart_beat": "0"}, "2");
+				return;
+			}
+			// A changed or unreadable node must not be mistaken for our own switch.
+			localSwitchHeartbeatSuppressUntil = 0;
+			handle_ss_status_heartbeat(showRefreshPrompt, sample);
+		};
+		$.ajax({
+			type: "GET", url: schema2 ? "/_api/fss_node" : "/_api/ss",
+			cache: false, timeout: 4000, dataType: "json", success: check,
+			error: function() { check(null); }
+		});
+		return false;
+	}
+	if (session) session.acknowledgedHeartbeat = sample;
+	push_data("dummy_script.sh", "", {"ss_heart_beat": "0"}, "2");
 	if (showRefreshPrompt) {
 		layer.confirm('<li>科学上网插件页面需要刷新！</li><br /><li>由于故障转移功能已经在后台切换了节点，为了保证页面显示正确配置！需要刷新此页面！</li><br /><li>确定现在刷新吗？</li>', {
 			time: 3e4,
@@ -15769,7 +16223,7 @@ function apply_ss_status(res, with_heartbeat, showRefreshPrompt) {
 		if (!with_heartbeat && !status_payload_matches_current_mode(res)) {
 			return false;
 		}
-		var arr = res.split("@@");
+		var arr = res.replace(/[\r\n]+$/, "").split("@@");
 		var ipv6Mode = with_heartbeat ? (arr.length >= 4) : (arr.length >= 3);
 		var expect = ipv6Mode ? 3 : 2;
 		if (arr.length < expect || arr[0] == "" || arr[expect - 1] == "") {
@@ -15790,7 +16244,16 @@ function apply_ss_status(res, with_heartbeat, showRefreshPrompt) {
 			statusFrontHasValidPayload = true;
 		}
 		if (with_heartbeat && arr[expect] == "1") {
-			handle_ss_status_heartbeat(showRefreshPrompt);
+			handle_ss_status_heartbeat(showRefreshPrompt, arr.join("@@"));
+		} else if (with_heartbeat && arr[expect] == "0") {
+			if (activeFastActionSession) activeFastActionSession.acknowledgedHeartbeat = "";
+			if ((typeof hotSwitchInFlight == "undefined" || !hotSwitchInFlight) && typeof localSwitchHeartbeatSuppressUntil != "undefined" && localSwitchHeartbeatSuppressUntil > 0) {
+				var hbGraceUntil = (typeof localSwitchHeartbeatSuppressGraceUntil != "undefined") ? localSwitchHeartbeatSuppressGraceUntil : 0;
+				if (new Date().getTime() >= hbGraceUntil) {
+					localSwitchHeartbeatSuppressUntil = 0;
+					localSwitchHeartbeatSuppressGraceUntil = 0;
+				}
+			}
 		}
 		return true;
 	}
@@ -15837,7 +16300,7 @@ function setup_status_ws(onFail, with_heartbeat, onReady) {
 				get_ss_status_front_httpd();
 				return;
 			}
-			apply_ss_status(event.data, with_heartbeat);
+			apply_ss_status(event.data, with_heartbeat, with_heartbeat);
 			if (!with_heartbeat && statusFrontPending) {
 				finish_front_status_poll();
 			}
@@ -15917,7 +16380,7 @@ function setup_status_ws(onFail, with_heartbeat, onReady) {
 			get_ss_status_front_httpd();
 			return;
 		}
-		apply_ss_status(event.data, with_heartbeat);
+		apply_ss_status(event.data, with_heartbeat, with_heartbeat);
 		if (!with_heartbeat && statusFrontPending) {
 			finish_front_status_poll();
 		}
@@ -16519,47 +16982,797 @@ function get_log_httpd() {
 		}
 	});
 }
-function get_realtime_log() {
+function node_table_write_pending() {
+	return nodeOrderPending || nodeEditPending || schema2NodeDeleteInFlight;
+}
+function node_switch_busy() {
+	return !!(activeFastActionSession && activeFastActionSession.pureNodeSwitch &&
+		(!activeFastActionSession.finished || activeFastActionSession.requiresRefresh));
+}
+function finish_fast_action(session) {
+	session.finished = true;
+	if (session.deadline) {
+		clearTimeout(session.deadline);
+		session.deadline = null;
+	}
+	if (session.closeTransport) {
+		session.closeTransport();
+		session.closeTransport = null;
+	}
+	submit_flag = "0";
+	hotSwitchInFlight = false;
+	clear_hot_switch_toast_timers();
+	clear_text_file_poll_state("realtime_log");
+}
+function node_file_result(session, response) {
+	// A completed file can still belong to another tab, including a retry of
+	// the same node. Only classify a complete receipt for this invocation.
+	var marker = "[node-request] " + session.logId;
+	var text = response.replace(/\r/g, "");
+	var begin = marker + " begin\n";
+	var end = "\n" + marker + " end 0\nXU6J03M6";
+	if (text.indexOf(begin) !== 0 || text.replace(/\s+$/, "").slice(-end.length) !== end) {
+		return "";
+	}
+	var body = text.slice(begin.length, text.lastIndexOf(end));
+	if (body.indexOf("[node-request]") !== -1 || body.indexOf("XU6J03M6") !== -1) {
+		return "";
+	}
+	return body;
+}
+function render_action_log(session, text) {
+	// Keep diagnostics separate from the file used to decide success.
+	if (session && session.disconnectReason) {
+		var received = session.wsLog || "";
+		var file = text.replace(/^\[node-request\] [^\n]* begin\r?\n/, "");
+		if (file.indexOf(received) === 0) {
+			file = file.slice(received.length);
+		} else if (received.indexOf(file) === 0) {
+			file = "";
+		}
+		text = received + session.disconnectReason + "\n" + file;
+	}
+	if (session) session.logBuffer = text;
+	var area = E("log_content3");
+	if (area) {
+		area.value = text;
+		area.scrollTop = area.scrollHeight;
+	}
+}
+function get_realtime_log(sessionOpt) {
+	var targetSession = (sessionOpt && typeof sessionOpt == "object") ? sessionOpt : null;
+	var consecutiveErrors = 0;
 	poll_text_file({
 		key: "realtime_log",
 		reset: true,
 		url: '/_temp/ss_log.txt',
 		dataType: 'text',
+		timeout: targetSession && targetSession.pureNodeSwitch ? 10000 : 0,
 		onSuccess: function(response, state) {
-			var retArea = E("log_content3");
-			if (response.search("XU6J03M6") != -1) {
-				retArea.value = response.myReplace("XU6J03M6", " ");
-				E("ok_button").style.display = "";
-				retArea.scrollTop = retArea.scrollHeight;
-				count_down_close();
-				submit_flag="0";
+			if (targetSession && !is_fast_action_session_current(targetSession)) {
+				return {done: true, keepState: true};
+			}
+			consecutiveErrors = 0;
+			var pure = targetSession && targetSession.pureNodeSwitch;
+			var complete = response.indexOf("XU6J03M6") !== -1;
+			var cleaned = response.myReplace("XU6J03M6", " ");
+			if (pure) {
+				// Buffer our own diagnostics even before ACK. A replaced or
+				// truncated shared file must not erase already received lines.
+				var header = "[node-request] " + targetSession.logId + " begin\n";
+				var own = response.replace(/\r/g, "").indexOf(header) === 0;
+				if (own) {
+					targetSession.hasOwnLog = true;
+					render_action_log(targetSession, cleaned);
+				} else if (!targetSession.awaitingAck && !targetSession.hasOwnLog &&
+					response && response.indexOf("[node-request]") === -1) {
+					render_action_log(targetSession, cleaned);
+				}
+				if (targetSession.awaitingAck) return {done: false, delay: 250};
+			} else {
+				render_action_log(targetSession, cleaned);
+			}
+			if (complete) {
+				var evidence = pure ? node_file_result(targetSession, response) : cleaned;
+				if (pure && !evidence) {
+					handle_fast_action_request_error(targetSession, "无法确认本次节点切换结果，请查看日志并刷新。");
+				} else {
+					complete_fast_action_session(targetSession, evidence);
+				}
 				return {done: true};
 			}
 			note_text_file_poll_progress(state, response);
 			if (state.noChange > 1000) {
-				console.log("log time out!!");
+				if (targetSession) {
+					handle_fast_action_request_error(targetSession, "操作超时，请查看日志确认运行状态。");
+				} else {
+					complete_fast_action_session(null, cleaned);
+				}
 				return {done: true};
 			}
-			retArea.value = response.myReplace("XU6J03M6", " ");
-			retArea.scrollTop = retArea.scrollHeight;
 			return {done: false, delay: 100};
 		},
-		onError: function() {
+		onError: function(xhr, state) {
+			if (targetSession && !is_fast_action_session_current(targetSession)) {
+				return {done: true, keepState: true};
+			}
+			consecutiveErrors++;
+			if (consecutiveErrors > 40) {
+				if (targetSession && !targetSession.finished) {
+					handle_fast_action_request_error(targetSession, "获取操作日志持续失败，请重试或刷新页面。");
+				} else if (!targetSession) {
+					submit_flag = "0";
+					loadingBarSkipRefreshOnClose = false;
+					if (E("ok_button")) {
+						E("ok_button").style.display = "";
+					}
+					start_count_down_close(5);
+				}
+				return {done: true};
+			}
 			return {done: false, delay: 500};
 		}
 	});
 }
-function count_down_close() {
-	if (x == "0") {
-		hideSSLoadingBar();
+function clear_count_down_close_timer() {
+	if (countDownCloseTimer) {
+		clearTimeout(countDownCloseTimer);
+		countDownCloseTimer = null;
 	}
+}
+function start_count_down_close(seconds) {
+	clear_count_down_close_timer();
 	if (x < 0) {
-		E("ok_button1").value = "手动关闭"
+		if (E("ok_button1")) {
+			E("ok_button1").value = "手动关闭";
+		}
 		return false;
 	}
-	E("ok_button1").value = "自动关闭（" + x + "）"
-		--x;
-	setTimeout(count_down_close, 1000);
+	x = (typeof seconds === "number" && seconds >= 0) ? seconds : 5;
+	count_down_close();
+}
+function count_down_close() {
+	clear_count_down_close_timer();
+	if (x == "0") {
+		hideSSLoadingBar();
+		return false;
+	}
+	if (x < 0) {
+		if (E("ok_button1")) {
+			E("ok_button1").value = "手动关闭";
+		}
+		return false;
+	}
+	if (E("ok_button1")) {
+		E("ok_button1").value = "自动关闭（" + x + "）";
+	}
+	--x;
+	countDownCloseTimer = setTimeout(count_down_close, 1000);
+}
+function escape_hot_switch_html(str) {
+	if (typeof htmlEscape == "function") {
+		return htmlEscape(str);
+	}
+	return String(str === null || typeof str == "undefined" ? "" : str)
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&#39;");
+}
+function extract_switch_target_node_id(obj) {
+	if (!obj || typeof obj != "object") {
+		return "";
+	}
+	if (obj.hasOwnProperty("fss_node_current") && /^\d+$/.test(String(obj["fss_node_current"] || ""))) {
+		return String(obj["fss_node_current"]);
+	}
+	if (obj.hasOwnProperty("ssconf_basic_node") && /^\d+$/.test(String(obj["ssconf_basic_node"] || ""))) {
+		return String(obj["ssconf_basic_node"]);
+	}
+	return "";
+}
+function get_node_display_name(nodeId) {
+	var id = String(nodeId || "");
+	if (id && typeof confs != "undefined" && confs && confs[id] && confs[id]["name"]) {
+		return String(confs[id]["name"]);
+	}
+	return id ? ("节点 #" + id) : "目标节点";
+}
+function is_pure_node_switch_request(script, arg, obj, flag) {
+	if (flag) {
+		return false;
+	}
+	if (String(script || "") != "ss_config.sh" || String(arg || "") != "reload_node") {
+		return false;
+	}
+	if (!obj || typeof obj != "object") {
+		return false;
+	}
+	if (!is_saved_service_running()) return false;
+	var targetId = extract_switch_target_node_id(obj);
+	if (!targetId) {
+		return false;
+	}
+	var allowed = {
+		"fss_node_current": 1,
+		"fss_node_current_identity": 1,
+		"ssconf_basic_node": 1,
+		"ss_basic_shunt_default_node": 1,
+		"ss_basic_shunt_default_node_identity": 1,
+		"ss_basic_shunt_rule_ts": 1
+	};
+	var nodeModeRegex = /^ssconf_basic_mode_\d+$/;
+	var key;
+	for (key in obj) {
+		if (!obj.hasOwnProperty(key)) {
+			continue;
+		}
+		if (allowed[key] || nodeModeRegex.test(key)) {
+			if (key == "ss_basic_shunt_default_node" && !/^\d+$/.test(String(obj[key] || ""))) {
+				return false;
+			}
+			continue;
+		}
+		return false;
+	}
+	return true;
+}
+function classify_fast_action_log(arg, logText, targetNodeId) {
+	var actionArg = String(arg || "");
+	var text = String(logText || "");
+	var hasFullFallback = (
+		text.indexOf("【科学上网】 启动完毕") != -1 ||
+		/\[(partial-reload|reload-node|reload-proxy|hot-reload)\][^\r\n]*(?:自动)?回退(?:到)?\s*(?:Fail-Closed\s*)?(?:完整)?重启/.test(text) ||
+		text.indexOf("回退 Fail-Closed 完整重启") != -1 ||
+		text.indexOf("回退 Fail-Closed 重启") != -1
+	);
+	if (actionArg == "reload_node") {
+		var hasPartialDone = text.indexOf("局部重载完毕") != -1;
+		var isHotLine = (
+			text.indexOf("[reload-node] 已通过 Xray API 无重启热切换至节点") != -1 ||
+			text.indexOf("[reload-node] 已通过 Xray API 热切换至节点") != -1
+		);
+		var targetMatched = true;
+		if (isHotLine && targetNodeId) {
+			targetMatched = text.indexOf("至节点 #" + String(targetNodeId) + "（") != -1;
+		}
+		if (!hasFullFallback && hasPartialDone && isHotLine && targetMatched) {
+			return { tier: "hot", ok: true, canSkipRefresh: true, countdown: 1 };
+		}
+		var isLightLine = text.indexOf("[reload-node] 节点轻量切换完成") != -1;
+		var lightTargetMatched = true;
+		if (isLightLine && targetNodeId) {
+			lightTargetMatched = text.indexOf("[reload-node] 节点轻量切换完成（节点 #" + String(targetNodeId) + "，") != -1;
+		}
+		if (!hasFullFallback && hasPartialDone && isLightLine && lightTargetMatched) {
+			return { tier: "light", ok: true, canSkipRefresh: true, countdown: 2 };
+		}
+		if (hasFullFallback) {
+			return { tier: "fallback", ok: false, canSkipRefresh: false, countdown: 5 };
+		}
+		return { tier: "error", ok: false, canSkipRefresh: false, countdown: 5 };
+	}
+	if (actionArg == "save_only") {
+		if (!hasFullFallback && text.indexOf("[partial-reload] 配置已保存生效！") != -1) {
+			return { tier: "save_only", ok: true, canSkipRefresh: false, countdown: 1 };
+		}
+		return { tier: "fallback", ok: false, canSkipRefresh: false, countdown: 5 };
+	}
+	if (actionArg == "start_shunt_hot") {
+		if (!hasFullFallback && (text.indexOf("[hot-reload] 热重载完成。") != -1 || text.indexOf("[hot-reload] 当前规则与已记录基线一致") != -1)) {
+			return { tier: "shunt_hot", ok: true, canSkipRefresh: false, countdown: 2 };
+		}
+		return { tier: "fallback", ok: false, canSkipRefresh: false, countdown: 5 };
+	}
+	return { tier: "full", ok: true, canSkipRefresh: false, countdown: 5 };
+}
+function clear_hot_switch_toast_timers() {
+	if (hotSwitchToastAutoHideTimer) {
+		clearTimeout(hotSwitchToastAutoHideTimer);
+		hotSwitchToastAutoHideTimer = null;
+	}
+	if (hotSwitchToastElapsedTimer) {
+		clearTimeout(hotSwitchToastElapsedTimer);
+		hotSwitchToastElapsedTimer = null;
+	}
+}
+function ensure_hot_switch_toast_el() {
+	var el = E("fss_hot_switch_toast");
+	if (!el && typeof document != "undefined" && document.createElement && document.body) {
+		el = document.createElement("div");
+		el.id = "fss_hot_switch_toast";
+		el.className = "fss-hot-toast";
+		el.setAttribute("role", "status");
+		el.setAttribute("aria-live", "polite");
+		el.style.display = "none";
+		document.body.appendChild(el);
+	}
+	if (el && !el._fssHoverBound && el.addEventListener) {
+		el._fssHoverBound = true;
+		el.addEventListener("mouseenter", function() {
+			hotSwitchToastHovering = true;
+			if (hotSwitchToastAutoHideTimer) {
+				clearTimeout(hotSwitchToastAutoHideTimer);
+				hotSwitchToastAutoHideTimer = null;
+			}
+		});
+		el.addEventListener("mouseleave", function() {
+			hotSwitchToastHovering = false;
+			if (el.style.display != "none" && (!activeFastActionSession || activeFastActionSession.finished || !activeFastActionSession.toastMode)) {
+				schedule_hot_switch_toast_auto_hide(1200);
+			}
+		});
+	}
+	return el;
+}
+function schedule_hot_switch_toast_auto_hide(delayMs) {
+	if (hotSwitchToastAutoHideTimer) {
+		clearTimeout(hotSwitchToastAutoHideTimer);
+		hotSwitchToastAutoHideTimer = null;
+	}
+	if (!delayMs || delayMs <= 0) {
+		return;
+	}
+	hotSwitchToastAutoHideTimer = setTimeout(function() {
+		hotSwitchToastAutoHideTimer = null;
+		if (!hotSwitchToastHovering) {
+			hide_hot_switch_toast();
+		}
+	}, delayMs);
+}
+function hide_hot_switch_toast() {
+	clear_hot_switch_toast_timers();
+	hotSwitchToastHovering = false;
+	var el = E("fss_hot_switch_toast");
+	if (el) {
+		el.style.display = "none";
+		el.className = "fss-hot-toast";
+	}
+	return false;
+}
+function render_hot_switch_toast(state, message, opts) {
+	var el = ensure_hot_switch_toast_el();
+	var showLogBtn = !opts || opts.showLogBtn !== false;
+	var autoHideMs = (opts && typeof opts.autoHideMs == "number") ? opts.autoHideMs : 0;
+	var elapsedText = (opts && opts.elapsedText) ? String(opts.elapsedText) : "";
+	if (!el) {
+		return;
+	}
+	if (hotSwitchToastAutoHideTimer) {
+		clearTimeout(hotSwitchToastAutoHideTimer);
+		hotSwitchToastAutoHideTimer = null;
+	}
+	var iconHtml = "";
+	if (state == "switching") {
+		iconHtml = '<span class="fss-hot-toast-spinner"></span>';
+	} else if (state == "success") {
+		iconHtml = '&#10003;';
+	} else if (state == "error") {
+		iconHtml = '&#10005;';
+	} else {
+		iconHtml = '&#8505;';
+	}
+	var html = '';
+	html += '<span class="fss-hot-toast-icon">' + iconHtml + '</span>';
+	html += '<div class="fss-hot-toast-body">' + escape_hot_switch_html(message);
+	if (elapsedText) {
+		html += ' <span class="fss-hot-toast-elapsed">' + escape_hot_switch_html(elapsedText) + '</span>';
+	}
+	html += '</div>';
+	html += '<div class="fss-hot-toast-actions">';
+	if (showLogBtn) {
+		html += '<a href="javascript:void(0);" class="fss-hot-toast-log-btn" onclick="return promote_hot_switch_to_modal();">查看日志</a>';
+	}
+	html += '<a href="javascript:void(0);" class="fss-hot-toast-close" title="关闭提示" onclick="return hide_hot_switch_toast();">&times;</a>';
+	html += '</div>';
+	el.className = "fss-hot-toast is-" + String(state || "info");
+	el.innerHTML = html;
+	el.style.display = "flex";
+	if (autoHideMs > 0 && !hotSwitchToastHovering) {
+		schedule_hot_switch_toast_auto_hide(autoHideMs);
+	}
+}
+function start_hot_switch_elapsed_ticker(session) {
+	if (hotSwitchToastElapsedTimer) {
+		clearTimeout(hotSwitchToastElapsedTimer);
+		hotSwitchToastElapsedTimer = null;
+	}
+	var tick = function() {
+		if (!session || session.finished || !session.toastMode || activeFastActionSession !== session) {
+			hotSwitchToastElapsedTimer = null;
+			return;
+		}
+		var el = E("fss_hot_switch_toast");
+		if (el && el.style.display != "none") {
+			var span = el.querySelector ? el.querySelector(".fss-hot-toast-elapsed") : null;
+			if (span) {
+				var sec = Math.max(0, (new Date().getTime() - session.startedAt) / 1000);
+				span.innerHTML = "(" + sec.toFixed(1) + "s)";
+			}
+		}
+		hotSwitchToastElapsedTimer = setTimeout(tick, 200);
+	};
+	hotSwitchToastElapsedTimer = setTimeout(tick, 200);
+}
+function is_fast_action_session_current(session) {
+	return !!(session && !session.finished && typeof activeFastActionSession != "undefined" && activeFastActionSession && activeFastActionSession.seq === session.seq);
+}
+function invalidate_active_fast_action_session() {
+	if (typeof activeFastActionSession != "undefined" && activeFastActionSession) {
+		if (!activeFastActionSession.finished) finish_fast_action(activeFastActionSession);
+		activeFastActionSession = null;
+	}
+	hotSwitchInFlight = false;
+	clear_hot_switch_toast_timers();
+	if (typeof realtimeLogStartTimer != "undefined" && realtimeLogStartTimer) {
+		clearTimeout(realtimeLogStartTimer);
+		realtimeLogStartTimer = null;
+		if (typeof realtimeLogStartOwner != "undefined") {
+			realtimeLogStartOwner = null;
+		}
+	}
+	if (typeof clear_text_file_poll_state == "function") {
+		clear_text_file_poll_state("realtime_log");
+	}
+}
+function begin_fast_action_session(script, arg, obj, flag, existingSession) {
+	if (flag) {
+		return null;
+	}
+	if (existingSession && is_fast_action_session_current(existingSession)) {
+		return existingSession;
+	}
+	clear_count_down_close_timer();
+	invalidate_active_fast_action_session();
+	loadingBarSkipRefreshOnClose = false;
+	x = 5;
+	if (E("ok_button")) {
+		E("ok_button").style.display = "none";
+	}
+	if (E("log_content3")) {
+		E("log_content3").value = "";
+	}
+	var pure = is_pure_node_switch_request(script, arg, obj, flag);
+	var targetId = pure ? extract_switch_target_node_id(obj) : "";
+	var targetName = pure ? get_node_display_name(targetId) : "";
+	var copiedObj = {};
+	if (obj && typeof obj == "object") {
+		for (var k in obj) {
+			if (obj.hasOwnProperty(k)) {
+				copiedObj[k] = obj[k];
+			}
+		}
+	}
+	var session = {
+		seq: ++hotSwitchSeq,
+		script: String(script || ""),
+		arg: String(arg || ""),
+		obj: copiedObj,
+		pureNodeSwitch: pure,
+		selectionAtSubmit: E("ssconf_basic_node") ? String(E("ssconf_basic_node").value || "") : null,
+		enabledAtSubmit: E("ss_basic_enable") && E("ss_basic_enable").checked,
+		targetNodeId: targetId,
+		targetNodeName: targetName,
+		toastMode: pure,
+		promotedByUser: false,
+		startedAt: new Date().getTime(),
+		finished: false,
+		logBuffer: "",
+		lastResult: null
+	};
+	activeFastActionSession = session;
+	if (pure) {
+		session.deadline = setTimeout(function() {
+			handle_fast_action_request_error(session, "节点切换超时，请查看日志确认运行状态。");
+		}, 120000);
+		hotSwitchInFlight = true;
+		submit_flag = "1";
+		render_hot_switch_toast("switching", "正在切换至 " + targetName + "...", {
+			showLogBtn: true,
+			autoHideMs: 0,
+			elapsedText: "(0.0s)"
+		});
+		start_hot_switch_elapsed_ticker(session);
+		if (typeof sync_node_card_current_state == "function") {
+			sync_node_card_current_state(targetId);
+		}
+	} else {
+		hotSwitchInFlight = false;
+		hide_hot_switch_toast();
+	}
+	return session;
+}
+function promote_hot_switch_to_modal(sessionOpt, titleOverride, forceRefreshOnClose) {
+	var session = sessionOpt || activeFastActionSession;
+	hide_hot_switch_toast();
+	if (!session) {
+		return false;
+	}
+	session.toastMode = false;
+	var skipRefresh = !forceRefreshOnClose && !!(session.finished && session.lastResult && session.lastResult.canSkipRefresh);
+	loadingBarSkipRefreshOnClose = skipRefresh;
+	if (!forceRefreshOnClose && !session.finished) {
+		session.promotedByUser = true;
+	}
+	showSSLoadingBar();
+	if (E("log_content3")) {
+		if (session.logBuffer && !E("log_content3").value) {
+			E("log_content3").value = session.logBuffer;
+		} else if (session.logBuffer && session.logBuffer.length >= E("log_content3").value.length) {
+			E("log_content3").value = session.logBuffer;
+		}
+		E("log_content3").scrollTop = E("log_content3").scrollHeight;
+	}
+	if (titleOverride && E("loading_block3")) {
+		E("loading_block3").innerHTML = escape_hot_switch_html(titleOverride);
+	} else if (skipRefresh && E("loading_block3")) {
+		E("loading_block3").innerHTML = (session.lastResult.tier == "hot") ? "节点无重启热切换完成" : "节点轻量切换完成";
+	}
+	if (session.finished) {
+		if (E("ok_button")) {
+			E("ok_button").style.display = "";
+		}
+		if (skipRefresh) {
+			clear_count_down_close_timer();
+			x = -1;
+			if (E("ok_button1")) {
+				E("ok_button1").value = "手动关闭";
+			}
+		} else {
+			start_count_down_close(5);
+		}
+	}
+	return false;
+}
+function get_local_switch_heartbeat_suppress_ms() {
+	return 8000;
+}
+function commit_in_place_node_switch(session) {
+	if (!session || !session.targetNodeId) {
+		return false;
+	}
+	var targetId = String(session.targetNodeId);
+	var obj = session.obj || {};
+	var schema = (typeof get_node_storage_schema == "function") ? get_node_storage_schema() : 1;
+	if (schema == 2) {
+		if (typeof db_fss == "undefined" || !db_fss) {
+			db_fss = {};
+		}
+		db_fss["fss_node_current"] = targetId;
+		db_fss["fss_node_current_identity"] = obj["fss_node_current_identity"] || ((typeof get_node_identity == "function") ? (get_node_identity(targetId) || "") : "");
+		if (typeof dbus == "object" && dbus) {
+			dbus["fss_node_current"] = targetId;
+			dbus["fss_node_current_identity"] = db_fss["fss_node_current_identity"];
+		}
+	} else {
+		db_ss["ssconf_basic_node"] = targetId;
+		if (typeof dbus == "object" && dbus) {
+			dbus["ssconf_basic_node"] = targetId;
+		}
+	}
+	for (var k in obj) {
+		if (!obj.hasOwnProperty(k)) {
+			continue;
+		}
+		if (/^ssconf_basic_mode_\d+$/.test(k) || k == "ss_basic_shunt_default_node" || k == "ss_basic_shunt_default_node_identity" || k == "ss_basic_shunt_rule_ts") {
+			db_ss[k] = obj[k];
+		}
+	}
+	if (typeof ss_nodes != "undefined" && ss_nodes && typeof $ != "undefined" && $.inArray) {
+		node_idx = $.inArray(targetId, ss_nodes) + 1;
+	}
+	var selector = E("ssconf_basic_node");
+	var enabled = E("ss_basic_enable");
+	var selected = selector && String(selector.value || "");
+	var changed = session.selectionAtSubmit != null && selected !== session.selectionAtSubmit;
+	if (!changed && typeof shuntFallbackNodeId != "undefined" && /^\d+$/.test(String(obj.ss_basic_shunt_default_node || ""))) {
+		shuntFallbackNodeId = String(obj.ss_basic_shunt_default_node);
+	}
+	if (!changed && selector) {
+		selector.value = targetId;
+		if (enabled && enabled.checked === session.enabledAtSubmit) enabled.checked = true;
+		if (typeof ss_node_sel == "function") ss_node_sel(true);
+	}
+	if (typeof select_default_node == "function") {
+		select_default_node(2, {scroll: false});
+	} else if (typeof sync_node_card_current_state == "function") {
+		sync_node_card_current_state();
+	}
+	if (E("reset_select")) {
+		E("reset_select").style.display = (selector && selector.value != targetId) || (enabled && !enabled.checked) ? "" : "none";
+	}
+	var hbNow = new Date().getTime();
+	localSwitchHeartbeatSuppressUntil = hbNow + get_local_switch_heartbeat_suppress_ms();
+	localSwitchHeartbeatSuppressGraceUntil = hbNow + 2500;
+	// Clear our own bit before a slow backend probe can publish it outside
+	// the 8s window. Verify the node first when failover is enabled.
+	if (db_ss.ss_failover_enable == "1") {
+		handle_ss_status_heartbeat(true, "");
+	} else if (typeof push_data == "function") {
+		push_data("dummy_script.sh", "", {"ss_heart_beat": "0"}, "2");
+	}
+	if (String(db_ss["ss_basic_enable"] || "") == "1" && String(db_ss["ss_failover_enable"] || "") != "1") {
+		if (typeof clear_front_status_poll_timer == "function") {
+			clear_front_status_poll_timer();
+		}
+		if (typeof get_ss_status_front == "function") {
+			setTimeout(function() {
+				if (!hotSwitchInFlight && submit_flag != "1" && String(db_ss["ss_basic_enable"] || "") == "1") {
+					get_ss_status_front();
+				}
+			}, 250);
+		}
+	}
+	return true;
+}
+function complete_fast_action_session(sessionOpt, logText) {
+	var session = (sessionOpt && typeof sessionOpt == "object") ? sessionOpt : null;
+	if (!session) {
+		submit_flag = "0";
+		hotSwitchInFlight = false;
+		loadingBarSkipRefreshOnClose = false;
+		if (typeof clear_text_file_poll_state == "function") {
+			clear_text_file_poll_state("realtime_log");
+		}
+		if (E("ok_button")) {
+			E("ok_button").style.display = "";
+		}
+		start_count_down_close(5);
+		return;
+	}
+	if (!is_fast_action_session_current(session)) {
+		return;
+	}
+	finish_fast_action(session);
+	if (!session.logBuffer) session.logBuffer = String(logText || "");
+	var elapsedSec = Math.max(0.1, (new Date().getTime() - session.startedAt) / 1000);
+	var result = classify_fast_action_log(session.arg, logText, session.targetNodeId);
+	session.lastResult = result;
+	if (session.pureNodeSwitch && result.ok && result.canSkipRefresh) {
+		commit_in_place_node_switch(session);
+		var tierTitle = (result.tier == "hot") ? "已无重启热切至 " : "已轻量切换至 ";
+		if (session.toastMode) {
+			render_hot_switch_toast("success", tierTitle + session.targetNodeName + "（" + elapsedSec.toFixed(1) + "s）", {
+				showLogBtn: true,
+				autoHideMs: 3200
+			});
+		} else {
+			loadingBarSkipRefreshOnClose = true;
+			if (E("loading_block3")) {
+				E("loading_block3").innerHTML = escape_hot_switch_html(tierTitle + session.targetNodeName + "（" + elapsedSec.toFixed(1) + "s）");
+			}
+			if (E("ok_button")) {
+				E("ok_button").style.display = "";
+			}
+			if (session.promotedByUser || x < 0) {
+				clear_count_down_close_timer();
+				x = -1;
+				if (E("ok_button1")) {
+					E("ok_button1").value = "手动关闭";
+				}
+			} else {
+				start_count_down_close(result.countdown);
+			}
+		}
+		return;
+	}
+	if (typeof sync_node_card_current_state == "function") {
+		sync_node_card_current_state();
+	}
+	loadingBarSkipRefreshOnClose = false;
+	if (session.pureNodeSwitch) {
+		session.requiresRefresh = true;
+		var failTitle = (result.tier == "fallback") ? "节点切换已回退完整重启" : "节点切换未确认完成，请查看日志";
+		if (session.toastMode) {
+			promote_hot_switch_to_modal(session, failTitle, true);
+		} else {
+			if (E("loading_block3")) {
+				E("loading_block3").innerHTML = escape_hot_switch_html(failTitle);
+			}
+			if (E("ok_button")) {
+				E("ok_button").style.display = "";
+			}
+			start_count_down_close(5);
+		}
+		return;
+	}
+	if (result.tier == "save_only" && E("loading_block3")) {
+		E("loading_block3").innerHTML = "配置已保存生效！";
+	} else if (result.tier == "shunt_hot" && E("loading_block3")) {
+		E("loading_block3").innerHTML = "分流规则热重载完成！";
+	} else if (session.arg == "start_shunt_hot" && result.tier == "fallback" && E("loading_block3")) {
+		E("loading_block3").innerHTML = "分流热重载已回退完整重启";
+	}
+	if (E("ok_button")) {
+		E("ok_button").style.display = "";
+	}
+	// A node edit can also use reload_node. It always needs a full refresh.
+	start_count_down_close(session.arg == "reload_node" ? 5 : result.countdown);
+}
+function handle_fast_action_request_error(sessionOpt, message) {
+	var session = (sessionOpt && typeof sessionOpt == "object") ? sessionOpt : null;
+	if (!is_fast_action_session_current(session)) {
+		return;
+	}
+	finish_fast_action(session);
+	var errMsg = String(message || "请求提交失败，请重试。");
+	session.logBuffer += "\n" + errMsg + "\n";
+	if (E("log_content3")) {
+		E("log_content3").value = session.logBuffer;
+		E("log_content3").scrollTop = E("log_content3").scrollHeight;
+	}
+	sync_node_card_current_state();
+	loadingBarSkipRefreshOnClose = false;
+	if (session.pureNodeSwitch) {
+		session.requiresRefresh = true;
+		if (session.toastMode) {
+			promote_hot_switch_to_modal(session, errMsg, true);
+			return;
+		}
+		if (E("loading_block3")) E("loading_block3").innerHTML = escape_hot_switch_html(errMsg);
+	}
+	if (E("ok_button")) E("ok_button").style.display = "";
+	start_count_down_close(5);
+}
+function handle_node_card_dblclick(ev, nodeId) {
+	if (ev && ev.target && typeof node_card_drag_is_blocked == "function" && node_card_drag_is_blocked(ev.target)) {
+		return false;
+	}
+	return quick_switch_node(nodeId, true);
+}
+function quick_switch_node(nodeId, fromCardDblClick) {
+	if (fromCardDblClick && typeof nodeCardSuppressSelectUntil != "undefined" && new Date().getTime() < nodeCardSuppressSelectUntil) {
+		return false;
+	}
+	if (node_table_write_pending()) return false;
+	if (hotSwitchInFlight || submit_flag == "1" || (typeof activeFastActionSession != "undefined" && activeFastActionSession && (!activeFastActionSession.finished || activeFastActionSession.requiresRefresh))) {
+		return false;
+	}
+	nodeId = resolve_node_id(nodeId, true);
+	if (!nodeId || !confs || !confs[nodeId]) {
+		return false;
+	}
+	var mode = String(db_ss["ss_basic_mode"] || "2");
+	if (mode == "7" && !is_shunt_supported_node(nodeId)) {
+		show_shunt_node_block_layer(nodeId);
+		return false;
+	}
+	var running = is_saved_service_running();
+	if (running && String(get_saved_current_node_id()) == nodeId) {
+		render_hot_switch_toast("info", "当前已在使用节点 " + get_node_display_name(nodeId), {
+			showLogBtn: false, autoHideMs: 2200
+		});
+		return false;
+	}
+	// Quick switch changes the saved node, never serializes the page's drafts.
+	var fields = {};
+	if (get_node_storage_schema() == 2) {
+		fields.fss_node_current = nodeId;
+		fields.fss_node_current_identity = get_node_identity(nodeId) || "";
+	} else {
+		fields.ssconf_basic_node = nodeId;
+	}
+	if (mode == "7" && !is_shunt_direct_target(db_ss.ss_basic_shunt_default_node)) {
+		var dialer = db_ss.ss_basic_shunt_default_dialer_node || "";
+		var check = validate_shunt_branch_dialer(nodeId, dialer, db_ss.ss_basic_shunt_default_dialer_node_identity || "");
+		if (!check.ok) {
+			alert("分流兜底出站：" + check.reason);
+			return false;
+		}
+		fields.ss_basic_shunt_default_node = nodeId;
+		fields.ss_basic_shunt_default_node_identity = get_node_identity(nodeId) || "";
+		fields.ss_basic_shunt_rule_ts = String(new Date().getTime());
+	}
+	if (!running) {
+		fields.ss_basic_enable = "1";
+		set_ss_status_waiting("Waiting....");
+	}
+	db_ss.ss_basic_action = running ? "29" : (mode == "7" ? "28" : mode);
+	submit_flag = "1";
+	var send = is_ws_available() ? push_data_ws : push_data;
+	send("ss_config.sh", running ? "reload_node" : "start", fields);
+	return false;
 }
 function reload_Soft_Center() {
 	location.href = "/Module_Softcenter.asp";
@@ -18048,6 +19261,7 @@ function toggleKeyMask(o, show){
 		</tr>
 	</table>
 	</div>
+	<div id="fss_hot_switch_toast" class="fss-hot-toast" role="status" aria-live="polite" style="display:none;"></div>
 	<div id="node_editor_overlay" class="popup_bar_bg_ks" style="display:none;z-index:199;"></div>
 	<!--============================this is the popup area for latency settings========================================-->
 	<div id="latency_test_settings" class="fancyss_qis pop_div_bg">
@@ -19348,6 +20562,7 @@ function toggleKeyMask(o, show){
 															{ title: 'ssr开启多核心支持', id:'ss_basic_mcore', hint:'108', type:'checkbox', value:true},										//fancyss-hnd
 															{ title: 'ss/v2ray/xray开启tcp fast open', id:'ss_basic_tfo', type:'checkbox', value:false},										//fancyss-hnd
 															{ title: 'Xray 热重载', id:'ss_basic_shunt_hot_reload', type:'checkbox', value:false, suffix:'&nbsp;使用独立 IPv6 入口时，修改分流规则会完整重启插件。'},
+															{ title: 'Xray 节点无重启热切', id:'ss_basic_xray_node_hot_switch', type:'checkbox', value:false, suffix:'&nbsp;非分流模式下切换同为 Xray 节点时通过本地 API 无重启热切（实验性，修改需重启生效）。'},
 															{ title: '运行状态检测模式', id:'ss_basic_status_mode', type:'select', style:'width:auto', options:option_status_mode, value:'serve'},
 															{ td: '<tr><td class="smth" style="font-weight: bold;" colspan="2">其它</td></tr>'},
 															{ title: '插件开启时 - 跳过网络可用性检测', id:'ss_basic_nonetcheck', hint:'138', type:'checkbox', value:false},
