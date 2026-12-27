@@ -69,14 +69,62 @@
             if (!Routes.isUint(now)) return false;
             expire(now);
             if (!active || !reply || active.id !== reply.id || now < active.from) return false;
-            var r = trace(req,table), expected = active.binding;
+            var r = trace(req,table), expected = active.binding, from = active.from;
             active = null;
             if (!r.canProbe || expected !== key(req,r) || !reply.query || !reply.route ||
-                key(reply.query,reply.route) !== expected || reply.kind !== 'request') return false;
-            last = JSON.parse(JSON.stringify(reply));
+                key(reply.query,reply.route) !== expected || reply.kind !== 'request' ||
+                !Routes.isUint(reply.at) || reply.at < from || reply.at > now) return false;
+            last = {id:reply.id,at:reply.at,samePath:reply.samePath === true,
+                result:['ok','failed','timeout','empty'].indexOf(reply.result) < 0 ? 'unknown' : reply.result};
             return true;
         }
         return {begin:begin, receive:receive, leave:leave, read:function(now) { expire(now); return last; }};
     }
-    return {trace:trace, inspect:inspect, aggregate:aggregate, session:session};
+    // A trusted same-path adapter owns network I/O. A browser fetch of the
+    // selected host would test the browser, not the specified LAN device.
+    function createProbe(send, current, clock) {
+        var flow = session(), active = null;
+        clock = clock || {now:Date.now, set:setTimeout, clear:clearTimeout};
+        function cancel() {
+            if (active) active.end('cancelled',true);
+            flow.leave();
+        }
+        function run() {
+            if (active) return Promise.resolve('busy');
+            if (typeof send !== 'function') return Promise.resolve('limited');
+            var x = current(), started = clock.now();
+            if (!x || !x.table || !x.query || x.table.view !== 'loaded') return Promise.resolve('limited');
+            var token = flow.begin(x.query,x.table,started);
+            if (!token) return Promise.resolve('limited');
+            var query = JSON.parse(JSON.stringify(x.query));
+            return new Promise(function(resolve) {
+                var op = active = {timer:null,abort:null,end:end};
+                function end(status,abort) {
+                    if (active !== op) return;
+                    active = null;
+                    flow.leave();
+                    clock.clear(op.timer);
+                    if (abort && op.abort) { try { op.abort(); } catch (ignore) {} }
+                    resolve(status);
+                }
+                op.timer = clock.set(function() { end('timeout',true); },token.timeoutMs);
+                function receive(reply) {
+                    if (active !== op) return;
+                    var live = current(), now = clock.now();
+                    if (now >= started + token.timeoutMs) return end('timeout',true);
+                    if (!live || !live.table || !live.query ||
+                        !flow.receive(reply,live.query,live.table,now)) return end('expired');
+                    var view = inspect(live.query,live.table,{request:reply},now,token.timeoutMs);
+                    end(view.request);
+                }
+                try {
+                    var job = send({id:token.id,query:query,timeoutMs:token.timeoutMs,retries:0});
+                    if (job && typeof job.abort === 'function') op.abort = function() { job.abort(); };
+                    Promise.resolve(job && job.promise || job).then(receive).catch(function() { end('failed'); });
+                } catch (err) { end('failed'); }
+            });
+        }
+        return {run:run,cancel:cancel};
+    }
+    return {createProbe:createProbe,trace:trace, inspect:inspect, aggregate:aggregate, session:session};
 }));
