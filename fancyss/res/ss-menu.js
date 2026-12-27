@@ -597,14 +597,47 @@ function LoadingSSProgress(seconds) {
 		document.getElementById("loading_block3").innerHTML = "生成旧版兼容配置 ..."
 		$("#loading_block2").html("<li><font color='#ffcc00'>请勿刷新本页面，正在生成旧版兼容配置...</font></li><li><font color='#ffcc00'>节点较多时耗时会比较长，日志会显示导出阶段和节点进度。</font></li>");
 	} else if (action == 26) {
-		document.getElementById("loading_block3").innerHTML = "生成新版本JSON配置 ..."
+		document.getElementById("loading_block3").innerHTML = "生成新版本JSON配置 ...";
 		$("#loading_block2").html("<li><font color='#ffcc00'>请勿刷新本页面，正在整理新版本JSON配置...</font></li>");
+	} else if (action == 29) {
+		document.getElementById("loading_block3").innerHTML = "快速切换节点中 ...";
+		$("#loading_block2").html("<li><font color='#ffcc00'>正在通过快速切换通道应用新节点，请稍候...</font></li><li><font color='#ffcc00'>满足热切条件时将无重启完成切换，否则自动回退并保留完整日志。</font></li>");
+	} else if (action == 30) {
+		document.getElementById("loading_block3").innerHTML = "分流规则热重载中 ...";
+		$("#loading_block2").html("<li><font color='#ffcc00'>正在通过 Xray API 热更新分流规则，尽量不中断当前连接...</font></li><li><font color='#ffcc00'>如当前运行态不满足热更新条件，将自动回退完整重启。</font></li>");
+	} else if (action == 31) {
+		document.getElementById("loading_block3").innerHTML = "保存插件设置中 ...";
+		$("#loading_block2").html("<li><font color='#ffcc00'>本次仅保存偏好设置，无需重启代理服务...</font></li>");
+	} else if (action == 32) {
+		document.getElementById("loading_block3").innerHTML = "局部重载配置中 ...";
+		$("#loading_block2").html("<li><font color='#ffcc00'>仅重载变更的子模块，尽量不中断运行中的代理服务...</font></li>");
 	}
 }
-function hideSSLoadingBar() {
+function hideSSLoadingBar(opts) {
+	var skipRefresh = false;
 	x = -1;
-	E("LoadingBar").style.visibility = "hidden";
+	if (typeof clear_count_down_close_timer == "function") {
+		clear_count_down_close_timer();
+	}
+	if (opts && opts.skipRefresh) {
+		skipRefresh = true;
+	} else if (!opts && typeof loadingBarSkipRefreshOnClose != "undefined" && loadingBarSkipRefreshOnClose) {
+		skipRefresh = true;
+	}
+	if (typeof loadingBarSkipRefreshOnClose != "undefined") {
+		loadingBarSkipRefreshOnClose = false;
+	}
+	if (E("LoadingBar")) {
+		E("LoadingBar").style.visibility = "hidden";
+	}
+	var htmlEls = document.getElementsByTagName("html");
+	if (htmlEls && htmlEls[0] && htmlEls[0].style) {
+		htmlEls[0].style.overflow = "";
+	}
 	checkss = 0;
+	if (skipRefresh) {
+		return;
+	}
 	refreshpage();
 }
 function mOver(obj, hint){

@@ -1191,7 +1191,7 @@ echo done
     def test_wan_nat_and_web_propagate_failure_and_keep_the_log_marker(self):
         helper = BASE_SH.with_name("ss_run_logged.sh").read_text()
         config = BASE_SH.with_name("ss_config.sh").read_text()
-        web = config[config.index("run_logged_start()"):]
+        web = config[config.index("begin_node_receipt()"):]
         backend = SSCONFIG_PATH.read_text()
         backend = backend[backend.index("case $ACTION in\nstart)"):]
         common = helper + r"""
@@ -1216,6 +1216,8 @@ reload_fancyss_scopes() { apply_ss "$1"; }
                 ("ACTION=start_nat", backend, "nat"),
                 ("set -- start", web, "start"),
                 ("set -- 1234 reload_iptables", web, "reload_iptables"),
+                ("set -- 1234 reload_node", web, "reload_node"),
+                ("set -- reload_node 5678", web, "reload_node"),
             ):
                 for rc in (0, 7):
                     with self.subTest(args=args, rc=rc):
@@ -1225,7 +1227,13 @@ reload_fancyss_scopes() { apply_ss "$1"; }
                         self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
                         self.assertEqual(result.stdout.count("unlocked"), 1)
                         log = (root / "ss_log.txt").read_text().splitlines()
-                        self.assertEqual(log, ["action:" + action, "diagnostic", "XU6J03M6"])
+                        expected = ["action:" + action, "diagnostic"]
+                        if action == "reload_node":
+                            token = "http-1234" if "1234" in args else "ws-5678"
+                            expected.insert(0, f"[node-request] {token} begin")
+                            expected.append(f"[node-request] {token} end {rc}")
+                            self.assertNotIn("[node-request]", result.stdout)
+                        self.assertEqual(log, expected + ["XU6J03M6"])
 
 
 class TestDelayedRecoveryWorkflow(unittest.TestCase):
