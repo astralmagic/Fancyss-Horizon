@@ -1895,10 +1895,99 @@
 		};
 	}
 
+	/* #126. Compare a restricted reader's evidence. Never open files or run an installer here. */
+	function inspectUpdatePreflight(input, device) {
+		var x = isObj(input) ? input : {};
+		var before = isObj(x.current) ? x.current : {};
+		var target = isObj(x.candidate) ? x.candidate : {};
+		var recovery = isObj(x.recovery) ? x.recovery : {};
+		var files = Array.isArray(target.files) ? target.files : [];
+		var errors = [], inventory = [], seen = Object.create(null);
+		var ledger = {}, mounts = ['/jffs', '/data', '/tmp'];
+		var scope = x.scope === 'package' || x.scope === 'xray' || x.scope === 'rules' ? x.scope : null;
+		var data = x.dataAvailable === true;
+		var volumes = isObj(x.freeBytes) ? x.freeBytes : {};
+		var i;
+		function reject(code) { if (errors.indexOf(code) === -1) errors.push(code); }
+		function digest(v) { return typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : null; }
+		function version(v) { return typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/.test(v) ? v : null; }
+		function arch(v) { return v === 'hnd' || v === 'hnd_v8' ? v : null; }
+		function edition(v) { return v === 'full' || v === 'lite' ? v : null; }
+		function location(v) { return v === '/jffs' || v === '/data' ? v : null; }
+		function running(v) { return typeof v === 'boolean' ? v : null; }
+		function charge(path, field, size) {
+			if (!isUint(size) || !size) { reject('SIZE_INVALID'); return; }
+			var row = ledger[path];
+			if (!row || !row.available) { reject('MOUNT_UNAVAILABLE'); return; }
+			if (!isUint(row.peakBytes + size)) { reject('SIZE_OVERFLOW'); return; }
+			row[field] += size;
+			row.peakBytes += size;
+		}
+		for (i = 0; i < mounts.length; i++) {
+			var path = mounts[i], available = path !== '/data' || data;
+			var free = available && isUint(volumes[path]) ? volumes[path] : null;
+			if (available && free === null) reject('CAPACITY_UNKNOWN');
+			ledger[path] = {available: available, freeBytes: free, installBytes: 0, rollbackBytes: 0, peakBytes: 0};
+		}
+		var snapshot = {
+			scope: scope, requestId: isSafeId(x.requestId) ? x.requestId : null,
+			arch: arch(before.arch), edition: edition(before.edition), dataAvailable: running(x.dataAvailable),
+			currentVersion: version(before.version), targetVersion: version(target.version),
+			targetArch: arch(target.arch), targetEdition: edition(target.edition),
+			enabled: running(before.enabled), serviceRunning: running(before.serviceRunning),
+			websocketdRunning: running(before.websocketdRunning),
+			configDigest: digest(before.configDigest), savedRevision: isUint(before.savedRevision) ? before.savedRevision : null,
+			archiveDigest: digest(target.sha256), expectedDigest: digest(target.expectedSha256),
+			recoveryDigest: digest(recovery.sha256), archiveBytes: isUint(target.archiveBytes) ? target.archiveBytes : null,
+			configBytes: isUint(recovery.configBytes) ? recovery.configBytes : null, files: inventory, volumes: ledger
+		};
+		if (!scope || !snapshot.requestId || !snapshot.currentVersion || !snapshot.targetVersion ||
+			snapshot.dataAvailable === null) reject('INPUT_INCOMPLETE');
+		if (!snapshot.arch || snapshot.arch !== snapshot.targetArch || (device && device.pkgArch && device.pkgArch !== snapshot.arch)) reject('ARCH_MISMATCH');
+		if (!snapshot.edition || snapshot.edition !== snapshot.targetEdition || (device && device.pkgType && device.pkgType !== snapshot.edition)) reject('EDITION_MISMATCH');
+		if (snapshot.enabled === null || snapshot.serviceRunning === null || snapshot.websocketdRunning === null) reject('PROCESS_UNKNOWN');
+		if (!snapshot.configDigest || snapshot.savedRevision === null || before.configVerified !== true) reject('CONFIG_UNVERIFIED');
+		if (!snapshot.archiveDigest || snapshot.archiveDigest !== snapshot.expectedDigest) reject('ARCHIVE_MISMATCH');
+		if (!snapshot.recoveryDigest || recovery.verified !== true || recovery.version !== snapshot.currentVersion ||
+			recovery.configDigest !== snapshot.configDigest || recovery.dependenciesVerified !== true) reject('RECOVERY_UNVERIFIED');
+		/* No credit for future deletions. Keep archive, extracted files, destination copies and rollback together. */
+		charge('/tmp', 'installBytes', target.archiveBytes);
+		charge('/jffs', 'rollbackBytes', recovery.configBytes);
+		for (i = 0; i < files.length; i++) {
+			var file = isObj(files[i]) ? files[i] : {};
+			var key = isSafeId(file.id) ? file.id : null;
+			var source = location(file.currentMount), dest = location(file.installMount);
+			if (!key || seen[key]) { reject('INVALID_FILE_ID'); continue; }
+			seen[key] = true;
+			if ((scope === 'xray' && key !== 'xray') || (scope === 'rules' && key !== 'rules')) reject('SCOPE_MISMATCH');
+			if (file.present !== true || file.currentPresent !== true || !source || !dest) reject('FILE_MISSING');
+			if (key === 'xray' && (file.arch !== snapshot.arch || file.executable !== true)) reject('CORE_INCOMPATIBLE');
+			if (!digest(file.sha256) || file.sha256 !== file.expectedSha256) reject('FILE_MISMATCH');
+			if (!digest(file.currentSha256) || file.currentSha256 !== file.rollbackSha256 || file.rollbackVerified !== true) reject('ROLLBACK_MISSING');
+			charge('/tmp', 'installBytes', file.bytes);
+			charge(dest, 'installBytes', file.bytes);
+			charge(source, 'rollbackBytes', file.currentBytes);
+			inventory.push({id: key, currentMount: source, installMount: dest, bytes: isUint(file.bytes) ? file.bytes : null,
+				currentBytes: isUint(file.currentBytes) ? file.currentBytes : null, currentDigest: digest(file.currentSha256),
+				rollbackDigest: digest(file.rollbackSha256), digest: digest(file.sha256), expectedDigest: digest(file.expectedSha256)});
+		}
+		if (target.manifestVerified !== true || target.fileCount !== files.length ||
+			(scope === 'package' && (!seen.plugin || !seen.xray)) || (scope === 'xray' && !seen.xray) ||
+			(scope === 'rules' && !seen.rules)) reject('MANIFEST_INCOMPLETE');
+		for (i = 0; i < mounts.length; i++) {
+			var budget = ledger[mounts[i]];
+			if (budget.available && budget.peakBytes > budget.freeBytes) reject('NO_SPACE:' + mounts[i]);
+		}
+		return {ok: errors.length === 0, phase: 'preflight', readOnly: true, errors: errors, snapshot: snapshot,
+			snapshotDigest: sha256Hex(canonicalJson({snapshot: snapshot, errors: errors})),
+			nextAction: errors.length ? 'repair_and_recheck' : 'review', operations: [], businessWrites: 0};
+	}
+
 	function createMaintenanceCenter(opts) {
 		opts = opts || {};
 		var kv = deepClone(isObj(opts.kv) ? opts.kv : ((isObj(opts.currentConfig) && isObj(opts.currentConfig.kv)) ? opts.currentConfig.kv : {}));
 		var pkgType = getPkgType(opts);
+		var updatePreflight = opts.updateEvidence ? inspectUpdatePreflight(opts.updateEvidence, {pkgType: pkgType, pkgArch: opts.pkgArch}) : null;
 		var storageSchema = opts.storageSchema ? Number(opts.storageSchema) : getStorageSchema(kv);
 		if (storageSchema !== 1 && storageSchema !== 2) storageSchema = 1;
 		var fullOnlyFields = Array.isArray(opts.fullOnlyFields) ? opts.fullOnlyFields.slice() : [];
@@ -2500,6 +2589,7 @@
 					recoveryPreview: api.getRecoveryPreview(),
 					recoveryDraft: api.getRecoveryDraft(),
 					resources: resourceView(),
+					updatePreflight: p === 'update' ? updatePreflight : null,
 					schedule: effectiveSchedule(),
 					activeIntent: activeIntent ? activeIntent : null,
 					retryPreview: retryPreview
@@ -2770,6 +2860,22 @@
 				rd.appendChild(btn('放弃会话恢复草稿', actions.onRecoveryDiscard, false));
 			}
 		} else {
+			var check = model.updatePreflight;
+			var pre = card(wrap, '安装前只读核验', 'fss4-maint-preflight');
+			if (!check) {
+				line(pre, '核验状态', '尚未接入设备读取，未核验。');
+			} else {
+				var snap = check.snapshot;
+				line(pre, '任务 / 范围', (snap.requestId || '未知') + ' / ' + (snap.scope || '未知'));
+				line(pre, '版本', (snap.currentVersion || '未知') + ' → ' + (snap.targetVersion || '未知'));
+				line(pre, '原启停', snap.enabled === null ? '未知' : (snap.enabled ? '启用' : '停用'));
+				['/jffs', '/data', '/tmp'].forEach(function(path) {
+					var v = snap.volumes[path];
+					line(pre, path + ' 峰值 / 回退预留 / 可用（字节）', v.available ?
+						[v.peakBytes, v.rollbackBytes, v.freeBytes === null ? '未知' : v.freeBytes].join(' / ') : '不可用');
+				});
+				line(pre, '核验结果', check.ok ? '只读证据一致，未执行安装。' : '暂停，修复后重查 · ' + check.errors.join(' / '));
+			}
 			var rSec = card(wrap, '资源版本与内容摘要（本地 / 可更新 / 已下载 / 已加载）', 'fss4-maint-resources');
 			rSec.appendChild(btn('按本地内容摘要刷新预览（不联网）', actions.onRefreshResources, false, 'fss4-maint-btn fss4-maint-resource-refresh'));
 			if (model.resourceChanges && model.resourceChanges.length) {
@@ -3073,6 +3179,7 @@
 		buildRecoveryViewModel: buildRecoveryViewModel,
 		previewRecoveryDraft: previewRecoveryDraft,
 		finalizeRecoveryDraft: finalizeRecoveryDraft,
+		inspectUpdatePreflight: inspectUpdatePreflight,
 		createMaintenanceCenter: createMaintenanceCenter,
 		createSampleFixtures: createSampleFixtures,
 		renderMaintenance: renderMaintenance,
