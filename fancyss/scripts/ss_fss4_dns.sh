@@ -671,7 +671,7 @@ def make_item($nt; $eid; $e; $cv; $cw; $ctid; $now; $q):
   | (if ($e.payload | type) == "object" then $e.payload else {} end) as $pl
   | (($e.tableId | if (type == "string") and (. != "") then . else null end) // $ctid) as $evTid
   | if $nt == "wan6_defer" then {id: $eid, type: "wan6_wait", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "waiting", needsWan6: true, attempts: $oldAtt, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
-    elif $nt == "wan6_ready" then {id: $eid, type: "wan6_apply", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
+    elif $nt == "wan6_ready" then {id: $eid, type: "wan6_apply", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: true, attempts: 0, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
     elif $nt == "redial" then {id: $eid, type: "redial_recover", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: ($e.needsWan6 == true), attempts: $oldAtt, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
     elif $nt == "dns_reload" then {id: $eid, type: "dns_reload", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "queued", needsWan6: false, attempts: 0, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
     elif $nt == "sub_domain" then
@@ -755,7 +755,7 @@ def drain($c):
         .report.discarded += 1
       elif (.s.enabled == false or .s.userClosed == true) then
         .report.cancelled += 1
-      elif ($item.needsWan6 == true and ($c.wan6Ready | not)) then
+      elif (($item.needsWan6 == true or $item.type == "wan6_apply") and ($c.wan6Ready | not)) then
         .keep += [($item + {status: "waiting"})] | .report.deferred += 1
       elif (($item.nextAtSec // 0) > $c.nowSec) then
         .keep += [$item] | .report.deferred += 1
