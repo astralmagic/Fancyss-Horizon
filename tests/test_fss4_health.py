@@ -326,11 +326,14 @@ class Fss4HealthReviewTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace"))
         return json.loads(p.stdout.decode("utf-8"))
 
+    def test_worker_real_txn(self):
+        self.run_pr2_fault_for_cut("worker")
+
     def run_pr2_fault_for_cut(self, cut_input, shell_prefix=None):
         cut_map = {"disconnect": "disconnect", "reply": "disconnect", "load": "load",
                    "loading": "load", "persist": "persist", "saved": "persist", "undo": "undo"}
-        cut = cut_map[cut_input]
-        fault_env = {"disconnect": "reply", "load": "listen_verify_fail", "persist": "mid_write", "undo": "rollback_fail"}[cut]
+        cut = "worker" if cut_input == "worker" else cut_map[cut_input]
+        fault_env = {"worker":"reply", "disconnect": "reply", "load": "listen_verify_fail", "persist": "mid_write", "undo": "rollback_fail"}[cut]
         prefix = shell_prefix or ["sh"]
         tp_obj = tempfile.TemporaryDirectory(prefix="fss109_py_shunt_")
         self.addCleanup(tp_obj.cleanup)
@@ -446,6 +449,40 @@ class Fss4HealthReviewTests(unittest.TestCase):
         # Generate strict #107 v1 change.preview request directly from Shell health.handoff pure model.
         hl_res = self.run_pure("hl_handoff(.)", {"req": handoff_data()["data"], "ctx": handoff_ctx()})
         self.assertNotIn("fault", hl_res, hl_res)
+        if cut == "worker":
+            ctx = dict(handoff_ctx(), schema=2, policyConfirmed=True)
+            state = store_dir / "worker.json"
+            context = store_dir / "private.json"
+            initial = dict(format=1, schema=2, policy=ctx["policy"], policyVersion=ctx["policyVersion"],
+                           pending=hl_res["plan"], startedAtMs=ctx["nowMs"])
+            state.write_text(json.dumps(initial))
+            ctx["grant"]["revoked"] = True
+
+            def dispatch():
+                context.write_text(json.dumps(ctx))
+                return subprocess.run(prefix + ["-c", '. "$1"; fss4_health_dispatch_pending "$2" "$3"',
+                                      "dispatch", str(HEALTH_SH), str(state), str(context)], capture_output=True,
+                                      env=dict(base_env, FSS4_COMMON_SH=str(HEALTH_SH.with_name("ss_fss4_common.sh")),
+                                               FSS4_FAULT="reply"), timeout=90)
+
+            self.assertNotEqual(dispatch().returncode, 0)
+            self.assertEqual(json.loads(state.read_text()), initial)
+            del ctx["grant"]["revoked"]
+            first = dispatch()
+            self.assertEqual(first.returncode, 0, first)
+            receipt = json.loads(first.stdout)
+            self.assertEqual(receipt["data"]["state"], "loaded", receipt)
+            self.assertEqual(receipt["data"]["requestId"], ctx["requestId"])
+            claim = state.read_bytes()
+            self.assertEqual(json.loads(claim)["dispatch"]["requestId"], ctx["requestId"])
+            loaded = store_path.read_bytes()
+            self.assertEqual(json.loads(loaded)["kv"]["fss_node_current"], "8")
+            self.assertEqual(json.loads(loaded)["kv"]["fss_node_failover_backup"], "2")
+            self.assertEqual(json.loads(dispatch().stdout), receipt)
+            self.assertEqual(state.read_bytes(), claim)
+            self.assertEqual(store_path.read_bytes(), loaded)
+            self.assertEqual(spy_log.read_bytes(), b"")
+            return receipt
         preview_req = hl_res["previewRequest"]
 
         def call(method, data_or_env, extra=None, is_env=False):
