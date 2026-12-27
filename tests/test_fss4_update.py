@@ -1662,6 +1662,51 @@ class Fss4UpdateTests(unittest.TestCase):
         self.assertEqual(sc_rr.read_ss()["registration"]["version"], "4.0.0")
         self.assertEqual(sc_rr.counters()["replacements"], 1, "file replacement happened only once across original run, failed repair and successful repair")
 
+    def test_materialize_bound_recovery_tree(self) -> None:
+        for data, damaged in [(False, False), (True, False), (False, True)]:
+            with self.subTest(data=data, damaged=damaged):
+                rid = "U-image"
+                ss = make_scope_state(xray_on_data=data)
+                ss["recoveryImage"] = True
+                ss["files"][IROOT + "/ss/version"] = fentry("3.6.10\n")
+                ss["files"][IROOT + "/ss/ssconfig.sh"] = fentry("old service")
+                payload = bytes(range(256))
+                ss["files"][IROOT + "/lib/libxray-dep.so"] = dict(
+                    sha256=sha256_hex(payload), sizeBytes=len(payload))
+                sc = self.make_sandbox(f"image_{data}_{damaged}", ss_doc=ss)
+                plan = self.preview_ok(sc, "update.package")
+                folder = sc.txn / "update-images" / sha256_hex(rid.encode())
+                folder.mkdir(mode=0o700, parents=True)
+                before, restored = folder / "before", folder / "restored"
+                before.mkdir(mode=0o700)
+                for name, item in ss["files"].items():
+                    path = before / name.lstrip("/")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    if "link" in item:
+                        path.symlink_to("../../data/xray")
+                        continue
+                    path.write_bytes(item["content"].encode() if "content" in item else payload)
+                    path.chmod(0o700)
+                dep = Path("koolshare/lib/libxray-dep.so")
+                if damaged:
+                    (before / dep).write_bytes(b"truncated")
+                result = sc.confirm(plan, rid, extra_env={"FSS4_FAULT": "comm_fail"})
+                if damaged:
+                    self.assertFalse(restored.exists())
+                    self.assertEqual(sc.counters()["stopCalls"], 0)
+                    self.assertEqual(sc.counters()["replacements"], 0)
+                    self.assertNotEqual(result["out"]["data"].get("state"), "loaded")
+                    continue
+                receipt = self.assert_receipt(result["out"], "change.confirm", "old_running", rid=rid)
+                self.assertEqual(receipt["rollback"], "restored")
+                self.assertEqual((restored / dep).read_bytes(), payload)
+                self.assertNotEqual((restored / dep).stat().st_ino, (before / dep).stat().st_ino)
+                self.assertEqual((restored / "koolshare/bin/xray").is_symlink(), data)
+                for name in ss["files"]:
+                    rel = name.lstrip("/")
+                    self.assertEqual((before / rel).read_bytes(), (restored / rel).read_bytes())
+                self.assertEqual(sc.query(rid)["out"]["data"], receipt)
+
     def test_17_service_failures_compatible_rollback(self) -> None:
         cases = [
             ("update.core", "core_exit", True, "CORE_EXIT_AFTER_START"),

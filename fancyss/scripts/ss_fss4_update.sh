@@ -986,6 +986,70 @@ fss4_upd_stability() {
 
 # Compatible rollback of files, dependencies, registration, comm, service and store version.
 # $1 cause_code, $2 cause_path. Always writes receipt.json and returns 0 (or 1 only if receipt build fails).
+# Materialize the complete private preimage, including non-text dependencies.
+# Only scopeState (pinned by #107) selects this mode. No client path, archive
+# extraction or execution. The result is an isolated tree, never a live mount.
+fss4_upd_recovery_image() (
+	umask 077
+	local mode="$1" base src tmp dest list file path sum size bits from to count
+	fss4_update_is_hex64 "$FSS4_UPD_RHASH" || return 1
+	base="$FSS4_TXN_DIR/update-images/$FSS4_UPD_RHASH"
+	src="$base/before"
+	dest="$base/restored"
+	list="$FSS4_UPD_WORK/image.tsv"
+	for path in "$base" "$src"; do
+		[ -d "$path" ] && [ "$(readlink -f "$path")" = "$path" ] &&
+			[ "$(stat -c %a "$path")" = 700 ] && [ "$(stat -c %u "$path")" = "$(id -u)" ] || return 1
+	done
+	[ ! -e "$dest" ] && [ ! -L "$dest" ] || return 1
+	"$FSS4_UPD_JQ" -er '
+	  . as $b | .files as $f |
+	  select(.kind == "fss4-update-binbackup" and ($f|length)>0 and
+	    ($f[$b.xrayResolved] != null) and $f["/koolshare/bin/websocketd"] != null and
+	    $f["/koolshare/ss/ssconfig.sh"] != null and $f["/koolshare/ss/version"] != null and
+	    all(.deps[]; . as $d | $f[$d] != null) and
+	    all($f | to_entries[];
+	      (.key | test("^(/koolshare/([A-Za-z0-9_-][A-Za-z0-9._+-]*/)*[A-Za-z0-9_-][A-Za-z0-9._+-]*|/data/xray)$")) and
+	      (if .value.link != null then .key=="/koolshare/bin/xray" and .value.link=="/data/xray" and $b.xrayResolved=="/data/xray"
+	       else (.value.sha256|test("^[a-f0-9]{64}$")) and (.value.sizeBytes|type=="number" and .>0 and floor==.) end))) |
+	  $f | to_entries[] | [.key, (if .value.link then "link" else .value.sha256 end), (.value.sizeBytes // 0)] | @tsv
+	' "$FSS4_UPD_BFILE" > "$list" || return 1
+	if [ "$mode" = restore ]; then
+		tmp="$(fss4_mktemp_dir recovery "$base")" || return 1
+		trap 'rm -rf "$tmp"' EXIT
+	fi
+	count=0
+	while IFS="$(printf '\t')" read -r path sum size; do
+		from="$src$path"
+		[ "$(readlink -f "${from%/*}")" = "${from%/*}" ] || return 1
+		if [ "$sum" = link ]; then
+			[ "$(readlink "$from")" = ../../data/xray ] || return 1
+			continue
+		fi
+		[ "$(stat -c '%s:%h' "$from")" = "$size:1" ] &&
+			[ "$(fss4_update_sha_file "$from" "$FSS4_UPD_SHA")" = "$sum" ] || return 1
+		bits="$(stat -c %a "$from")" || return 1
+		case "$bits" in 600|644|700|755) ;; *) return 1 ;; esac
+		case "$path" in /data/xray|*/bin/xray|*/bin/websocketd|*/ssconfig.sh) [ -x "$from" ] || return 1 ;; esac
+		count=$((count + 1))
+		if [ "$mode" = restore ]; then
+			to="$tmp$path"
+			mkdir -p "${to%/*}" && cp "$from" "$to" && chmod "$bits" "$to" &&
+				[ "$(fss4_update_sha_file "$to" "$FSS4_UPD_SHA")" = "$sum" ] &&
+				[ "$(stat -c '%s:%a' "$to")" = "$size:$bits" ] || return 1
+		fi
+	done < "$list"
+	[ "$count" -gt 0 ] && [ "$(cat "$src/koolshare/ss/version")" = "$("$FSS4_UPD_JQ" -r .version "$FSS4_UPD_BFILE")" ] || return 1
+	if [ "$mode" = restore ]; then
+		if [ "$("$FSS4_UPD_JQ" -r .xrayResolved "$FSS4_UPD_BFILE")" = /data/xray ]; then
+			ln -s ../../data/xray "$tmp/koolshare/bin/xray" &&
+				[ "$(readlink -f "$tmp/koolshare/bin/xray")" = "$tmp/data/xray" ] || return 1
+		fi
+		mv "$tmp" "$dest" || return 1
+		trap - EXIT
+	fi
+)
+
 fss4_upd_rollback() {
 	local cause_code="$1" cause_path="$2" jq_bin="$FSS4_UPD_JQ" sha_bin="$FSS4_UPD_SHA"
 	local work="$FSS4_UPD_WORK" rb_ok=1 b_sha cur_h
@@ -1037,6 +1101,11 @@ fss4_upd_rollback() {
 		fi
 	fi
 
+	if [ "$rb_ok" = 1 ] && [ "${FSS4_UPD_HAS_IMAGE:-false}" = true ] &&
+		! fss4_upd_recovery_image restore; then
+		rb_ok=0
+		pre_code=ROLLBACK_UNVERIFIED
+	fi
 	if [ "${rb_ok}" != "1" ]; then
 		fss4_upd_step "rollback_files" "failed"
 		fss4_upd_step "rollback_readback" "unverified"
@@ -1383,6 +1452,15 @@ fss4_update_exec_inner() (
 		return $?
 	fi
 
+	local FSS4_UPD_HAS_IMAGE
+	FSS4_UPD_HAS_IMAGE="$("$jq_bin" -r 'if has("recoveryImage") then (.recoveryImage|if type=="boolean" then tostring else "invalid" end) else "false" end' "$FSS4_UPD_INIT_SS")" || return 1
+	if [ "$FSS4_UPD_HAS_IMAGE" != false ] && {
+		[ "$FSS4_UPD_HAS_IMAGE" != true ] || ! fss4_upd_recovery_image check
+	}; then
+		fss4_upd_step "persist_recovery" "failed"
+		fss4_upd_fail_simple "OLD_BINARY_UNRECOVERABLE" "recoveryImage" "repair"
+		return $?
+	fi
 	local rec_prep="${work}/rec.prepared.json"
 	if ! fss4_upd_receipt "${rec_prep}" "accepted" "${old_saved}" "${old_loaded}" "${old_run}" \
 		'{"config":"unchanged","files":"pending","registration":"pending","version":"pending","comm":"pending","service":"unchanged"}' \
