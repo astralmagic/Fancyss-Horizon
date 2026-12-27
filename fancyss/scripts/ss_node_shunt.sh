@@ -787,7 +787,7 @@ fss_shunt_node_supported() {
 		fi
 		[ -z "${ss_obfs}" ] || [ "${ss_obfs}" = "0" ] || [ "${ss_obfs}" = "http" ]
 		;;
-	3|4|5|8)
+	3|4|5|8|10)
 		return 0
 		;;
 	*)
@@ -855,7 +855,12 @@ fss_shunt_resolve_dialer_override() {
 		return 0
 		;;
 	esac
-	if type fss_node_is_xray_chain_supported >/dev/null 2>&1; then
+	if type fss_node_can_be_dialer_proxy >/dev/null 2>&1; then
+		if fss_node_exists "${dialer_id}" && fss_node_can_be_dialer_proxy "${dialer_id}"; then
+			printf '%s\n' "${dialer_id}"
+			return 0
+		fi
+	elif type fss_node_is_xray_chain_supported >/dev/null 2>&1; then
 		if fss_node_exists "${dialer_id}" && fss_node_is_xray_chain_supported "${dialer_id}"; then
 			printf '%s\n' "${dialer_id}"
 			return 0
@@ -1760,6 +1765,105 @@ fss_shunt_global_ipv6_outbound_tag() {
 	printf '%s' "${outbound_tag}"
 }
 
+fss_shunt_validate_l3_ipv6_preflight() {
+	local outbound_mode="" priority_mode="" g6_target="" def_target="" base_id=""
+	local json="" jq_bin="" sep="" rule_id="" target_id="" ipv6_mode="" ipv6_id="" ipv6_identity="" ipv6_target="" remark="" node_name=""
+	local global_overrides_inherit="0"
+
+	FSS_L3_IPV6_ERROR_CODE=""
+	FSS_L3_IPV6_ERROR_REASON=""
+
+	[ "${ss_basic_proxy_ipv6:-0}" = "1" ] || return 0
+	type fss_node_is_l3_tunnel >/dev/null 2>&1 || return 0
+	type fss_node_l3_has_v6 >/dev/null 2>&1 || return 0
+
+	outbound_mode="$(fss_shunt_get_ipv6_outbound_mode)"
+	priority_mode="$(fss_shunt_get_ipv6_priority_mode)"
+	if [ "${outbound_mode}" != "follow" ] && [ "${priority_mode}" = "override" ]; then
+		global_overrides_inherit="1"
+	fi
+
+	# Path 1: Mode 7 global explicit IPv6 node
+	if [ "${outbound_mode}" = "node" ]; then
+		g6_target="$(fss_shunt_get_ipv6_proxy_target 2>/dev/null)" || g6_target=""
+		base_id="${g6_target%%:*}"
+		case "${base_id}" in
+		""|*[!0-9]*) ;;
+		*)
+			if fss_node_is_l3_tunnel "${base_id}" && ! fss_node_l3_has_v6 "${base_id}"; then
+				node_name="$(fss_get_node_field_plain "${base_id}" "name" 2>/dev/null)"
+				FSS_L3_IPV6_ERROR_CODE="L3_NO_V6_LOCAL_ADDR"
+				FSS_L3_IPV6_ERROR_REASON="全局 IPv6 出口节点 #${base_id}${node_name:+（${node_name}）} 为纯 IPv4 L3 隧道，未配置 IPv6 隧道地址；请补配 IPv6 地址、更换双栈节点，或将 IPv6 策略设为 reject（过滤 AAAA 回退 IPv4 L3）"
+				return 1
+			fi
+			;;
+		esac
+	elif [ "${outbound_mode}" = "follow" ]; then
+		# Path 2: Mode 7 global follow -> default shunt target handles IPv6
+		def_target="$(fss_shunt_get_effective_default_target 2>/dev/null)" || def_target=""
+		base_id="${def_target%%:*}"
+		case "${base_id}" in
+		""|*[!0-9]*) ;;
+		*)
+			if fss_node_is_l3_tunnel "${base_id}" && ! fss_node_l3_has_v6 "${base_id}"; then
+				node_name="$(fss_get_node_field_plain "${base_id}" "name" 2>/dev/null)"
+				FSS_L3_IPV6_ERROR_CODE="L3_NO_V6_LOCAL_ADDR"
+				FSS_L3_IPV6_ERROR_REASON="分流默认兜底节点 #${base_id}${node_name:+（${node_name}）} 为纯 IPv4 L3 隧道，在 IPv6 跟随主策略时无法转发 IPv6；请补配 IPv6 地址，或将全局 IPv6 设为 reject/双栈节点"
+				return 1
+			fi
+			;;
+		esac
+	fi
+
+	# Paths 3 & 4: Mode 7 per-rule explicit IPv6 node & inherited IPv6 rule
+	jq_bin="$(fss_pick_jq_bin 2>/dev/null)" || return 0
+	json="$(fss_shunt_rules_json 2>/dev/null)" || return 0
+	[ -n "${json}" ] || return 0
+	sep="$(printf '\037')"
+
+	while IFS="${sep}" read -r rule_id target_id ipv6_mode ipv6_id ipv6_identity remark
+	do
+		[ -n "${rule_id}" ] || continue
+		case "${ipv6_mode}" in
+		reject)
+			continue
+			;;
+		node)
+			ipv6_target="$(fss_shunt_resolve_rule_ipv6_target "${ipv6_id}" "${ipv6_identity}" 2>/dev/null)" || ipv6_target=""
+			case "${ipv6_target}" in
+			""|*[!0-9]*) ;;
+			*)
+				if fss_node_is_l3_tunnel "${ipv6_target}" && ! fss_node_l3_has_v6 "${ipv6_target}"; then
+					node_name="$(fss_get_node_field_plain "${ipv6_target}" "name" 2>/dev/null)"
+					FSS_L3_IPV6_ERROR_CODE="L3_NO_V6_LOCAL_ADDR"
+					FSS_L3_IPV6_ERROR_REASON="分流规则「${remark:-${rule_id}}」指定的 IPv6 节点 #${ipv6_target}${node_name:+（${node_name}）} 为纯 IPv4 L3 隧道；请补配 IPv6 地址、更换双栈节点，或将该规则 IPv6 设为 reject（过滤 AAAA 回退 IPv4 L3）"
+					return 1
+				fi
+				;;
+			esac
+			;;
+		""|inherit)
+			if [ "${global_overrides_inherit}" != "1" ]; then
+				case "${target_id}" in
+				""|*[!0-9]*) ;;
+				*)
+					if fss_node_is_l3_tunnel "${target_id}" && ! fss_node_l3_has_v6 "${target_id}"; then
+						node_name="$(fss_get_node_field_plain "${target_id}" "name" 2>/dev/null)"
+						FSS_L3_IPV6_ERROR_CODE="L3_NO_V6_LOCAL_ADDR"
+						FSS_L3_IPV6_ERROR_REASON="分流规则「${remark:-${rule_id}}」继承 IPv4 出口的 L3 节点 #${target_id}${node_name:+（${node_name}）} 未配置 IPv6 隧道地址；请补配 IPv6 地址，或将该规则 IPv6 设为 reject（过滤 AAAA 自动走 IPv4 L3）"
+						return 1
+					fi
+					;;
+				esac
+			fi
+			;;
+		esac
+	done <<-EOF
+$(printf '%s' "${json}" | "${jq_bin}" -r '.[]? | select((.enabled // 1 | tostring) != "0") | "\(.id // "" | tostring)\u001f\(.target_node_id // "" | tostring)\u001f\(.ipv6_mode // "inherit" | tostring)\u001f\(.ipv6_node_id // "" | tostring)\u001f\(.ipv6_node_identity // "" | tostring)\u001f\(.remark // "" | tostring)"' 2>/dev/null)
+EOF
+	return 0
+}
+
 fss_shunt_emit_ipv6_exit_route_rule() {
 	fss_shunt_needs_ipv6_inbound || return 0
 	local outbound_tag="$(fss_shunt_global_ipv6_outbound_tag)"
@@ -2563,6 +2667,7 @@ fss_shunt_try_prepare_node_tool_runtime_artifacts() {
 
 	[ -f "${ids_file}" ] || return 1
 	fss_ids_have_xhttp_h3 "${ids_file}" && return 1
+	fss_ids_have_l3_tunnel "${ids_file}" && return 1
 	node_tool="$(fss_pick_node_tool 2>/dev/null)" || return 1
 	fss_node_tool_supports_command "${node_tool}" "runtime-artifact" || return 1
 	fss_refresh_node_json_cache >/dev/null 2>&1 || return 1
