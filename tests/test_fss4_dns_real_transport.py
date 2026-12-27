@@ -59,6 +59,33 @@ def extract_framed_json(stdout: str) -> dict:
     raise AssertionError(f"No RPC frame found in output: {stdout!r}")
 
 
+def bridge_directory(name: str, factory=tempfile.TemporaryDirectory):
+    """The firmware bootstrap removes any PATH entry containing opt or mmc."""
+    parent = tempfile.gettempdir()
+    if any(part in parent for part in ("opt", "mmc", " ", ":")):
+        parent = "/tmp"
+    for _ in range(8):
+        td = factory(prefix=f"fss4_real_{name}_", dir=parent)
+        if not any(part in td.name for part in ("opt", "mmc", " ", ":")):
+            return td
+        td.cleanup()
+    raise RuntimeError("Cannot allocate a sandbox visible to the WebSocket PATH filter")
+
+
+class BridgeDirectoryTests(unittest.TestCase):
+    def test_filtered_random_names_are_discarded_before_setup(self):
+        from unittest.mock import Mock
+        discarded = [Mock(), Mock()]
+        discarded[0].name = "/tmp/fss4_real_a_3opt47xy"
+        discarded[1].name = "/tmp/fss4_real_b_vmmc264y"
+        accepted = Mock()
+        accepted.name = "/tmp/fss4_real_a_27456100"
+        self.assertIs(bridge_directory("a", Mock(side_effect=discarded + [accepted])), accepted)
+        for item in discarded:
+            item.cleanup.assert_called_once_with()
+        accepted.cleanup.assert_not_called()
+
+
 class BridgeSandbox:
     def __init__(self, root: Path, jq_bin: str, sha_bin: str, flock_bin: str, busybox: str, use_applets: bool) -> None:
         self.dir = root
@@ -566,7 +593,7 @@ class Fss4DnsRealTransportTests(unittest.TestCase):
             raise unittest.SkipTest("applet mode requires FSS_TEST_BUSYBOX")
 
     def make_sandbox(self, name: str) -> BridgeSandbox:
-        td = tempfile.TemporaryDirectory(prefix=f"fss4_real_{name}_")
+        td = bridge_directory(name)
         self.addCleanup(td.cleanup)
         sb = BridgeSandbox(Path(td.name), self.jq_bin, self.sha_bin, self.flock_bin, self.busybox, self.use_applets)
         self.addCleanup(sb.cleanup_bg_sleeper)
@@ -582,6 +609,20 @@ class Fss4DnsRealTransportTests(unittest.TestCase):
             self.assertNotIn(token.encode("utf-8"), data, f"raw sessionToken leaked on disk: {rel}")
         self.assertEqual(list(sb.upload.iterdir()), [], "public upload dir must stay untouched")
         self.assertEqual(sb.forbidden_log.read_text(encoding="utf-8"), "", "dummy_script.sh must never be called")
+
+    def test_17_websocket_path_retains_lan_fixture(self) -> None:
+        sb = self.make_sandbox("lan_path")
+        line = next(line for line in WEBSOCKET_SH.read_text(encoding="utf-8").splitlines()
+                    if line.startswith("NEW_PATH="))
+        env = dict(sb.env)
+        filtered = ["/tmp/fss4_real_a_3opt47xy/bin", "/tmp/fss4_real_b_vmmc264y/bin"]
+        env["PATH"] = ":".join(filtered + [env["PATH"]])
+        result = subprocess.run(sb.shell_prefix() + ["-c", line + '\nexport PATH="$NEW_PATH"\nprintf "%s\\n" "$PATH"\ncommand -v ip'],
+                                capture_output=True, text=True, timeout=10, check=True, env=env)
+        path, resolved = result.stdout.splitlines()
+        for bad in filtered:
+            self.assertNotIn(bad, path.split(":"))
+        self.assertEqual(resolved, str(sb.bin / "ip"))
 
     def test_01_static_and_syntax_invariants(self) -> None:
         bridge_txt = BRIDGE_SH.read_text(encoding="utf-8")
