@@ -982,6 +982,11 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-backup.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-backup-ui.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-shunt-exec.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-failover.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-overview.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-diagnostics.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-logs.js"></script>
+<script language="JavaScript" type="text/javascript" src="/res/fss4-stage3.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -20163,6 +20168,10 @@ function set_cron(action) {
 	push_data("ss_reboot_job.sh", action, dbus_post);
 }
 function save_failover() {
+	if (window.Fss4Nav && Fss4Nav.getDiagnostics().started) {
+		if (window.Fss4Stage3) Fss4Stage3.previewBackup();
+		return;
+	}
 	var dbus_post = {};
 		db_ss["ss_basic_action"] = "19";
 	var fov_inp = ["ss_failover_s1", "ss_failover_s2_1", "ss_failover_s2_2", "ss_failover_s3_1", "ss_failover_s3_2", "ss_failover_s4_1", "ss_failover_s4_2", "ss_failover_s4_3", "ss_failover_s5", "ss_basic_interval"];
@@ -20356,6 +20365,8 @@ function toggleKeyMask(o, show){
 		}
 
 		if (options.storageSchema !== undefined) copts.storageSchema = Number(options.storageSchema);
+		copts.pkgArch = arch;
+		if (options.updateEvidence) copts.updateEvidence = options.updateEvidence;
 		if (options.fullOnlyFields !== undefined) copts.fullOnlyFields = options.fullOnlyFields;
 		if (options.routeDraft !== undefined) copts.routeDraft = options.routeDraft;
 		if (options.send !== undefined) copts.send = options.send;
