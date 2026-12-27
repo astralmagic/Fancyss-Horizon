@@ -2888,7 +2888,7 @@ function delete_shunt_custom_preset_from_form() {
 			}
 			if (!persist_shunt_custom_presets_state({
 				"ss_basic_shunt_rules": base64_encode_utf8(JSON.stringify(shuntRulesState || []))
-			}, "定制规则已保存到当前配置。若已有分流规则引用它，请点击页面底部“保存&应用”后重启插件使运行时生效。")) {
+			}, "定制规则已保存。如有分流规则引用它，请点击页面底部的“保存&应用”使更改生效。")) {
 				shuntCustomPresetsState = JSON.parse(oldPresets || "[]");
 				shuntRulesState = JSON.parse(oldRules || "[]");
 			}
@@ -2925,7 +2925,7 @@ function save_shunt_custom_preset_from_form() {
 		}
 		shuntCustomPresetsState.push(preset);
 	}
-	if (!persist_shunt_custom_presets_state({}, "定制规则已保存到当前配置。若已有分流规则引用它，请点击页面底部“保存&应用”后重启插件使运行时生效。")) {
+	if (!persist_shunt_custom_presets_state({}, "定制规则已保存。如有分流规则引用它，请点击页面底部的“保存&应用”使更改生效。")) {
 		shuntCustomPresetsState = JSON.parse(oldPresets || "[]");
 	}
 	init_shunt_preset_map();
@@ -2949,7 +2949,7 @@ function open_shunt_custom_presets_manager() {
 	html += '</div>';
 	html += '</div>';
 	html += '<div class="shunt-editor-row"><div class="shunt-editor-label">占用预估</div><div class="shunt-editor-control"><div id="shunt_custom_usage" class="shunt-editor-hint">loading...</div></div></div>';
-	html += '<div class="shunt-editor-actions-tip">保存后会立即出现在“规则合集”下拉中；点击页面底部“提交”并重启插件后，规则集及引用它的节点分流规则才会正式生效。</div>';
+	html += '<div class="shunt-editor-actions-tip">保存后可在“规则合集”中选择。点击页面底部的“保存&amp;应用”使更改生效。</div>';
 	html += '</div>';
 	if (shuntCustomPresetLayerIndex !== null && typeof layer != "undefined" && layer.close) {
 		layer.close(shuntCustomPresetLayerIndex);
@@ -4094,7 +4094,7 @@ function render_shunt_rule_list() {
 	}
 	html += render_shunt_summary_card("运行节点", runtimeBody, currentSupported ? "当前运行节点支持 xray 分流，界面展示的是实际承载分流流量的节点。" : "当前主节点不支持 xray 分流，运行时会自动切换到其它可用节点。", "shunt-summary-card--runtime");
 	html += render_shunt_summary_card("入口策略", '<div class="shunt-summary-inline">' + render_shunt_ingress_select(ingressMode, "ss_basic_shunt_ingress_mode", 'onchange="update_shunt_ingress_mode(this.value)"') + '</div>', "大陆白名单引流只把海外流量交给 xray；全量引流会把更多流量交给 xray，再由节点分流规则继续细分。", "shunt-summary-card--ingress");
-	html += render_shunt_summary_card("规则状态", '<div class="shunt-summary-primary">' + shuntRulesState.length + ' 条规则 / ' + Object.keys(uniqueTargets).length + ' 个目标节点</div><div class="shunt-summary-secondary">当前兜底：' + htmlEscape(fallbackLabel) + '</div>', "规则按顺序匹配；命中后即停止继续匹配。修改规则后，点击页面底部“提交”并重启插件后生效。", "shunt-summary-card--status");
+	html += render_shunt_summary_card("规则状态", '<div class="shunt-summary-primary">' + shuntRulesState.length + ' 条规则 / ' + Object.keys(uniqueTargets).length + ' 个目标节点</div><div class="shunt-summary-secondary">当前兜底：' + htmlEscape(fallbackLabel) + '</div>', "按顺序使用第一条命中的规则。修改后请点击“保存&应用”。开启 Xray 热重载后，符合条件的规则可免重启生效。", "shunt-summary-card--status");
 	html += render_shunt_add_card();
 	html += '</div>';
 	html += render_shunt_info_band();
@@ -4258,7 +4258,9 @@ function toggle_shunt_editor_source_fields(sourceValue) {
 	refresh_shunt_rule_editor_preview();
 }
 function show_shunt_rule_restart_notice() {
-	var msg = "节点分流规则已更新，点击页面底部“提交”并重启插件后生效。";
+	var hot = E("ss_basic_shunt_hot_reload");
+	var msg = "分流规则草稿已更新，请点击页面底部的“保存&应用”。";
+	msg += hot && hot.checked ? "符合条件时会热重载，否则会重启插件。" : "应用时会重启插件。";
 	if (typeof layer != "undefined" && layer.msg) {
 		layer.msg(msg);
 	} else {
@@ -4456,7 +4458,7 @@ function open_shunt_rule_editor(ruleId, overrides) {
 		? render_shunt_dialer_select(editing.ipv6_node_id, editing.ipv6_dialer_node_id, editing.ipv6_dialer_node_identity, "shunt_rule_ipv6_dialer")
 		: '<select id="shunt_rule_ipv6_dialer" class="input_option"><option value="">跟随节点设置</option></select>';
 	html += '</div></div>';
-	html += '<div class="shunt-editor-actions-tip">保存后会先更新当前页面中的规则草稿；点击页面底部“提交”并重启插件后，新的节点分流规则才会真正生效。</div>';
+	html += '<div class="shunt-editor-actions-tip">此处保存规则草稿。点击页面底部的“保存&amp;应用”后生效。</div>';
 	html += '</div>';
 	html += '<div class="shunt-editor-side"><div id="shunt_rule_preview" class="shunt-editor-preview">' + render_shunt_rule_editor_preview(sourceValue, editing.target_node_id, "", "", editing.dialer_node_id) + '</div></div>';
 	html += '</div>';

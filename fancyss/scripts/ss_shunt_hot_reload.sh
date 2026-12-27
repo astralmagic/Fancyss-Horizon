@@ -768,6 +768,13 @@ hot_reload_apply() {
 
 	hot_ensure_targets_loaded || return 1
 
+	# Keep the original tags and positions when only rule destinations change.
+	# Do not replay large unchanged domain lists via routing-add-rule.
+	if hot_only_rule_targets_changed; then
+		hot_apply_retarget "${next_proxy_sig}" "热重载完成。已原位切换分流规则目标。" && return 0
+		[ "$?" = 2 ] || return 1
+	fi
+
 	generation="$(hot_stage_generation)"
 	hot_build_stage_state "${generation}" "${HOT_NEXT_FILE}" "${HOT_STAGE_FILE}" || {
 		hot_log "生成热重载临时规则失败。"
@@ -841,6 +848,14 @@ hot_reload_revert() {
 		hot_log "回滚时重建基线状态失败。"
 		return 1
 	}
+	# A target-only apply updated xray.json. Restore it together with the
+	# running rules instead of removing those rules and replaying each list.
+	if hot_only_rule_targets_changed; then
+		local sig=""
+		sig="$(hot_proxy_domains_sig)" || return 1
+		hot_apply_retarget "${sig}" "已回滚到热重载基线。" && return 0
+		[ "$?" = 2 ] || return 1
+	fi
 	hot_remove_runtime_rules_except || {
 		hot_log "回滚时删除旧规则失败。"
 		return 1
@@ -902,36 +917,19 @@ hot_routes_match_runtime() {
 	' "${config}" >/dev/null
 }
 
-hot_replace_default_routes() {
+hot_commit_routes() {
 	# 在子 shell 中管理私有事务目录；配置备份含节点凭据。
 	(
 		umask 077
-		target="$1"
-		default_tag="${2:-$1}"
 		work="$(fss_mktemp_dir "${XRAY_RUNTIME_CONF##*/}.switch" "$(dirname "${XRAY_RUNTIME_CONF}")")" || exit 1
 		trap 'rm -rf "${work}"' EXIT
 		trap 'exit 1' INT TERM
 		cp -p "${XRAY_RUNTIME_CONF}" "${work}/previous.json" || exit 1
 		# API 只暴露标签和出站。顺序或内容与磁盘不符时，交由重载重新生成。
 		hot_routes_match_runtime "${work}/previous.json" "${work}/live.json" || exit 1
-		run jq -e --arg target "${target}" --arg fallback "${default_tag}" '
-			def tagged($name): (.ruleTag // "") | test("^fss_" + $name + "(_s_[0-9_]+)?$");
-			.routing.rules as $rules
-			| select(any(.outbounds[]; .tag == $target) and any(.outbounds[]; .tag == $fallback))
-			| select(all($rules[]; (tagged("status_probe") | not)))
-			| ($rules | map(select(tagged("in_socks")))) as $socks
-			| ($rules | map(select(tagged("in_dns_udp")))) as $dns
-			| ($rules | map(select(tagged("in_status_probe")))) as $probe
-			| ($rules | map(select(tagged("default")))) as $default
-			| select(($socks | length) == 1 and $socks[0].inboundTag == ["socks-in"] and ($default | length) == 1)
-			| select(([.inbounds[]?.tag | strings | select(startswith("dns_udp_"))] | sort)
-			         == ([$dns[].inboundTag[]] | sort))
-			| ($socks + $dns + $probe + $default) as $changed
-			| ($rules - $changed) as $other
-			| ($other | map(select(.inboundTag == ["api-in"]))) as $api
-			| .routing.rules = ($api + (($socks + $dns + $probe) | map(.outboundTag = $target))
-			                    + ($other - $api) + ($default | map(.outboundTag = $fallback)))
-		' "${work}/previous.json" > "${work}/next.json" || exit 1
+		# Only a renderer can signal "not a target-only edit" before any write.
+		"$@" "${work}" || exit $?
+		[ -s "${work}/next.json" ] || exit 1
 
 		assets="$(fss_shunt_xray_asset_dir 2>/dev/null)" || assets=""
 		apply_routes() {
@@ -958,6 +956,88 @@ hot_replace_default_routes() {
 		apply_routes || exit 1
 		trap 'rm -rf "${work}"' EXIT
 	)
+}
+
+hot_render_default_routes() {
+	local target="$1" default_tag="$2" work="$3"
+	run jq -e --arg target "${target}" --arg fallback "${default_tag}" '
+		def tagged($name): (.ruleTag // "") | test("^fss_" + $name + "(_s_[0-9_]+)?$");
+		.routing.rules as $rules
+		| select(any(.outbounds[]; .tag == $target) and any(.outbounds[]; .tag == $fallback))
+		| select(all($rules[]; (tagged("status_probe") | not)))
+		| ($rules | map(select(tagged("in_socks")))) as $socks
+		| ($rules | map(select(tagged("in_dns_udp")))) as $dns
+		| ($rules | map(select(tagged("in_status_probe")))) as $probe
+		| ($rules | map(select(tagged("default")))) as $default
+		| select(($socks | length) == 1 and $socks[0].inboundTag == ["socks-in"] and ($default | length) == 1)
+		| select(([.inbounds[]?.tag | strings | select(startswith("dns_udp_"))] | sort)
+		         == ([$dns[].inboundTag[]] | sort))
+		# Xray matches in order. A round trip must also restore the original
+		# sequence of the untagged API, internal routes and user rules.
+		| .routing.rules |= map(
+			if tagged("in_socks") or tagged("in_dns_udp") or tagged("in_status_probe")
+			then .outboundTag = $target
+			elif tagged("default") then .outboundTag = $fallback
+			else . end)
+	' "${work}/previous.json" > "${work}/next.json" || return 1
+}
+
+hot_replace_default_routes() {
+	hot_commit_routes hot_render_default_routes "$1" "${2:-$1}"
+}
+
+hot_apply_retarget() {
+	local rc=0
+	hot_commit_routes hot_render_retarget || rc=$?
+	case "$rc" in
+	0)
+		hot_mark_applied_state "${HOT_NEXT_FILE}" "$1" || return 1
+		hot_log "$2"
+		return 0
+		;;
+	2) return 2 ;; # Match conditions changed. Use normal rule handling.
+	*) hot_log "分流目标切换校验失败，请检查运行态路由。"; return 1 ;;
+	esac
+}
+
+# A tag alone says nothing about the matching conditions. Re-render from the
+# freshly prepared rule files, then compare the complete conditions and order.
+hot_render_retarget() {
+	local work="$1" rc=0
+	{
+		printf '[\n'
+		fss_shunt_emit_routing_rules_json hot || return 1
+		printf '\n]\n'
+	} > "${work}/rules.json" || return 1
+	run jq -e --slurpfile fresh "${work}/rules.json" --rawfile plan "${HOT_NEXT_FILE}" '
+		($plan | split("\n") | map(select(length > 0) | split("|")[0]) | .[:-1]) as $tags
+		| $fresh[0] as $next
+		| (.routing.rules | map(select(.ruleTag as $tag | $tags | index($tag)))) as $old
+		| select(($fresh | length) == 1 and ($next | map(.ruleTag)) == $tags
+			and ($old | map(del(.outboundTag))) == ($next | map(del(.outboundTag))))
+		| (.outbounds | map(.tag)) as $loaded
+		| if any($next[]; .outboundTag as $to | ($loaded | index($to)) == null)
+		  then error("missing shunt outbound") else . end
+		| ($next | map({key:.ruleTag, value:.outboundTag}) | from_entries) as $targets
+		| .routing.rules |= map(if $targets[.ruleTag // ""] then .outboundTag = $targets[.ruleTag] else . end)
+	' "${work}/previous.json" > "${work}/next.json" || rc=$?
+	# jq -e returns 4 for an empty selection. Other errors must not trigger API writes.
+	if [ "$rc" = 4 ] && [ ! -s "${work}/next.json" ]; then
+		return 2
+	fi
+	[ "$rc" = 0 ]
+}
+
+hot_only_rule_targets_changed() {
+	[ -s "${HOT_LAST_FILE}" ] && [ -s "${HOT_NEXT_FILE}" ] || return 1
+	awk -F "|" '
+		NF != 7 || $2 == "" { bad=1 }
+		NR==FNR { targets[NR]=$2; $2=""; rows[NR]=$0; count=NR; next }
+		$1 == "fss_default" { if (FNR != count || $2 != targets[FNR]) bad=1; seen=1; next }
+		$2 != targets[FNR] { changed=1 }
+		{ $2=""; if ($0 != rows[FNR]) bad=1 }
+		END { exit (bad || !seen || !changed || count != FNR) ? 1 : 0 }
+	' "${HOT_LAST_FILE}" "${HOT_NEXT_FILE}"
 }
 
 hot_switch_default_node() {

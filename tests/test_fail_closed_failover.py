@@ -1286,7 +1286,8 @@ failover_action 2
                 },
             }
             hot_code = functions(NODE_COMMON, "fss_mktemp_dir") + "\n" + functions(
-                HOT_RELOAD_SCRIPT, "hot_routes_match_runtime", "hot_replace_default_routes",
+                HOT_RELOAD_SCRIPT, "hot_routes_match_runtime", "hot_commit_routes",
+                "hot_render_default_routes", "hot_replace_default_routes",
                 "hot_ipv6_recovery_pending", "hot_switch_default_node",
             )
             base_script = f"""
@@ -1384,6 +1385,10 @@ xray() {{
             self.assertEqual(xray_first_match(inbound="api-in"), "api")
             self.assertEqual(switch(node=24).returncode, 0)
             self.assertEqual(calls.read_text().splitlines(), ["proxy34", "proxy24"])
+            # The initial order is the one emitted by fss_shunt_build_xray_config.
+            # Returning to the original node must restore every route in place.
+            self.assertEqual(json.loads(live_conf.read_text()), initial_conf)
+            self.assertEqual(json.loads(rt_conf.read_text()), initial_conf)
 
             reset()
             result = switch("branch")
