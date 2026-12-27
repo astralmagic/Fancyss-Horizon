@@ -213,7 +213,7 @@ if hot_remaining_rule_tags prior stage; then exit 1; fi
 
     def test_dns_comparison_and_hot_switch_use_private_staging(self):
         dns = functions(SSCONFIG_PATH, "dns_domain_lists_match_runtime").replace("/tmp/", "$PWD/")
-        hot = functions(HOT, "hot_replace_default_routes")
+        hot = functions(HOT, "hot_commit_routes", "hot_render_default_routes", "hot_replace_default_routes")
         self.run_script(dns + "\n" + hot + """
 echo a.example > white_list.txt; echo b.example > black_list.txt
 refresh_domain_white_black_files() {

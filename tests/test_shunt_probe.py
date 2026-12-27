@@ -13,9 +13,111 @@ from test_ipv6_outbound import HOT_RELOAD_SH, ROOT, SHUNT_SH, extract_shell_func
 
 
 class ShuntProbeTests(unittest.TestCase):
+    def test_mode7_retarget_does_not_replay_unchanged_domains(self):
+        # The first (unchanged) domain in the 3.6.11 failure was for #49.
+        # Changing the second rule to #53 must not resubmit that domain via add-rule.
+        hot = HOT_RELOAD_SH.read_text()
+        script = hot[hot.index("XRAY_API_SERVER="):hot.index("exec 9>>")]
+        script += "\n" + "\n".join(extract_shell_function(SHUNT_SH, name) for name in (
+            "fss_shunt_emit_routing_rules_json", "fss_shunt_emit_routing_rule_line",
+            "fss_shunt_json_array_from_file", "fss_shunt_make_rule_tag", "fss_shunt_write_hot_reload_state",
+        ))
+        rules = [
+            dict(type="field", ruleTag="fss_in_socks", inboundTag=["socks-in"], outboundTag="proxy44"),
+            dict(type="field", inboundTag=["api-in"], outboundTag="api"),
+            dict(type="field", ruleTag="fss_rule_1_domain", domain=["domain:one.test"], outboundTag="proxy49"),
+            dict(type="field", ruleTag="fss_rule_2_domain", domain=["domain:two.test"], outboundTag="proxy44"),
+            dict(type="field", ruleTag="fss_default", network="tcp,udp", outboundTag="proxy44_d0"),
+        ]
+        config = dict(routing=dict(rules=rules), outbounds=[
+            {"tag": t} for t in ("api", "proxy44", "proxy44_d0", "proxy49")
+        ])
+        for fault in ("ok", "revert", "ignored", "drift", "content", "missing"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "xray.json").write_text(json.dumps(config))
+                (root / "live").write_text(json.dumps(config))
+                result = subprocess.run(["sh", "-c", script + r"""
+set -e
+cd "$HOT_STATE_DIR"
+FSS_SHUNT_RUNTIME_ACTIVE_FILE=rules
+FSS_SHUNT_RUNTIME_OUTBOUND_DIR=empty
+hot_require_ready() { :; }
+hot_log() { echo "$*"; }
+hot_proxy_domains_sig() { echo same; }
+fss_shunt_get_effective_default_spec() { echo 44:NONE; }
+fss_shunt_target_outbound_tag() { echo "proxy$1" | sed 's/:NONE/_d0/'; }
+fss_shunt_rule_backend() { echo text; }
+fss_shunt_target_is_special() { return 1; }
+fss_shunt_ipv6_override_proxy_rules() { return 1; }
+fss_shunt_needs_ipv6_inbound() { return 1; }
+fss_mktemp_dir() { mktemp -d "$2/$1.XXXXXX"; }
+dbus() { :; }
+run() { "$@"; }
+hot_build_next_state() {
+    printf 'rule_1|49|one.domains|custom||\nrule_2|%s|two.domains|custom||\n' "$dest" > rules
+    fss_shunt_write_hot_reload_state "$HOT_NEXT_FILE"
+}
+hot_ensure_targets_loaded() {
+    [ "$fault" != missing ] || return 0
+    jq '.outbounds += [{"tag":"proxy53"}]' xray.json > injected && mv injected xray.json
+}
+api() {
+    case "$1" in
+      routing-list-rule) jq '{rules:[.routing.rules[]|{rule_tag:(.ruleTag // ""),tag:.outboundTag}]}' live ;;
+      *) echo "$1" >> calls; return 1 ;;
+    esac
+}
+xray() {
+    [ "$1 $2" = "api adrules" ] || return 1
+    echo adrules >> calls
+    [ "$fault" = ignored ] || cp "$4" live
+}
+echo domain:one.test > one.domains
+echo domain:two.test > two.domains
+dest=44
+ss_basic_shunt_rule_ts=101
+hot_reload_seed
+dest=53
+ss_basic_shunt_rule_ts=102
+if [ "$fault" = content ]; then echo domain:changed.test > two.domains; fi
+if [ "$fault" = drift ]; then jq '.routing.rules[0].outboundTag="other"' live > drift && mv drift live; fi
+hot_reload_apply
+if [ "$fault" = revert ]; then
+    dest=44
+    hot_reload_revert
+fi
+"""], cwd=root, env=dict(os.environ, HOT_STATE_DIR=tmp, XRAY_RUNTIME_CONF=str(root / "xray.json"),
+                        XAPI_TOOL_BIN="api", XRAY_BIN="xray", fault=fault),
+                    capture_output=True, text=True, timeout=15)
+                expected = json.loads(json.dumps(rules))
+                calls = (root / "calls").read_text().splitlines() if (root / "calls").exists() else []
+                if fault == "ok":
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    expected[3]["outboundTag"] = "proxy53"
+                    self.assertIn("热重载完成。", result.stdout)
+                    self.assertEqual(calls, ["adrules"])
+                    self.assertEqual((root / "applied_rule_ts").read_text().strip(), "102")
+                elif fault == "revert":
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(calls, ["adrules", "adrules"])
+                    self.assertEqual((root / "applied_rule_ts").read_text().strip(), "101")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual((root / "applied_rule_ts").read_text().strip(), "101")
+                    if fault in ("drift", "missing"):
+                        self.assertEqual(calls, [])
+                    if fault == "ignored":
+                        self.assertEqual(calls, ["adrules", "adrules"])
+                    if fault == "content":
+                        self.assertNotIn("adrules", calls)
+                self.assertEqual(json.loads((root / "xray.json").read_text())["routing"]["rules"], expected)
+                if fault != "drift":
+                    self.assertEqual(json.loads((root / "live").read_text())["routing"]["rules"], expected)
+
     def test_apply_repeat_revert_only_touch_owned_tags(self):
-        # Exercise apply and revert with a file-backed API stub. Only change
-        # the user target. Internal routes are absent from the hot state by design.
+        # Replacing the domain list requires staging, unlike a pure retarget.
+        # Internal routes are absent from the hot state by design.
         hot = HOT_RELOAD_SH.read_text()
         script = hot[hot.index("XRAY_API_SERVER="):hot.index("exec 9>>")]
         with tempfile.TemporaryDirectory() as tmp:
@@ -45,7 +147,7 @@ set -e
 echo '{}' > xray.json
 printf '%s\n' fss_in_socks fss_in_dns_udp fss_in_status_probe fss_webrtc fss_other_domain > internal
 printf '%s\n' 'fss_web_domain|2|web.domains||||prepend' 'fss_default|1|||||append' > original
-sed 's/|2|/|3|/' original > changed
+sed 's/|2|web.domains/|3|changed.domains/' original > changed
 cat internal > live
 cut -d '|' -f1 original >> live
 cp live cold
