@@ -2141,6 +2141,9 @@ fss_shunt_inherited_ipv6_tag() {
 }
 
 fss_shunt_emit_routing_rules_json() {
+	# During a hot edit, unchanged targets can already be running without
+	# cached fragments. The caller checks every tag against xray.json.
+	local render_mode="${1:-cold}"
 	local backend=""
 	local first_rule=1
 	local rule_id=""
@@ -2175,7 +2178,7 @@ fss_shunt_emit_routing_rules_json() {
 			*:*) target_file_key="${target_id%%:*}_d${target_id#*:}" ;;
 			*) target_file_key="${target_id}" ;;
 			esac
-			if [ ! -s "${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}/${target_file_key}_outbounds.json" ]; then
+			if [ "${render_mode}" != hot ] && [ ! -s "${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}/${target_file_key}_outbounds.json" ]; then
 				target_id=""
 			fi
 		fi

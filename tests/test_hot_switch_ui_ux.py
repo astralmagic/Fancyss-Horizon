@@ -61,6 +61,25 @@ class HotSwitchUiUxTests(unittest.TestCase):
         cls.ss_conf_text = SS_CONF_PATH.read_text(encoding="utf-8")
         cls.ssconfig_text = SSCONFIG_PATH.read_text(encoding="utf-8")
 
+    def test_mode7_rule_save_notice_and_submission_match_hot_reload_setting(self):
+        notice = extract_top_level_functions(self.asp_text, ["show_shunt_rule_restart_notice"])
+        for enabled in (True, False):
+            dom = {"ss_basic_mode": {"value": "7"}, "ss_basic_shunt_hot_reload": {"checked": enabled}}
+            msg = run_node_json(notice + """
+const dom = """ + json.dumps(dom) + """;
+function E(id) { return dom[id]; }
+function alert(msg) { process.stdout.write(JSON.stringify({msg})); }
+show_shunt_rule_restart_notice();
+""")["msg"]
+            self.assertIn("保存&应用", msg)
+            self.assertEqual("热重载" in msg, enabled)
+            action = eval_js_router({"ss_basic_shunt_rules": "W10=", "ss_basic_shunt_rule_ts": "102"},
+                                    dom=dom, db_ss={"ss_basic_mode": "7"})
+            self.assertEqual(action["action"], "start_shunt_hot" if enabled else "start")
+            params = eval_js_router({"fss_node_53": "eyJwb3J0IjoiOTQ0MyJ9", "fss_node_config_ts": "103"},
+                                    dom=dom, db_ss={"ss_basic_mode": "7", "ssconf_basic_node": "44"})
+            self.assertEqual(params["action"], "start")
+
     def test_asp_utf8_bom_and_build_sh_full_and_lite_sed_safety(self) -> None:
         node = require_node()
         # Module_shadowsocks.asp must preserve UTF-8 BOM
