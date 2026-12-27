@@ -2577,7 +2577,7 @@
 			aliases: ['wan6_ready', 'wan6_callback', 'callback'],
 			itemType: 'wan6_apply',
 			status: 'queued',
-			needsWan6: function() { return false; },
+			needsWan6: function() { return true; },
 			keepOldAttempts: false,
 			buildPayload: function(pl) { return pl; },
 			applyEffect: function(s) { s.runtime6 = 'ready'; }
@@ -2903,7 +2903,7 @@
 					report.discardedEvents.push({id: qiItem.id, type: qiItem.type, code: 'STALE_EVENT_DISCARDED', writes: 0, duplicateRules: 0});
 				} else if (s.enabled === false || s.userClosed === true) {
 					report.cancelled++;
-				} else if (qiItem.needsWan6 === true && !wan6Ready) {
+				} else if ((qiItem.needsWan6 === true || qiItem.type === 'wan6_apply') && !wan6Ready) {
 					keep.push(mergeObj(qiItem, {status: 'waiting'}));
 					report.deferred++;
 				} else if (numVal(qiItem.nextAtSec, 0) > nowSec) {
