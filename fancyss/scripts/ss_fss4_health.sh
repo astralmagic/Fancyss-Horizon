@@ -1519,6 +1519,114 @@ fss4_health_handoff() (
 	fss4_health_run_method "health.handoff"
 )
 
+# One tick per completed server-side sample. This is a sourced helper for
+# the private #109 collector, never a browser RPC or a cron registration.
+# The collector holds #107 fd 9 while refreshing its trusted snapshot,
+# consuming this tick and handing a submitted plan to the executor.
+# A crash after journaling requires a query of the same request, not replay.
+fss4_health_worker_tick() (
+	umask 077
+	local jq_bin work state="$1" context="$2" lock_bin
+	[ -n "$state" ] && [ -n "$context" ] && [ "$state" != "$context" ] || return 1
+	lock_bin="$(fss4_pick_flock)" && "$lock_bin" -n 9 || return 1
+	jq_bin="$(fss4_health_pick_jq)" || return 1
+	work="$(fss4_mktemp_dir "fss4-tick" "${TMPDIR:-/tmp}")" || return 1
+	trap 'rm -rf "$work"' EXIT
+	trap 'exit 1' HUP INT TERM
+	fss4_health_read_json_file "$jq_bin" "$context" "$work/context" || return 1
+	if [ -e "$state" ] || [ -L "$state" ]; then
+		fss4_health_read_json_file "$jq_bin" "$state" "$work/state" || return 1
+	else
+		printf 'null\n' > "$work/state"
+	fi
+	printf '%s\n' "$FSS4_HEALTH_PURE_JQ" > "$work/tick.jq" || return 1
+	cat >> "$work/tick.jq" <<'JQ'
+def tick_result($next; $decision; $reason):
+    {nextCtx:$next, result:{decision:$decision, reason:$reason,
+        requestId:$next.pending.requestId, cooldownUntilMs:$next.health.cooldownUntilMs}};
+def tick_handoff($c; $s; $next; $d):
+    {eventId:$d.eventId, sampleId:$s.sampleId, epoch:$s.epoch, grantId:$c.policy.grantId,
+     candidate:$d.candidate, verifiedPathDigest:$c.verification.verifiedPathDigest,
+     followOwners:$c.grant.followOwners, proofId:$c.proofId} as $req
+    | hl_handoff({req:$req,ctx:$c}) as $h
+    | if $h.out.decision == "submitted" and $h.plan != null and
+         $c.verification.ok == true and $c.verification.epoch == $s.epoch and
+         $c.round.sampleId == $s.sampleId and $c.round.seq == $s.seq and
+         $c.grant.action == "switch" and $c.grant.strategy == $c.policy.strategy and
+         ($c.policy.strategy != "backup" or $c.grant.backup == $d.candidate) and
+         ($c.refs | type) == "array" and
+         any($c.refs[]; .role == "system" and .uid == $c.system and .active == true)
+      then tick_result(($next | .pending = $h.plan | .startedAtMs = $c.nowMs); "submitted"; "QUERY_OR_EXECUTE")
+      else tick_result($next; "hold"; ($h.fault.code // "PROOF_REQUIRED")) end;
+def tick_reconcile($old; $c):
+    $c.receipt as $r | $old.pending as $p
+    | if $r.requestId == $p.requestId and $r.planId == $p.planId and
+         $r.inputDigest == $p.inputDigest and $r.verified == true and
+         $r.followPathDigests == $p.followPathDigests and $r.fixedUnchanged == true and
+         $r.epoch == $c.currentEpoch and $r.epoch.bootId == $p.epoch.bootId and
+         ($r.endMonoMs | hl_is_uint) and $r.endMonoMs >= $old.startedAtMs and $r.endMonoMs <= $c.nowMs and
+         $c.system == $r.system and $c.policy.backup == $r.backup and
+         (($r.status == "loaded" and $r.system == $p.newSystem and $r.backup == $p.newBackup and
+           $r.epoch.loadedRevision == $r.epoch.savedRevision and $r.epoch.loadedRevision > $p.epoch.loadedRevision)
+          or ($r.status == "restored" and $r.system == $p.oldSystem and $r.backup == $p.oldBackup))
+      then hl_action_outcome($old.health; {endMonoMs:$r.endMonoMs}) as $out
+      | tick_result(($old | .health = $out.state | .lastRequestId = $p.requestId |
+          .pending = null | del(.startedAtMs)); "hold"; "COOLDOWN")
+      else tick_result($old; "hold"; "QUERY_ORIGINAL") end;
+.[0] as $old | .[1] as $c | $c.policy as $p | $c.currentEpoch as $ep | $c.currentSample as $s
+| if ($old != null and ($old.format != 1 or ($old.health | type) != "object" or
+     ($old.health.epoch | hl_valid_epoch | not) or ($old.policyVersion | hl_is_uint | not))) or
+     ($ep | hl_valid_epoch | not) or ($c.nowMs | hl_is_uint | not) or
+     ($c.schema != 1 and $c.schema != 2) or ($c.system | hl_is_id | not) or
+     ($p | hl_valid_policy | not) or hl_policy_error($p) != null or
+     ($p.mode != "off" and (hl_policy_thresholds_valid($p) | not)) or
+     ($c.policyVersion | hl_is_uint | not) or $c.policyConfirmed != true
+  then error("invalid worker state")
+  elif $old.pending != null then tick_reconcile($old; $c)
+  elif $old != null and ($old.policyVersion > $c.policyVersion or
+       ($old.policyVersion == $c.policyVersion and $old.policy != $p))
+  then error("stale policy")
+  else
+    ($c.meta[$c.system]) as $identity
+    | (if $old != null and $old.health.epoch == $ep and $old.health.systemUid == $c.system and
+          $old.policyVersion == $c.policyVersion and $old.schema == $c.schema
+       then $old.health
+       else hl_initial_state($ep; {systemUid:$c.system,connectionDigest:$identity.connectionDigest,
+                 chainDigest:$identity.chainDigest})
+         | if $old.health.epoch.bootId == $ep.bootId then
+             .cooldownUntilMs = $old.health.cooldownUntilMs | .attempts = $old.health.attempts |
+             .lastActionEndMs = $old.health.lastActionEndMs else . end
+       end) as $st
+    | {format:1, schema:$c.schema, policyVersion:$c.policyVersion, policy:$p, health:$st,
+       pending:null, lastRequestId:$old.lastRequestId} as $base
+    | if $p.mode == "off" then tick_result($base; "ignore"; "OFF")
+      elif ($s | hl_valid_sample | not) or $s.epoch != $ep or $ep.savedRevision != $ep.loadedRevision or
+           $c.wanPending == true or $c.wanRecovering == true or
+           $identity.connectionDigest == null or $identity.chainDigest == null or
+           $s.uid != $c.system or $s.connectionDigest != $identity.connectionDigest or
+           $s.chainDigest != $identity.chainDigest or $s.source != "system" or $s.family != "4"
+      then tick_result(($base | .health = hl_reset_win($st)); "hold"; "SAMPLE_OR_CONTEXT_CHANGED")
+      else hl_step_health($st; $s; {policy:$p,candidates:($c.candidates // []),nowMs:$c.nowMs,
+               order:$c.order,eventId:$c.round.eventId,ctx:$c}) as $step
+      | ($base | .health = $step.state | .health.window |= .[-20:] |
+          .health.seenSampleIds |= .[-256:] | .health.seenSeqKeys |= .[-256:]) as $next
+      | if $step.decision.decision != "request_action" then
+          tick_result($next; $step.decision.decision; $step.decision.reason)
+        elif $p.mode != "auto" or $p.action != "switch" or $c.grant.grantId != $p.grantId or
+             $c.grant.policyVersion != $c.policyVersion or $c.requestId == null or
+             $c.requestId == $old.lastRequestId
+        then tick_result($next; "hold"; "GRANT_OR_TASK_REQUIRED")
+        else tick_handoff($c; $s; $next; $step.decision) end
+      end
+  end
+JQ
+	"$jq_bin" -ces -f "$work/tick.jq" "$work/state" "$work/context" > "$work/next" 2>/dev/null || return 1
+	if ! "$jq_bin" -e --slurpfile old "$work/state" '.nextCtx == $old[0]' "$work/next" >/dev/null; then
+		fss4_health_persist_state "$jq_bin" "$work/next" "$state" || return 1
+	fi
+	"$jq_bin" -c '.result' "$work/next"
+)
+
 if [ "${0##*/}" = "ss_fss4_health.sh" ]; then
 	fss4_hl_jq="$(fss4_health_pick_jq 2>/dev/null || true)"
 	if [ "$#" -gt 1 ]; then
