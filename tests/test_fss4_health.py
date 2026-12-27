@@ -468,6 +468,10 @@ class Fss4HealthReviewTests(unittest.TestCase):
             self.assertNotEqual(dispatch().returncode, 0)
             self.assertEqual(json.loads(state.read_text()), initial)
             del ctx["grant"]["revoked"]
+            ctx["round"]["eventId"] = "E18"
+            self.assertNotEqual(dispatch().returncode, 0)
+            self.assertEqual(json.loads(state.read_text()), initial)
+            ctx["round"]["eventId"] = "E17"
             first = dispatch()
             self.assertEqual(first.returncode, 0, first)
             receipt = json.loads(first.stdout)

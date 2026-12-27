@@ -1587,8 +1587,8 @@ fss4_health_dispatch_pending() (
 select($c.policyConfirmed==true and $c.policy==$st.policy and $c.policyVersion==$st.policyVersion and
        $c.policy.mode=="auto" and $c.policy.action=="switch" and $c.policy.grantId==$c.grant.grantId and
        $c.schema==$st.schema and $c.currentEpoch==$p.epoch and $c.nowMs >= $st.startedAtMs and
-       $c.nowMs-$st.startedAtMs < 10000 and $c.requestId==$p.requestId and $c.round.sampleId==$p.sampleId) |
-hl_handoff({ctx:$c,req:{eventId:$p.eventId,sampleId:$p.sampleId,epoch:$p.epoch,
+       $c.nowMs-$st.startedAtMs < 10000 and $c.requestId==$p.requestId and ($c.round.eventId|hl_is_id) and $c.round.sampleId==$p.sampleId) |
+hl_handoff({ctx:$c,req:{eventId:$c.round.eventId,sampleId:$p.sampleId,epoch:$p.epoch,
    grantId:$c.policy.grantId,candidate:$p.candidate,verifiedPathDigest:$p.verifiedPathDigest,
    followOwners:$p.followOwners,proofId:$p.proofId}}) |
 select(.out.decision=="submitted" and .plan==$p and .previewRequest.data.scope==["shunt.apply"]) | .previewRequest
