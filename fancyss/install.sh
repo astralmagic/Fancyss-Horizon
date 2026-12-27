@@ -1946,7 +1946,7 @@ install_copy(){
 	}
 }
 
-# The installer replaces its own scripts. Keep a private, bounded receipt outside
+# The installer replaces its own scripts. Keep a private, fixed-size receipt per task outside
 # the payload. Never source it or use its contents as a command or a path.
 install_checkpoint(){
 	(
@@ -1955,10 +1955,27 @@ install_checkpoint(){
 		[ ! -L /koolshare/configs ] && [ ! -L /koolshare/configs/fancyss ] &&
 			[ ! -L "$root" ] && mkdir -p "$root" && chmod 700 "$root" || exit 1
 		[ ! -L "$root/latest" ] && [ ! -d "$root/latest" ] || exit 1
-		local tmp="$root/.next.$$"
+		case "$install_id" in ''|*[!0-9-]*) exit 1 ;; esac
+		local dst="$root/$install_id" tmp="$root/.next.$$" link="$root/.latest.$$"
+		[ ! -L "$dst" ] && [ ! -d "$dst" ] || exit 1
+		# Never restart an interrupted task, even after a clock/PID collision.
+		if [ "$1" = prepared ]; then
+			[ ! -e "$dst" ] || exit 1
+			# Preserve the last pre-upgrade receipt when adopting this layout.
+			local prev
+			if [ -f "$root/latest" ]; then
+				prev="$(awk 'NR == 1 && $1 ~ /^[0-9]+-[0-9]+$/ {print $1}' "$root/latest")"
+				[ "$prev" != "$install_id" ] || exit 1
+				if [ -n "$prev" ] && [ ! -e "$root/$prev" ]; then
+					ln "$root/latest" "$root/$prev" || exit 1
+				fi
+			fi
+		fi
 		(set -C
 			printf '%s %s %s %s %s %s %s %s\n' "$install_id" "$PLVER" "${ENABLE:-0}" "$payload_sum" "$1" "$2" "$3" "$4" > "$tmp"
-		) && mv -f "$tmp" "$root/latest"
+		) && ln "$tmp" "$link" && mv -f "$tmp" "$dst" && mv -f "$link" "$root/latest" || exit 1
+		# Persist the pre-stop marker before any destructive install step.
+		if [ "$1" = prepared ]; then sync || exit 1; fi
 	)
 }
 
