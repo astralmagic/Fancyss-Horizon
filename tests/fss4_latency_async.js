@@ -71,6 +71,25 @@ async function run() {
 	assert.deepEqual(asyncSave.getSavedSettingsView(), before);
 	asyncSave.destroy();
 
+	for (const response of [undefined, null, false, 1, {}, {ok: '1'}, {ok: true, saved: false},
+		{ok: true, state: 'unknown'}, {ok: true, state: 'in_progress'}, {state: 'failed'}]) {
+		let sent = 0;
+		const ctl = L.createLatencyController({onSettingsSave(req) {
+			assert.deepEqual(req.scope, ['latency.settings']);
+			assert.equal(req.commitsRouteDraft, false);
+			assert.equal(req.serviceStartOrReload, false);
+			return Promise.resolve(++sent === 1 ? response : {ok: true, state: 'succeeded'});
+		}});
+		const original = ctl.getSavedSettingsView();
+		ctl.setSettingsDraft({ss_basic_lt_cru_time: '60'});
+		assert.equal((await ctl.saveSettings()).ok, false);
+		assert.deepEqual(ctl.getSavedSettingsView(), original);
+		assert.equal(ctl.getSettingsView().values.ss_basic_lt_cru_time, '60');
+		assert.equal((await ctl.saveSettings()).ok, true);
+		assert.notDeepEqual(ctl.getSavedSettingsView(), original);
+		ctl.destroy();
+	}
+
 	const pending = [];
 	let peak = 0;
 	const ctl = L.createLatencyController({
