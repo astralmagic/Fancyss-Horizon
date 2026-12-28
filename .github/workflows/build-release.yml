@@ -703,6 +703,7 @@ jobs:
               node tests/fss4_page_dns_config.js
               node tests/fss4_imports.js
               node tests/fss4_page_imports.js
+              node tests/fss4_m2_file_import.js
               ;;
             phase3-batch1)
               for suite in tests/fss4_b32_*.js; do node "$suite"; done
