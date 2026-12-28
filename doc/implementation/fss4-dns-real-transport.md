@@ -33,6 +33,7 @@ Wave 2A 交付 4.0 首条受控内部路由器 RPC 通道及首个真实业务�
 - 统一写锁使用 fd 9 保留锁文件、非阻塞 `flock -n 9`（被占用时返回 `BUSY` 并在 `observed` 暴露在途 `requestId`，`writes: 0`）。
 - 锁内使用非破坏性共享探针（`flock -s -n 8` + `flock -u 8`）检测旧锁（`fancyss.lock`、`koolss.lock`、`node_subscribe.lock`），绝不因只读探测中断并发 `ss_config.sh`；若被占用返回 `BUSY`（`path: "legacy_lock"`，`writes: 0`）。
 - 锁内顺序重验：`requestId` 幂等重放/复用（`ID_REUSED`）→ 旧写锁 → 计划摘要（`REPLAN`）→ `plans-used`（`PLAN_USED`）→ `guard.json` 及未完成阻塞任务（`CONFLICT` + `reconcile`）→ 300s TTL 与可信时钟（`EXPIRED`）→ 完整 7 字段 `epoch`（`bootId`/`savedRevision`/`wanEpoch`/`runEpoch`/`loadedRevision`/`resourceDigest`/`capabilityDigest`）、`loadedDnsBefore` 与实时 `dbus get ss_basic_dns_plan`（`CONFLICT`）。
+- M1 预检与原号查询共同核对状态及 DNS 运行证据。启动、WAN、运行代次、方案和加载版必须匹配，UDP、TCP、实际解析三项缺一即返回未知。保存版与加载版相等时还校验任务号。仅保存后允许新保存任务保留旧加载证据，不重载。运行证据缺失时不从单份文件推断已加载，也不把未知当成回退目标。
 - 未曾写入 `real-state.json` 或 `dns-runtime.json` 的全新路由器上，如实上报 `loadedRevision: null` 与 `loadedDns: null`（绝不伪造已加载基线）；当外部旧路径修改 `ss_basic_dns_plan` 造成漂移时标记 `externalDrift: true` 并阻止错误报告 `savedRevision == loadedRevision`。
 - 业务写之前先原子写入并回读已验证恢复点 `recovery/<planId>.json` 与 `recovery/latest.json`（`0600`），再持久化 `accepted` 任务与索引；所有子进程调用（`ssconfig.sh` 与探测工具）均显式关闭 `9>&-`，防止后台守护进程继承写锁。
 - 所有测试覆盖环境变量（`FSS4_NOW_EPOCH`、`FSS4_DNS_VERIFY_CMD`、`FSS4_WS_AVAILABLE`、`FSS4_UNMANAGED_WRITER`、`FSS4_BOOT_ID`、`FSS4_WAN_EPOCH`、`FSS4_RUN_EPOCH`、`FSS4_FREE_BYTES`、`FSS4_BRIDGE_SCRIPT`）严格受 `[ "${FSS4_TEST_MODE:-0}" = "1" ]` 门控。

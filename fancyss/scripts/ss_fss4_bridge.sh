@@ -173,11 +173,13 @@ FSS4_BR_RUNTIME_VALID_JQ='
 (type == "object") and .schema == 1 and .kind == "fss4-real-dns-runtime" and .source == "real_dns_executor"
 and ((.dnsPlan == "1") or (.dnsPlan == "2"))
 and ((.daemon == "chinadns-ng") or (.daemon == "smartdns"))
-and ((.listenPort | type) == "number")
+and (.listenPort == 53 or .listenPort == 7913)
+and (.dnsPlan != "2" or .daemon == "smartdns")
 and (.udp == "verified") and (.tcp == "verified") and (.query == "verified")
 and (.udpVerified == true) and (.tcpVerified == true) and (.queryVerified == true) and (.verified == true)
-and ((.savedRevision | type) == "number") and ((.loadedRevision | type) == "number")
-and ((.runEpoch | type) == "number") and (.bootId | type == "string") and ((.wanEpoch | type) == "number")
+and (.savedRevision == .loadedRevision)
+and ([.loadedRevision,.runEpoch,.wanEpoch] | all(type == "number" and . >= 0 and . <= 9007199254740991 and floor == .))
+and (.bootId | type == "string")
 and (.lastRequestId | type == "string") and ((.lastRequestId | length) >= 1)
 '
 
@@ -759,22 +761,18 @@ fss4_br_read_live_state() {
 		guard_st="$(fss4_br_guard_state "${txn}")"
 	fi
 
-	if [ -f "${rt_file}" ] && [ ! -L "${rt_file}" ]; then
-		if [ "$("${FSS4_BR_JQ}" --stream -n "${FSS4_DUPKEY_JQ}" "${rt_file}" 2>/dev/null || true)" = "false" ] && \
-		   "${FSS4_BR_JQ}" -e -c --arg b "${boot_id}" "select(${FSS4_BR_RUNTIME_VALID_JQ} and (.bootId == \$b))" "${rt_file}" > "${rt_valid_file}" 2>/dev/null && \
-		   [ -s "${rt_valid_file}" ]; then
-			have_rt=1
-		fi
-	fi
-
 	if [ "${FSS4_TEST_MODE:-0}" = "1" ]; then
 		[ -n "${FSS4_RESOURCE_DIGEST:-}" ] && res_dig="${FSS4_RESOURCE_DIGEST}"
 		[ -n "${FSS4_CAPABILITY_DIGEST:-}" ] && cap_dig="${FSS4_CAPABILITY_DIGEST}"
 	fi
 
 	if [ -f "${st_file}" ] && [ ! -L "${st_file}" ]; then
+		# Reuse one snapshot across all jq reads even if the writer renames the next state.
+		cp "${st_file}" "${FSS4_BR_WORK}/live-state-input.json" || return 1
+		st_file="${FSS4_BR_WORK}/live-state-input.json"
 		[ "$("${FSS4_BR_JQ}" --stream -n "${FSS4_DUPKEY_JQ}" "${st_file}" 2>/dev/null || true)" = "false" ] || return 1
-		if ! "${FSS4_BR_JQ}" -e '
+		if ! "${FSS4_BR_JQ}" -es '
+			select(length == 1) | .[0] |
 			type == "object" and .schema == 1 and
 			(.savedRevision | type == "number") and
 			(.loadedRevision == null or (.loadedRevision | type == "number")) and
@@ -796,35 +794,34 @@ fss4_br_read_live_state() {
 		[ -n "${st_res}" ] && res_dig="${st_res}"
 		[ -n "${st_cap}" ] && cap_dig="${st_cap}"
 		if [ "${st_boot}" = "${boot_id}" ]; then
-			loaded_rev="${st_loaded}"
 			run_ep="${st_run}"
-			case "${st_ldns}" in
-				1|2) loaded_dns="\"${st_ldns}\"" ;;
-				*) loaded_dns="null" ;;
-			esac
+			# A save can advance the saved revision and request ID while the old
+			# verified DNS generation remains loaded. A lone file proves neither.
+			if [ "${st_loaded}" != "null" ] && [ "${guard_st}" = "unchanged" ] &&
+			   [ -f "${rt_file}" ] && [ ! -L "${rt_file}" ] &&
+			   cp "${rt_file}" "${FSS4_BR_WORK}/live-runtime-input.json" &&
+			   rt_file="${FSS4_BR_WORK}/live-runtime-input.json" &&
+			   [ "$("${FSS4_BR_JQ}" --stream -n "${FSS4_DUPKEY_JQ}" "${rt_file}" 2>/dev/null || true)" = "false" ] &&
+			   "${FSS4_BR_JQ}" -esc --slurpfile state "${st_file}" --argjson wan "${wan_ep}" "
+				select(length == 1 and (\$state | length) == 1) | .[0] |
+				\$state[0] as \$s | select(${FSS4_BR_RUNTIME_VALID_JQ}
+					and .bootId == \$s.bootId and .wanEpoch == \$wan and .wanEpoch == \$s.wanEpoch
+					and .runEpoch == \$s.runEpoch and .dnsPlan == \$s.loadedDns
+					and .loadedRevision == \$s.loadedRevision and .loadedRevision <= \$s.savedRevision
+					and (.loadedRevision < \$s.savedRevision or .lastRequestId == \$s.lastRequestId))
+			   " "${rt_file}" > "${rt_valid_file}" 2>/dev/null && [ -s "${rt_valid_file}" ]; then
+				have_rt=1
+				loaded_rev="${st_loaded}"
+				loaded_dns="\"${st_ldns}\""
+			fi
 			if [ -n "${st_obs_dns}" ] && [ "${live_dns}" != "${st_obs_dns}" ]; then
 				ext_drift="true"
 			fi
-			if [ "${st_loaded}" != "null" ] && [ "${st_loaded}" = "${saved_rev}" ] && [ -n "${st_ldns}" ] && [ "${live_dns}" != "${st_ldns}" ]; then
+			if [ "${st_loaded}" = "${saved_rev}" ] && [ -n "${st_ldns}" ] && [ "${live_dns}" != "${st_ldns}" ]; then
 				ext_drift="true"
 				loaded_rev="null"
+				have_rt=0
 			fi
-		elif [ "${have_rt}" = "1" ]; then
-			local rt_plan=""
-			loaded_rev="$("${FSS4_BR_JQ}" -r '.loadedRevision' "${rt_valid_file}")"
-			run_ep="$("${FSS4_BR_JQ}" -r '.runEpoch' "${rt_valid_file}")"
-			rt_plan="$("${FSS4_BR_JQ}" -r '.dnsPlan' "${rt_valid_file}")"
-			loaded_dns="\"${rt_plan}\""
-			if [ "${rt_plan}" != "${live_dns}" ]; then
-				ext_drift="true"
-				if [ "${loaded_rev}" = "${saved_rev}" ]; then
-					loaded_rev="null"
-				fi
-			fi
-		else
-			loaded_rev="null"
-			loaded_dns="null"
-			run_ep="0"
 		fi
 	else
 		local db_rev=""
@@ -835,33 +832,11 @@ fss4_br_read_live_state() {
 		else
 			run_ep="0"
 		fi
-		if [ "${have_rt}" = "1" ]; then
-			local rt_plan=""
-			loaded_rev="$("${FSS4_BR_JQ}" -r '.loadedRevision' "${rt_valid_file}")"
-			run_ep="$("${FSS4_BR_JQ}" -r '.runEpoch' "${rt_valid_file}")"
-			rt_plan="$("${FSS4_BR_JQ}" -r '.dnsPlan' "${rt_valid_file}")"
-			loaded_dns="\"${rt_plan}\""
-			if [ "${rt_plan}" != "${live_dns}" ]; then
-				ext_drift="true"
-				if [ "${loaded_rev}" = "${saved_rev}" ]; then
-					loaded_rev="null"
-				fi
-			fi
-		else
-			# Fresh router without verified real-state.json or dns-runtime.json:
-			# never fabricate loadedRevision or loadedDns from ss_basic_enable.
-			loaded_rev="null"
-			loaded_dns="null"
-		fi
-	fi
-
-	if [ "${guard_st}" != "unchanged" ]; then
-		loaded_rev="null"
 	fi
 
 	local rt_arg_file="${FSS4_BR_WORK}/rt_or_null.json"
 	if [ "${have_rt}" = "1" ]; then
-		cp "${rt_valid_file}" "${rt_arg_file}" 2>/dev/null || printf 'null\n' > "${rt_arg_file}"
+		rt_arg_file="${rt_valid_file}"
 	else
 		printf 'null\n' > "${rt_arg_file}"
 	fi
