@@ -252,7 +252,7 @@ def default_fields:
 		| .l3_domain_strategy = (if ((.l3_domain_strategy // "") == "") then "ForceIP" else .l3_domain_strategy end)
 		| .wg_mtu = (if ((.wg_mtu // "") == "") then "1280" else .wg_mtu end)
 		| .wg_keepalive = (if ((.wg_keepalive // "") == "") then "25" else .wg_keepalive end)
-		| .wg_no_kernel_tun = (if ((.wg_no_kernel_tun // "") == "") then "1" else .wg_no_kernel_tun end)
+		| .wg_no_kernel_tun = (if ((.wg_no_kernel_tun // "") | tostring | ascii_downcase) == "0" or ((.wg_no_kernel_tun // "") | tostring | ascii_downcase) == "false" then "0" else "1" end)
 		| .wg_fm_mode = (if ((.wg_fm_mode // "") == "") then "0" else .wg_fm_mode end)
 		| .masque_mode = (if ((.masque_mode // "") == "") then "standard" else .masque_mode end)
 		| .masque_alpn = (if ((.masque_alpn // "") == "") then "h3" else .masque_alpn end)

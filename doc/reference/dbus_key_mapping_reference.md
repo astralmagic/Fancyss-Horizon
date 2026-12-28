@@ -444,7 +444,8 @@
 - `trojan_tfo`
 - `hy2_ai`
 - `hy2_tfo`
-- `wg_no_kernel_tun`
+
+> 注：`wg_no_kernel_tun` 为 L3 专用开关字段，通过按类型默认表（`NODE_EMPTY_DEFAULT_FIELDS_BY_TYPE["10"]`）默认取 `"1"`，不列入默认 `"0"` 的布尔列表。
 
 ### 13.3 运行态字段
 

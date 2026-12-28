@@ -304,8 +304,9 @@ trojan_ai
 trojan_tfo
 hy2_ai
 hy2_tfo
-wg_no_kernel_tun
 ```
+
+> 注：`wg_no_kernel_tun` 通过按类型默认表默认取 `"1"`（不归入默认 `"0"` 的布尔字段列表）。
 
 ---
 

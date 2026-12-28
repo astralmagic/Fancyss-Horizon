@@ -832,6 +832,7 @@ wt_gen_l3_outbound 2 ""
                 SUBSCRIBE_PATH,
                 [
                     "sub_uri_percent_decode",
+                    "sub_l3_b64_encode",
                     "sub_uri_scheme",
                     "sub_uri_body",
                     "sub_uri_query_value",
@@ -841,6 +842,7 @@ wt_gen_l3_outbound 2 ""
                     "add_l3_wg_node",
                     "add_l3_masque_node",
                     "sub_append_clash_l3_nodes",
+                    "sub_prepare_canonical_identity_view_file",
                 ],
             )
             # Percent-encoded WG key with '+' (%2B), '/' (%2F), '=' (%3D) to verify single-pass decoding
@@ -855,6 +857,7 @@ wt_gen_l3_outbound 2 ""
             uri_file = Path(tmp) / "uris.txt"
             uri_file.write_text("\n".join([wg_uri, mq_std_uri, mq_warp_uri]) + "\n", encoding="utf-8")
 
+            # C7: include multi-line nested lists (dns:, alpn:, reserved:) inside block proxy item!
             clash_file = Path(tmp) / "clash.yaml"
             clash_file.write_text(
                 f"""proxies:
@@ -866,9 +869,18 @@ wt_gen_l3_outbound 2 ""
     public-key: "{WG_PUB}"
     ip: 172.16.0.2/32
     ipv6: 2606:4700:110::2/128
-    reserved: [1, 2, 3]
+    dns:
+      - 1.1.1.1
+      - 2606:4700:4700::1111
+    reserved:
+      - 1
+      - 2
+      - 3
     mtu: 1280
-  - {{name: "Clash-MQ-H2", type: masque, server: masque.example.com, port: 443, alpn: [h2], username: "u1", password: "p1", sni: "masque.example.com"}}
+    persistent-keepalive: 30
+    fm-mode: salamander
+    fm-pass: "yaml-obfs"
+  - {{name: "Clash-MQ-H2", type: masque, server: masque.example.com, port: 443, alpn: [h2], username: "u1", password: "p1", sni: "masque.example.com", ip-stack: "v4only"}}
 """,
                 encoding="utf-8",
             )
@@ -878,10 +890,24 @@ wt_gen_l3_outbound 2 ""
                 encoding="utf-8",
             )
 
+            # C7: Base64-encoded URI subscription file parsed by sub_append_clash_l3_nodes fallback
+            b64_sub_file = Path(tmp) / "b64_sub.txt"
+            b64_sub_file.write_text(
+                base64.b64encode((wg_uri + "\n" + mq_std_uri + "\n").encode("utf-8")).decode("ascii"),
+                encoding="utf-8",
+            )
+            b64_out_jsonl = Path(tmp) / "b64_out.jsonl"
+            b64_out_jsonl.write_text("", encoding="utf-8")
+
             script = f"""
 {harness}
+. "{NODE_COMMON_PATH}"
 DIR="{tmp}"
 SUB_MODE="2"
+SUB_ACTIVE_PROFILE_ID="prof-9"
+SUB_SOURCE_SCOPE="sub"
+SUB_AIRPORT_IDENTITY="air-9"
+SUB_LINK_HASH="hash-9"
 sub_log_node_success() {{ :; }}
 json_init() {{ : > "{tmp}/.json_kv"; }}
 json_add_string() {{
@@ -904,7 +930,12 @@ add_l3_wg_node "$(sub_uri_body '{wg_uri}')" 3 "{tmp}/uri_out.jsonl"
 add_l3_masque_node "$(sub_uri_body '{mq_std_uri}')" 3 "{tmp}/uri_out.jsonl"
 add_l3_masque_node "$(sub_uri_body '{mq_warp_uri}')" 3 "{tmp}/uri_out.jsonl"
 
+sub_prepare_canonical_identity_view_file "{tmp}/uri_out.jsonl" "{tmp}/uri_norm.jsonl" "air-1" "sub" "hash-1" "subscribe"
+
 sub_append_clash_l3_nodes "{clash_file}" "{existing_jsonl}" "TestGroup" "abcd"
+sub_prepare_canonical_identity_view_file "{existing_jsonl}" "{tmp}/clash_norm.jsonl" "air-9" "sub" "hash-9" "subscribe"
+
+sub_append_clash_l3_nodes "{b64_sub_file}" "{b64_out_jsonl}" "B64Group" "ef01"
 """
             res = run_sh(script)
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
@@ -912,36 +943,198 @@ sub_append_clash_l3_nodes "{clash_file}" "{existing_jsonl}" "TestGroup" "abcd"
             self.assertEqual(out_lines["COUNTS_LITE"].split()[-1], "3")
             self.assertEqual(out_lines["UNSUP"], "")
 
+            # C2: legacy JSONL stores Base64-encoded secrets (matching add_naive_node / add_tuic_node)
+            def b64d(v):
+                return base64.b64decode(v.encode("ascii")).decode("utf-8")
+
             uri_objs = [json.loads(l) for l in (Path(tmp) / "uri_out.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
             self.assertEqual(len(uri_objs), 3)
             self.assertEqual(uri_objs[0]["type"], "10")
             self.assertEqual(uri_objs[0]["l3_proto"], "wireguard")
-            self.assertEqual(uri_objs[0]["wg_secret_key"], WG_PRIV)
+            self.assertEqual(b64d(uri_objs[0]["wg_secret_key"]), WG_PRIV)
             self.assertEqual(uri_objs[0]["wg_public_key"], WG_PUB)
-            self.assertEqual(uri_objs[0]["wg_fm_pass"], "sec+1")
+            self.assertEqual(b64d(uri_objs[0]["wg_fm_pass"]), "sec+1")
             self.assertEqual(uri_objs[0]["server"], "2001:db8::10")
             self.assertEqual(uri_objs[0]["name"], "My WG")
 
             self.assertEqual(uri_objs[1]["l3_proto"], "masque")
             self.assertEqual(uri_objs[1]["masque_mode"], "standard")
             self.assertEqual(uri_objs[1]["masque_alpn"], "h2")
-            self.assertEqual(uri_objs[1]["masque_pass"], "p:w")
+            self.assertEqual(b64d(uri_objs[1]["masque_pass"]), "p:w")
             self.assertEqual(uri_objs[1]["masque_ip_stack"], "v4only")
 
             self.assertEqual(uri_objs[2]["l3_proto"], "masque")
             self.assertEqual(uri_objs[2]["masque_mode"], "warp")
-            self.assertEqual(uri_objs[2]["masque_warp_privkey"], P256_PKCS8)
+            self.assertEqual(b64d(uri_objs[2]["masque_warp_privkey"]), P256_PKCS8)
             self.assertEqual(uri_objs[2]["masque_warp_pubkey"], P256_SPKI)
 
+            # C2: Schema 2 normalize decodes all L3 secrets once to raw plaintext!
+            uri_norm = [json.loads(l) for l in (Path(tmp) / "uri_norm.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(uri_norm[0]["wg_secret_key"], WG_PRIV)
+            self.assertEqual(uri_norm[0]["wg_fm_pass"], "sec+1")
+            self.assertEqual(uri_norm[1]["masque_pass"], "p:w")
+            self.assertEqual(uri_norm[2]["masque_warp_privkey"], P256_PKCS8)
+
+            # C7: Clash YAML nested multi-line lists (dns:, reserved:) preserved without truncating proxy!
             merged = [json.loads(l) for l in existing_jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
             self.assertEqual(len(merged), 3)
             self.assertEqual(merged[0]["name"], "Existing-VLESS")
             self.assertEqual(merged[1]["name"], "Clash-WG")
             self.assertEqual(merged[1]["wg_local_addr"], "172.16.0.2/32,2606:4700:110::2/128")
+            self.assertEqual(merged[1]["l3_remote_dns"], "1.1.1.1,2606:4700:4700::1111")
             self.assertEqual(merged[1]["wg_reserved"], "1,2,3")
+            self.assertEqual(merged[1]["wg_keepalive"], "30")
+            self.assertEqual(merged[1]["wg_fm_mode"], "salamander")
+            self.assertEqual(b64d(merged[1]["wg_fm_pass"]), "yaml-obfs")
+            self.assertEqual(merged[1]["_profile_id"], "prof-9")
             self.assertEqual(merged[2]["name"], "Clash-MQ-H2")
             self.assertEqual(merged[2]["masque_alpn"], "h2")
             self.assertEqual(merged[2]["masque_user"], "u1")
+            self.assertEqual(b64d(merged[2]["masque_pass"]), "p1")
+            self.assertEqual(merged[2]["masque_ip_stack"], "v4only")
+
+            clash_norm = [json.loads(l) for l in (Path(tmp) / "clash_norm.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(clash_norm[1]["wg_secret_key"], WG_PRIV)
+            self.assertEqual(clash_norm[1]["wg_fm_pass"], "yaml-obfs")
+            self.assertEqual(clash_norm[2]["masque_pass"], "p1")
+
+            # C7: Base64 URI subscription fallback
+            b64_objs = [json.loads(l) for l in b64_out_jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(len(b64_objs), 2)
+            self.assertEqual(b64_objs[0]["l3_proto"], "wireguard")
+            self.assertEqual(b64_objs[1]["l3_proto"], "masque")
+
+    def test_pure_jq_without_od_single_line_pem_and_hot_switch_normalize(self):
+        """Verify C4/C5 (zero od dependency + single-line PEM), M1/M2 (stderr error + zero /tmp leak), and v3.6.13 hot_switch_normalize_outbound_file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # Build a restricted bin dir containing sh/jq/sed/awk/tr/grep/base64/rm/mv/cat/mktemp/chmod — explicitly NO od!
+            no_od_bin = Path(tmp) / "bin"
+            no_od_bin.mkdir()
+            for tool in ("sh", "busybox", "which", "jq", "sed", "awk", "tr", "grep", "base64", "rm", "mv", "cat", "mktemp", "chmod", "cut", "head", "tail", "wc", "sort", "uniq", "printf", "touch"):
+                src = shutil.which(tool)
+                if src:
+                    (no_od_bin / tool).symlink_to(src)
+            self.assertFalse((no_od_bin / "od").exists())
+
+            store = Path(tmp) / "dbus.store"
+            harness = make_fake_dbus_harness(store, {})
+            single_line_pem = f"-----BEGIN EC PRIVATE KEY----- {P256_SEC1[:32]} {P256_SEC1[32:]} -----END EC PRIVATE KEY-----"
+            has_hot_switch = HOT_SWITCH_PATH.is_file()
+            hs_norm = extract_functions(HOT_SWITCH_PATH, ["hot_switch_normalize_outbound_file"]) if has_hot_switch else ""
+            wg_ob_path = Path(tmp) / "wg_hs.json"
+            wg_ob_path.write_text(
+                json.dumps({
+                    "tag": "proxy1",
+                    "protocol": "wireguard",
+                    "settings": {
+                        "secretKey": WG_PRIV,
+                        "address": ["172.16.0.2/32"],
+                        "noKernelTun": False,
+                        "peers": [{"publicKey": WG_PUB, "endpoint": "[2001:db8::42]:51820"}],
+                    },
+                }),
+                encoding="utf-8",
+            )
+            hs_call = (
+                f'hot_switch_normalize_outbound_file "{wg_ob_path}" "{tmp}/wg_hs_norm.json" "front_hop" "{tmp}/wg_hs_addr.txt" "proxy1"'
+                if has_hot_switch
+                else ":"
+            )
+            script = f"""
+export PATH="{no_od_bin}"
+{harness}
+. "{NODE_COMMON_PATH}"
+{hs_norm}
+
+# C5: Reserved Base64 (URL-safe & unpadded) with NO od in PATH
+res_b64="$(fss_l3_normalize_reserved "AQID")"
+printf 'RES_B64=%s\\n' "${{res_b64}}"
+
+# C4: Single-line PEM normalizes to raw Base64 DER with NO od in PATH
+norm_priv="$(fss_l3_normalize_p256_b64 "{single_line_pem}")"
+printf 'NORM_PRIV=%s\\n' "${{norm_priv}}"
+
+# Build WARP outbound using single-line PEM and verify emitted privateKey has zero PEM armor
+L3_TAG="proxy" L3_PROTO="masque" L3_SERVER="162.159.198.1" L3_PORT="443" \
+MASQUE_MODE="warp" MASQUE_ALPN="h3" MASQUE_SNI="consumer-masque.cloudflareclient.com" \
+MASQUE_WARP_PRIVKEY="{single_line_pem}" MASQUE_WARP_PUBKEY="{P256_SPKI}" \
+MASQUE_LOCAL_ADDR="172.16.0.2" \
+fss_build_l3_outbound_json > "{tmp}/warp_pem.json"
+
+# M2: Error inside $(...) is emitted on stderr
+err_out="$(L3_PROTO="wireguard" L3_SERVER="1.2.3.4" L3_PORT="51820" WG_SECRET_KEY="bad" WG_PUBLIC_KEY="{WG_PUB}" WG_LOCAL_ADDR="10.0.0.2/32" fss_build_l3_outbound_json 2>&1 >/dev/null || true)"
+printf 'ERR_STDERR=%s\\n' "${{err_out}}"
+
+# v3.6.13 hot_switch_normalize_outbound_file on WireGuard with dialerProxy (when present)
+{hs_call}
+"""
+            res = run_sh(script)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            out = dict(line.split("=", 1) for line in res.stdout.strip().splitlines() if "=" in line)
+            self.assertEqual(out["RES_B64"], "1,2,3")
+            self.assertEqual(out["NORM_PRIV"], P256_SEC1)
+            self.assertIn("L3_FIELD_INVALID", out["ERR_STDERR"])
+
+            warp_obj = json.loads((Path(tmp) / "warp_pem.json").read_text(encoding="utf-8"))
+            self.assertEqual(warp_obj["streamSettings"]["masqueSettings"]["warp"]["privateKey"], P256_SEC1)
+
+            if has_hot_switch:
+                wg_hs = json.loads((Path(tmp) / "wg_hs_norm.json").read_text(encoding="utf-8"))
+                self.assertEqual(wg_hs["tag"], "proxy1")
+                self.assertTrue(wg_hs["settings"]["noKernelTun"])
+                self.assertEqual(wg_hs["streamSettings"]["sockopt"]["dialerProxy"], "front_hop")
+                self.assertEqual((Path(tmp) / "wg_hs_addr.txt").read_text(encoding="utf-8").strip(), "2001:db8::42")
+
+    def test_c6_webtest_single_node_and_m4_proc_status_support_type10(self):
+        wt_src = (ROOT / "fancyss" / "scripts" / "ss_webtest.sh").read_text(encoding="utf-8")
+        ps_src = (ROOT / "fancyss" / "scripts" / "ss_proc_status.sh").read_text(encoding="utf-8")
+        self.assertIn("0|3|4|5|8|10)", wt_src, "C6: ss_webtest.sh test_single_node must handle type=10")
+        self.assertIn('current_type}" == "10"', ps_src, "M4: ss_proc_status.sh GET_PROG_STAT must recognize type=10")
+        self.assertIn("fss_any_l3_tunnel_nodes", ps_src, "C1: ss_proc_status.sh must bypass node-tool stat for type=10")
+
+    def test_m3_shunt_preflight_override_default_and_follow_and_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "dbus.store"
+            nodes = {
+                "1": {"_schema": 2, "_id": "1", "type": "10", "name": "WG-V4", "l3_proto": "wireguard", "server": "1.1.1.1", "port": "51820", "wg_secret_key": WG_PRIV, "wg_public_key": WG_PUB, "wg_local_addr": "172.16.0.2/32"},
+                "2": {"_schema": 2, "_id": "2", "type": "4", "name": "VLESS", "server": "v.example.com", "port": "443"},
+            }
+            kv = {"fss_data_schema": "2", "fss_node_order": "1,2", "fss_node_current": "1", "ss_basic_proxy_ipv6": "1"}
+            for nid, obj in nodes.items():
+                kv[f"fss_node_{nid}"] = b64_json(obj)
+            harness = make_fake_dbus_harness(store, kv)
+            rule_follow = json.dumps([{"id": "r2", "enabled": "1", "action": "proxy", "target_node_id": "2", "ipv6_mode": "follow", "remark": "follow-rule"}])
+            script = f"""
+{harness}
+KSROOT="/nonexistent"
+. "{NODE_COMMON_PATH}"
+. "{SHUNT_PATH}"
+fss_shunt_rules_json() {{ printf '%s' "${{TEST_RULES_JSON}}"; }}
+ss_basic_proxy_ipv6="1"
+ss_basic_proxy_ipv6_outbound="follow"
+ss_basic_proxy_ipv6_priority="fallback"
+ss_basic_proxy_ipv6_node=""
+ss_basic_shunt_default_node="2"
+
+# M3a: override_default_id arg blocks switching default to IPv4-only L3 node 1
+TEST_RULES_JSON='[]'
+fss_shunt_validate_l3_ipv6_preflight "1" >/dev/null 2>&1 && echo "OVR=ok" || echo "OVR=blocked:${{FSS_L3_IPV6_ERROR_CODE}}"
+
+# M3b: inherit rule referencing stale numeric id but valid canonical target_node_identity -> resolves to node 1 & blocks
+id1="$(fss_get_node_identity_by_id 1)"
+TEST_RULES_JSON="$(jq -nc --arg id1 "${{id1}}" '[{{"id":"r1","enabled":"1","action":"proxy","target_node_id":"99","target_node_identity":$id1,"ipv6_mode":"inherit","remark":"ident-rule"}}]' )"
+fss_shunt_validate_l3_ipv6_preflight >/dev/null 2>&1 && echo "IDENT=ok" || echo "IDENT=blocked:${{FSS_L3_IPV6_ERROR_CODE}}"
+
+# M3c: ipv6_mode=follow when active system node (override=1) is IPv4-only L3 -> blocks
+TEST_RULES_JSON='{rule_follow}'
+fss_shunt_validate_l3_ipv6_preflight "1" >/dev/null 2>&1 && echo "FOLLOW=ok" || echo "FOLLOW=blocked:${{FSS_L3_IPV6_ERROR_CODE}}"
+"""
+            res = run_sh(script)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            out = dict(line.split("=", 1) for line in res.stdout.strip().splitlines() if "=" in line)
+            self.assertEqual(out["OVR"], "blocked:L3_NO_V6_LOCAL_ADDR")
+            self.assertEqual(out["IDENT"], "blocked:L3_NO_V6_LOCAL_ADDR")
+            self.assertEqual(out["FOLLOW"], "blocked:L3_NO_V6_LOCAL_ADDR")
 
 
 if __name__ == "__main__":

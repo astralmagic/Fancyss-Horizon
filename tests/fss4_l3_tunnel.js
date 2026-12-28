@@ -780,6 +780,383 @@ function testHygieneAndAspImmutability() {
     assert.equal(diffAsp.stdout.trim(), '', 'Module_shadowsocks.asp must remain untouched on next/4.0 (#93 baseline)');
 }
 
+function testCodeReviewRegressions() {
+    const BackupUi = require(path.join(RES, 'fss4-backup-ui.js'));
+    const Subscribe = require(path.join(RES, 'fss4-subscribe.js'));
+    const Health = require(path.join(RES, 'fss4-health.js'));
+    const Maintenance = require(path.join(RES, 'fss4-maintenance.js'));
+    const Drafts = require(path.join(RES, 'fss4-drafts.js'));
+    const Latency = require(path.join(RES, 'fss4-latency.js'));
+    const DnsConfig = require(path.join(RES, 'fss4-dns-config.js'));
+    const DnsExec = require(path.join(RES, 'fss4-dns-exec.js'));
+
+    // #1: Backup/restore supports type=10 in both Full and Lite (native JSON + legacy .sh)
+    const l3BackupKv = {
+        ss_basic_mode: '2',
+        ss_basic_dns_plan: '1',
+        ss_basic_version_local: '3.6.13',
+        fss_data_schema: '2',
+        fss_node_order: '1',
+        fss_node_current: '1',
+        fss_node_current_identity: 'u1',
+        fss_node_1: b64(JSON.stringify({
+            _id: '1', _identity: 'u1', type: '10', name: 'WG-Backup',
+            server: 'wg.example.invalid', port: '51820', l3_proto: 'wireguard',
+            wg_secret_key: WG_PRIV, wg_public_key: WG_PUB, wg_local_addr: '10.0.0.2/32,fd00::2/128',
+        })),
+    };
+    const l3BackupJson = BackupUi.serializeNativeJsonExport(l3BackupKv, {timestamp: '2026-12-27T00:00:00Z'});
+    const pfFull = BackupUi.inspectBackupPreflight(l3BackupJson, {currentKv: l3BackupKv, pkgType: 'full', storeSchema: 2});
+    const pfLite = BackupUi.inspectBackupPreflight(l3BackupJson, {currentKv: l3BackupKv, pkgType: 'lite', storeSchema: 2});
+    assert.equal(pfFull.ok, true, 'BackupUi Full preflight must accept type=10');
+    assert.equal(pfFull.allowed, true, 'BackupUi Full restore must allow type=10');
+    assert.equal(pfLite.ok, true, 'BackupUi Lite preflight must accept type=10');
+    assert.equal(pfLite.allowed, true, 'BackupUi Lite restore must allow type=10');
+    assert.ok(!pfLite.issues.some(i => /UNSUPPORTED_PROTOCOL|INCOMPATIBLE/.test(String(i.code || ''))), 'Lite backup must not reject type=10');
+    const l3LegSh = BackupUi.serializeLegacyShExport(l3BackupKv);
+    assert.ok(l3LegSh.includes(`ssconf_basic_wg_secret_key_1='${b64(WG_PRIV)}'`), 'Legacy .sh export must base64-encode Schema 2 wg_secret_key once');
+    const backupShSrc = fs.readFileSync(path.join(SCRIPTS, 'ss_fss4_backup.sh'), 'utf8');
+    assert.ok(backupShSrc.includes('"10"'), 'ss_fss4_backup.sh must include type 10');
+
+    // #2: l3UriDecodeOnce preserves literal '+' in WG Base64 keys and MASQUE passwords
+    const wgKeyWithPlus = 'abc+def+ghi+jkl+mno+pqr+stu+vwx+yz012345678=';
+    const mqPassWithPlus = 'pass+with+plus=1';
+    const impWgPlus = NodeEditor.parseL3QuickImport(`wg://${wgKeyWithPlus}@wg.example.invalid:51820?publickey=${encodeURIComponent(WG_PUB)}&address=10.0.0.2/32#WG+Plus`);
+    assert.equal(impWgPlus.ok, true);
+    assert.equal(impWgPlus.secrets.wg_secret_key, wgKeyWithPlus, 'WG key literal + must be preserved');
+    const impMqPlus = NodeEditor.parseL3QuickImport(`masque://alice:${mqPassWithPlus}@mq.example.invalid:443?alpn=h2&stack=v6only#MQ+Plus`);
+    assert.equal(impMqPlus.ok, true);
+    assert.equal(impMqPlus.secrets.masque_pass, mqPassWithPlus, 'MASQUE password literal + must be preserved');
+    assert.equal(impMqPlus.fields.masque_ip_stack, 'v6only', 'masque_ip_stack=v6only must be preserved in quick import');
+
+    // #3: Schema 2 raw WG key that happens to decode as UTF-8 MUST NOT be double-decoded on share export
+    const ascii32 = '0123456789abcdef0123456789abcdef';
+    const trickB64Key = Buffer.from(ascii32, 'utf8').toString('base64');
+    const kvS2Trick = {
+        fss_data_schema: '2',
+        fss_node_order: '1',
+        fss_node_1: b64(JSON.stringify({
+            _id: '1', _identity: 's2trick', type: '10', name: 'WG-S2-Raw',
+            server: 'wg.example.invalid', port: '51820', l3_proto: 'wireguard',
+            wg_secret_key: trickB64Key, wg_public_key: WG_PUB, wg_local_addr: '10.0.0.2/32,fd00::2/128',
+        })),
+    };
+    const parsedTrick = Nodes.parseLibraryNodes(kvS2Trick, {edition: 'full'});
+    const trickUri = Nodes.buildStandardShareUri(parsedTrick.nodes[0]);
+    assert.equal(trickUri.ok, true);
+    assert.ok(trickUri.uri.includes(encodeURIComponent(trickB64Key)), 'Schema 2 raw WG secret key must not be double-decoded');
+    assert.ok(!trickUri.uri.includes(ascii32), 'Schema 2 raw WG secret key must stay base64, not decoded UTF-8');
+
+    // #4: Routes D4 across ALL 5 missing paths + exact JS <-> Shell parity
+    const baseNodes = [
+        {uid: 'A:u1', source: 'A', identity: 'u1', locator: 1, type: 4, state: 'ready', server: 'v4.example.invalid', a: ['203.0.113.1'], aaaa: ['2001:db8::1']},
+        {uid: 'A:u2', source: 'A', identity: 'u2', locator: 2, type: 10, state: 'ready', server: 'wg4.example.invalid', a: ['203.0.113.2'], aaaa: ['2001:db8::2']},
+    ];
+    const baseExtras = {
+        '1': {ssObfs: '0', dialerRaw: '', dialerIdent: ''},
+        '2': {ssObfs: '0', dialerRaw: '', dialerIdent: '', l3Proto: 'wireguard', l3V6Ready: false},
+    };
+    const mkSnap = (extra) => Object.assign({
+        snapshotId: 'S_D4_ALL',
+        epoch: EPOCH,
+        schema: 2,
+        edition: 'full',
+        anytlsUdp: '0',
+        nodes: baseNodes,
+        extras: baseExtras,
+        refs: [{owner: 'sys', role: 'system', family: 'both', active: true, binding: 'fixed', uid: 'A:u2', locator: 2, front: 'inherit', frontUid: null}],
+        rules: [{id: 'r1', enabled: 1, target: '2', domains: ['d4.example.invalid']}],
+        kv: {ss_basic_mode: '7', ss_basic_proxy_ipv6: '1', ss_basic_proxy_ipv6_priority: 'fallback'},
+        acl: {rows: [], defaults: {mode: 7, port: 'all', udp: '1', quic: 'allow'}, mainMode: 7, dnsHijack: true},
+    }, extra || {});
+
+    // 4a. family='both' service ref on v4-only WG: v4 proxy OK, v6 blocked L3_NO_V6_LOCAL_ADDR
+    const snapBoth = mkSnap({
+        refs: [
+            {owner: 'sys', role: 'system', family: 'both', active: true, binding: 'fixed', uid: 'A:u1', locator: 1, front: 'inherit', frontUid: null},
+            {owner: 'r1', role: 'service', family: 'both', active: true, binding: 'fixed', uid: 'A:u2', locator: 2, front: 'inherit', frontUid: null},
+        ],
+    });
+    const cd4a = Routes.makeCompileData({snapshotId: 'S_D4_ALL', epoch: EPOCH, entry6: true, policy6: 'fallback'});
+    const js4aDet = Routes.computeRoutesCompileDetailed(cd4a, snapBoth);
+    const js4a = js4aDet.env;
+    const sh4a = runRoutesShell('routes.compile', Routes.makeCompileRequest(cd4a), snapBoth);
+    assert.deepEqual(sh4a, js4a, 'Shell vs JS mismatch on family=both D4');
+    assert.ok(js4a.data.dns4.includes('r1') && !js4a.data.dns6.includes('r1'), 'family=both must allow v4 and block v6');
+    assert.ok(js4a.data.issues.some(i => i.code === 'L3_NO_V6_LOCAL_ADDR' && i.path === 'rules.r1'));
+
+    // 4b. global6=follow + fallback following v4-only system WG -> fallback.6 issue + IPv6 fallback trace blocked
+    const snapFb = mkSnap({
+        rules: [{id: 'r1', enabled: 1, target: '1', domains: ['other.example.invalid']}],
+        refs: [
+            {owner: 'sys', role: 'system', family: 'both', active: true, binding: 'fixed', uid: 'A:u2', locator: 2, front: 'inherit', frontUid: null},
+            {owner: 'r1', role: 'service', family: '4', active: true, binding: 'fixed', uid: 'A:u1', locator: 1, front: 'inherit', frontUid: null},
+            {owner: 'r1', role: 'service', family: '6', active: true, binding: 'fixed', uid: 'A:u1', locator: 1, front: 'inherit', frontUid: null},
+        ],
+    });
+    const js4bDet = Routes.computeRoutesCompileDetailed(cd4a, snapFb);
+    const js4b = js4bDet.env;
+    const sh4b = runRoutesShell('routes.compile', Routes.makeCompileRequest(cd4a), snapFb);
+    assert.deepEqual(sh4b, js4b, 'Shell vs JS mismatch on fallback.6 D4');
+    assert.ok(js4b.data.issues.some(i => i.code === 'L3_NO_V6_LOCAL_ADDR' && i.path === 'fallback.6'));
+    const tr4b = Routes.computeRoutesTraceEnvelope(
+        Routes.makeTraceData({tableId: js4b.data.tableId, epoch: EPOCH, device: Routes.makeDevice({family: '6', domain: 'unmatched.example.invalid'})}),
+        {table: js4bDet.table}
+    );
+    assert.equal(tr4b.data.action, 'blocked');
+    assert.equal(tr4b.data.reason, 'L3_NO_V6_LOCAL_ADDR');
+
+    // 4c. global6=node targeting v4-only WG -> global6 + statusProbe6 blocked + issues emitted
+    const snapG6 = mkSnap({
+        global6: {mode: 'node', targetUid: 'A:u2'},
+        rules: [{id: 'r1', enabled: 1, target: '1', domains: ['other.example.invalid']}],
+        refs: [
+            {owner: 'sys', role: 'system', family: 'both', active: true, binding: 'fixed', uid: 'A:u1', locator: 1, front: 'inherit', frontUid: null},
+            {owner: 'r1', role: 'service', family: '4', active: true, binding: 'fixed', uid: 'A:u1', locator: 1, front: 'inherit', frontUid: null},
+            {owner: 'r1', role: 'service', family: '6', active: true, binding: 'fixed', uid: 'A:u1', locator: 1, front: 'inherit', frontUid: null},
+        ],
+    });
+    const js4cDet = Routes.computeRoutesCompileDetailed(cd4a, snapG6);
+    const js4c = js4cDet.env;
+    const sh4c = runRoutesShell('routes.compile', Routes.makeCompileRequest(cd4a), snapG6);
+    assert.deepEqual(sh4c, js4c, 'Shell vs JS mismatch on global6+statusProbe6 D4');
+    assert.ok(js4c.data.issues.some(i => i.code === 'L3_NO_V6_LOCAL_ADDR' && i.path === 'global6'));
+    assert.ok(js4c.data.issues.some(i => i.code === 'L3_NO_V6_LOCAL_ADDR' && i.path === 'special.statusProbe6'));
+
+    // 4d. webrtc6 following v4-only system WG -> rtc6 blocked + issue refs.rtc.webrtc.6
+    const snapRtc = mkSnap({
+        kv: {ss_basic_mode: '7', ss_basic_proxy_ipv6: '1', ss_basic_proxy_ipv6_priority: 'fallback', ss_basic_block_webrtc: '1', ss_basic_block_webrtc_action: 'proxy', ss_basic_block_webrtc_ipv6: '1'},
+        rules: [{id: 'r1', enabled: 1, target: '1', domains: ['other.example.invalid']}],
+        refs: [
+            {owner: 'sys', role: 'system', family: 'both', active: true, binding: 'fixed', uid: 'A:u2', locator: 2, front: 'inherit', frontUid: null},
+            {owner: 'r1', role: 'service', family: '4', active: true, binding: 'fixed', uid: 'A:u1', locator: 1, front: 'inherit', frontUid: null},
+            {owner: 'r1', role: 'service', family: '6', active: true, binding: 'fixed', uid: 'A:u1', locator: 1, front: 'inherit', frontUid: null},
+        ],
+    });
+    const js4dDet = Routes.computeRoutesCompileDetailed(cd4a, snapRtc);
+    const js4d = js4dDet.env;
+    const sh4d = runRoutesShell('routes.compile', Routes.makeCompileRequest(cd4a), snapRtc);
+    assert.deepEqual(sh4d, js4d, 'Shell vs JS mismatch on webrtc6 D4');
+    assert.ok(js4d.data.issues.some(i => i.code === 'L3_NO_V6_LOCAL_ADDR' && i.path === 'refs.rtc.webrtc.6'));
+
+    // 4e. Non-shunt mode (mode=2) IPv6 trace on v4-only WG system node -> blocked L3_NO_V6_LOCAL_ADDR, IPv4 stays proxy
+    const snapMode2 = mkSnap({
+        kv: {ss_basic_mode: '2', ss_basic_proxy_ipv6: '1', ss_basic_proxy_ipv6_priority: 'fallback'},
+        acl: {rows: [], defaults: {mode: 2, port: 'all', udp: '1', quic: 'allow'}, mainMode: 2, dnsHijack: true},
+    });
+    const js4eDet = Routes.computeRoutesCompileDetailed(cd4a, snapMode2);
+    const js4e = js4eDet.env;
+    const sh4e = runRoutesShell('routes.compile', Routes.makeCompileRequest(cd4a), snapMode2);
+    assert.deepEqual(sh4e, js4e, 'Shell vs JS mismatch on non-shunt compile');
+    const tr4e6 = Routes.computeRoutesTraceEnvelope(
+        Routes.makeTraceData({tableId: js4e.data.tableId, epoch: EPOCH, device: Routes.makeDevice({family: '6', domain: 'any.example.invalid'})}),
+        {table: js4eDet.table}
+    );
+    const tr4e4 = Routes.computeRoutesTraceEnvelope(
+        Routes.makeTraceData({tableId: js4e.data.tableId, epoch: EPOCH, device: Routes.makeDevice({family: '4', domain: 'any.example.invalid'})}),
+        {table: js4eDet.table}
+    );
+    assert.equal(tr4e6.data.action, 'blocked');
+    assert.equal(tr4e6.data.reason, 'L3_NO_V6_LOCAL_ADDR');
+    assert.equal(tr4e4.data.action, 'proxy');
+
+    // #5 & #10: Dualstack extractL3Meta normalization, ipv6_mode=follow, policy6=override with global6=follow, fixed fallback D4, and #dual 1-click button
+    const normMeta = Dualstack.nodeCapability({type: 10, l3Meta: {isL3: true, proto: 'wireguard', mtu: 1420, hasFinalMask: true, v6Ready: false}}, 'full', '0');
+    assert.equal(normMeta.front, false);
+    const dsNodes = [
+        {locator: 1, uid: 'A:u1', identity: 'u1', type: 4, name: 'VLESS-1', server: 'v1.example.invalid', port: '443', state: 'ready', a: ['203.0.113.1'], aaaa: ['2001:db8::1']},
+        {locator: 2, uid: 'A:u2', identity: 'u2', type: 10, name: 'WG-V4', server: 'wg4.example.invalid', port: '51820', l3Meta: {isL3: true, proto: 'wireguard', mtu: 1420, hasFinalMask: true, v6Ready: false}, state: 'ready', a: ['203.0.113.2'], aaaa: ['2001:db8::2']},
+    ];
+    const dsMgrFollow = Dualstack.createDualstackManager({
+        edition: 'full',
+        kv: {ss_basic_mode: '7', ss_basic_proxy_ipv6: '1', ss_basic_proxy_ipv6_priority: 'override', ss_basic_proxy_ipv6_outbound: 'follow'},
+        nodes: dsNodes,
+        rules: [
+            {id: 'rFollow', enabled: true, action: 'proxy', target_node_id: '1', target_node_identity: 'u1', ipv6_mode: 'follow', domains: ['rf.example.invalid']},
+            {id: 'rInh', enabled: true, action: 'proxy', target_node_id: '2', target_node_identity: 'u2', ipv6_mode: 'inherit', domains: ['ri.example.invalid']},
+        ],
+        entry6: true,
+        policy6: 'override',
+        global6: {mode: 'follow'},
+        systemRef: {owner: 'sys', role: 'system', family: 'both', active: true, binding: 'fixed', uid: 'A:u2', locator: 2, front: 'inherit', frontUid: null},
+        fallback: {binding: 'fixed', locator: 2, targetUid: 'A:u2', identity: 'u2'},
+    });
+    const preDs = dsMgrFollow.precheck();
+    assert.ok(preDs.blockingIssues.some(i => i.code === 'L3_NO_V6_LOCAL_ADDR' && i.ruleId === 'rFollow'), 'ipv6_mode=follow must block on v4-only L3 system node');
+    assert.ok(preDs.blockingIssues.some(i => i.code === 'L3_NO_V6_LOCAL_ADDR' && i.ruleId === 'rInh'), 'policy6=override with global6=follow must STILL block inherit on v4-only L3');
+    assert.ok(preDs.blockingIssues.some(i => i.code === 'L3_NO_V6_LOCAL_ADDR' && i.path === 'fallback.ipv6'), 'fixed v4-only L3 fallback must block when global6=follow');
+    const dualDoc = new DomHarness.MiniDocument();
+    const dualRoot = dualDoc.createElement('div');
+    const dualMount = Dualstack.mountDualstack(dualRoot, {manager: dsMgrFollow, route: 'dual'});
+    const dualHtml = DomHarness.serializeNode(dualRoot);
+    assert.ok(dualHtml.includes('data-fss4-ds-action="fix-l3-d4-reject"'), '#dual view must render 1-click D4 remediation button');
+    if (dualMount && typeof dualMount.unmount === 'function') dualMount.unmount();
+    const fixAll = dsMgrFollow.fixL3Ipv6BlockToReject();
+    assert.equal(fixAll.ok, true);
+    assert.ok(!fixAll.precheck.blockingIssues.some(i => i.code === 'L3_NO_V6_LOCAL_ADDR'), '1-click D4 fix must clear rule + fallback.ipv6 + global6 blocks');
+
+    // #6: Secret redaction across all remaining JS modules
+    const l3LeakSample = `wg://${WG_PRIV}@wg.example.invalid:51820?psk=${WG_PSK}&fmpass=${FM_PASS} masque://u:${MQ_PASS}@mq.example.invalid:443?privkey=${P256.privB64}`;
+    const secretsList = [WG_PRIV, WG_PSK, FM_PASS, MQ_PASS, P256.privB64];
+    const redactors = [
+        ['BackupUi', (s) => BackupUi.redactText(s, secretsList)],
+        ['Subscribe', (s) => Subscribe.redactText(s, secretsList)],
+        ['Maintenance', (s) => Maintenance.redactText(s, secretsList)],
+        ['Drafts', (s) => Drafts.redactText(s, secretsList)],
+        ['AclEditor', (s) => AclEditor.redactText(s, secretsList)],
+        ['CronCore', (s) => CronCore.redactText(s, secretsList)],
+        ['Latency', (s) => Latency.redactText(s, secretsList)],
+        ['DnsConfig', (s) => DnsConfig.redactText(s, secretsList)],
+        ['DnsExec', (s) => DnsExec.redactText(s, secretsList)],
+    ];
+    for (const [modName, fn] of redactors) {
+        const out = String(fn(l3LeakSample));
+        assert.ok(!out.includes(WG_PRIV) && !out.includes(WG_PSK) && !out.includes(FM_PASS) && !out.includes(MQ_PASS) && !out.includes(P256.privB64),
+            `${modName} leaked L3 secret: ${out}`);
+    }
+
+    // #7: fss4-reference.js B64_FIELDS & TRACKED_FIELDS parity with ss_fss4_ref_lifecycle.sh
+    const refJsSrc = fs.readFileSync(path.join(RES, 'fss4-reference.js'), 'utf8');
+    for (const k of ['wg_secret_key', 'wg_preshared_key', 'wg_fm_pass', 'masque_pass', 'masque_warp_privkey', 'l3_finalmask_json', 'l3_proto', 'masque_ip_stack']) {
+        assert.ok(refJsSrc.includes(`'${k}'`), `fss4-reference.js must include ${k}`);
+    }
+
+    // #8, #14, #15, #16: WARP endpoint_pub_key, no j.address fallback, PEM normalization, bare IPv6, multi-line .conf, Clash YAML full export, strict validation, FRONT_MUX_HOL on MASQUE/H2
+    const pemPriv = '-----BEGIN PRIVATE KEY-----\n' + P256.privB64.match(/.{1,64}/g).join('\n') + '\n-----END PRIVATE KEY-----';
+    const pemPub = '-----BEGIN PUBLIC KEY-----\n' + P256.pubB64.match(/.{1,64}/g).join('\n') + '\n-----END PUBLIC KEY-----';
+    const warpImp = NodeEditor.parseL3QuickImport(JSON.stringify({
+        private_key: pemPriv,
+        endpoint_pub_key: pemPub,
+        address: ['172.16.0.2/32', '2606:4700:110::2/128'],
+    }));
+    assert.equal(warpImp.ok, true);
+    assert.equal(warpImp.fields.server, '162.159.198.1', 'WARP JSON must fall back to 162.159.198.1, never j.address array');
+    assert.equal(warpImp.secrets.masque_warp_privkey, P256.privB64, 'WARP PEM private key must normalize to base64 DER');
+    assert.equal(warpImp.fields.masque_warp_pubkey, P256.pubB64, 'WARP PEM public key must normalize to base64 DER');
+    const warpV6Imp = NodeEditor.parseL3QuickImport(JSON.stringify({
+        private_key: P256.privB64,
+        endpoint_pub_key: P256.pubB64,
+        endpoint_v6: '2606:4700:d0::1',
+        address: ['172.16.0.2/32', '2606:4700:110::2/128'],
+    }));
+    assert.equal(warpV6Imp.ok, true);
+    assert.equal(warpV6Imp.fields.server, '2606:4700:d0::1', 'Bare IPv6 endpoint_v6 must not be split on last colon');
+    assert.equal(warpV6Imp.fields.port, '443');
+
+    const multiConf = [
+        '[Interface]',
+        `PrivateKey = ${WG_PRIV}`,
+        'Address = 10.66.0.2/32',
+        'Address = fd42::2/128',
+        'DNS = 1.1.1.1',
+        'DNS = 2606:4700:4700::1111',
+        '[Peer]',
+        `PublicKey = ${WG_PUB}`,
+        'Endpoint = wg.example.invalid:51820',
+    ].join('\n');
+    const confEd = NodeEditor.parseL3QuickImport(multiConf);
+    assert.equal(confEd.ok, true);
+    assert.equal(confEd.fields.wg_local_addr, '10.66.0.2/32,fd42::2/128');
+    assert.equal(confEd.fields.l3_remote_dns, '1.1.1.1,2606:4700:4700::1111');
+    const confImp = Imports.parseLocalFile({name: 'multi.conf', content: multiConf, edition: 'full'});
+    const singleConf = multiConf.replace('Address = 10.66.0.2/32\nAddress = fd42::2/128', 'Address = 10.66.0.2/32,fd42::2/128')
+        .replace('DNS = 1.1.1.1\nDNS = 2606:4700:4700::1111', 'DNS = 1.1.1.1,2606:4700:4700::1111');
+    const confImpSingle = Imports.parseLocalFile({name: 'multi.conf', content: singleConf, edition: 'full'});
+    assert.equal(confImp.ok, true);
+    assert.equal(confImp.summary.added, 1);
+    assert.equal(confImp.rows[0].connectionDigest, confImpSingle.rows[0].connectionDigest, 'Repeatable .conf Address/DNS must accumulate identically to comma-separated lines');
+
+    const yamlExport = Imports.buildClashYamlForNodes([{
+        type: 10, name: 'WG-Full', server: 'wg.example.invalid', port: '51820', l3_proto: 'wireguard',
+        wg_secret_key: WG_PRIV, wg_public_key: WG_PUB, wg_local_addr: '10.0.0.2/32,fd00::2/128',
+        wg_reserved: '1,2,3', wg_mtu: '1320', wg_keepalive: '15', wg_fm_mode: 'salamander', wg_fm_pass: FM_PASS,
+        l3_domain_strategy: 'UseIPv4', l3_remote_dns: '1.1.1.1',
+    }, {
+        type: 10, name: 'MQ-V6', server: 'mq.example.invalid', port: '443', l3_proto: 'masque',
+        masque_mode: 'standard', masque_alpn: 'h2', masque_sni: 'mq.example.invalid',
+        masque_fingerprint: 'firefox', masque_pcs: 'sha256/abc', masque_vcn: 'cn1',
+        masque_host: 'h.example.invalid', masque_path: '/masque', masque_user: 'u1', masque_pass: MQ_PASS,
+        masque_ip_stack: 'v6only', l3_domain_strategy: 'ForceIPv6', l3_remote_dns: '2606:4700:4700::1111',
+    }]);
+    assert.ok(yamlExport.includes("reserved: '1,2,3'") && yamlExport.includes('persistent-keepalive: 15') && yamlExport.includes("fm-mode: 'salamander'"));
+    assert.ok(yamlExport.includes("ip-stack: 'v6only'") && yamlExport.includes("client-fingerprint: 'firefox'") && yamlExport.includes("path: '/masque'"));
+
+    assert.equal(NodeEditor.OPTIONS.l3_domain_strategy.length, 11, 'All 11 Xray domain strategies must be selectable');
+    const badErrs = NodeEditor.validateL3DraftFields({
+        server: 'wg.example.invalid', port: '51820', l3_proto: 'wireguard',
+        wg_public_key: WG_PUB, wg_local_addr: '999.0.0.1/32', wg_reserved: '999,1,2',
+        wg_mtu: '1280', wg_keepalive: '25', wg_fm_mode: 'custom', l3_remote_dns: '1.1.1.1/32',
+    }, {wg_secret_key: WG_PRIV, l3_finalmask_json: ''});
+    const badCodes = badErrs.map(e => e.code);
+    assert.ok(badCodes.includes('INVALID_L3_DNS') && badCodes.includes('INVALID_L3_ADDR') && badCodes.includes('INVALID_RESERVED') && badCodes.includes('REQUIRED'));
+
+    // FRONT_MUX_HOL fires on MASQUE/H2 over VMess Mux
+    const kvMux = {
+        fss_data_schema: '2', fss_node_order: '1,2',
+        fss_node_1: b64(JSON.stringify({_id: '1', _identity: 'm1', type: '3', name: 'VMess-Mux', server: 'v.example.invalid', port: '443', v2ray_mux_enable: '1'})),
+        fss_node_2: b64(JSON.stringify({_id: '2', _identity: 'm2', type: '10', name: 'MQ-H2', server: 'mq.example.invalid', port: '443', l3_proto: 'masque', masque_mode: 'standard', masque_alpn: 'h2', _dialer_proxy: '1'})),
+    };
+    const parsedMux = NodeEditor.parseStoredNodes(kvMux, {edition: 'full'});
+    const muxChain = NodeEditor.validateFrontProxyChain(parsedMux, {
+        locator: 2, uid: parsedMux.nodes[1].uid, name: 'MQ-H2', type: 10, l3_proto: 'masque', masque_alpn: 'h2', dialer_proxy: '1',
+    }, NodeEditor.buildRefsViewFromKv(kvMux, parsedMux, {edition: 'full'}), {edition: 'full'});
+    assert.equal(muxChain.ok, true);
+    assert.ok(muxChain.warnings.some(w => w.code === 'FRONT_MUX_HOL'), 'MASQUE/H2 over VMess Mux must warn FRONT_MUX_HOL');
+
+    // #9: Custom type=4 WireGuard JSON detected across Nodes, Network, Health (JS+Shell), and Refs
+    const customWgDoc = {_id: '5', _identity: 'cwg5', type: '4', name: 'CWG', xray_use_json: '1', xray_json: JSON.stringify({outbounds: [{protocol: 'wireguard', settings: {address: ['10.0.0.5/32']}}]})};
+    const kvCustom = {fss_data_schema: '2', fss_node_order: '5', fss_node_5: b64(JSON.stringify(customWgDoc))};
+    const libCustom = Nodes.parseLibraryNodes(kvCustom, {edition: 'full'});
+    assert.equal(libCustom.nodes[0].capabilities.front, false, 'Nodes must mark custom WG JSON front=false');
+    assert.equal(libCustom.nodes[0].l3Badge.carrierBadge, 'WG·JSON');
+    const netCustom = Network.extractNodesFromKv(kvCustom, {edition: 'full'});
+    assert.equal(netCustom[0].l3Meta.customL3Proto, 'wireguard');
+    assert.equal(netCustom[0].l3Meta.v6Ready, false);
+    assert.equal(netCustom[0].capability.front, false);
+
+    // Health custom L3 D2 front rejection & D4 v4-only failover candidate rejection (JS + Shell)
+    const healthView = {
+        edition: 'full',
+        kv: {ss_basic_mode: '7', ss_basic_proxy_ipv6: '1', ss_basic_proxy_ipv6_outbound: 'follow'},
+        nodes: [
+            {locator: 1, uid: 'A:u1', identity: 'u1', type: 4, state: 'ready'},
+            {locator: 2, uid: 'A:u2', identity: 'u2', type: 4, state: 'ready'},
+            {locator: 3, uid: 'A:u3', identity: 'u3', type: 10, state: 'ready'},
+        ],
+        extras: {
+            '1': {ssObfs: '0', dialerRaw: '2', dialerIdent: 'u2'},
+            '2': {ssObfs: '0', dialerRaw: '', dialerIdent: '', customL3Proto: 'wireguard', l3V6Ready: true},
+            '3': {ssObfs: '0', dialerRaw: '', dialerIdent: '', l3Proto: 'wireguard', l3V6Ready: false},
+        },
+    };
+    const chkCustomFront = Health.candidateNodeCheck('A:u1', {locator: 1}, healthView, {shunt: true});
+    assert.equal(chkCustomFront.ok, false, 'Candidate using custom WG JSON as front hop must be rejected');
+    assert.equal(chkCustomFront.reason, 'INCOMPATIBLE');
+    const chkV4OnlyL3 = Health.candidateNodeCheck('A:u3', {locator: 3}, healthView, {shunt: true});
+    assert.equal(chkV4OnlyL3.ok, false, 'IPv4-only L3 candidate must be rejected when IPv6 outbound is follow');
+    assert.equal(chkV4OnlyL3.reason, 'INCOMPATIBLE');
+    const healthViewV6Rej = Object.assign({}, healthView, {kv: {ss_basic_mode: '7', ss_basic_proxy_ipv6: '1', ss_basic_proxy_ipv6_outbound: 'reject'}});
+    const chkV4OnlyAllowed = Health.candidateNodeCheck('A:u3', {locator: 3}, healthViewV6Rej, {shunt: true});
+    assert.equal(chkV4OnlyAllowed.ok, true, 'IPv4-only L3 candidate is allowed when IPv6 outbound is reject');
+
+    // #13: Empty wg_local_addr / WARP masque_local_addr -> v6Ready=false
+    assert.equal(Refs.l3MetaForNode({type: 10, l3_proto: 'wireguard', wg_local_addr: ''}, {}).v6Ready, false);
+    assert.equal(Refs.l3MetaForNode({type: 10, l3_proto: 'masque', masque_mode: 'warp', masque_local_addr: ''}, {}).v6Ready, false);
+
+    // #17, #20, and DnsConfig XRAY_NODE_TYPES
+    assert.equal(Nav.protocolCapability(4, 'full', {customL3Proto: 'WireGuard'}).front, false);
+    const subDiffs = Subscribe.diffNodeFields(
+        {type: 10, server: 'wg.example.invalid', port: '51820', l3_proto: 'wireguard', wg_local_addr: '10.0.0.2/32'},
+        {type: 10, server: 'wg.example.invalid', port: '51820', l3_proto: 'wireguard', wg_local_addr: '10.0.0.2/32,fd00::2/128'}
+    );
+    assert.ok(subDiffs.some(d => d.field === 'wg_local_addr'), 'Subscribe diffNodeFields must detect L3 field changes');
+    const dnsStore = DnsConfig.createDnsConfigStore({
+        kv: {ss_basic_mode: '2', ssconf_basic_node: '1', ss_basic_proxy_ipv6: '1', ss_basic_proxy_ipv6_outbound: 'node', ss_basic_proxy_ipv6_node: '1'},
+        nodes: [{locator: 1, type: 10, name: 'WG-Dual'}],
+    });
+    assert.equal(dnsStore.getViewModel().china.aaaa.ipv6Context.rejectFwFallback, false, 'DnsConfig must treat type=10 as Xray core');
+}
+
 function main() {
     testNavAndProtocolRegistry();
     testRefsAndD2Parity();
@@ -789,6 +1166,7 @@ function main() {
     testNodeLibraryBadgesAndShare();
     testShuntRulesAndDualstack();
     testNetworkAndDiagnostics();
+    testCodeReviewRegressions();
     testHygieneAndAspImmutability();
     process.stdout.write('tests/fss4_l3_tunnel.js: all checks passed\n');
 }

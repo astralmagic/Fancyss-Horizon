@@ -77,8 +77,8 @@
 	var UDP_DISABLE_QUIC_REVERT_NOTICE = '已关闭 UDP 代理：因原未屏蔽 QUIC，为防止 HTTP/3 流量绕过代理走直连，已自动恢复“屏蔽 QUIC”为开启状态。';
 	var IP_MAC_TO_IP_WARNING = '由“单 IPv4 + MAC”改为“仅 IP/CIDR”后，确认提交将清空并解除 MAC 绑定（ss_acl_mac_N 置空，不自动补回 MAC），且本行不生成 MAC 专属 IPv6 规则；取消将恢复原字段。';
 	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|^ssconf_basic_(password|naive_pass|v2ray_json|xray_json|tuic_json|naive_json|hy2_pass|hy2_obfs_pass|anytls_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|v2ray_uuid|xray_uuid|trojan_uuid)_|^(v2ray|xray|tuic|naive|l3_finalmask)_json$|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|privkey|preshared|fmpass|finalmask|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|credential|(^|[_.-])(pass|auth|private|rss|link|links|url|server|pbk|sid|psk|pwd|pw)($|[_.-]))/i;
-	var NODE_JSON_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_basic_.*_json$|^ssconf_basic_(?:v2ray|xray|tuic|naive)_json_\d+$|^(?:v2ray|xray|tuic|naive)_json$)/i;
-	var NODE_JSON_SENSITIVE_KEY_RE = /^(?:id|uuid|password|passwd|pass|secret|token|key|privatekey|publickey|shortid|address|server|url|authorization|cookie|email)$/i;
+	var NODE_JSON_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_basic_.*_json$|^ssconf_basic_(?:v2ray|xray|tuic|naive|l3_finalmask)_json_\d+$|^(?:v2ray|xray|tuic|naive|l3_finalmask)_json$)/i;
+	var NODE_JSON_SENSITIVE_KEY_RE = /^(?:id|uuid|password|passwd|pass|secret|secretkey|presharedkey|token|key|privatekey|privkey|publickey|shortid|address|server|url|authorization|cookie|email)$/i;
 	var hasOwn = Object.prototype.hasOwnProperty;
 	var mountIdCounter = 0;
 
@@ -288,7 +288,7 @@
 			for (i = 0; i < list.length; i++) escaped.push(escapeRegExp(list[i]));
 			s = s.replace(new RegExp(escaped.join('|'), 'g'), '[redacted]');
 		}
-		s = s.replace(/\b(?:https?|ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|anytls|naive\+https):\/\/[^\s"'<>]+/gi, '[redacted-uri]');
+		s = s.replace(/\b(?:https?|ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|anytls|naive\+https|wg|wireguard|masque):\/\/[^\s"'<>]+/gi, '[redacted-uri]');
 		s = s.replace(/\b(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)[^\s"',;]+/gi, '$1[redacted]');
 		s = s.replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]');
 		s = s.replace(/\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)(\s*[=:]\s*)[^\s"',;&]+/gi, '$1$2[redacted]');

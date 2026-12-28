@@ -278,7 +278,7 @@
 			var pat = list.map(escapeRegExp).join('|');
 			s = s.replace(new RegExp(pat, 'g'), '[redacted]');
 		}
-		s = s.replace(/\b(?:https?|ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|anytls|naive\+https):\/\/[^\s"'<>]+/gi, '[redacted-uri]');
+		s = s.replace(/\b(?:https?|ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|anytls|naive\+https|wg|wireguard|masque):\/\/[^\s"'<>]+/gi, '[redacted-uri]');
 		return s;
 	}
 
@@ -365,6 +365,46 @@
 		return 1;
 	}
 
+	function detectCustomL3MetaNet(typeNum, doc) {
+		if (!isObj(doc)) return null;
+		var tn = Number(typeNum);
+		var rawJson = '';
+		if (tn === 4 && (String(doc.xray_use_json || '') === '1' || doc.xray_use_json === true || doc.useJson === true)) {
+			rawJson = strVal(doc.xray_json, '');
+		} else if (tn === 3 && (String(doc.v2ray_use_json || '') === '1' || doc.v2ray_use_json === true || doc.useJson === true)) {
+			rawJson = strVal(doc.v2ray_json, '');
+		} else {
+			return null;
+		}
+		var txt = trimStr(rawJson);
+		if (!txt) return null;
+		if (txt.charAt(0) !== '{') txt = trimStr(decodeBase64Utf8(txt) || '');
+		if (!txt || txt.charAt(0) !== '{') return null;
+		try {
+			var parsed = JSON.parse(txt);
+			var ob = (parsed && isObj(parsed.outbound)) ? parsed.outbound
+				: (parsed && Array.isArray(parsed.outbounds) && parsed.outbounds.length > 0 ? parsed.outbounds[0] : null);
+			var p = (ob && ob.protocol) ? trimStr(ob.protocol).toLowerCase() : '';
+			if (p === 'wireguard') {
+				var wAddrs = (ob.settings && Array.isArray(ob.settings.address)) ? ob.settings.address.map(String).join(',') : '';
+				return {customL3Proto: 'wireguard', l3V6Ready: wAddrs.indexOf(':') !== -1};
+			}
+			if (p === 'masque') {
+				var alpnArr = ob.streamSettings && ob.streamSettings.tlsSettings && ob.streamSettings.tlsSettings.alpn;
+				var alpn = (Array.isArray(alpnArr) && alpnArr.length > 0 && trimStr(alpnArr[0]).toLowerCase() === 'h2') ? 'h2' : 'h3';
+				var warp = ob.streamSettings && ob.streamSettings.masqueSettings && ob.streamSettings.masqueSettings.warp;
+				var isWarp = isObj(warp);
+				var v6 = true;
+				if (isWarp) {
+					var mAddrs = Array.isArray(warp.address) ? warp.address.map(String).join(',') : '';
+					v6 = mAddrs.indexOf(':') !== -1;
+				}
+				return {customL3Proto: 'masque', masqueMode: isWarp ? 'warp' : 'standard', masqueAlpn: alpn, l3V6Ready: v6};
+			}
+		} catch (e) {}
+		return null;
+	}
+
 	function extractNodesFromKv(kv, opts) {
 		opts = opts || {};
 		var edition = trimStr(opts.edition).toLowerCase() === 'lite' ? 'lite' : 'full';
@@ -386,9 +426,17 @@
 				var src = strVal(rn.source || rn._profile_id || (rn._source === 'subscribe' ? 'sub' : 'local'), 'local');
 				var ident = rn.identity !== undefined && rn.identity !== null ? strVal(rn.identity) : (rn._identity ? strVal(rn._identity) : '');
 				var uid = rn.uid ? strVal(rn.uid) : (own(metaUidMap, String(loc)) ? strVal(metaUidMap[String(loc)]) : (ident ? (ident.indexOf(':') >= 0 ? ident : src + ':' + ident) : ('local:loc' + loc)));
+				var cL3Rn = detectCustomL3MetaNet(typeNum, rn);
+				var custProtoRn = (cL3Rn && cL3Rn.customL3Proto) || strVal(rn.customL3Proto, '');
 				var lmRn = (isObj(rn.l3Meta) && rn.l3Meta.isL3)
 					? deepClone(rn.l3Meta)
-					: ((Refs && typeof Refs.l3MetaForNode === 'function') ? Refs.l3MetaForNode(mergeObj(rn, {type: typeNum, locator: loc}), {}) : null);
+					: ((Refs && typeof Refs.l3MetaForNode === 'function')
+						? Refs.l3MetaForNode(mergeObj(mergeObj(rn, {type: typeNum, locator: loc}), cL3Rn || {}), {})
+						: null);
+				if (lmRn && lmRn.isL3) {
+					if (custProtoRn && !lmRn.customL3Proto) lmRn.customL3Proto = custProtoRn;
+					cap.front = false;
+				}
 				rawNodes.push({
 					locator: loc,
 					uid: uid,
@@ -437,7 +485,15 @@
 				var nsrc = strVal(parsed._profile_id || (parsed._source === 'subscribe' ? 'sub' : 'local'), 'local');
 				var nident = strVal(parsed._identity, '');
 				var nuid = own(metaUidMap, nid) ? strVal(metaUidMap[nid]) : (nident ? (nident.indexOf(':') >= 0 ? nident : nsrc + ':' + nident) : ('local:loc' + nid));
-				var lmS2 = (Refs && typeof Refs.l3MetaForNode === 'function') ? Refs.l3MetaForNode(mergeObj(parsed, {type: ntype, locator: nloc}), {}) : null;
+				var cL3S2 = detectCustomL3MetaNet(ntype, parsed);
+				var lmS2 = (Refs && typeof Refs.l3MetaForNode === 'function')
+					? Refs.l3MetaForNode(mergeObj(mergeObj(parsed, {type: ntype, locator: nloc}), cL3S2 || {}), {})
+					: null;
+				var capS2 = capabilityForProtocol(ntype, nobfs, edition, anytlsUdp, njson);
+				if (lmS2 && lmS2.isL3) {
+					if (cL3S2 && cL3S2.customL3Proto) lmS2.customL3Proto = cL3S2.customL3Proto;
+					capS2.front = false;
+				}
 				rawNodes.push({
 					locator: nloc,
 					uid: nuid,
@@ -452,7 +508,7 @@
 					dialerIdent: strVal(parsed._dialer_proxy_identity, ''),
 					l3Meta: (lmS2 && lmS2.isL3) ? lmS2 : null,
 					state: 'ready',
-					capability: capabilityForProtocol(ntype, nobfs, edition, anytlsUdp, njson)
+					capability: capS2
 				});
 			}
 			return rawNodes;
@@ -492,7 +548,20 @@
 					wg_fm_mode: kv['ssconf_basic_wg_fm_mode_' + idStr],
 					l3_finalmask_json: kv['ssconf_basic_l3_finalmask_json_' + idStr]
 				}, {});
+			} else if ((tNum === 3 || tNum === 4) && jRaw && Refs && typeof Refs.l3MetaForNode === 'function') {
+				var cL3S1 = detectCustomL3MetaNet(tNum, {
+					xray_use_json: kv['ssconf_basic_xray_use_json_' + idStr],
+					xray_json: kv['ssconf_basic_xray_json_' + idStr],
+					v2ray_use_json: kv['ssconf_basic_v2ray_use_json_' + idStr],
+					v2ray_json: kv['ssconf_basic_v2ray_json_' + idStr]
+				});
+				if (cL3S1) {
+					lmS1 = Refs.l3MetaForNode(mergeObj({type: tNum, locator: ids[i]}, cL3S1), {});
+					if (lmS1 && lmS1.isL3) lmS1.customL3Proto = cL3S1.customL3Proto;
+				}
 			}
+			var capS1 = capabilityForProtocol(tNum, oRaw, edition, anytlsUdp, jRaw);
+			if (lmS1 && lmS1.isL3) capS1.front = false;
 			rawNodes.push({
 				locator: ids[i],
 				uid: u1,
@@ -507,7 +576,7 @@
 				dialerIdent: strVal(kv['ssconf_basic_dialer_proxy_identity_' + idStr], ''),
 				l3Meta: (lmS1 && lmS1.isL3) ? lmS1 : null,
 				state: 'ready',
-				capability: capabilityForProtocol(tNum, oRaw, edition, anytlsUdp, jRaw)
+				capability: capS1
 			});
 		}
 		return rawNodes;
@@ -847,6 +916,7 @@
 		nodes.forEach(function(n) {
 			var ex = {ssObfs: n.ssObfs || '0', dialerRaw: n.dialerRaw || '', dialerIdent: n.dialerIdent || ''};
 			if (n.l3Meta && n.l3Meta.isL3) {
+				if (n.l3Meta.customL3Proto) ex.customL3Proto = n.l3Meta.customL3Proto;
 				ex.l3Proto = n.l3Meta.proto;
 				if (n.l3Meta.masqueMode) ex.masqueMode = n.l3Meta.masqueMode;
 				if (n.l3Meta.masqueAlpn) ex.masqueAlpn = n.l3Meta.masqueAlpn;

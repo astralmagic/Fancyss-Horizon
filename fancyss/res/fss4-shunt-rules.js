@@ -79,10 +79,10 @@
 		ss_acl_match: 1
 	};
 	var SAFE_ACL_ROW_RE = /^ss_acl_(match|ip|mac|name|mode|port|udp|quic)_\d+$/;
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|^ssconf_basic_(password|server|v2ray_uuid|xray_uuid|trojan_uuid|naive_pass|hy2_pass|hy2_obfs_pass|anytls_pass|v2ray_json|xray_json|tuic_json)_|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|subscribe|sub[_-]?url|credential)/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|^ssconf_basic_(password|server|v2ray_uuid|xray_uuid|trojan_uuid|naive_pass|hy2_pass|hy2_obfs_pass|anytls_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|v2ray_json|xray_json|tuic_json)_|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|privkey|preshared|pre[_-]?shared[_-]?key|fm_pass|fmpass|masque_pass|finalmask|shortid|subscribe|sub[_-]?url|credential)/i;
 	var AUTH_BEARER_RE = /(Authorization\s*:\s*Bearer\s+)[^\s"',;]+/gi;
 	var CRED_URI_RE = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+(@)/gi;
-	var SENSITIVE_PARAM_RE = /(\b(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)[^\s&"',;]+/gi;
+	var SENSITIVE_PARAM_RE = /(\b(?:password|passwd|secret|secretKey|token|api[_-]?key|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|preSharedKey|privkey|fmpass|fm_pass|psk)\s*[=:]\s*)[^\s&"',;]+/gi;
 	var B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 	var hasOwn = Object.prototype.hasOwnProperty;
 	var mountSeq = 0;

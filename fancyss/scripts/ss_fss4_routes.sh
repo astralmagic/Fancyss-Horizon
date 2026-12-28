@@ -529,7 +529,14 @@ def rt_chain_cap_ok($g; $cr; $needShunt):
 		| ($ln == null) or ($ln.type == null) or ((if $needShunt then node_cap($ln; $g.extras; $g.edition; $g.anytlsUdp).shunt else node_cap($ln; $g.extras; $g.edition; $g.anytlsUdp).run end) == true)
 	   end);
 
-def rt_chain_info($g; $r; $needShunt):
+def rt_l3_v6_blocked($g; $loc):
+	if $loc == null then false
+	else
+		($g.byLoc[($loc | tostring)] // null) as $n
+		| ($n != null and (l3_meta_for_node($n; $g.extras) | (.isL3 and (.v6Ready | not))))
+	end;
+
+def rt_chain_info($g; $r; $needShunt; $fam):
 	if $r == null then {path:[], seq:[], code:"REFERENCE_DANGLING", loc:null, landingUid:null, landingLocator:null, ok:false}
 	else
 		(if ($r.role // "") == "fallback" then $g else ($g | .kvFlags.defFrontLoc = null) end) as $gEff
@@ -538,8 +545,9 @@ def rt_chain_info($g; $r; $needShunt):
 		| ($cr.seq[0] // null) as $lloc
 		| ($g.byLoc[($lloc // 0 | tostring)] // null) as $ln
 		| (if $cr.kind == "node" and $cr.code == null and ($capBad | not) then rt_l3_chain_diag($g; ($cr.seq // [])) else {blocked:false, blockCode:null, warnings:[]} end) as $l3Diag
-		| (if $cr.kind == "node" and $cr.code == null and ($capBad | not) and ($l3Diag.blocked | not) and (($r.family == "6") or ($r.role == "ipv6")) and ($ln != null) then
-			(l3_meta_for_node($ln; $g.extras) | (.isL3 and (.v6Ready | not)))
+		| (($fam == "6") or ($fam == null and (($r.family == "6") or ($r.role == "ipv6")))) as $isFam6
+		| (if $cr.kind == "node" and $cr.code == null and ($capBad | not) and ($l3Diag.blocked | not) and $isFam6 and ($ln != null) then
+			rt_l3_v6_blocked($g; $lloc)
 		   else false end) as $l3V6Block
 		| (if $cr.code != null then $cr.code
 		   elif $capBad then "CAPABILITY_LOSS"
@@ -551,6 +559,9 @@ def rt_chain_info($g; $r; $needShunt):
 		   loc:$cr.loc, landingUid:(if $ln != null then $ln.uid elif $lloc != null then ("loc:" + ($lloc | tostring)) else null end),
 		   landingLocator:$lloc, ok:($code == null and $cr.kind == "node")}
 	end;
+
+def rt_chain_info($g; $r; $needShunt):
+	rt_chain_info($g; $r; $needShunt; null);
 
 
 def rt_node_dns($g; $loc; $snap):
@@ -750,13 +761,19 @@ def rt_global6_info($v; $snap; $kv; $g):
 	| (if $mode != "node" then {mode:$mode, action:(if $mode == "node" then "proxy" else $mode end), path:[], code:null, landingUid:null, landingLocator:null, id:$gid, targetIdentity:null}
 	   else
 		(if $g6o != null and ($g6o.path | type) == "array" and ($g6o.path | length) > 0 and ($g6o.targetUid == null and $g6o.locator == null and $g6o.target == null) then
-			{path:$g6o.path, code:null, ok:true, landingUid:$g6o.path[-1], landingLocator:null}
+			($g6o.path[-1]) as $pUid
+			| ($g.byUid[$pUid] // null) as $pNode
+			| if ($pNode != null and rt_l3_v6_blocked($g; $pNode.locator)) then
+				{path:$g6o.path, code:"L3_NO_V6_LOCAL_ADDR", ok:false, landingUid:null, landingLocator:null}
+			  else
+				{path:$g6o.path, code:null, ok:true, landingUid:$pUid, landingLocator:($pNode.locator // null)}
+			  end
 		 elif $g6o != null and ($g6o.targetUid // $g6o.uid // $g6o.locator // $g6o.target // $g6o.nodeId // null) != null then
-			rt_chain_info($g; (rt_fixed_ref_for($g6o.targetUid // $g6o.uid // $g6o.locator // $g6o.target // $g6o.nodeId; ($g6o.front // null); $g.nodes) + {role:"ipv6", family:"6"}); true)
-		 elif $g6ref != null then rt_chain_info($g; $g6ref; true)
+			rt_chain_info($g; (rt_fixed_ref_for($g6o.targetUid // $g6o.uid // $g6o.locator // $g6o.target // $g6o.nodeId; ($g6o.front // null); $g.nodes) + {role:"ipv6", family:"6"}); true; "6")
+		 elif $g6ref != null then rt_chain_info($g; $g6ref; true; "6")
 		 else
 			($kv.ss_basic_proxy_ipv6_node // "") as $gn
-			| if $gn != "" then rt_chain_info($g; (rt_fixed_ref_for($gn; ($kv.ss_basic_proxy_ipv6_dialer // null); $g.nodes) + {role:"ipv6", family:"6"}); true)
+			| if $gn != "" then rt_chain_info($g; (rt_fixed_ref_for($gn; ($kv.ss_basic_proxy_ipv6_dialer // null); $g.nodes) + {role:"ipv6", family:"6"}); true; "6")
 			  else {path:[], code:"REFERENCE_DANGLING", ok:false, landingUid:null, landingLocator:null} end
 		 end) as $ci
 		| ($g.byLoc[($ci.landingLocator // 0 | tostring)] // null) as $ln
@@ -766,7 +783,7 @@ def rt_global6_info($v; $snap; $kv; $g):
 	   end)
 	| . + {needInbound:($mode != "follow" or ($g6o.needInbound // false))};
 
-def rt_def_info($v; $g; $sysInfo):
+def rt_def_info($v; $g; $sysInfo; $fam):
 	($v.fallback // $v.defaultFallback // null) as $fbx
 	| ($g.defRef // null) as $dr
 	| (if ($fbx | type) == "string" then {binding:$fbx} elif ($fbx | type) == "object" then $fbx else null end) as $fo
@@ -775,19 +792,25 @@ def rt_def_info($v; $g; $sysInfo):
 	  elif $b == "reject" then {action:"reject", path:[], blocked:false, code:null, source:"fallback", landingUid:null, landingLocator:null}
 	  elif $b == "fixed" or ($fo.targetUid // $fo.target // null) != null then
 		(if ($fo.targetUid // $fo.target // null) != null and ($fo.binding // "fixed") == "fixed" then
-			rt_chain_info($g; (rt_fixed_ref_for($fo.targetUid // $fo.target; ($fo.front // ($v.kv.ss_basic_shunt_default_dialer_node // null)); $g.nodes) + {role:"fallback"}); true)
-		 else rt_chain_info($g; $dr; true) end) as $ci
+			rt_chain_info($g; (rt_fixed_ref_for($fo.targetUid // $fo.target; ($fo.front // ($v.kv.ss_basic_shunt_default_dialer_node // null)); $g.nodes) + {role:"fallback"}); true; $fam)
+		 else rt_chain_info($g; $dr; true; $fam) end) as $ci
 		| {action:(if $ci.ok then "proxy" else "reject" end), path:$ci.path, blocked:(($ci.ok) | not), code:$ci.code, source:"fallback",
 		   landingUid:(if $ci.ok then $ci.landingUid else null end), landingLocator:(if $ci.ok then $ci.landingLocator else null end)}
 	  elif $dr != null and ($dr.front == "fixed" or $dr.front == "none" or (($v.kvFlags.defFrontLoc // null) != null and $dr.front == "inherit")) then
-		(rt_chain_info($g; $dr; true)) as $ci
+		(rt_chain_info($g; $dr; true; $fam)) as $ci
 		| {action:(if $ci.ok then "proxy" else "reject" end), path:$ci.path, blocked:(($ci.ok) | not), code:$ci.code, source:"fallback_follow",
 		   landingUid:(if $ci.ok then $ci.landingUid else null end), landingLocator:(if $ci.ok then $ci.landingLocator else null end)}
 	  else
-		(if ($sysInfo.path | length) > 0 and ($sysInfo.code == null) then
+		(($fam == "6") and (($sysInfo.path | length) > 0) and ($sysInfo.code == null) and rt_l3_v6_blocked($g; $sysInfo.landingLocator)) as $sysV6Blk
+		| if $sysV6Blk then
+			{action:"reject", path:$sysInfo.path, blocked:true, code:"L3_NO_V6_LOCAL_ADDR", source:"fallback_follow", landingUid:null, landingLocator:null}
+		  elif ($sysInfo.path | length) > 0 and ($sysInfo.code == null) then
 			{action:"proxy", path:$sysInfo.path, blocked:false, code:null, source:"fallback_follow", landingUid:$sysInfo.landingUid, landingLocator:$sysInfo.landingLocator}
-		 else {action:"reject", path:[], blocked:true, code:($sysInfo.code // "REFERENCE_DANGLING"), source:"fallback_follow", landingUid:null, landingLocator:null} end)
+		  else {action:"reject", path:[], blocked:true, code:($sysInfo.code // "REFERENCE_DANGLING"), source:"fallback_follow", landingUid:null, landingLocator:null} end
 	  end;
+
+def rt_def_info($v; $g; $sysInfo):
+	rt_def_info($v; $g; $sysInfo; "4");
 
 def rt_biz_row($o):
 	{position:0, sourcePosition:$o.sourcePosition, id:$o.id, origId:$o.origId, kind:($o.kind // "business"), special:null, family:$o.family,
@@ -834,7 +857,7 @@ def rt_build_v4_row($g; $v; $snap; $r; $i; $ref4; $sysInfo):
 	| (($r.enabled == null or (($r.enabled | tostring) != "0")) and ($ref4.active != false)) as $en
 	| (rt_rule_match($r; $v; $snap)) as $m
 	| (rt_has_match($m)) as $hasMatch
-	| (if $b == "fixed" then rt_chain_info($g; $ref4; true)
+	| (if $b == "fixed" then rt_chain_info($g; $ref4; true; "4")
 	   else {path:[], seq:[], code:null, ok:false, landingUid:null, landingLocator:null} end) as $ci
 	| (if $b == "fixed" then
 		(if $ci.ok then {action:"proxy", path:$ci.path, landingUid:$ci.landingUid, landingLocator:$ci.landingLocator, blocked:false, err:null}
@@ -869,7 +892,7 @@ def rt_build_v6_row($g; $v; $snap; $r; $i; $ref6; $b4; $g6; $sysInfo; $entry6Eff
 	| (rt_has_match($m)) as $hasMatch
 	| ($b == "inherit" or $b == "legacy") as $isInh
 	| (if ($g6.mode != "follow") and $policy6 == "override" then true else false end) as $skipByOverride
-	| (if $b == "fixed" then rt_chain_info($g; $ref6; true)
+	| (if $b == "fixed" then rt_chain_info($g; $ref6; true; "6")
 	   else {path:[], seq:[], code:null, ok:false, landingUid:null, landingLocator:null} end) as $ci
 	| (if $b == "fixed" then
 		(if $ci.ok then {action:"proxy", path:$ci.path, landingUid:$ci.landingUid, landingLocator:$ci.landingLocator, blocked:false, err:null, skipped:false, src:"explicit6", inh:null, fAaaa:false}
@@ -877,11 +900,10 @@ def rt_build_v6_row($g; $v; $snap; $r; $i; $ref6; $b4; $g6; $sysInfo; $entry6Eff
 	   elif $b == "reject" then {action:"reject", path:[], landingUid:null, landingLocator:null, blocked:false, err:null, skipped:false, src:"explicit6", inh:null, fAaaa:true}
 	   elif $b == "direct" then {action:"direct", path:[], landingUid:null, landingLocator:null, blocked:false, err:null, skipped:false, src:"explicit6", inh:null, fAaaa:false}
 	   elif $b == "follow" then
-		(($g.byLoc[($sysInfo.landingLocator // 0 | tostring)] // null) as $sysLn
-		 | (($sysInfo.path | length) > 0 and $sysInfo.code == null and $sysLn != null and (l3_meta_for_node($sysLn; $g.extras) | (.isL3 and (.v6Ready | not)))) as $sysL3Blk
-		 | if ($sysInfo.path | length) > 0 and $sysInfo.code == null and ($sysL3Blk | not) then
+		(($sysInfo.path | length) > 0 and $sysInfo.code == null and rt_l3_v6_blocked($g; $sysInfo.landingLocator)) as $sysL3Blk
+		| if ($sysInfo.path | length) > 0 and $sysInfo.code == null and ($sysL3Blk | not) then
 			{action:"proxy", path:$sysInfo.path, landingUid:$sysInfo.landingUid, landingLocator:$sysInfo.landingLocator, blocked:false, err:null, skipped:false, src:"follow6", inh:"system", fAaaa:false}
-		   else {action:"reject", path:(if $sysL3Blk then $sysInfo.path else [] end), landingUid:null, landingLocator:null, blocked:true, err:(if $sysL3Blk then "L3_NO_V6_LOCAL_ADDR" else ($sysInfo.code // "REFERENCE_DANGLING") end), skipped:false, src:"follow6", inh:"system", fAaaa:false} end)
+		  else {action:"reject", path:(if $sysL3Blk then $sysInfo.path else [] end), landingUid:null, landingLocator:null, blocked:true, err:(if $sysL3Blk then "L3_NO_V6_LOCAL_ADDR" else ($sysInfo.code // "REFERENCE_DANGLING") end), skipped:false, src:"follow6", inh:"system", fAaaa:false} end
 	   else
 		(if ($b4.action == "direct" or $b4.action == "reject") and ($b4.blocked | not) then
 			{action:$b4.action, path:[], landingUid:null, landingLocator:null, blocked:false, err:null, skipped:false, src:"inherit4", inh:("v4:" + $rid), fAaaa:false}
@@ -890,12 +912,11 @@ def rt_build_v6_row($g; $v; $snap; $r; $i; $ref6; $b4; $g6; $sysInfo; $entry6Eff
 		 elif $skipByOverride then
 			{action:"proxy", path:($b4.path // []), landingUid:$b4.landingUid, landingLocator:$b4.landingLocator, blocked:false, err:null, skipped:true, src:"inherit4", inh:("v4:" + $rid), fAaaa:false}
 		 else
-			(($g.byLoc[($b4.landingLocator // 0 | tostring)] // null) as $inhLn
-			 | if ($inhLn != null and (l3_meta_for_node($inhLn; $g.extras) | (.isL3 and (.v6Ready | not)))) then
+			if rt_l3_v6_blocked($g; $b4.landingLocator) then
 				{action:"reject", path:($b4.path // []), landingUid:null, landingLocator:null, blocked:true, err:"L3_NO_V6_LOCAL_ADDR", skipped:false, src:"inherit4", inh:("v4:" + $rid), fAaaa:false}
-			   else
+			else
 				{action:"proxy", path:($b4.path // []), landingUid:$b4.landingUid, landingLocator:$b4.landingLocator, blocked:false, err:null, skipped:false, src:"inherit4", inh:("v4:" + $rid), fAaaa:false}
-			   end)
+			end
 		 end)
 	   end) as $t
 	| ($en and $hasMatch and ($t.skipped | not)) as $cfgInst
@@ -912,17 +933,23 @@ def rt_build_v6_row($g; $v; $snap; $r; $i; $ref6; $b4; $g6; $sysInfo; $entry6Eff
 		quotaEligible:($en and $b == "fixed"), v6Mode:$b
 	  });
 
-def rt_target_or_sys($g; $spObj; $defaultInfo):
+def rt_target_or_sys($g; $spObj; $defaultInfo; $fam):
 	(if ($spObj.targetUid // $spObj.target // null) != null then
-		(rt_chain_info($g; rt_fixed_ref_for($spObj.targetUid // $spObj.target; ($spObj.front // null); $g.nodes); true)) as $ci
+		(rt_chain_info($g; rt_fixed_ref_for($spObj.targetUid // $spObj.target; ($spObj.front // null); $g.nodes); true; $fam)) as $ci
 		| {action:(if $spObj.action != null then $spObj.action elif $ci.ok then "proxy" else "reject" end), path:(if $ci.ok then $ci.path else [] end),
 		   landingUid:$ci.landingUid, landingLocator:$ci.landingLocator, ok:$ci.ok, code:$ci.code, explicitFixed:true}
 	 else
 		($spObj.action // $defaultInfo.action // "proxy") as $a
-		| {action:$a, path:(if $a == "proxy" then ($defaultInfo.path // []) else [] end),
-		   landingUid:(if $a == "proxy" then $defaultInfo.landingUid else null end),
-		   landingLocator:(if $a == "proxy" then $defaultInfo.landingLocator else null end),
-		   ok:true, code:null, explicitFixed:false}
+		| if ($defaultInfo.blocked == true) and ($spObj.action == null or $a == "proxy" or $a == "node" or $a == "fixed") then
+			{action:"proxy", path:[], landingUid:null, landingLocator:null, ok:false, code:($defaultInfo.code // "REFERENCE_DANGLING"), explicitFixed:false}
+		  elif ($fam == "6") and ($a == "proxy" or $a == "node" or $a == "fixed") and rt_l3_v6_blocked($g; $defaultInfo.landingLocator) then
+			{action:"proxy", path:[], landingUid:null, landingLocator:null, ok:false, code:"L3_NO_V6_LOCAL_ADDR", explicitFixed:false}
+		  else
+			{action:$a, path:(if $a == "proxy" then ($defaultInfo.path // []) else [] end),
+			 landingUid:(if $a == "proxy" then $defaultInfo.landingUid else null end),
+			 landingLocator:(if $a == "proxy" then $defaultInfo.landingLocator else null end),
+			 ok:true, code:null, explicitFixed:false}
+		  end
 	 end);
 
 def rt_simple_special($fam0; $kind; $spRaw; $C; $defInfo):
@@ -946,7 +973,7 @@ def rt_simple_special($fam0; $kind; $spRaw; $C; $defInfo):
 			   else rt_protocols($sp.protocols // $sp.network // $sp.proto; (if $kind == "socks" then ["tcp","udp"] else ["tcp"] end)) end) as $protos
 			| (if ($sp.ports // $sp.port // null) == null then "all" elif (($sp.ports // $sp.port) | type) == "number" then (($sp.ports // $sp.port) | tostring) else ($sp.ports // $sp.port) end) as $ports
 			| (if ($sp.probeOnly != null) then $sp.probeOnly else ($kind == "statusProbe" or $kind == "statusProbe6") end) as $pOnly
-			| (rt_target_or_sys($C.g; $sp; $defInfo)) as $t
+			| (rt_target_or_sys($C.g; $sp; $defInfo; $fam)) as $t
 			| ($t.action == "node" or $t.action == "fixed") as $isNodeA
 			| (if $isNodeA then "proxy" else $t.action end) as $act0
 			| ($act0 == "proxy" and ($t.ok | not)) as $blk
@@ -962,7 +989,7 @@ def rt_simple_special($fam0; $kind; $spRaw; $C; $defInfo):
 				binding:($sp.binding // "special")
 			  })) as $row
 			| ($row | .match.probeOnly = ($pOnly == true)) as $row2
-			| {rows:[$row2], blockers:[], issues:[]}
+			| {rows:[$row2], blockers:[], issues:(if ($blk and ($famBlocked | not) and $t.code == "L3_NO_V6_LOCAL_ADDR") then [rt_block_issue("L3_NO_V6_LOCAL_ADDR"; ("special." + ($sid | rt_safe_tok)))] else [] end)}
 		  end
 	end;
 
@@ -985,34 +1012,40 @@ def rt_webrtc_special($fam0; $C):
 		| ($spW.inboundTags // (if $fam == "4" then ["tproxy-in"] else ["tproxy-in-v6"] end)) as $itags
 		| (if $fam == "4" then "refs.rtc.webrtc.4" else "refs.rtc.webrtc.6" end) as $wpath
 		| (if ($spW.targetUid // $spW.target // null) != null and ($spW.targetUid // $spW.target) != "follow" then
-			(rt_chain_info($C.g; rt_fixed_ref_for($spW.targetUid // $spW.target; ($spW.front // null); $C.g.nodes); true)) + {isFixed:true, kind:"target"}
+			(rt_chain_info($C.g; rt_fixed_ref_for($spW.targetUid // $spW.target; ($spW.front // null); $C.g.nodes); true; $fam)) + {isFixed:true, kind:"target"}
 		 elif $wref != null and ($wref.binding == "fixed") then
-			(rt_chain_info($C.g; $wref; true)) + {isFixed:true, kind:"target"}
+			(rt_chain_info($C.g; $wref; true; $fam)) + {isFixed:true, kind:"target"}
 		 elif $wref != null and ($wref.binding == "direct" or $wref.binding == "reject") then
 			{action:$wref.binding, path:[], ok:true, isFixed:false, landingUid:null, landingLocator:null, code:null, kind:"action"}
 		 elif ($wref == null and (($C.kv.ss_basic_block_webrtc_node // "") | test("^[1-9][0-9]{0,8}$"))) then
-			(rt_chain_info($C.g; rt_fixed_ref_for($C.kv.ss_basic_block_webrtc_node; null; $C.g.nodes); true)) + {isFixed:true, kind:"target"}
+			(rt_chain_info($C.g; rt_fixed_ref_for($C.kv.ss_basic_block_webrtc_node; null; $C.g.nodes); true; $fam)) + {isFixed:true, kind:"target"}
 		 else
-			{action:"proxy", path:($C.sysInfo.path // []), ok:((($C.sysInfo.path // []) | length) > 0), isFixed:false,
-			 landingUid:$C.sysInfo.landingUid, landingLocator:$C.sysInfo.landingLocator, code:$C.sysInfo.code, kind:"sys"}
+			(($fam == "6") and ((($C.sysInfo.path // []) | length) > 0) and ($C.sysInfo.code == null) and rt_l3_v6_blocked($C.g; $C.sysInfo.landingLocator)) as $wSysL3Blk
+			| if $wSysL3Blk then
+				{action:"reject", path:($C.sysInfo.path // []), ok:false, isFixed:false, landingUid:null, landingLocator:null, code:"L3_NO_V6_LOCAL_ADDR", kind:"sys_l3_v6_block"}
+			  else
+				{action:"proxy", path:($C.sysInfo.path // []), ok:((($C.sysInfo.path // []) | length) > 0), isFixed:false,
+				 landingUid:$C.sysInfo.landingUid, landingLocator:$C.sysInfo.landingLocator, code:$C.sysInfo.code, kind:"sys"}
+			  end
 		 end) as $t
 		| if ($t.isFixed and ($t.ok | not)) then
 			{rows:[], blockers:[rt_issue("WEBRTC_TARGET_INVALID"; $wpath; "repair"; "#89"; ($t.code // "REFERENCE_DANGLING"))],
 			 issues:[rt_block_issue(($t.code // "REFERENCE_DANGLING"); $wpath)]}
 		  else
-			($t.kind == "action" and $t.action == "reject") as $isRej
-			| (if $isRej then "reject" elif ($t.kind == "action" and $t.action == "direct") then "direct" else "proxy" end) as $act
+			($t.kind == "sys_l3_v6_block") as $wL3Blk
+			| ($t.kind == "action" and $t.action == "reject") as $isRej
+			| (if $wL3Blk or $isRej then "reject" elif ($t.kind == "action" and $t.action == "direct") then "direct" else "proxy" end) as $act
 			| ($fam == "6" and (($C.entry6Eff | not) or $C.wanP)) as $famBlk
 			| (rt_sp_row({
 				id:($spW.id // (if $fam == "4" then "rtc" else "rtc6" end)), special:(if $fam == "4" then "webrtc" else "webrtc6" end), family:$fam,
 				inboundTags:$itags, protocols:["udp"], ports:$ports, probeOnly:false,
-				action:$act, path:(if $act == "proxy" then ($t.path // []) else [] end),
+				action:$act, path:(if $act == "proxy" or $wL3Blk then ($t.path // []) else [] end),
 				landingUid:(if $act == "proxy" then $t.landingUid else null end), landingLocator:(if $act == "proxy" then $t.landingLocator else null end),
-				installed:($famBlk | not), blocked:false,
-				stopReason:(if $famBlk then (if ($C.entry6Eff | not) then "ENTRY6_DISABLED" else "WAN6_PENDING" end) else null end),
-				binding:(if $t.isFixed then "fixed" else ($t.kind // "follow") end)
+				installed:($famBlk | not), blocked:$wL3Blk,
+				stopReason:(if $famBlk then (if ($C.entry6Eff | not) then "ENTRY6_DISABLED" else "WAN6_PENDING" end) elif $wL3Blk then "L3_NO_V6_LOCAL_ADDR" else null end),
+				binding:(if $t.isFixed then "fixed" elif $wL3Blk then "sys" else ($t.kind // "follow") end)
 			  })) as $row
-			| {rows:[$row], blockers:[], issues:[]}
+			| {rows:[$row], blockers:[], issues:(if ($wL3Blk and ($famBlk | not)) then [rt_block_issue("L3_NO_V6_LOCAL_ADDR"; $wpath)] else [] end)}
 		  end
 	  end;
 
@@ -1053,7 +1086,7 @@ def rt_specials_bundle($fam0; $C):
 			   issues:($s1.issues + $s2.issues + $s3.issues + $p1.issues + $w1.issues)}
 		  else
 			(if ($C.spc | has("statusProbe6")) then $C.spc.statusProbe6 elif ($C.spc | has("status_probe6")) then $C.spc.status_probe6 elif ($C.kv.ss_basic_proxy_ipv6 == "1" and $C.g6.mode == "node") then {enabled:true} else null end) as $p6raw
-			| (rt_simple_special(6; "statusProbe6"; $p6raw; $C; {action:"proxy", path:($C.g6.path // []), landingUid:$C.g6.landingUid, landingLocator:$C.g6.landingLocator})) as $p6
+			| (rt_simple_special(6; "statusProbe6"; $p6raw; $C; {action:"proxy", path:($C.g6.path // []), landingUid:$C.g6.landingUid, landingLocator:$C.g6.landingLocator, blocked:($C.g6.blocked == true), code:($C.g6.code // null)})) as $p6
 			| (rt_webrtc_special(6; $C)) as $w6
 			| {pre:($s1.rows + $s2.rows + $s3.rows), post:($p6.rows + $w6.rows),
 			   blockers:($s1.blockers + $s2.blockers + $s3.blockers + $p6.blockers + $w6.blockers),
@@ -1151,10 +1184,11 @@ def compute_routes_compile:
 		| ($req.entry6 and ($caps.entry6 != false) and ($caps.tproxy6 != false)) as $entry6Eff
 		| (rt_wan6_pending($v; $snap; $req.epoch)) as $wanP
 		| (if ($entry6Eff | not) then "disabled" elif $wanP then "pending" else "active" end) as $runtime6
-		| (rt_chain_info($g; rt_sys_ref($g); false)) as $sysCi
+		| (rt_chain_info($g; rt_sys_ref($g); false; "4")) as $sysCi
 		| {path:($sysCi.path // []), landingUid:$sysCi.landingUid, landingLocator:$sysCi.landingLocator, code:$sysCi.code, action:"proxy"} as $sysInfo
 		| (rt_global6_info($v; $snap; $v.kv; $g)) as $g6
-		| (rt_def_info($v; $g; $sysInfo)) as $defInfo
+		| (rt_def_info($v; $g; $sysInfo; "4")) as $defInfo
+		| (rt_def_info($v; $g; $sysInfo; "6")) as $defInfo6
 		| (rt_acl_input($snap; $v; $req; [])) as $aclIn
 		| ($aclIn | compute_acl_normalize) as $aclRaw
 		| if ($aclRaw | has("__fault")) then rt_fault("INVALID_REQUEST"; "acl"; "preview"; null; null)
@@ -1176,7 +1210,7 @@ def compute_routes_compile:
 			| ($sb4.pre + $b4pre + $sb4.post + [rt_def_row($defInfo; "4"; true; null)]) as $seq4raw
 			| ($sb6.pre + $b6 + $sb6.post
 			   + (if $g6.mode != "follow" then [rt_g6_row($g6; ($entry6Eff and ($wanP | not)); (if ($entry6Eff | not) then "ENTRY6_DISABLED" elif $wanP then "WAN6_PENDING" elif ($g6.blocked == true) then ($g6.code // "REFERENCE_DANGLING") else null end))] else [] end)
-			   + [rt_def_row($defInfo; "6"; ($entry6Eff and ($wanP | not)); (if ($entry6Eff | not) then "ENTRY6_DISABLED" elif $wanP then "WAN6_PENDING" else null end))]) as $seq6raw
+			   + [rt_def_row($defInfo6; "6"; ($entry6Eff and ($wanP | not)); (if ($entry6Eff | not) then "ENTRY6_DISABLED" elif $wanP then "WAN6_PENDING" elif ($defInfo6.blocked == true and $defInfo6.code == "L3_NO_V6_LOCAL_ADDR") then "L3_NO_V6_LOCAL_ADDR" else null end))]) as $seq6raw
 			| [range(0; ($seq4raw | length)) as $i | $seq4raw[$i] + {position:$i}] as $rows4
 			| [range(0; ($seq6raw | length)) as $i | $seq6raw[$i] + {position:$i}] as $rows6
 			| ($rows4 + $rows6) as $allRows
@@ -1203,6 +1237,8 @@ def compute_routes_compile:
 			| (rt_source_policies($v; $snap; $req.nodeV4Only)) as $srcPol
 			| ([ $b4pre[] | select(.kind == "business" and .blocked and .stopReason != null) | rt_block_issue((.stopReason | if type == "string" and test("^[A-Z0-9_]{1,64}$") then . else "TARGET_INVALID" end); ("rules." + (.id | rt_safe_tok))) ]
 				+ [ $b6[] | select(.kind == "business" and .blocked and .stopReason != null and ($entry6Eff and ($wanP | not))) | rt_block_issue((.stopReason | if type == "string" and test("^[A-Z0-9_]{1,64}$") then . else "TARGET_INVALID" end); ("rules." + (.id | rt_safe_tok))) ]
+				+ (if ($entry6Eff and ($wanP | not) and $g6.mode == "node" and $g6.blocked == true and $g6.code == "L3_NO_V6_LOCAL_ADDR") then [rt_block_issue("L3_NO_V6_LOCAL_ADDR"; "global6")] else [] end)
+				+ (if ($entry6Eff and ($wanP | not) and $g6.mode == "follow" and $defInfo6.blocked == true and $defInfo6.code == "L3_NO_V6_LOCAL_ADDR") then [rt_block_issue("L3_NO_V6_LOCAL_ADDR"; "fallback.6")] else [] end)
 				+ (if ($aclC.issues | type) == "array" then $aclC.issues else [] end)) as $nonBlockIssues
 			| (if ($caps.dnsQuery == false) or ($caps.dns == false) then false else true end) as $dnsQueryOk
 			| ($dnsQueryOk and ($caps.aaaaFilter != false) and ($caps.dnsAaaaFilter != false)) as $dnsAaaaCap
@@ -1242,7 +1278,7 @@ def compute_routes_compile:
 			   evidence:(if rt_loaded_ok($snap; $req) then "loaded" else "predicted" end),
 			   loadedEvidence:(if rt_loaded_ok($snap; $req) then ($snap.loadedEvidence // $snap.loaded.evidence) else null end),
 			   rows:$allRows, lists:$normLists, shuntIngressMode:($v.kv.ss_basic_shunt_ingress_mode // ""),
-			   sysInfo:{path:($sysInfo.path // []), landingUid:$sysInfo.landingUid, landingLocator:$sysInfo.landingLocator, code:$sysInfo.code},
+			   sysInfo:{path:($sysInfo.path // []), landingUid:$sysInfo.landingUid, landingLocator:$sysInfo.landingLocator, code:$sysInfo.code, v6L3Blocked:(($sysInfo.path | length) > 0 and $sysInfo.code == null and rt_l3_v6_blocked($g; $sysInfo.landingLocator))},
 			   configuredOrder6:([ $seq6raw[] | select(.configInstalled) | .id ]),
 			   runtime6:$runtime6, aclInput:$aclIn, aclUseAfter:$aclUseAfter,
 			   global6:{mode:$g6.mode, id:$g6.id, action:$g6.action}, defAction:$defInfo.action,
@@ -1450,14 +1486,15 @@ def compute_routes_trace:
 							 else {act:"proxy", src:("mode_" + ($em | tostring)), rsn:"NON_SHUNT_MODE"} end)
 						   end) as $nm
 						| ($t.sysInfo // {path:[], landingUid:null, landingLocator:null, code:"REFERENCE_DANGLING"}) as $si
-						| ($nm.act == "proxy" and (($si.code != null) or (($si.path | length) == 0))) as $sblk
+						| ($dev.family == "6" and $nm.act == "proxy" and ($si.v6L3Blocked == true)) as $sL3V6Blk
+						| ($nm.act == "proxy" and (($si.code != null) or (($si.path | length) == 0) or $sL3V6Blk)) as $sblk
 						| (if $sblk then "blocked" else $nm.act end) as $tact
 						| (if $tact == "proxy" then ($si.path // []) else [] end) as $tpath
 						| (if $sblk then "unavailable" elif $tact != "proxy" then "none" else rt_path_nlu($t; $tpath; $si.landingUid) end) as $nlu
 						| {entered:true, family:$dev.family, aclId:($aclD.aclId // null), ruleId:null, action:$tact,
 						   mode:$em, source:$nm.src, path:$tpath, nodeLookup:$nlu,
 						   dnsA:$dnsA, dnsAAAA:$dnsAAAA, hijack:(if ($aclD.dns.hijack | type) == "boolean" then $aclD.dns.hijack else false end),
-						   ext:($isRouter and ($aclD.entered == true)), evidence:$ev, reason:(if $sblk then ($si.code // "REFERENCE_DANGLING") else $nm.rsn end)}
+						   ext:($isRouter and ($aclD.entered == true)), evidence:$ev, reason:(if $sL3V6Blk then "L3_NO_V6_LOCAL_ADDR" elif $sblk then ($si.code // "REFERENCE_DANGLING") else $nm.rsn end)}
 						+ {__detail:{result:(if $isRouter then "ext_policy" elif $sblk then "blocked" else "matched" end),
 							outcome:(if $sblk then "blocked" else "matched" end),
 							fallthrough:false, domainInferred:false, landingLocator:(if $tact == "proxy" then $si.landingLocator else null end),
@@ -1490,7 +1527,7 @@ def compute_routes_trace:
 							| (if $rblk then "blocked" else $row.action end) as $tact
 							| ($row.landingUid // (if ($row.path | length) > 0 then $row.path[-1] else null end)) as $luid
 							| (if $rblk then "unavailable" elif $tact != "proxy" then "none" else rt_path_nlu($t; ($row.path // []); $luid) end) as $nlu
-							| (if $row.kind == "default" then "NO_SERVICE_MATCH" elif $rblk then ($row.stopReason // "TARGET_INVALID") elif (($isDedicated | not) and (($aclD.result // "") == "next_acl")) then "NEXT_ACL" else "FIRST_MATCH" end) as $treason
+							| (if ($row.kind == "default" and (($rblk and $row.stopReason == "L3_NO_V6_LOCAL_ADDR") | not)) then "NO_SERVICE_MATCH" elif $rblk then ($row.stopReason // "TARGET_INVALID") elif (($isDedicated | not) and (($aclD.result // "") == "next_acl")) then "NEXT_ACL" else "FIRST_MATCH" end) as $treason
 							| {entered:true, family:$dev.family, aclId:(if $isDedicated then null else ($aclD.aclId // null) end), ruleId:($row.id // null), action:$tact,
 							   mode:(if $isDedicated then null else ($aclD.effective.mode // null) end), source:($row.source // "rule"), path:($row.path // []), nodeLookup:$nlu,
 							   dnsA:$dnsA, dnsAAAA:$dnsAAAA, hijack:(if $isDedicated then false elif ($aclD.dns.hijack | type) == "boolean" then $aclD.dns.hijack else false end),

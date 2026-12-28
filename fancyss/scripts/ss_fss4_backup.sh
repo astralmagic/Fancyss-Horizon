@@ -42,7 +42,7 @@ def opt_keys: ["ss_basic_fw_batch_restore","ss_basic_fp_reuse_dnsmasq","ss_basic
 def pref_keys: ["ss_basic_node_ipv4_only"] + opt_keys;
 def internal_drop: ["ss_basic_enable","ss_basic_version_local","ss_basic_version_online","ss_basic_version","ss_basic_anytls_udp","fss_data_migrating","fss_data_migrated","fss_data_migration_notice","fss_data_migration_time","fss_data_legacy_snapshot"];
 def version_keep: ["ss_basic_version_local","ss_basic_version_online","ss_basic_version"];
-def supported_types($pkg): if $pkg == "lite" then ["0","1","3","4","5","8"] else ["0","1","3","4","5","6","7","8","9"] end;
+def supported_types($pkg): if $pkg == "lite" then ["0","1","3","4","5","8","10"] else ["0","1","3","4","5","6","7","8","9","10"] end;
 def binding_for($v; $kind):
 	if $v == "" then (if $kind == "front" then "inherit" else "empty" end)
 	elif ($v | test("^[1-9][0-9]{0,8}$")) then "fixed"
@@ -223,7 +223,7 @@ FSS4_BAK_JQ_REPORT='
 	| ( ([ $gk[] | startswith("fss_node_")] | any) or ($n.storageSchema == "2") ) as $legacyCross
 	| (if ($n.sourceKind == "legacy" and $legacyCross) then [issue("CROSS_FORMAT_RESIDUAL"; "format"; "warning")]
 	   elif ($n.sourceKind == "json" and ($n.storageSchema != ($storeSchema | tostring))) then [issue("CROSS_FORMAT_SCHEMA"; "storage_schema"; "warning")] else [] end) as $igCross
-	| (if ([ $nb[] | (.type // "0") as $t | select((["0","1","3","4","5","6","7","8","9"] | index($t)) == null) ] | length) > 0 then [issue("UNSUPPORTED_PROTOCOL_TYPE"; "nodes"; "error")] else [] end) as $igType
+	| (if ([ $nb[] | (.type // "0") as $t | select((["0","1","3","4","5","6","7","8","9","10"] | index($t)) == null) ] | length) > 0 then [issue("UNSUPPORTED_PROTOCOL_TYPE"; "nodes"; "error")] else [] end) as $igType
 	| (if ($pkgType == "lite" and (($unsupportedIds | length) > 0)) then [issue("FULL_ONLY_QUARANTINED"; "nodes"; (if (($activeUnsupportedIds | length) > 0) then "error" else "warning" end))] else [] end) as $igQ
 	| (if (($activeUnsupportedIds | length) > 0) then [issue("FULL_ONLY_ACTIVE_REF"; "scope"; "error")] else [] end) as $igActCap
 	| (if ([ $chains[] | select(. == "cycle") ] | length) > 0 then [issue("FRONT_CHAIN_CYCLE"; "dialer"; "error")] else [] end) as $igCycle

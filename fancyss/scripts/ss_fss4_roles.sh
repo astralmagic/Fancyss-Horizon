@@ -76,7 +76,7 @@ def source_of($doc):
 def safe_prim($v):
 	if $v == null or ($v | type) == "number" or ($v | type) == "boolean" then $v
 	elif ($v | type) == "string" then
-		if ($v | contains("://")) or ($v | explode | any(. < 32)) or ($v | ascii_downcase | test("password|passwd|_pass|passphrase|secret|token|uuid|publickey|shortid|online_links|base64_links|_json|subscribe_profile_payload")) then null else ($v[0:64]) end
+		if ($v | contains("://")) or ($v | explode | any(. < 32)) or ($v | ascii_downcase | test("password|passwd|_pass|passphrase|secret|token|uuid|publickey|privkey|preshared|finalmask|shortid|online_links|base64_links|_json|subscribe_profile_payload")) then null else ($v[0:64]) end
 	else null end;
 def issue_item($code; $path; $retry; $exp; $obs):
 	{code:$code, path:($path | gsub("[^A-Za-z0-9_.:-]"; "_") | .[0:128]), retry:$retry, writes:0, requestId:null,

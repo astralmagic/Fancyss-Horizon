@@ -103,8 +103,8 @@
 		'xray_network_security_alpn_h3', 'xray_network_security_alpn_http',
 		'xray_show', 'trojan_ai', 'trojan_tfo', 'hy2_ai', 'hy2_tfo', 'anytls_ai'
 	];
-	var LEGACY_NODE_B64_KEYS = ['password', 'naive_pass', 'v2ray_json', 'xray_json', 'tuic_json'];
-	var LEGACY_NODE_JSON_KEYS = ['v2ray_json', 'xray_json', 'tuic_json'];
+	var LEGACY_NODE_B64_KEYS = ['password', 'naive_pass', 'v2ray_json', 'xray_json', 'tuic_json', 'l3_finalmask_json', 'wg_secret_key', 'wg_preshared_key', 'wg_fm_pass', 'masque_pass', 'masque_warp_privkey'];
+	var LEGACY_NODE_JSON_KEYS = ['v2ray_json', 'xray_json', 'tuic_json', 'l3_finalmask_json'];
 	var DEFAULT_CLEAR_ALL_DEFAULTS = {
 		ss_basic_enable: '0',
 		ss_basic_dns_plan: '1',
@@ -115,8 +115,8 @@
 		ss_basic_fp_reuse_xray: '0',
 		ss_basic_fp_reuse_airport_dns: '0'
 	};
-	var FULL_SUPPORTED_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9];
-	var LITE_SUPPORTED_TYPES = [0, 1, 3, 4, 5, 8];
+	var FULL_SUPPORTED_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10];
+	var LITE_SUPPORTED_TYPES = [0, 1, 3, 4, 5, 8, 10];
 	var FULL_ONLY_TYPES = [6, 7, 9];
 
 	/* Authoritative 3.6.10 6-item control & action parity catalog for Issue #104 (#backup). */
@@ -129,7 +129,7 @@
 		{id: 'upload_ss_backup', aliasId: 'restore_ss_conf', kind: 'action', section: 'conflicts', label: '恢复配置', digestBound: true}
 	];
 
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_(?:json|password|passwd|pass|uuid|user|secret|token|param)_\d+$|^ss_basic_.*_pass$|^ss_basic_password$|^ss_basic_subscription_url$|^sslinks_login_password$|^sslinks_login_result$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|auth_data|uuid|publickey|public[_-]?key|private[_-]?key|privateKey|shortid|short[_-]?id|psk|pre[_-]?shared[_-]?key|preSharedKey|api[_-]?key|apiKey|subscribe[_-]?url|sub[_-]?url|sub_bak_url|naive_user|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|rss_protocol_param|trojan_uuid|xray_uuid|v2ray_uuid|v2ray_json|xray_json|tuic_json|naive_json|grantId|grant_id|credential|rawContent|raw_content|rawPayload|raw_payload|rawText|raw_text|rawLine|raw_line|rawBackup|raw_backup|rawUrl|raw_url|(^|[_.-])(pass|passwd|pwd|pw|auth|private|secret|token|uuid|grant)($|[_.-]))/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_(?:json|password|passwd|pass|uuid|user|secret|token|param|privkey|preshared_key|fm_pass|secret_key)_\d+$|^ss_basic_.*_(?:pass|privkey|preshared_key|secret_key)$|^ss_basic_password$|^ss_basic_subscription_url$|^sslinks_login_password$|^sslinks_login_result$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|auth_data|uuid|publickey|public[_-]?key|private[_-]?key|privateKey|privkey|shortid|short[_-]?id|psk|preshared|pre[_-]?shared[_-]?key|preSharedKey|api[_-]?key|apiKey|subscribe[_-]?url|sub[_-]?url|sub_bak_url|naive_user|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|finalmask|rss_protocol_param|trojan_uuid|xray_uuid|v2ray_uuid|v2ray_json|xray_json|tuic_json|naive_json|grantId|grant_id|credential|rawContent|raw_content|rawPayload|raw_payload|rawText|raw_text|rawLine|raw_line|rawBackup|raw_backup|rawUrl|raw_url|(^|[_.-])(pass|passwd|pwd|pw|auth|private|privkey|secret|token|uuid|grant|psk|fm_pass|fmpass)($|[_.-]))/i;
 	var B64_TEXT_CONFIG_KEY_RE = /^(ss_dnsmasq|ss_basic_smrt_|ss_basic_chng_|ss_basic_shunt_rules$|ss_wan_|ss_black_|ss_white_)/i;
 	var SAFE_DIGEST_OR_META_KEYS = [
 		'fileDigest', 'candidateDigest', 'inputDigest', 'preimageDigest', 'storageDigest', 'resourceDigest',
@@ -142,12 +142,12 @@
 	];
 	var AUTH_HEADER_RE = /(["']?Authorization["']?\s*[:=]\s*["']?)(?:Bearer|Basic|Token|Digest)\s+[^\s"',;}]+/gi;
 	var BEARER_BARE_RE = /\b(Bearer|Basic|Token)\s+[^\s,;"'<>}]+/gi;
-	var SHARE_URI_RE = /\b(?:ss|ssr|vmess|vless|trojan|naive\+https|naive\+quic|tuic|hysteria2|hy2|anytls):\/\/[^\s"'<>]+/gi;
+	var SHARE_URI_RE = /\b(?:ss|ssr|vmess|vless|trojan|naive\+https|naive\+quic|tuic|hysteria2|hy2|anytls|wg|wireguard|masque):\/\/[^\s"'<>]+/gi;
 	var CRED_HTTP_RE = /\b(https?:\/\/)([^@\s/]+)@/gi;
 	var HTTP_URI_RE = /\bhttps?:\/\/[^\s"'<>]+/gi;
 	var MASKED_HTTP_URI_RE = /^https?:\/\/[^/\s:?#@]+(?::\d+)?\/\[redacted\]$/i;
-	var QUERY_SECRET_RE = /([?&](?:token|access_token|auth|key|api[_-]?key|apiKey|private[_-]?key|privateKey|pass|password|passwd|secret|sig|signature|uuid|pwd|sub|obfs-password|pbk|sid|psk|pre[_-]?shared[_-]?key|preSharedKey|naive_user|rss_protocol_param|grant|grantId)=)([^&#\s"'<>]+)/gi;
-	var INLINE_SECRET_RE = /(["']?(?:password|passwd|passphrase|pass|hy2_pass|hy2_obfs_pass|naive_user|naive_pass|anytls_pass|rss_protocol_param|secret|token|access_token|auth_data|uuid|xray_uuid|v2ray_uuid|trojan_uuid|authorization|auth|cookie|publicKey|publickey|public[_-]?key|shortId|shortid|short[_-]?id|private[_-]?key|privateKey|api[_-]?key|apiKey|pbk|sid|psk|pre[_-]?shared[_-]?key|preSharedKey|pwd|pw|grantId|grant_id|subscribe[_-]?url|sub[_-]?url|sub_bak_url|ss_basic_subscription_url|ss_basic_password|rawUrl|raw_url)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,&;\s}"']+)/gi;
+	var QUERY_SECRET_RE = /([?&](?:token|access_token|auth|key|api[_-]?key|apiKey|private[_-]?key|privateKey|privkey|secretkey|pass|password|passwd|secret|sig|signature|uuid|pwd|sub|obfs-password|pbk|sid|psk|presharedkey|pre[_-]?shared[_-]?key|preSharedKey|fmpass|fm_pass|naive_user|rss_protocol_param|grant|grantId)=)([^&#\s"'<>]+)/gi;
+	var INLINE_SECRET_RE = /(["']?(?:password|passwd|passphrase|pass|hy2_pass|hy2_obfs_pass|naive_user|naive_pass|anytls_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|secretKey|preSharedKey|privkey|fmpass|fm_pass|rss_protocol_param|secret|token|access_token|auth_data|uuid|xray_uuid|v2ray_uuid|trojan_uuid|authorization|auth|cookie|publicKey|publickey|public[_-]?key|shortId|shortid|short[_-]?id|private[_-]?key|privateKey|api[_-]?key|apiKey|pbk|sid|psk|pre[_-]?shared[_-]?key|pwd|pw|grantId|grant_id|subscribe[_-]?url|sub[_-]?url|sub_bak_url|ss_basic_subscription_url|ss_basic_password|rawUrl|raw_url)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,&;\s}"']+)/gi;
 	var UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 	var SHA256_RE = /^[0-9a-f]{64}$/;
 	var CANON_ID_RE = /^[1-9][0-9]{0,8}$/;
@@ -1730,7 +1730,7 @@
 		var nb = nInfo.nodesById;
 		var idSet = {}, i, id, nd;
 		for (i = 0; i < nInfo.order.length; i++) idSet[nInfo.order[i]] = true;
-		var supTypes = edition === 'lite' ? ['0', '1', '3', '4', '5', '8'] : ['0', '1', '3', '4', '5', '6', '7', '8', '9'];
+		var supTypes = edition === 'lite' ? ['0', '1', '3', '4', '5', '8', '10'] : ['0', '1', '3', '4', '5', '6', '7', '8', '9', '10'];
 		var issues = [];
 		function addRecheckIssue(code, path) {
 			var rep = repairTargetForIssue(code, path);
@@ -2035,8 +2035,8 @@
 		/* Identity, capability, chain & base64 audits */
 		var identSeen = {}, dupIdentFound = false, missingIdentLocators = [], identConflicts = [], mergeConflicts = [];
 		var unsupportedIds = [], activeUnsupportedIds = [], badProtoFound = false;
-		var supTypeStrs = pkgType === 'lite' ? ['0', '1', '3', '4', '5', '8'] : ['0', '1', '3', '4', '5', '6', '7', '8', '9'];
-		var fullTypeStrs = ['0', '1', '3', '4', '5', '6', '7', '8', '9'];
+		var supTypeStrs = pkgType === 'lite' ? ['0', '1', '3', '4', '5', '8', '10'] : ['0', '1', '3', '4', '5', '6', '7', '8', '9', '10'];
+		var fullTypeStrs = ['0', '1', '3', '4', '5', '6', '7', '8', '9', '10'];
 		var cycleFound = false, deepFound = false, corruptB64Found = false;
 		var pureAaaaNodes = [];
 

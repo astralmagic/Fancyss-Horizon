@@ -155,14 +155,14 @@
 			if (proto === 'masque') {
 				if (mMode === 'warp') {
 					var mAddr = alt(mget(ex, 'masqueLocalAddr'), alt(mget(node, 'masque_local_addr'), mget(node, 'masqueLocalAddr')));
-					if (mAddr !== null && mAddr !== undefined && nstr(mAddr) !== '') v6Ready = l3AddrListHasV6(mAddr);
+					v6Ready = (mAddr !== null && mAddr !== undefined && nstr(mAddr) !== '') ? l3AddrListHasV6(mAddr) : false;
 				} else {
 					var mStack = nstr(alt(mget(ex, 'masqueIpStack'), alt(mget(node, 'masque_ip_stack'), mget(node, 'masqueIpStack')))).toLowerCase();
 					if (mStack === 'v4only') v6Ready = false;
 				}
 			} else {
 				var wAddr = alt(mget(ex, 'wgLocalAddr'), alt(mget(node, 'wg_local_addr'), mget(node, 'wgLocalAddr')));
-				if (wAddr !== null && wAddr !== undefined && nstr(wAddr) !== '') v6Ready = l3AddrListHasV6(wAddr);
+				v6Ready = (wAddr !== null && wAddr !== undefined && nstr(wAddr) !== '') ? l3AddrListHasV6(wAddr) : false;
 			}
 		}
 		var mtuRaw = alt(mget(ex, 'wgMtu'), alt(mget(node, 'wg_mtu'), mget(node, 'wgMtu')));
