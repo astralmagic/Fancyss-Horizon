@@ -16,7 +16,7 @@
             repair:!r.entered ? 'acl' : r.action === 'blocked' ? 'roles' : r.source === 'system' ? 'failover' : 'rules'};
     }
     function key(req, route) {
-        return Routes.canon([req,route.acl,route.rule,route.action,route.path,route.source]);
+        return Routes.canon([req,route.acl,route.rule,route.action,route.path,route.source,route.loaded,route.revision]);
     }
     function inspect(req, table, observations, now, maxAge) {
         var r = trace(req,table);
@@ -33,6 +33,20 @@
         });
         view.clientVerified = view.client === 'ok';
         return view;
+    }
+    // Resolve both families against one snapshot. Do not infer either leg
+    // from the other, or reinterpret an IP literal as a domain.
+    function inspectBoth(req,table,observations,now,maxAge) {
+        if (!Routes.checkTraceRequestData(req) || !table || req.device.address !== null ||
+            !req.device.domain || /^[0-9.]+$/.test(req.device.domain) || req.device.domain.indexOf(':') !== -1) return null;
+        return ['4','6'].map(function(family) {
+            var dev = {};
+            Object.keys(req.device).forEach(function(k) { dev[k] = req.device[k]; });
+            dev.family = family;
+            var query = {tableId:req.tableId,epoch:req.epoch,device:dev};
+            var view = inspect(query,table,observations && observations[family],now,maxAge);
+            return {family:family,route:view.route,installed:view.installed,request:view.request,client:view.client};
+        });
     }
     function aggregate(rows) {
         var byTag = Object.create(null), count = 0, up = 0, down = 0;
@@ -153,7 +167,9 @@
             if (!req || !res || !timing || typeof req.url !== 'string' || req.url.length > 8192 ||
                 typeof row.serverIPAddress !== 'string' || typeof row.startedDateTime !== 'string' ||
                 !/(Z|[+-]\d\d:\d\d)$/.test(row.startedDateTime) || row._fromCache || row._fromServiceWorker ||
-                res._fromCache || res._fetchedViaServiceWorker || res._transferSize === 0 ||
+                row._fromDiskCache || row._fromMemoryCache || res._fromCache || res._fromDiskCache ||
+                res._fromMemoryCache || res._fromServiceWorker || res._fetchedViaServiceWorker ||
+                (res._transferSize !== undefined && (!Routes.isUint(res._transferSize) || !res._transferSize)) ||
                 !Routes.isUint(res.status) || res.status < 200 || res.status > 599 ||
                 (res.status >= 300 && res.status < 400) || res.redirectURL ||
                 ![row.time,timing.send,timing.wait,timing.receive].every(function(n) {
@@ -166,7 +182,7 @@
                 ip = row.serverIPAddress;
                 if (ip.indexOf(':') !== -1) {
                     if (target.family !== '6' || !/^[0-9a-f:.]+$/i.test(ip)) return;
-                    new URL('https://[' + ip + ']/');
+                    if (/^\[::ffff:/i.test(new URL('https://[' + ip + ']/').hostname)) return;
                 } else if (target.family !== '4' || !/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip) ||
                     new URL('https://' + ip).hostname !== ip) return;
             } catch (ignore) { return; }
@@ -211,5 +227,5 @@
         }
         return {run:run,cancel:function() { if (active) active.cancel(); }};
     }
-    return {terminalSummary:terminalSummary,browserControl:browserControl,routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, aggregate:aggregate, session:session};
+    return {terminalSummary:terminalSummary,browserControl:browserControl,routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, inspectBoth:inspectBoth, aggregate:aggregate, session:session};
 }));
