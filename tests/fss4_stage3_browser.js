@@ -62,7 +62,7 @@ async function exerciseStage3(id) {
             root.textContent.includes('系统检测未知') && !root.textContent.includes('国外 IPv4 失败'),root.textContent);
     } else if (id === 'b36-dual') {
         const R=Fss4Routes, epoch=R.makeEpoch();
-        const snapshot={epoch,snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
+        const snapshot={epoch,loadedEvidence:{...epoch,verified:true,readback:true},snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
             refs:['system','fallback'].map(role=>({owner:role==='system'?'sys':'def',role,family:'both',binding:'fixed',
                 uid:'N:1',locator:1,active:true,front:'inherit',frontUid:null})),
             rules:[],kv:{ss_basic_mode:'7'},acl:{mainMode:7,rows:[]},capabilities:{udp:true,ext:true,mangle:true}};
@@ -242,7 +242,7 @@ async function exerciseStage3(id) {
         ok(root.textContent.includes('缺少同代回执') && !root.textContent.includes('12 / 12'),'discard stale');
     } else if (id === 'b33-probe') {
         const R=Fss4Routes, epoch=R.makeEpoch();
-        const snapshot={epoch,snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
+        const snapshot={epoch,loadedEvidence:{...epoch,verified:true,readback:true},snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
             refs:['system','fallback'].map(role=>({owner:role==='system'?'sys':'def',role,family:'both',binding:'fixed',
                 uid:'N:1',locator:1,active:true,front:'inherit',frontUid:null})),
             rules:[],kv:{ss_basic_mode:'7'},acl:{mainMode:7,rows:[]},capabilities:{udp:true,ext:true,mangle:true}};
