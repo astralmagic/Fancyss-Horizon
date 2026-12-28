@@ -19,6 +19,10 @@ for(const patch of [{startedDateTime:new Date(now-300000).toISOString()},{time:5
 }
 assert.equal(read([{...row,serverIPAddress:'2001:db8::7',response:{status:204,httpVersion:'h3'}}],
     {...target,family:'6',protocol:'udp'}).matches,1);
+for (const res of [{_fromMemoryCache:true},{_fromDiskCache:true},{_fromServiceWorker:true},{_transferSize:-1}]) {
+    assert.equal(read([{...row,response:{...row.response,...res}}]).matches,0);
+}
+assert.equal(read([{...row,serverIPAddress:'::ffff:192.0.2.17'}],{...target,family:'6'}).matches,0);
 assert.equal(D.terminalSummary('{',target,now),null);
 assert.equal(read(Array(4097).fill(null)),null);
 async function main(){
