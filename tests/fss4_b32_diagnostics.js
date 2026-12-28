@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const M = require('../fancyss/res/fss4-diagnostics');
 const R=require('../fancyss/res/fss4-routes');
 const epoch=R.makeEpoch();
-const snapshot={epoch,snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
+const snapshot={epoch,loadedEvidence:{...epoch,verified:true,readback:true},snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
     refs:['system','fallback'].map(role=>({owner:role==='system'?'sys':'def',role,family:'both',binding:'fixed',uid:'N:1',locator:1,active:true,front:'inherit',frontUid:null})),
     rules:[],kv:{ss_basic_mode:'7'},acl:{mainMode:7,rows:[]},capabilities:{udp:true,ext:true,mangle:true}};
 const det=R.computeRoutesCompileDetailed(R.makeCompileData({view:'loaded'}),snapshot);
@@ -86,3 +86,26 @@ async function probes() {
     assert.equal(await M.createProbe(()=>Promise.reject(new Error('offline')),current).run(),'failed');
 }
 probes().then(()=>console.log('PASS #91 single-flight probe')).catch(e=>{console.error(e);process.exitCode=1;});
+
+for(const change of [{family:'6'},{status:'blocked'},{reason:'WAN6_PENDING'},{canProbe:false},{label:'not_entered'}]) {
+    const mismatch={...client,route:{...route,...change}};
+    assert.equal(view(mismatch).client,'expired');
+    const flow=M.session(), task=flow.begin(req,table,99);
+    assert.equal(flow.receive({...mismatch,kind:'request',id:task.id},req,table,101),false);
+    assert.ok(flow.receive({...reply,id:task.id},req,table,101));
+    assert.equal(flow.receive({...reply,id:task.id},req,table,101),false);
+}
+for(const change of [{verified:false},{readback:false},{runEpoch:42},{wanEpoch:42},{bootId:'other'},{loadedRevision:11}]) {
+    const stale={...table,loadedEvidence:{...snapshot.loadedEvidence,...change}};
+    assert.equal(M.trace(req,stale).loaded,false);
+    assert.equal(M.session().begin(req,stale,101),null);
+    assert.equal(M.inspect(req,stale,{client},101,50).clientVerified,false);
+}
+const predicted=R.computeRoutesCompileDetailed(R.makeCompileData({view:'loaded'}),{...snapshot,loadedEvidence:null}).table;
+assert.equal(predicted.evidence,'predicted');
+const request=R.makeTraceData({tableId:predicted.tableId});
+assert.ok(M.inspectBoth(request,predicted,{},101,50).every(v=>!v.route.loaded && !v.route.canProbe));
+assert.deepEqual(M.aggregate([{...row,epoch},{...row,epoch:{...epoch,runEpoch:42},at:2,up:99},
+    {...row,tag:'old'}],epoch),{targets:1,upload:0,download:5});
+assert.equal(M.aggregate([row,{...row,up:3}]).upload,null);
+console.log('PASS #91 loaded evidence and sample isolation');
