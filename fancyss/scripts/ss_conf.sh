@@ -225,6 +225,9 @@ clear_ss_config_storage(){
 }
 
 remove_now(){
+	# ss_base.sh 导出的旧值不会随 DBus 清空而消失。保留用户已保存的热切偏好，缺键不启用。
+	local hot_switch_before_reset
+	hot_switch_before_reset="$(dbus get ss_basic_xray_node_hot_switch)"
 	# 1. 关闭插件
 	echo_date "开始清空科学上网配置..."
 	echo_date "清空配置前先关闭科学上网..."
@@ -246,6 +249,11 @@ remove_now(){
 	[ -z "${ss_basic_proxy_ipv6_outbound}" ] && dbus set ss_basic_proxy_ipv6_outbound=follow
 	[ -z "${ss_basic_proxy_ipv6_priority}" ] && dbus set ss_basic_proxy_ipv6_priority=override
 	[ -z "${ss_basic_node_ipv4_only}" ] && dbus set ss_basic_node_ipv4_only=0
+	if [ "${hot_switch_before_reset}" = "1" ]; then
+		dbus set ss_basic_xray_node_hot_switch=1
+	else
+		dbus set ss_basic_xray_node_hot_switch=0
+	fi
 	[ -z "${ss_basic_block_webrtc}" ] && dbus set ss_basic_block_webrtc=0
 	[ -z "${ss_basic_block_webrtc_action}" ] && dbus set ss_basic_block_webrtc_action=reject
 	[ -z "${ss_basic_block_webrtc_ports}" ] && dbus set ss_basic_block_webrtc_ports=common

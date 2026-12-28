@@ -36,7 +36,7 @@
 ### 3.3 40 组内置合集清单与真实素材核算
 
 - 直接读取实装 `SHUNT_PRESET_MANIFEST`（全部 40 组内置合集，支持按名称、ID、别名与描述搜索），过滤混入的定制项。
-- 分离展示三类元数据：清单展示条数（`manifestCounts`，如当前 `google-cn` 104/0、`chnlist` 107927/7779、`gfw` 6635/0、`ai` 241/0、`claude` 42/0；同时兼容 3.6.10 基线清单 `chnlist` 107975/7772）、文件去重实数（`canonicalCounts`，如 `ai.txt` 243、`claude.txt` 44）以及素材版本/每文件 SHA-256 摘要/来源。清单展示数与文件去重行数差异归类为 `dedup_difference_normal`，绝不误判为安装包损坏；仅在缺失同合集兄弟文件（如 `chnlist` 缺 `ip:private`）或完整校验模式缺失时标记 `missing_asset`。
+- 分离展示三类元数据：清单展示条数（`manifestCounts`，如当前 `google-cn` 104/0、`chnlist` 107865/7783、`gfw` 6666/0、`ai` 241/0、`claude` 42/0；同时兼容 3.6.10 基线清单 `chnlist` 107975/7772）、文件去重实数（`canonicalCounts`，如 `ai.txt` 243、`claude.txt` 44）以及素材版本/每文件 SHA-256 摘要/来源。清单展示数与文件去重行数差异归类为 `dedup_difference_normal`，绝不误判为安装包损坏；仅在缺失同合集兄弟文件（如 `chnlist` 缺 `ip:private`）或完整校验模式缺失时标记 `missing_asset`。
 - 点击已被现有规则引用的内置合集时，直接高亮定位既有规则（`highlight_existing`），不静默创建重复规则。
 - 资源刷新隔离：基础规则更新（`kind: 'base_rules'`）绝不虚增分流素材版本或摘要；分流素材更新（`kind: 'shunt_assets'`）中若合集被移除或改名，即使新清单存在同名显示标签，也只将引用规则标为 `pending_repair` 由用户显式修复（支持 `rebind`、**`disable` 解除预检阻断** 或 `delete`），**绝不按显示名自动改绑，也绝不自动重排用户规则**。
 

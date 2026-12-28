@@ -644,8 +644,8 @@ function testAll40BuiltInPresetsAssetAccountingAndRepair() {
 	assert.match(byId['ai'].assetInfo.fileDigests['site:ai'], /^[0-9a-f]{64}$/, 'per-file SHA-256 digest recorded for site:ai');
 	assert.match(byId['chnlist'].assetInfo.fileDigests['ip:private'], /^[0-9a-f]{64}$/, 'per-file SHA-256 digest recorded for ip:private');
 	assert.deepEqual([byId['google-cn'].manifestCounts.site, byId['google-cn'].manifestCounts.ip], [104, 0]);
-	assert.deepEqual([byId['chnlist'].manifestCounts.site, byId['chnlist'].manifestCounts.ip], [107927, 7779]);
-	assert.deepEqual([byId['gfw'].manifestCounts.site, byId['gfw'].manifestCounts.ip], [6635, 0]);
+	assert.deepEqual([byId['chnlist'].manifestCounts.site, byId['chnlist'].manifestCounts.ip], [107865, 7783]);
+	assert.deepEqual([byId['gfw'].manifestCounts.site, byId['gfw'].manifestCounts.ip], [6666, 0]);
 	assert.deepEqual([byId['ai'].manifestCounts.site, byId['ai'].canonicalCounts.site], [241, 243]);
 	assert.deepEqual([byId['claude'].manifestCounts.site, byId['claude'].canonicalCounts.site], [42, 44]);
 	for (const id of ['ai', 'claude', 'chnlist', 'gfw']) {

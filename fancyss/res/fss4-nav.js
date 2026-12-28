@@ -288,6 +288,7 @@ var CURATED_FIELDS = [
 	{ fieldId: "ss_file", pageId: "backup-restore", title: "恢复 fancyss 配置文件", label: "备份恢复文件", legacyTab: 9, aliases: ["恢复配置", "上传备份", "备份恢复"], condition: "选择备份文件后需点击原“恢复配置”按钮才会执行恢复；切页不自动上传。" },
 	{ fieldId: "ss_reboot_check", pageId: "cron-reboot", title: "插件定时重启设定", label: "定时重启", legacyTab: 9, aliases: ["重启计划", "定时任务"], condition: "由本页原“保存设置”按钮单独提交计划，不携带其他页草稿。" },
 	{ fieldId: "ss_basic_tfo", pageId: "perf-startup", title: "TCP Fast Open", label: "TCP Fast Open", legacyTab: 9, aliases: ["tfo", "fast open"], condition: "性能选项，保留原键值。" },
+	{ fieldId: "ss_basic_xray_node_hot_switch", pageId: "perf-startup", title: "Xray 节点无重启热切", label: "节点热切", legacyTab: 9, aliases: ["快速切换", "节点热切"], condition: "非分流模式，需验证同核心、前置链及运行能力。缺键默认关闭。" },
 	{ fieldId: "ss_basic_shunt_hot_reload", pageId: "perf-startup", title: "Xray 热重载", label: "热重载", legacyTab: 9, aliases: ["热重载"], condition: "独立 IPv6 入口时修改规则会完整重启；原提示保留。" },
 	{ fieldId: "ss_basic_lt_cru_opts", pageId: "latency-test", title: "定时测试节点延迟", label: "定时延迟测试", legacyTab: 1, aliases: ["定时测速", "测速网址"], condition: "位于延迟测试设置浮层；点击本页“延迟测试设置”按钮后编辑，定位不自动弹出或保存。" }
 ];
@@ -715,7 +716,7 @@ function classifyLegacyRow(tableId, row, getAttr) {
 		if (infoHas(info, "ss_basic_node_ipv4_only") || infoHas(info, "ss_basic_proxy_newb")) return "dns-plan";
 		if (infoPrefix(info, "ss_basic_block_webrtc")) return "webrtc";
 		if (infoHas(info, "ss_basic_status_mode")) return "check-settings";
-		if (infoHas(info, "ss_basic_mcore") || infoHas(info, "ss_basic_tfo") || infoHas(info, "ss_basic_shunt_hot_reload") ||
+		if (infoHas(info, "ss_basic_mcore") || infoHas(info, "ss_basic_tfo") || infoHas(info, "ss_basic_shunt_hot_reload") || infoHas(info, "ss_basic_xray_node_hot_switch") ||
 			infoHas(info, "ss_basic_nonetcheck") || infoHas(info, "ss_basic_nochnipcheck") ||
 			infoHas(info, "ss_basic_nofrnipcheck") || infoHas(info, "ss_basic_noruncheck")) return "perf-startup";
 		return "perf-startup";
