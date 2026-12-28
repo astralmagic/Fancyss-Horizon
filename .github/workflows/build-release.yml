@@ -470,6 +470,8 @@ jobs:
         run: |
           python3 tests/test_m0_candidate.py -v
           python3 scripts/fss4_candidate.py packages > packages/m0-candidate.json
+          python3 tests/test_fss4_m1_intake.py -v
+          python3 tests/fss4_m1_intake.py packages --prepare
 
       - name: Upload HND packages
         uses: actions/upload-artifact@v4
@@ -482,6 +484,8 @@ jobs:
             packages/fancyss_hnd_v8_lite.tar.gz
             packages/version.json.js
             packages/m0-candidate.json
+            packages/m1-intake.json
+            packages/m1-comparison.json
           retention-days: 7
 
   fss4-tests:
