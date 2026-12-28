@@ -58,3 +58,7 @@
 | 源码与单元测试（Linux Podman） | 已测（通过） | `node --check`、`tests/fss4_backup.js`、`tests/fss4_backup_ui.js`（default / BusyBox / BusyBox applets 实壳联动）、`tests/fss4_page_backup_ui.js`、`tests/fss4_nav.js`、`tests/fss4_page_maintenance.js`、`tests/proxy_form_save.js`、`tests/node_edit_save.js`、`tests/test_security_fixes.py` |
 | 四包构建与打包回归（Linux Podman） | 已测（通过） | `sh -n build.sh && bash -n build.sh`、`tests/test_fss4_roles.py`、`tests/test_fss4_acceptance_baseline.py`、`tests/test_fss4_maintenance.py`（HND / HND v8 Full & Lite 四包 allowlist、`fss4-backup.js` + `fss4-backup-ui.js` 字节一致、`ss_fss4_backup.sh` 排除、15 shards / 17 ≤ 20 PR 并发任务） |
 | 实机运行加载与硬件验收（Router Hardware） | **未测** | 需真机 HND / HND v8 固件环境单独记录提交、包摘要、机型固件、存储格式与恢复证据 |
+
+## M2 文件切换与预检
+
+选择或拖入新文件时，立即撤销旧恢复计划和有损确认。等待读取也视为未完成编辑。取消、保留当前配置或重新选取其他已暂存文件后，旧读取结果不再生效。暂存及预检须与所选文件的摘要、字节数和格式相符，预检句柄必须匹配。远端计划须匹配范围、版本、运行代际及文件摘要或清空方式。无有效回执时停止，保留原配置，重新预检。已发出任务仍走原号查询。
