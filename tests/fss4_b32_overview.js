@@ -63,3 +63,49 @@ assert.equal(bad.stage('x',1).baseRevision,4);
 assert.equal(bad.imported({...r,handle:'x',previousRevision:4,savedRevision:4.5}),false);
 assert.equal(bad.imported({...r,handle:'x',previousRevision:4,savedRevision:5,nodes:[one,one]}),false);
 console.log('PASS #85 overview');
+
+for (const change of [{savedRevision:8},{nodes:[]},{nodes:[null]},{nodes:[one,two]},
+    {nodes:[{...one,uid:' A'}]},{rolesUnchanged:false},{serviceRunning:true},{serviceStarted:'0'}]) {
+    const wizard=M.start({revision:3,enabled:false});
+    wizard.stage('a',1);
+    assert.equal(wizard.imported({...r,...change}),false);
+    assert.equal(wizard.view().revision,3);
+}
+for (const change of [{savedRevision:3},{externalDrift:true},{guardState:'protected'},
+    {loaded:{...live,loadedVerified:0}},{startFailed:'false'}]) {
+    assert.equal(M.overview({...x,...change}).state,'unknown');
+    assert.equal(M.toggle({...x,...change},false),null);
+}
+const I=require('../fancyss/res/fss4-imports'), N=require('../fancyss/res/fss4-network');
+function fixture(schema){
+    const center=I.createImportsCenter({kv:{ss_basic_enable:'0'},schema,serviceRunning:false,savedRevision:12,edition:'full'});
+    const content='vless://'+require('node:crypto').randomUUID()+'@test.invalid:443?security=tls&type=tcp#test';
+    center.ingestFile({name:'a.txt',content,size:content.length});
+    const v=center.getViewModel().file;
+    const r=center.confirmImport({source:'file',planId:v.pendingPlanId,inputGeneration:v.inputGeneration,inputDigest:v.inputDigest});
+    assert.equal(r.ok,true);
+    return center;
+}
+for(const schema of [1,2]) {
+    const center=fixture(schema), vm=center.getViewModel(), saved=center.getSavedNodes(), capability=N.capabilityForProtocol;
+    const from=M.savedImport(vm,saved,capability);
+    assert.deepEqual(from,{revision:13,enabled:false,nodes:[{...one,uid:saved[0].uid}]});
+    const wizard=M.start(from), input={...p,revision:13,system:saved[0].uid};
+    const proposal=wizard.preview(input);
+    assert.equal(proposal.writes,0);
+    wizard.cancel();
+    const approval={...confirm,plan:proposal.plan};
+    assert.equal(wizard.confirm(approval,13),null);
+    wizard.preview(input);
+    assert.equal(wizard.confirm({...approval,outletConfirmed:false},13),null);
+    wizard.preview(input);
+    assert.equal(wizard.confirm(approval,13).requiresTransaction,true);
+    assert.equal(wizard.confirm(approval,13),null);
+    assert.equal(center.getViewModel().serviceRunning,false);
+    assert.deepEqual(center.getSavedNodes(),saved);
+    for(const mismatch of [{serviceStarted:true},{rolesUnchanged:false},{savedRevision:11},{refsGraphVerified:false},
+        {loadedRevision:13},{importedCount:2},{importedNodes:[null]},{postImportReturn:null}])
+        assert.equal(M.savedImport({...vm,lastImportResult:{...vm.lastImportResult,...mismatch}},saved,capability),null);
+    assert.equal(M.savedImport(vm,[{...saved[0],locator:2}],capability),null);
+}
+console.log('PASS #99 -> #85 saved-only import and explicit activation rehearsal');
