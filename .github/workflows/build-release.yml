@@ -709,6 +709,7 @@ jobs:
               FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_cron_core.js
               node tests/fss4_page_cron_core.js
               node tests/fss4_dns_exec.js
+              node tests/fss4_dns_node_answers.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DNS_EXEC_JS_BUSYBOX=1 node tests/fss4_dns_exec.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DNS_EXEC_JS_BUSYBOX=1 node tests/fss4_dns_exec.js
               node tests/fss4_backup_ui.js
