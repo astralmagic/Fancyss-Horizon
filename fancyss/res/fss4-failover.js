@@ -61,10 +61,13 @@
         return result;
     }
     function evaluate(x, req, ctx) {
+        if (!x || !req || !Array.isArray(x.refs) || x.refs.some(function(r) {return !r;}) ||
+            !Array.isArray(x.nodes) || x.nodes.some(function(n) {return !n;})) return {preview:null,writes:0,handoff:null};
         var preview = rehearse(x,req.policy);
         var held = {preview:preview,writes:0,handoff:null};
         if (!preview.eligible || !Health.checkEvaluateData(req) || !Health.epochStrictMatches(x.epoch,req.epoch) ||
             req.system !== x.system || !ctx || ctx.shunt !== x.shunt || ctx.system !== x.system ||
+            (ctx.schema !== undefined && ctx.schema !== Number(x.schema)) ||
             !ctx.policy || Health.canon(ctx.policy) !== Health.canon(req.policy) || !ctx.grant ||
             ctx.grant.grantId !== x.grantId || ctx.grant.policyVersion !== x.epoch.savedRevision ||
             ctx.nowMs !== req.nowMs || Health.canon(ctx.order || []) !== Health.canon(req.order) ||
@@ -106,6 +109,7 @@
             follows.some(function(token) {
                 var check = ctx.followVerifications && ctx.followVerifications[token];
                 return !check || check.ok !== true || check.landingUid !== node.uid ||
+                    String(check.family) !== token.slice(token.lastIndexOf('.')+1) ||
                     !Array.isArray(check.path) || check.path[check.path.length-1] !== node.uid ||
                     !proof.followPathDigests || !proof.followPathDigests[token];
             })) return held;
@@ -116,6 +120,7 @@
         var system = find(x.nodes,'uid',x.system), backup = find(x.nodes,'uid',inspect(x).backup);
         if (!system || find(x.nodes,'locator',system.locator) !== system || (req.policy.strategy === 'backup' && (!backup || backup.uid !== node.uid))) return held;
         var swap = req.policy.strategy === 'backup';
+        if (swap && Health.readFailoverBackupIdentity(x.kv,x.schema) !== backup.uid) return held;
         var handoff = ShuntExec.buildFailoverHandoff({schema:Number(x.schema), grantId:x.grantId,epoch:x.epoch,
             candidate:node, candidateChainVerified:true, verifiedPathDigest:v.verifiedPathDigest,
             currentSystemUid:x.system, currentSystemLocator:system.locator,
@@ -127,7 +132,8 @@
         // #124 also exposes legacy aliases. Preview only the active storage and authorized roles.
         handoff.changes = handoff.changes.filter(function(c) {
             if (c.field === 'shunt.runner') return true;
-            if (handoff.schema === 1) return c.field === 'ssconf_basic_node' || (swap && c.field === 'ss_failover_s4_3');
+            if (handoff.schema === 1) return c.field === 'ssconf_basic_node' ||
+                (swap && (c.field === 'ss_failover_s4_3' || c.field === 'fss_failover_node_identity'));
             return c.field === 'fss_node_current' || c.field === 'fss_node_current_identity' ||
                 (swap && (c.field === 'fss_node_failover_backup' || c.field === 'fss_node_failover_identity'));
         });

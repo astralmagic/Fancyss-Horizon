@@ -1142,6 +1142,7 @@ class Fss4HealthReviewTests(unittest.TestCase):
             {"field": "shunt.runner", "before": "hot", "after": "failover"},
             {"field": "ssconf_basic_node", "before": "2", "after": "8"},
             {"field": "ss_failover_s4_3", "before": "8", "after": "2"},
+            {"field": "fss_failover_node_identity", "before": "A:u8", "after": "A:u2"},
         ])
 
         # Shell parity: hl_append_event 256-entry & 256-KiB eviction!
