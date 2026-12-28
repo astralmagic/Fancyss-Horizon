@@ -9896,14 +9896,6 @@ function save() {
 				apply_dialer_proxy_to_node_bag(dbus, node_sel, mainDialerVal);
 			}
 		}
-		var curGlobalMode = E("ss_basic_mode") ? String(E("ss_basic_mode").value || "") : "";
-		var savedGlobalMode = String(db_ss["ss_basic_mode"] || "");
-		var preservedNodeMode = get_node_persistent_mode(node_sel);
-		if (curGlobalMode == "7" || (curGlobalMode == savedGlobalMode && preservedNodeMode)) {
-			dbus["ssconf_basic_mode_" + node_sel] = preservedNodeMode || curGlobalMode;
-		} else {
-			dbus["ssconf_basic_mode_" + node_sel] = curGlobalMode;
-		}
 		}
 	// show different title when subscribe
 	if(E("ss_basic_enable").checked){
