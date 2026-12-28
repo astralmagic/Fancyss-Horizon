@@ -473,6 +473,7 @@ jobs:
           python3 tests/test_fss4_m1_intake.py -v
           python3 tests/fss4_m1_intake.py packages --prepare
           python3 tests/fss4_m2_rehearsal.py packages > packages/m2-rehearsal.json
+          python3 tests/fss4_m3_rehearsal.py packages > packages/m3-rehearsal.json
 
       - name: Upload HND packages
         uses: actions/upload-artifact@v4
@@ -488,6 +489,7 @@ jobs:
             packages/m1-intake.json
             packages/m1-comparison.json
             packages/m2-rehearsal.json
+            packages/m3-rehearsal.json
           retention-days: 7
 
   fss4-tests:

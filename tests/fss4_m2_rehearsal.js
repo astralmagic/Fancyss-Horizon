@@ -260,8 +260,7 @@ const cases = {
         assert.deepEqual(JSON.parse(kv.ss_basic_shunt_rules), [netflix]);
     },
 };
-const report = {};
-for (const schema of [1,2]) {
+function fixture(schema, edition) {
     const kv = {ss_basic_mode:'7', ss_basic_enable:'1', ss_basic_dns_plan:'1', ss_basic_proxy_ipv6:'1',
         ss_basic_dns_hijack:'1', ss_basic_shunt_default_node:'1', fss_data_schema:String(schema)};
     kv[schema===1?'ssconf_basic_node':'fss_node_current'] = '1';
@@ -272,12 +271,19 @@ for (const schema of [1,2]) {
         if (schema===2) kv['fss_node_'+id] = JSON.stringify({...row,_id:id});
         else for (const [k,v] of Object.entries(row)) kv['ssconf_basic_'+k+'_'+id] = v;
     }
-    const base = {kv, snapshotId:'R12', epoch, manifest, schema, edition:process.argv[3] || 'full',
+    return {kv, snapshotId:'R12', epoch, manifest, schema, edition,
         nodes, rules:[netflix], entry6:true, fallback, global6:{mode:'node',locator:5,targetUid:'N:u5',identity:'u5'}};
-    report[schema] = [];
-    for (const [name,check] of Object.entries(cases)) {
-        check(structuredClone(base));
-        report[schema].push(name);
-    }
 }
-console.log(JSON.stringify(report));
+module.exports = {cases, fixture};
+if (require.main === module) {
+    const report = {};
+    for (const schema of [1,2]) {
+        const base = fixture(schema, process.argv[3] || 'full');
+        report[schema] = [];
+        for (const [name,check] of Object.entries(cases)) {
+            check(structuredClone(base));
+            report[schema].push(name);
+        }
+    }
+    console.log(JSON.stringify(report));
+}
