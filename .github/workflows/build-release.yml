@@ -680,6 +680,10 @@ jobs:
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ACL_EDITOR_JS_BUSYBOX=1 node tests/fss4_acl_editor.js
               node tests/fss4_page_acl_editor.js
               node tests/fss4_subscribe.js
+              sh -n tests/fixtures/fss4_profile.sh
+              python3 tests/test_fss4_profile.py -v
+              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_profile.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_profile.py -v
               node tests/fss4_page_subscribe.js
               node tests/fss4_dualstack.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DUALSTACK_JS_BUSYBOX=1 node tests/fss4_dualstack.js

@@ -78,7 +78,7 @@ Allowed status values are strictly `pass`, `fail`, `untested`, and `not_applicab
 | Phase 4 (`#93` release gate; PR1 scaffold + cross-page CI pass) | 1 untested | 1 untested | 1 untested | 1 untested |
 | **Total (30 sub-issues)** | **24 pass / 6 untested** | **22 pass / 2 N/A / 6 untested** | **30 untested** | **30 untested** |
 
-Note: Within the 80 Phase 0 cases, `S107-10` (`profile:A` save/sync) remains honestly marked `untested` for the shell executor (`ss_fss4_change.sh` mock scope) even though the `#98` JS workbench (`tests/fss4_subscribe.js`) passes; `S108-05..08` / `S108-20` mark `packaged: "not_applicable"` because live DNS/shunt execution exercises unpackaged mock executors (`ss_fss4_dns.sh`/`ss_fss4_shunt.sh`).
+S107-10 now passes the source replay in both schemas. The test registers only `profile:A` through the #107 router. Save changes only the watched weekday and queues nothing. Sync persists one restricted job, preserves the IPv6 draft (41) and does not advance loadedRevision. Unregistered scopes, cross-profile edits and stale previews fail closed. The fixture under `tests/fixtures` is excluded from packages. Device behavior remains untested. The same package exception applies to `S108-05..08` / `S108-20` because live DNS/shunt execution exercises unpackaged mock executors (`ss_fss4_dns.sh`/`ss_fss4_shunt.sh`).
 
 Release Gate Verdict: **`BLOCKED`** (`phase3_incomplete`, `real_router_hardware_untested`, `performance_thresholds_unconfirmed`).
 
