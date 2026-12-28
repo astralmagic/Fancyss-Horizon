@@ -2512,31 +2512,35 @@
         "unrelatedWrites": 0,
         "pending6": 41
       },
-      "observed": "untested in shell (SCOPE_DENIED pending #98)",
-      "diff": "pending_issue_98",
+      "observed": "schema1/2 mock registry: saveDownloads=0, syncJobs=1, unrelatedWrites=0, pending6=41",
+      "diff": "none_in_source",
       "evidence": {
         "sourceTests": [
-          "tests/fss4_change.js"
+          "tests/fss4_change.js",
+          "tests/test_fss4_profile.py",
+          "tests/fss4_subscribe.js"
         ],
         "runtimeEvidencePath": "",
         "hardwareEvidencePath": ""
       },
       "evidenceTests": [
-        "tests/fss4_change.js"
+        "tests/fss4_change.js",
+        "tests/test_fss4_profile.py",
+        "tests/fss4_subscribe.js"
       ],
       "verificationColumns": {
-        "schemaValidation": "untested",
-        "adapterUnit": "untested",
+        "schemaValidation": "pass",
+        "adapterUnit": "pass",
         "packagedRegression": "not_applicable",
         "hardware": "untested"
       },
       "layers": {
-        "source": "untested",
+        "source": "pass",
         "packaged": "not_applicable",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "notes": "Phase 2 #98 JS workbench (tests/fss4_subscribe.js) passes source and packaged checks; shell ss_fss4_change.sh mock scope still returns SCOPE_DENIED so S107-10 stays honestly untested at shell layer."
+      "notes": "S107-10 uses the restricted test plugin profile:A only. Sync enqueues one mock task and never reports a download or a loaded revision. Unregistered scopes still fail. No packaged executor or router credit."
     },
     {
       "id": "S107-11",
