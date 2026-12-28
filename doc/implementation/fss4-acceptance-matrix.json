@@ -633,7 +633,7 @@
         "tests/test_fss4_update.py",
         "tests/fss4_b32_live.js"
       ],
-      "notes": "Trusted read-only collection and five-segment query projection. Isolated installer registration and handoff checks. Full recovery remains simulated. Installer activation and device recovery not verified. Per-task receipts and reconstruction of a private recovery tree. Boot comparison and isolated recovery activation with replay checks."
+      "notes": "Trusted read-only collection and five-segment query projection. Isolated installer registration and handoff checks. Full recovery remains simulated. Installer activation and device recovery not verified. Per-task receipts and reconstruction of a private recovery tree. Boot comparison and isolated recovery activation with replay checks. Read back current enable intent and both Xray listeners separately from the historical receipt."
     },
     {
       "issue": 105,
@@ -687,7 +687,7 @@
         "tests/test_fss4_health.py",
         "tests/fss4_b32_live.js"
       ],
-      "notes": "Both storage schemas, identity checks, shared settings and server-side worker with isolated state. No production policy persistence or automatic cutover verified. Snapshot binding and transaction dispatch use isolated fixtures. Producer identity and generation-bound reconciliation."
+      "notes": "Both storage schemas, identity checks, shared settings and server-side worker with isolated state. No production policy persistence or automatic cutover verified. Snapshot binding and transaction dispatch use isolated fixtures. Producer identity and generation-bound reconciliation. Compare cycle start and file timestamps with both process generations."
     },
     {
       "issue": 85,
@@ -718,7 +718,7 @@
         "tests/fss4_b32_observation.js",
         "tests/fss4_b32_live.js"
       ],
-      "notes": "Component-only DNS readback and first-use confirmation model. No real import or activation verified. Dual listener ownership and ordered rule projection only. Cumulative traffic is deduplicated by current proxy outbound."
+      "notes": "Component-only DNS readback and first-use confirmation model. No real import or activation verified. Dual listener ownership and ordered rule projection only. Cumulative traffic is deduplicated by current proxy outbound. Check native stats-query output, shared tags, uptime and resident memory."
     },
     {
       "issue": 91,
@@ -750,7 +750,7 @@
         "tests/fss4_b32_observation.js",
         "tests/fss4_b32_terminal.js"
       ],
-      "notes": "Saved route prediction, keyed observations and cancellable probes using an offline provider. No on-device or end-client request verified. A router SOCKS control cannot attest a selected LAN path. Local HAR and a browser control cannot establish the LAN path."
+      "notes": "Saved route prediction, keyed observations and cancellable probes using an offline provider. No on-device or end-client request verified. A router SOCKS control cannot attest a selected LAN path. Local HAR and a browser control cannot establish the LAN path. Resolve both families independently and reject cached or mapped HAR evidence."
     },
     {
       "issue": 103,
@@ -778,7 +778,7 @@
         "tests/fss4_b32_custom_dns.js",
         "tests/test_fss4_dns_real_transport.py"
       ],
-      "notes": "DNS preflight, isolated replies, history and redacted export model. Same-origin history reads exercised offline. No commands or device logs verified. Local resolver preset checks use a test double. Session-only custom queries and first-hop evidence use isolated fixtures."
+      "notes": "DNS preflight, isolated replies, history and redacted export model. Same-origin history reads exercised offline. No commands or device logs verified. Local resolver preset checks use a test double. Session-only custom queries and first-hop evidence use isolated fixtures. Check answer ownership through bounded CNAME chains and isolate overlapping requests."
     },
     {
       "issue": 93,
