@@ -1,6 +1,7 @@
 'use strict';
 const stage3 = ['b32-overview','b32-setup','b32-flow','b32-failover','b32-shared','b32-diag','b32-dns','b32-history','b32-update','b33-component','b33-probe','b33-logs','b34-install','b34-runtime','b34-control','b34-dig',
-    'b35-reboot','b35-traffic','b35-terminal','b35-browser','b35-custom'];
+    'b35-reboot','b35-traffic','b35-terminal','b35-browser','b35-custom',
+    'b36-install','b36-fresh','b36-metrics','b36-dual','b36-alias'];
 
 async function exerciseStage3(id) {
     const ok = (v, label) => { if (!v) throw new Error(id + ' ' + label); };
@@ -29,7 +30,69 @@ async function exerciseStage3(id) {
     const click = () => root.querySelector('button').click();
     const flush = () => new Promise(resolve=>setTimeout(resolve,0));
     const button = name=>Array.from(root.querySelectorAll('button')).find(b=>b.textContent===name);
-    if (id === 'b35-reboot') {
+    if (id === 'b36-install') {
+        const query=Fss4Transport.queryInstall;
+        let count=0;
+        window.Fss4Transport={queryInstall:requestId=>query(requestId,{httpPost:async()=>({
+            v:1,method:'install.query',kind:'response',data:{requestId,originalEnabled:false,phase:'returned',
+            registration:'verified',communication:'pending',service:'disabled',version:'3.6.10',writes:0,
+            current:++count===1,nextAction:'reconcile',enableNow:'enabled',xrayNow:'listening',websocketNow:'listening'}})})};
+        page('versions-rules'); set('installTask','1024-14'); click(); await flush();
+        ok(root.textContent.includes('当前开关与原启停不一致') && root.textContent.includes('Xray 双端口 已监听') &&
+            root.textContent.includes('未核实业务路径'),root.textContent);
+        page('run-detail'); page('versions-rules'); click(); await flush();
+        ok(root.textContent.includes('历史记录') && !root.textContent.includes('已监听') && count===2,'history');
+    } else if (id === 'b36-fresh' || id === 'b36-metrics') {
+        let calls=0;
+        window.Fss4Transport={observe:async()=>({schema:1,kind:'xray-observation',writes:0,
+            sampledAt:++calls===1?200:201,listenerOwner:true,order:'matched',rules:4,outbounds:3,
+            metrics:calls===1?{uptime:0,rssKiB:8192}:{uptime:-1,rssKiB:8192},
+            traffic:{upload:0,download:0,targets:2,shared:calls===1?1:3},
+            samples:{source:'serve',at:191,china:'ok',foreign4:'failed',foreign6:'ok'}})};
+        page('plan-overview');
+        ok(!calls,'no automatic sample');
+        button('核对 Xray 进程与路由').click(); await flush();
+        const metric=id==='b36-metrics';
+        ok(metric ? root.textContent.includes('多条规则共享 1 个') && root.textContent.includes('运行 0 秒 · 驻留内存 8192 KiB') :
+            root.textContent.includes('核对时距采样 9 秒') && root.textContent.includes('国外 IPv4 失败'),root.textContent);
+        page(metric?'shunt-status':'run-detail');
+        ok(calls===1 && !root.textContent.includes('驻留内存 8192'),'no retained observation');
+        button('核对 Xray 进程与路由').click(); await flush();
+        ok(metric ? root.textContent.includes('核心资源未知') && !root.textContent.includes('多条规则共享') :
+            root.textContent.includes('系统检测未知') && !root.textContent.includes('国外 IPv4 失败'),root.textContent);
+    } else if (id === 'b36-dual') {
+        const R=Fss4Routes, epoch=R.makeEpoch();
+        const snapshot={epoch,snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
+            refs:['system','fallback'].map(role=>({owner:role==='system'?'sys':'def',role,family:'both',binding:'fixed',
+                uid:'N:1',locator:1,active:true,front:'inherit',frontUid:null})),
+            rules:[],kv:{ss_basic_mode:'7'},acl:{mainMode:7,rows:[]},capabilities:{udp:true,ext:true,mangle:true}};
+        const table=R.computeRoutesCompileDetailed(R.makeCompileData({view:'loaded'}),snapshot).table;
+        let calls=0;
+        sample.diagnostic={devices:[{...R.makeDevice(),label:'test'}],epoch,table,probe:()=>{calls++;}};
+        page('diag-path'); set('target','sample.invalid'); button('对照 IPv4 和 IPv6 路径').click();
+        ok(!calls && root.textContent.includes('IPv4 · 加载版') && root.textContent.includes('IPv6 · 加载版') &&
+            root.textContent.includes('终端 未知'),root.textContent);
+        set('port','8443'); ok(!root.textContent.includes('IPv4 · 加载版'),'invalidate port');
+        page('check-settings'); page('diag-path');
+        ok(!calls && !root.textContent.includes('IPv6 · 加载版'),'no replay on reentry');
+        delete sample.diagnostic;
+    } else if (id === 'b36-alias') {
+        const pending=[];
+        window.Fss4Transport={observe:(method,[group,type])=>new Promise(resolve=>{
+            pending.push(aliases=>resolve({schema:1,kind:'dns-sample',group,type,writes:0,loadedRevision:3,plan:'1',
+                result:'ok',count:1,sampledAt:88,elapsedMs:4,upstream:null,aliases}));
+        })};
+        page('dns-test');
+        const run=button('查询本组单个样本');
+        run.click(); await flush(); set('type','AAAA'); run.click(); await flush();
+        ok(pending.length===2,'new request after changing family');
+        pending[0](1); await flush();
+        ok(run.disabled && !root.textContent.includes('CNAME 1 跳'),'old response cannot release new flight');
+        pending[1](2); await flush();
+        ok(!run.disabled && root.textContent.includes('AAAA · 通过') && root.textContent.includes('CNAME 2 跳'),root.textContent);
+        page('history-logs'); page('dns-test');
+        ok(!root.textContent.includes('CNAME 2 跳') && pending.length===2,'no automatic replay');
+    } else if (id === 'b35-reboot') {
         let calls=0;
         window.Fss4Transport={queryInstall:async requestId=>({requestId,version:'4.0',phase:'prepared',
             bootRelation:++calls===1?'changed':'unknown',interrupted:calls===1,current:true,registration:'pending'})};
