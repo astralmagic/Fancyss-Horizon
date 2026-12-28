@@ -3150,6 +3150,7 @@
 		var stagedUploads = {};
 		var stagedOrder = [];
 		var activeUploadHandle = null;
+		var pendingRead = null;
 		var activePreflight = null;
 		var lossyConfirmed = false;
 		var draftConflictChoice = null;
@@ -3422,14 +3423,44 @@
 			lossyConfirmed = false;
 		}
 
+		function retireSelection() {
+			pendingRead = null;
+			invalidateRestoreDraftAndPlan();
+			activeUploadHandle = null;
+			activePreflight = null;
+			if (backupDraft) backupDraft.cancel();
+		}
+
+		function beginFileRead() {
+			retireSelection();
+			clearError();
+			var token = {};
+			pendingRead = token;
+			lastNotice = '正在读取新文件，原恢复计划已失效。';
+			emit();
+			return function(file) {
+				if (pendingRead !== token) return;
+				stageUpload(file, {replaceActive: true});
+			};
+		}
+
+		function rejectInput() {
+			setError('INPUT_CHANGED', 'fileDigest', '文件与暂存或预检记录不一致，请重新选择。', '#backup');
+			emit();
+			return {ok: false, code: 'INPUT_CHANGED', path: 'fileDigest', writes: 0, clears: 0};
+		}
+
 		function stageUpload(fileSpec, stageOpts) {
 			stageOpts = isObj(stageOpts) ? stageOpts : {};
+			var previous = activeUploadHandle;
+			if (stageOpts.replaceActive === true || stageOpts.select === true) retireSelection();
 			clearError();
 			fileSpec = isObj(fileSpec) ? fileSpec : {};
 			var filename = nstr(fileSpec.filename || fileSpec.name || 'backup.dat');
 			var rawContent = fileSpec.content !== undefined ? fileSpec.content : '';
 			var bytes = Array.isArray(rawContent) ? rawContent : utf8ToBytes(nstr(rawContent));
 			var byteCount = isUint(fileSpec.byteCount) ? fileSpec.byteCount : bytes.length;
+			if (byteCount !== bytes.length) return rejectInput();
 			var fileDigest = sha256Hex(bytes);
 			uploadSeq += 1;
 			var uploadId = nstr(fileSpec.uploadId || ('up_' + uploadSeq + '_' + fileDigest.slice(0, 8)));
@@ -3467,8 +3498,13 @@
 						uploadOnlyIsNotComplete: true
 					}, allSecrets());
 				}
-				if (remoteStage && remoteStage.kind === 'response' && typeof backupAdapter.preflight === 'function') {
+				if (!remoteStage || remoteStage.kind !== 'response' || !Backup.validateStageDataOut(remoteStage.data) ||
+					remoteStage.data.fileDigest !== fileDigest || remoteStage.data.byteCount !== byteCount) return rejectInput();
+				if (typeof backupAdapter.preflight === 'function') {
 					remotePreflight = backupAdapter.preflight(remoteStage.data.inputHandle);
+					if (!remotePreflight || remotePreflight.kind !== 'response' || !Backup.validatePreflightDataOut(remotePreflight.data) ||
+						remotePreflight.data.inputHandle !== remoteStage.data.inputHandle || remotePreflight.data.fileDigest !== fileDigest ||
+						remotePreflight.data.byteCount !== byteCount || remotePreflight.data.format !== remoteStage.data.format) return rejectInput();
 				}
 			}
 
@@ -3509,6 +3545,7 @@
 				}, allSecrets());
 			}
 
+			if (remoteStage && remoteStage.data.format !== pf.format) return rejectInput();
 			var inputHandle = (remoteStage && remoteStage.kind === 'response')
 				? remoteStage.data.inputHandle
 				: ('F' + sha256Hex(uploadId + ':' + fileDigest + ':' + String(savedRevision)));
@@ -3545,10 +3582,9 @@
 			var shouldSelect = (activeUploadHandle === null && stageOpts.select !== false) || stageOpts.replaceActive === true || stageOpts.select === true;
 			var replacedPrevious = false;
 			if (shouldSelect) {
-				if (activeUploadHandle !== null && activeUploadHandle !== inputHandle) {
-					replacedPrevious = true;
-					invalidateRestoreDraftAndPlan();
-				}
+				pendingRead = null;
+				replacedPrevious = previous !== null && previous !== inputHandle;
+				if (replacedPrevious) invalidateRestoreDraftAndPlan();
 				activeUploadHandle = inputHandle;
 				activePreflight = pf;
 				if (backupDraft) backupDraft.selectInput(inputHandle, actualDigest);
@@ -3592,6 +3628,7 @@
 				emit();
 				return {ok: false, code: 'DIGEST_MISMATCH', shellCode: 'INPUT_CHANGED', writes: 0};
 			}
+			pendingRead = null;
 			if (activeUploadHandle !== inputHandle) {
 				invalidateRestoreDraftAndPlan();
 			}
@@ -3629,6 +3666,9 @@
 			}
 			if (optsCheck.expectedFileDigest && optsCheck.expectedFileDigest !== active.fileDigest) {
 				return {ok: false, code: 'DIGEST_MISMATCH', shellCode: 'INPUT_CHANGED', path: 'fileDigest', repairHash: '#backup', message: '文件摘要已变更，仅当前选中文件摘要允许执行（写入 0）'};
+			}
+			if (active.remotePreflight && !active.remotePreflight.allowed) {
+				return {ok: false, code: 'PREFLIGHT_DENIED', path: 'inputHandle', repairHash: '#backup', message: '服务端恢复预检未通过，请核对文件和当前环境。'};
 			}
 			if (active.baselineRevision !== savedRevision) {
 				return {ok: false, code: 'CONFLICT', path: 'baseRevision', repairHash: '#backup', message: '当前已保存版本已变化，请重新预检'};
@@ -3715,11 +3755,8 @@
 				return {ok: true, choice: 'return', writes: 0, clears: 0, draftsPreserved: true, returnHash: safeReturnHash(returnOrigin)};
 			}
 			if (choice === 'keep_current') {
-				invalidateRestoreDraftAndPlan();
+				retireSelection();
 				draftConflictChoice = choice;
-				activeUploadHandle = null;
-				activePreflight = null;
-				if (backupDraft) backupDraft.cancel();
 				lastNotice = '已保留现有版本并放弃本次导入（写入 0）。';
 				emit();
 				return {ok: true, choice: 'keep_current', cancelled: true, writes: 0, clears: 0, draftsPreserved: true};
@@ -3778,6 +3815,14 @@
 			}, allSecrets());
 		}
 
+		function matchesPreview(reply, scope, field, expected) {
+			var plan = reply && reply.data;
+			return Boolean(reply && reply.kind === 'response' && Backup.validatePlanDataOut(plan) &&
+				plan.scope[0] === scope && plan.baseRevision === savedRevision &&
+				canonicalJson(plan.epoch) === canonicalJson(epoch) &&
+				plan.changes.some(function(change) { return change.field === field && change.after === expected; }));
+		}
+
 		function buildRestorePreview(pvOpts) {
 			pvOpts = isObj(pvOpts) ? pvOpts : {};
 			clearError();
@@ -3802,23 +3847,23 @@
 
 			if (backupAdapter && typeof backupAdapter.preview === 'function' && pvOpts.useAdapter !== false) {
 				var reqData = Backup.makeRestorePreviewData({baseRevision: savedRevision, epoch: epoch}, active.inputHandle, grantId);
+				restorePlan = null;
 				var pvResp = backupAdapter.preview(reqData);
 				if (pvResp && pvResp.kind === 'error') {
 					setError(pvResp.data.code, pvResp.data.path, '恢复计划预检失败（' + pvResp.data.code + '）', pvResp.data.code === 'OLD_PROGRAM_UNAVAILABLE' ? '#update' : '#main');
 					emit();
 					return redactTree({ok: false, code: pvResp.data.code, path: pvResp.data.path, fault: pvResp.data, writes: 0, clears: 0}, allSecrets());
 				}
-				if (pvResp && pvResp.kind === 'response') {
-					restorePlan = mergeObj(pvResp.data, {
-						boundInputHandle: active.inputHandle,
-						boundFileDigest: active.fileDigest,
-						boundBaselineRevision: savedRevision,
-						_candidateKv: active._candidateKv
-					});
-					lastNotice = '已生成恢复执行计划（绑定文件摘要 ' + active.fileDigest.slice(0, 12) + '），写入 0。';
-					emit();
-					return redactTree({ok: true, plan: pvResp.data, fileDigest: active.fileDigest, clearFirst: false, writes: 0, clears: 0}, allSecrets());
-				}
+				if (!matchesPreview(pvResp, 'backup.restore', 'backup.fileDigest', active.fileDigest)) return rejectInput();
+				restorePlan = mergeObj(pvResp.data, {
+					boundInputHandle: active.inputHandle,
+					boundFileDigest: active.fileDigest,
+					boundBaselineRevision: savedRevision,
+					_candidateKv: active._candidateKv
+				});
+				lastNotice = '已生成恢复执行计划（绑定文件摘要 ' + active.fileDigest.slice(0, 12) + '），写入 0。';
+				emit();
+				return redactTree({ok: true, plan: pvResp.data, fileDigest: active.fileDigest, clearFirst: false, writes: 0, clears: 0}, allSecrets());
 			}
 
 			var planDigest = sha256Hex(canonicalJson({
@@ -4037,10 +4082,7 @@
 
 		function cancelRestore() {
 			clearError();
-			invalidateRestoreDraftAndPlan();
-			activeUploadHandle = null;
-			activePreflight = null;
-			if (backupDraft) backupDraft.cancel();
+			retireSelection();
 			lastNotice = '已取消恢复草稿，当前节点与配置均未改动（写入 0）。';
 			emit();
 			return {ok: true, cancelled: true, writes: 0, businessWrites: 0, clears: 0};
@@ -4176,18 +4218,18 @@
 			}
 			if (backupAdapter && typeof backupAdapter.preview === 'function' && pvOpts.useAdapter !== false) {
 				var cReq = Backup.makeClearPreviewData({baseRevision: savedRevision, epoch: epoch}, grantId, clearState.mode);
+				clearState.plan = null;
 				var cResp = backupAdapter.preview(cReq);
 				if (cResp && cResp.kind === 'error') {
 					setError(cResp.data.code, cResp.data.path, '清空计划被拒绝（' + cResp.data.code + '）', '#main');
 					emit();
 					return redactTree({ok: false, code: cResp.data.code, path: cResp.data.path, fault: cResp.data, writes: 0, clears: 0}, allSecrets());
 				}
-				if (cResp && cResp.kind === 'response') {
-					clearState.plan = deepClone(cResp.data);
-					lastNotice = '已生成清空执行计划（保留恢复点 ' + nstr(cResp.data.snapshotId) + '），写入 0。';
-					emit();
-					return redactTree({ok: true, plan: cResp.data, writes: 0, clears: 0}, allSecrets());
-				}
+				if (!matchesPreview(cResp, 'backup.clear', 'backup.clearMode', clearState.mode)) return rejectInput();
+				clearState.plan = deepClone(cResp.data);
+				lastNotice = '已生成清空执行计划（保留恢复点 ' + nstr(cResp.data.snapshotId) + '），写入 0。';
+				emit();
+				return redactTree({ok: true, plan: cResp.data, writes: 0, clears: 0}, allSecrets());
 			}
 			var cd = sha256Hex(canonicalJson({mode: clearState.mode, baseRevision: savedRevision, defaults: DEFAULT_CLEAR_ALL_DEFAULTS}));
 			clearState.plan = {
@@ -4309,6 +4351,7 @@
 
 		function isDirty() {
 			return Boolean(
+				pendingRead !== null ||
 				activeUploadHandle !== null ||
 				restoreDraft !== null ||
 				restorePlan !== null ||
@@ -4418,6 +4461,7 @@
 			getViewModel: getViewModel,
 			getExportCards: getExportCards,
 			runExport: runExport,
+			beginFileRead: beginFileRead,
 			stageUpload: stageUpload,
 			selectUpload: selectUpload,
 			getPreflight: function() { return activePreflight ? redactTree(activePreflight, allSecrets()) : null; },
@@ -4438,8 +4482,16 @@
 			isDirty: isDirty,
 			getSanitizedKv: function() { return getSanitizedKv(savedKv, allSecrets()); },
 			getAccounting: function() { return deepClone(accounting); },
-			setRecoveryPoint: function(rp) { recoveryPoint = isObj(rp) ? deepClone(rp) : {verified: false}; emit(); },
-			setOldProgram: function(op) { oldProgram = isObj(op) ? deepClone(op) : {oldBinaryRecoverable: false, oldDependencies: false}; emit(); },
+			setRecoveryPoint: function(rp) {
+				recoveryPoint = isObj(rp) ? deepClone(rp) : {verified: false};
+				restorePlan = clearState.plan = null;
+				emit();
+			},
+			setOldProgram: function(op) {
+				oldProgram = isObj(op) ? deepClone(op) : {oldBinaryRecoverable: false, oldDependencies: false};
+				restorePlan = clearState.plan = null;
+				emit();
+			},
 			subscribe: function(fn) {
 				if (typeof fn === 'function') listeners.push(fn);
 				return function() {
@@ -4460,7 +4512,6 @@
 		var uidPrefix = 'fss4-bk-m' + String(++mountSeq) + '-';
 		var mounted = true;
 		var visible = false;
-		var fileReadGen = 0;
 
 		function clearNode(el) {
 			while (el && el.firstChild) el.removeChild(el.firstChild);
@@ -4476,29 +4527,28 @@
 			return el;
 		}
 
-		function handleFileObject(fileObj, replaceActive) {
+		function handleFileObject(fileObj) {
 			if (!fileObj) return;
-			var myGen = ++fileReadGen;
+			var complete = center.beginFileRead();
 			var fname = nstr(fileObj.name || 'backup.dat');
 			var fsize = isUint(fileObj.size) ? fileObj.size : undefined;
 			if (typeof fileObj.content === 'string' || Array.isArray(fileObj.content)) {
-				center.stageUpload({name: fname, size: fsize, content: fileObj.content}, {replaceActive: replaceActive});
+				complete({name: fname, size: fsize, content: fileObj.content});
 				return;
 			}
 			var ReaderCtor = (options.FileReader || (typeof FileReader !== 'undefined' ? FileReader : (root && root.FileReader))) || null;
-			if (typeof ReaderCtor === 'function') {
+			function failed() {
+				if (mounted) complete({name: fname, content: ''});
+			}
+			if (typeof ReaderCtor !== 'function') return failed();
+			try {
 				var reader = new ReaderCtor();
 				reader.onload = function() {
-					if (!mounted || myGen !== fileReadGen) return;
-					var txt = typeof reader.result === 'string' ? reader.result : '';
-					center.stageUpload({name: fname, size: fsize !== undefined ? fsize : utf8ByteLength(txt), content: txt}, {replaceActive: replaceActive});
+					if (mounted) complete({name: fname, size: fsize, content: reader.result});
 				};
-				reader.onerror = function() {
-					if (!mounted || myGen !== fileReadGen) return;
-					center.stageUpload({name: fname, size: 0, content: ''}, {replaceActive: replaceActive});
-				};
+				reader.onerror = reader.onabort = failed;
 				reader.readAsText(fileObj);
-			}
+			} catch (err) { failed(); }
 		}
 
 		function render() {
@@ -4587,7 +4637,7 @@
 			fileInp.addEventListener('change', function(ev) {
 				var target = (ev && ev.target) ? ev.target : fileInp;
 				var f = target.files && target.files[0] ? target.files[0] : null;
-				if (f) handleFileObject(f, true);
+				if (f) handleFileObject(f);
 			}, false);
 			fileRow.appendChild(mk('label', 'fss4-bk-line', '选择备份文件（原生 JSON 或旧版 SH，自动按内容识别，拒绝插件包与非数据脚本）：'));
 			fileRow.appendChild(fileInp);
@@ -4596,7 +4646,7 @@
 				if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
 				var dt = ev && ev.dataTransfer ? ev.dataTransfer : null;
 				var f = dt && dt.files && dt.files[0] ? dt.files[0] : null;
-				if (f) handleFileObject(f, true);
+				if (f) handleFileObject(f);
 			}, false);
 			fileRow.appendChild(dropZone);
 			secPf.appendChild(fileRow);
@@ -4815,7 +4865,6 @@
 			unmount: function() {
 				mounted = false;
 				visible = false;
-				fileReadGen += 1;
 				unsub();
 				clearNode(container);
 				if (container.style) container.style.display = 'none';
