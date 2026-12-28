@@ -261,7 +261,7 @@ refresh_schema2_secret_fields() {
 		;;
 	10)
 		local _l3_f="" _l3_v="" _l3_cur=""
-		for _l3_f in wg_secret_key wg_preshared_key wg_fm_pass masque_pass masque_warp_privkey; do
+		for _l3_f in wg_secret_key wg_preshared_key wg_fm_pass masque_pass masque_warp_privkey l3_finalmask_json; do
 			_l3_v="$(fss_get_node_field_plain "${current_node_id}" "${_l3_f}" 2>/dev/null)"
 			eval "_l3_cur=\"\${ss_basic_${_l3_f}:-}\""
 			if [ -n "${_l3_v}" ] && [ "${_l3_v}" != "${_l3_cur}" ]; then
@@ -8879,7 +8879,9 @@ creat_l3_json(){
 		echo_date "创建xray的$(__get_type_abbr_name) L3隧道配置文件到${_l3_file}"
 	fi
 
-	rm -rf "${_l3_temp}" "${_l3_file}"
+	local _l3_err_file="/tmp/l3_build_err.$$.txt"
+	rm -rf "${_l3_temp}" "${_l3_file}" "${_l3_err_file}" /tmp/l3_para_tmp.txt
+	( umask 077; : > "${_l3_err_file}" ) 2>/dev/null || : > "${_l3_err_file}"
 	type refresh_schema2_secret_fields >/dev/null 2>&1 && refresh_schema2_secret_fields
 
 	[ -n "${ss_basic_dialer_proxy:-}" ] && _l3_has_dialer="1"
@@ -8919,14 +8921,18 @@ creat_l3_json(){
 		MASQUE_WARP_PUBKEY="${ss_basic_masque_warp_pubkey:-}" \
 		MASQUE_LOCAL_ADDR="${ss_basic_masque_local_addr:-}" \
 		MASQUE_IP_STACK="${ss_basic_masque_ip_stack:-dual}" \
-		fss_build_l3_outbound_json
+		fss_build_l3_outbound_json 2>"${_l3_err_file}"
 	)"
 	if [ "$?" != "0" ] || [ -z "${_l3_ob_json}" ]; then
-		echo_date "❌生成 L3 隧道出站配置失败：${FSS_L3_BUILD_ERROR:-未知参数错误}"
+		local _l3_err_msg=""
+		_l3_err_msg="$(sed -n '1p' "${_l3_err_file}" 2>/dev/null)"
+		rm -f "${_l3_err_file}"
+		echo_date "❌生成 L3 隧道出站配置失败：${_l3_err_msg:-${FSS_L3_BUILD_ERROR:-未知参数错误}}"
 		close_in_five flag
 	fi
+	rm -f "${_l3_err_file}"
 
-	cat >"${_l3_temp}" <<-EOF
+	( umask 077; cat >"${_l3_temp}" ) <<-EOF
 		{
 		"log": {
 			"access": "none",
@@ -8968,14 +8974,20 @@ creat_l3_json(){
 	EOF
 
 	echo_date "解析xray的$(__get_type_abbr_name) L3隧道配置文件..."
-	run jq --tab . "${_l3_temp}" >/tmp/l3_para_tmp.txt 2>&1
+	( umask 077; : > "${_l3_err_file}" ) 2>/dev/null || : > "${_l3_err_file}"
+	run jq empty "${_l3_temp}" >/dev/null 2>"${_l3_err_file}"
 	if [ "$?" != "0" ];then
+		local _l3_jq_err=""
+		_l3_jq_err="$(sed -n '1,3p' "${_l3_err_file}" 2>/dev/null | tr '\n' ' ')"
+		rm -f "${_l3_temp}" "${_l3_err_file}"
 		echo_date "json配置解析错误，错误信息如下："
-		echo_date $(cat /tmp/l3_para_tmp.txt)
+		echo_date "${_l3_jq_err:-JSON syntax error}"
 		echo_date "请更正你的错误然后重试！！"
 		close_in_five flag
 	fi
-	run jq --tab . "${_l3_temp}" >"${_l3_file}"
+	rm -f "${_l3_err_file}"
+	( umask 077; run jq --tab . "${_l3_temp}" >"${_l3_file}" )
+	rm -f "${_l3_temp}"
 	echo_date "解析成功！xray的$(__get_type_abbr_name) L3隧道配置文件成功写入到${_l3_file}"
 	if ! apply_xray_chain_proxy_to_config "${_l3_file}" "${ssconf_basic_node}"; then
 		echo_date "错误：注入链式代理配置到Xray配置文件失败！"
@@ -15227,14 +15239,30 @@ failover_switch() {
 			echo_date "[failover] 备用节点兜底前置校验失败：${FSS_CHAIN_ERROR_REASON}"
 			return 1
 		} ;;
-		"${target}") ;;
+		"${target}")
+			if type fss_chain_resolve_node_hops >/dev/null 2>&1; then
+				fss_chain_resolve_node_hops "${target}" >/dev/null || {
+					echo_date "[failover] 备用节点链式前置校验失败：${FSS_CHAIN_ERROR_REASON}"
+					return 1
+				}
+			fi
+			;;
 		*) return 1 ;;
 		esac
+		if type fss_shunt_validate_l3_ipv6_preflight >/dev/null 2>&1 && ! fss_shunt_validate_l3_ipv6_preflight "${target}"; then
+			echo_date "[failover] 备用节点 D4 IPv6 预检阻断 (${FSS_L3_IPV6_ERROR_CODE:-L3_NO_V6_LOCAL_ADDR})：${FSS_L3_IPV6_ERROR_REASON}"
+			return 1
+		fi
 		old_default="$(dbus get "${FSS_SHUNT_DEFAULT_NODE_DBUS_KEY}")" || return 1
 		old_identity="$(dbus get "${FSS_SHUNT_DEFAULT_NODE_IDENTITY_DBUS_KEY}")" || return 1
 		next_rule_ts="$(fss_next_ts_ms "${ss_basic_shunt_rule_ts:-}")" || return 1
 		[ -n "${next_rule_ts}" ] || return 1
 		ss_basic_shunt_default_node="${target}"
+	else
+		if [ "${ss_basic_proxy_ipv6:-0}" = "1" ] && type fss_node_is_l3_tunnel >/dev/null 2>&1 && fss_node_is_l3_tunnel "${target}" && ! fss_node_l3_has_v6 "${target}"; then
+			echo_date "[failover] 备用节点 #${target} 为纯 IPv4 L3 隧道，无法满足当前 IPv6 透明代理要求 (L3_NO_V6_LOCAL_ADDR)，保留原节点。"
+			return 1
+		fi
 	fi
 	FSS_FAILOVER_TARGET_NODE="${target}"
 	fss_base_load_current_node_env || return 1

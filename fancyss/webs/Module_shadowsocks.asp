@@ -833,13 +833,13 @@ var option_naive_prot = ["https", "quic"];						//fancyss-full
 var option_hy2_obfs = [["0", "停用"], ["1", "salamander"]];
 var option_hy2_cg = ["reno", "bbr", "brutal", "force-brutal"];
 var option_l3_proto = [["wireguard", "WireGuard (UDP + FinalMask)"], ["masque", "MASQUE (RFC 9484 CONNECT-IP · H3/H2)"]];
-var option_l3_ds = ["ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4", "UseIP", "UseIPv4", "UseIPv6", "AsIs"];
+var option_l3_ds = ["ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4", "AsIs"];
 var option_wg_fm_mode = [["0", "停用"], ["salamander", "Salamander (UDP 混淆)"], ["noise", "UDP Noise (抗特征探测)"], ["custom", "自定义 FinalMask JSON"]];
 var option_wg_nkt = [["1", "开启（纯用户态 gVisor，推荐；链式强制开启）"], ["0", "关闭（尝试内核 TUN，直连专用）"]];
 var option_masque_mode = [["standard", "标准 RFC 9484 (Basic 认证 / 无认证)"], ["warp", "Cloudflare WARP MASQUE (ECDSA P-256)"]];
 var option_masque_alpn = [["h3", "h3 (QUIC / UDP，零 TCP-over-TCP，需前置支持 UDP)"], ["h2", "h2 (HTTP/2 over TCP+TLS，支持纯 TCP 前置，无 D3 告警)"]];
 var option_masque_ip_stack = [["dual", "双栈 (IPv4 + IPv6)"], ["v4only", "仅 IPv4 (D4 禁止用于 IPv6 出口)"], ["v6only", "仅 IPv6"]];
-var ph_l3_finalmask = '{"udp":[{"type":"salamander","settings":{"password":"secret"}}]}';
+var ph_l3_finalmask = '{&quot;udp&quot;:[{&quot;type&quot;:&quot;salamander&quot;,&quot;settings&quot;:{&quot;password&quot;:&quot;secret&quot;}}]}';
 var ph_l3_quick_import = '支持粘贴 WireGuard .conf / wg:// / masque:// 或 Cloudflare WARP JSON，点击右侧“解析填入”自动填充字段';
 var stop_scroll = 0;
 var close_latency_flag = 0;
@@ -6340,7 +6340,7 @@ function render_subscription_manager_body() {
 	html += '</div>';
 	if (subscribeManagerActiveTab == "uri") {
 		html += '<div class="submgr-toolbar"><div class="submgr-toolbar-note">用于快速解析单条或多条分享链接，沿用现有 URI 导入逻辑，不进入订阅 profile。</div></div>';
-		html += '<div class="submgr-uri-box"><textarea id="submgr_uri_input" placeholder="填入 ss://、ssr://、vmess://、vless://、trojan://、hy2://、hysteria2://、tuic://、naive+https://、naive+quic://、anytls:// 等链接，支持多行。"></textarea></div>';
+		html += '<div class="submgr-uri-box"><textarea id="submgr_uri_input" placeholder="填入 ss://、ssr://、vmess://、vless://、trojan://、hy2://、hysteria2://、tuic://、naive+https://、naive+quic://、wg://、masque://、anytls:// 等链接，支持多行。"></textarea></div>';
 	} else if (subscribeManagerActiveTab == "yaml") {
 		html += '<div class="submgr-toolbar"><div class="submgr-toolbar-note">上传本地 Clash/Mihomo YAML 配置文件或 URI 列表（上限 4MB），自动解析其中的代理节点并导入。</div></div>';
 		html += '<div class="submgr-uri-box" style="padding:20px;text-align:center;">';
@@ -7572,13 +7572,19 @@ function ssconf_node2obj(node_sel) {
 	var forceShuntMode = (E("ss_basic_mode") && String(E("ss_basic_mode").value || "") == "7") || String(db_ss["ss_basic_mode"] || "") == "7";
 	var schema2 = get_node_storage_schema() == 2;
 	var conf = confs[node_sel] || {};
+	var nodeType = schema2 ? String(conf["type"] || "") : String(db_ss["ssconf_basic_type_" + node_sel] || conf["type"] || "");
 	for (var i = 0; i < NODE_FIELD_REWRITE_LIST.length; i++) {
 		var field = NODE_FIELD_REWRITE_LIST[i];
 		if (is_node_runtime_field(field)) {
 			continue;
 		}
 		var value = schema2 ? conf[field] : db_ss["ssconf_basic_" + field + "_" + node_sel];
-		obj_node["ss_basic_" + field] = value || (is_node_bool_field(field) ? "0" : "");
+		if (is_node_bool_field(field)) {
+			obj_node["ss_basic_" + field] = (typeof value != "undefined" && value !== null && value !== "") ? String(value) : "0";
+		} else {
+			var rawStr = (typeof value != "undefined" && value !== null) ? String(value) : "";
+			obj_node["ss_basic_" + field] = (typeof normalize_node_empty_default == "function") ? normalize_node_empty_default(nodeType, field, rawStr) : rawStr;
+		}
 	}
 	if (forceShuntMode) {
 		obj_node["ss_basic_mode"] = "7";
@@ -8450,15 +8456,25 @@ function save() {
 			mainLiveL3Conf = { "type": "10" };
 			for (var i = 0; i < params_l3_plain.length; i++) {
 				var l3Val = E("ss_basic_" + params_l3_plain[i]) ? $.trim(E("ss_basic_" + params_l3_plain[i]).value) : "";
+				if (params_l3_plain[i] == "masque_warp_pubkey" && l3Val && typeof l3_normalize_p256_b64 == "function") {
+					var mainPubNorm = l3_normalize_p256_b64(l3Val);
+					if (mainPubNorm) l3Val = mainPubNorm;
+				}
 				dbus["ssconf_basic_" + params_l3_plain[i] + "_" + node_sel] = l3Val;
 				mainLiveL3Conf[params_l3_plain[i]] = l3Val;
 			}
 			for (var i = 0; i < params_l3_b64.length; i++) {
 				var l3SecVal = E("ss_basic_" + params_l3_b64[i]) ? $.trim(E("ss_basic_" + params_l3_b64[i]).value) : "";
+				if (params_l3_b64[i] == "masque_warp_privkey" && l3SecVal && typeof l3_normalize_p256_b64 == "function") {
+					var mainPrivNorm = l3_normalize_p256_b64(l3SecVal);
+					if (mainPrivNorm) l3SecVal = mainPrivNorm;
+				}
 				dbus["ssconf_basic_" + params_l3_b64[i] + "_" + node_sel] = l3SecVal ? Base64.encode(l3SecVal) : "";
 			}
 			var mainFmRaw = E("ss_basic_l3_finalmask_json") ? $.trim(E("ss_basic_l3_finalmask_json").value) : "";
-			dbus["ssconf_basic_l3_finalmask_json_" + node_sel] = mainFmRaw ? Base64.encode(pack_js(mainFmRaw)) : "";
+			var mainFmPacked = mainFmRaw;
+			if (mainFmRaw) { try { mainFmPacked = pack_js(mainFmRaw); } catch (e) { mainFmPacked = mainFmRaw; } }
+			dbus["ssconf_basic_l3_finalmask_json_" + node_sel] = mainFmPacked ? Base64.encode(mainFmPacked) : "";
 			mainLiveL3Conf["l3_finalmask_json"] = mainFmRaw;
 		}
 		if (saveIpv6Enabled && !(E("ss_basic_mode") && E("ss_basic_mode").value == "7") && saveIpv6Outbound == "follow") {
@@ -10650,19 +10666,77 @@ function get_l3_node_badge_text(c) {
 	var fm = String(c["wg_fm_mode"] || "0").toLowerCase();
 	return (fm && fm != "0") ? "WG·FM" : "WG·L3";
 }
+function l3_is_valid_ipv4(raw, allowCidr) {
+	var s = String(raw || "").trim();
+	if (!s) return false;
+	var ip = s;
+	if (s.indexOf("/") !== -1) {
+		if (!allowCidr) return false;
+		var p = s.split("/");
+		if (p.length !== 2 || !/^[0-9]{1,2}$/.test(p[1])) return false;
+		var prefix = parseInt(p[1], 10);
+		if (prefix < 0 || prefix > 32) return false;
+		ip = p[0];
+	}
+	var oct = ip.split(".");
+	if (oct.length !== 4) return false;
+	for (var i = 0; i < 4; i++) {
+		if (!/^[0-9]{1,3}$/.test(oct[i])) return false;
+		if (oct[i].length > 1 && oct[i].charAt(0) == "0") return false;
+		var n = parseInt(oct[i], 10);
+		if (n < 0 || n > 255) return false;
+	}
+	return true;
+}
+function l3_is_valid_ipv6(raw, allowCidr) {
+	var s = String(raw || "").trim();
+	if (!s || s.indexOf(":") === -1) return false;
+	var ip = s;
+	if (s.indexOf("/") !== -1) {
+		if (!allowCidr) return false;
+		var p = s.split("/");
+		if (p.length !== 2 || !/^[0-9]{1,3}$/.test(p[1])) return false;
+		var prefix = parseInt(p[1], 10);
+		if (prefix < 0 || prefix > 128) return false;
+		ip = p[0];
+	}
+	if (ip.indexOf(":::") !== -1) return false;
+	var dbl = ip.split("::");
+	if (dbl.length > 2) return false;
+	var checkSide = function(side, allowV4Tail) {
+		if (!side) return 0;
+		var segs = side.split(":");
+		var cnt = 0;
+		for (var i = 0; i < segs.length; i++) {
+			if (allowV4Tail && i === segs.length - 1 && segs[i].indexOf(".") !== -1) {
+				if (!l3_is_valid_ipv4(segs[i], false)) return -1;
+				cnt += 2;
+			} else if (/^[0-9A-Fa-f]{1,4}$/.test(segs[i])) {
+				cnt += 1;
+			} else {
+				return -1;
+			}
+		}
+		return cnt;
+	};
+	if (dbl.length === 2) {
+		var left = checkSide(dbl[0], false);
+		var right = checkSide(dbl[1], true);
+		return left >= 0 && right >= 0 && (left + right) < 8;
+	}
+	return checkSide(ip, true) === 8;
+}
 function l3_addr_list_has_v4(raw) {
 	var items = String(raw || "").split(/[,;\s]+/);
 	for (var i = 0; i < items.length; i++) {
-		var s = items[i].replace(/\/[0-9]+$/, "").trim();
-		if (/^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(s)) return true;
+		if (l3_is_valid_ipv4(items[i], true)) return true;
 	}
 	return false;
 }
 function l3_addr_list_has_v6(raw) {
 	var items = String(raw || "").split(/[,;\s]+/);
 	for (var i = 0; i < items.length; i++) {
-		var s = items[i].replace(/\/[0-9]+$/, "").trim();
-		if (s.indexOf(":") !== -1 && /^[0-9A-Fa-f:.]+$/.test(s)) return true;
+		if (l3_is_valid_ipv6(items[i], true)) return true;
 	}
 	return false;
 }
@@ -10775,11 +10849,11 @@ function is_node_id_chain_supported(nodeId) {
 	var c = confs[id];
 	return is_node_type_chain_supported(c["type"], c["ss_obfs"]);
 }
-function l3_validate_p256_b64_or_pem(raw) {
+function l3_normalize_p256_b64(raw) {
 	var s = String(raw || "").trim();
-	if (!s) return false;
+	if (!s) return "";
 	s = s.replace(/-----BEGIN [^-]+-----/g, "").replace(/-----END [^-]+-----/g, "").replace(/\s+/g, "");
-	if (!/^[A-Za-z0-9+/=_-]+$/.test(s) || s.length < 40) return false;
+	if (!/^[A-Za-z0-9+/=_-]+$/.test(s) || s.length < 40) return "";
 	try {
 		var std = s.replace(/-/g, "+").replace(/_/g, "/");
 		while (std.length % 4 !== 0) std += "=";
@@ -10789,10 +10863,14 @@ function l3_validate_p256_b64_or_pem(raw) {
 			var h = (bin.charCodeAt(i) & 0xff).toString(16);
 			hex += (h.length < 2 ? "0" + h : h);
 		}
-		return hex.indexOf("06082a8648ce3d030107") !== -1;
+		if (hex.indexOf("06082a8648ce3d030107") === -1) return "";
+		return std;
 	} catch (e) {
-		return false;
+		return "";
 	}
+}
+function l3_validate_p256_b64_or_pem(raw) {
+	return !!l3_normalize_p256_b64(raw);
 }
 function validate_l3_form_fields(prefix) {
 	var g = function(f) { var el = E(prefix + "_" + f); return el ? $.trim(el.value) : ""; };
@@ -10808,13 +10886,15 @@ function validate_l3_form_fields(prefix) {
 		var dnsParts = rdns.split(/[,;\s]+/);
 		for (var d = 0; d < dnsParts.length; d++) {
 			if (!dnsParts[d]) continue;
-			if (!l3_addr_list_has_v4(dnsParts[d]) && !l3_addr_list_has_v6(dnsParts[d])) {
-				return { ok: false, reason: "远端 DNS 仅支持纯 IPv4/IPv6 地址（如 1.1.1.1），发现非法项：" + dnsParts[d] };
+			if (!l3_is_valid_ipv4(dnsParts[d], false) && !l3_is_valid_ipv6(dnsParts[d], false)) {
+				return { ok: false, reason: "远端 DNS 仅支持纯 IPv4/IPv6 地址（不可含 /CIDR，如 1.1.1.1），发现非法项：" + dnsParts[d] };
 			}
 		}
 	}
+	var fmMode = (g("wg_fm_mode") || "0").toLowerCase();
+	var fmActive = (proto == "masque") || (proto == "wireguard" && fmMode == "custom");
 	var fmRaw = g("l3_finalmask_json");
-	if (fmRaw) {
+	if (fmActive && fmRaw) {
 		try {
 			var fmObj = JSON.parse(fmRaw);
 			if (!fmObj || typeof fmObj != "object" || Array.isArray(fmObj)) {
@@ -10843,7 +10923,7 @@ function validate_l3_form_fields(prefix) {
 			return { ok: false, reason: "WireGuard 本地隧道地址必填 1-4 个合法 IPv4/IPv6（如 172.16.0.2/32, 2606:4700:110::2/128）！" };
 		}
 		for (var a = 0; a < addrs.length; a++) {
-			if (!l3_addr_list_has_v4(addrs[a]) && !l3_addr_list_has_v6(addrs[a])) {
+			if (!l3_is_valid_ipv4(addrs[a], true) && !l3_is_valid_ipv6(addrs[a], true)) {
 				return { ok: false, reason: "WireGuard 本地隧道地址包含非法 IP/CIDR：" + addrs[a] };
 			}
 		}
@@ -10865,14 +10945,15 @@ function validate_l3_form_fields(prefix) {
 				}
 			} else if (!/^(0x)?[0-9A-Fa-f]{6}$/.test(resClean)) {
 				try {
-					var dec = (typeof window != "undefined" && window.atob) ? window.atob(resClean) : Base64.decode(resClean);
+					var resStd = resClean.replace(/-/g, "+").replace(/_/g, "/");
+					while (resStd.length % 4 !== 0) resStd += "=";
+					var dec = (typeof atob == "function") ? atob(resStd) : ((typeof window != "undefined" && window.atob) ? window.atob(resStd) : Base64.decode(resStd));
 					if (dec.length !== 3) return { ok: false, reason: "WireGuard Reserved Base64 解码后长度必须为 3 字节！" };
 				} catch (e) {
 					return { ok: false, reason: "WireGuard Reserved 格式无效！" };
 				}
 			}
 		}
-		var fmMode = g("wg_fm_mode") || "0";
 		if (fmMode == "salamander" && !g("wg_fm_pass")) {
 			return { ok: false, reason: "启用 Salamander 伪装时，混淆密码不能为空！" };
 		}
@@ -10898,8 +10979,8 @@ function validate_l3_form_fields(prefix) {
 			var wAddrs = wRaw ? wRaw.split(/[,;\s]+/).filter(Boolean) : [];
 			var v4c = 0, v6c = 0;
 			for (var w = 0; w < wAddrs.length; w++) {
-				if (l3_addr_list_has_v4(wAddrs[w])) v4c++;
-				else if (l3_addr_list_has_v6(wAddrs[w])) v6c++;
+				if (l3_is_valid_ipv4(wAddrs[w], true)) v4c++;
+				else if (l3_is_valid_ipv6(wAddrs[w], true)) v6c++;
 				else return { ok: false, reason: "WARP 本地地址包含非法项：" + wAddrs[w] };
 			}
 			if (wAddrs.length < 1 || v4c > 1 || v6c > 1) {
@@ -10916,6 +10997,29 @@ function validate_l3_form_fields(prefix) {
 }
 function l3_uri_decode_once(s) {
 	try { return decodeURIComponent(String(s || "")); } catch (e) { return String(s || ""); }
+}
+function l3_split_endpoint_host_port(rawEndpoint) {
+	var ep = String(rawEndpoint || "").trim();
+	var host = ep, port = "";
+	if (!ep) return { host: "", port: "" };
+	if (ep.charAt(0) == "[") {
+		var cb = ep.indexOf("]");
+		if (cb > 1) {
+			host = ep.substring(1, cb);
+			if (ep.charAt(cb + 1) == ":") port = ep.substring(cb + 2);
+		}
+		return { host: host, port: port };
+	}
+	var firstColon = ep.indexOf(":");
+	var lastColon = ep.lastIndexOf(":");
+	if (firstColon !== -1 && firstColon === lastColon) {
+		var maybePort = ep.substring(lastColon + 1);
+		if (/^[0-9]+$/.test(maybePort)) {
+			host = ep.substring(0, lastColon);
+			port = maybePort;
+		}
+	}
+	return { host: host, port: port };
 }
 function parse_l3_quick_import_text(rawText) {
 	var text = String(rawText || "").trim();
@@ -10946,20 +11050,8 @@ function parse_l3_quick_import_text(rawText) {
 			auth = authority.substring(0, atIdx);
 			hostport = authority.substring(atIdx + 1);
 		}
-		var host = hostport, port = "";
-		if (hostport.charAt(0) == "[") {
-			var bIdx = hostport.indexOf("]");
-			if (bIdx !== -1) {
-				host = hostport.substring(1, bIdx);
-				if (hostport.charAt(bIdx + 1) == ":") port = hostport.substring(bIdx + 2);
-			}
-		} else {
-			var cIdx = hostport.lastIndexOf(":");
-			if (cIdx !== -1) {
-				host = hostport.substring(0, cIdx);
-				port = hostport.substring(cIdx + 1);
-			}
-		}
+		var hp = l3_split_endpoint_host_port(hostport);
+		var host = hp.host, port = hp.port;
 		var q = {};
 		if (queryStr) {
 			var pairs = queryStr.split("&");
@@ -10987,8 +11079,10 @@ function parse_l3_quick_import_text(rawText) {
 			if (q.ds) out.l3_domain_strategy = q.ds;
 			if (q.dns) out.l3_remote_dns = q.dns;
 			if (isWarp) {
-				out.masque_warp_privkey = q.privkey || q.privatekey || "";
-				out.masque_warp_pubkey = q.pubkey || q.publickey || "";
+				var rawUriPriv = q.privkey || q.privatekey || "";
+				var rawUriPub = q.pubkey || q.publickey || "";
+				out.masque_warp_privkey = l3_normalize_p256_b64(rawUriPriv) || rawUriPriv;
+				out.masque_warp_pubkey = l3_normalize_p256_b64(rawUriPub) || rawUriPub;
 				out.masque_local_addr = q.address || "";
 			} else {
 				if (auth) {
@@ -11021,12 +11115,12 @@ function parse_l3_quick_import_text(rawText) {
 		}
 		return { ok: true, fields: out };
 	}
-	// 2. JSON (Cloudflare WARP / Xray masque or wireguard outbound)
+	// 2. JSON (Cloudflare WARP / usque / Xray masque outbound)
 	if (text.charAt(0) == "{") {
 		try {
 			var j = JSON.parse(text);
 			var priv = j.private_key || j.privateKey || (j.warp && j.warp.privateKey) || "";
-			var pub = j.public_key || j.publicKey || (j.peer && j.peer.public_key) || (j.warp && j.warp.publicKey) || "";
+			var pub = j.endpoint_pub_key || j.endpoint_public_key || j.public_key || j.publicKey || (j.peer && j.peer.public_key) || (j.warp && j.warp.publicKey) || "";
 			var addrList = [];
 			if (Array.isArray(j.address)) addrList = j.address;
 			else if (j.ipv4 || j.ipv6) { if (j.ipv4) addrList.push(j.ipv4); if (j.ipv6) addrList.push(j.ipv6); }
@@ -11035,19 +11129,20 @@ function parse_l3_quick_import_text(rawText) {
 				if (j.interface.addresses.v4) addrList.push(j.interface.addresses.v4);
 				if (j.interface.addresses.v6) addrList.push(j.interface.addresses.v6);
 			}
-			if (priv && pub && l3_validate_p256_b64_or_pem(priv)) {
+			var privNorm = l3_normalize_p256_b64(priv);
+			if (privNorm && pub) {
+				var pubNorm = l3_normalize_p256_b64(pub) || String(pub).trim();
 				out.l3_proto = "masque";
 				out.masque_mode = "warp";
 				out.masque_alpn = "h3";
-				out.server = j.endpoint_v4 || j.endpoint || j.address || "162.159.198.1";
-				out.port = String(j.port || "443");
-				if (out.server.indexOf(":") !== -1 && out.server.charAt(0) != "[" && /^[^:]+:[0-9]+$/.test(out.server)) {
-					out.port = out.server.split(":")[1];
-					out.server = out.server.split(":")[0];
-				}
+				var epRaw = j.endpoint_v4 || j.endpoint || j.endpoint_v6 || "162.159.198.1";
+				if (typeof epRaw != "string") epRaw = "162.159.198.1";
+				var epHp = l3_split_endpoint_host_port(epRaw);
+				out.server = epHp.host || "162.159.198.1";
+				out.port = epHp.port || String(j.port || "443");
 				out.masque_sni = j.sni || "consumer-masque.cloudflareclient.com";
-				out.masque_warp_privkey = priv;
-				out.masque_warp_pubkey = pub;
+				out.masque_warp_privkey = privNorm;
+				out.masque_warp_pubkey = pubNorm;
 				if (addrList.length) out.masque_local_addr = addrList.join(",");
 				return { ok: true, fields: out };
 			}
@@ -11073,24 +11168,12 @@ function parse_l3_quick_import_text(rawText) {
 			else if (k == "address") out.wg_local_addr = out.wg_local_addr ? (out.wg_local_addr + "," + v) : v;
 			else if (k == "mtu") out.wg_mtu = v;
 			else if (k == "persistentkeepalive") out.wg_keepalive = v;
-			else if (k == "dns") out.l3_remote_dns = v;
+			else if (k == "dns") out.l3_remote_dns = out.l3_remote_dns ? (out.l3_remote_dns + "," + v) : v;
 			else if (k == "reserved") out.wg_reserved = v;
 			else if (k == "endpoint") {
-				if (v.charAt(0) == "[") {
-					var cb = v.indexOf("]");
-					if (cb > 1) {
-						out.server = v.substring(1, cb);
-						if (v.charAt(cb + 1) == ":") out.port = v.substring(cb + 2);
-					}
-				} else {
-					var lc = v.lastIndexOf(":");
-					if (lc !== -1) {
-						out.server = v.substring(0, lc);
-						out.port = v.substring(lc + 1);
-					} else {
-						out.server = v;
-					}
-				}
+				var iniHp = l3_split_endpoint_host_port(v);
+				out.server = iniHp.host;
+				if (iniHp.port) out.port = iniHp.port;
 			}
 		}
 		if (!out.port) out.port = "51820";
@@ -11309,11 +11392,13 @@ function validate_chain_dialer_selection(selfNodeId, dialerNodeId, selfType, sel
 				warnings.push("WireGuard 绑定前置代理且 MTU=" + wgMtu + " > 1280，链式多层封装建议将 MTU 设为 1280");
 			}
 			var wgFm = String(selfConf["wg_fm_mode"] || "0");
-			if (wgFm && wgFm != "0") {
-				warnings.push("已绑定前置代理，外层伪装由前置承载，链式模式下直连 FinalMask 将自动跳过");
+			if (wgFm == "salamander" || wgFm == "noise") {
+				warnings.push("已绑定前置代理，外层伪装由前置承载，链式模式下直连预设 FinalMask (" + wgFm + ") 将自动跳过");
+			} else if (wgFm == "custom" && String(selfConf["l3_finalmask_json"] || "").trim()) {
+				warnings.push("已绑定前置代理且配置了自定义 FinalMask JSON（链式模式下将保留自定义 FinalMask，请确认与前置兼容）");
 			}
 		} else if (l3Proto == "masque" && String(selfConf["l3_finalmask_json"] || "").trim()) {
-			warnings.push("已绑定前置代理，外层伪装由前置承载，链式模式下直连 FinalMask 将自动跳过");
+			warnings.push("已绑定前置代理且配置了自定义 FinalMask JSON（链式模式下将保留自定义 FinalMask，请确认与前置兼容）");
 		}
 	}
 	return { ok: true, reason: "", warnings: warnings };
@@ -11714,15 +11799,25 @@ function add_ss_node_conf(flag) {
 			addLiveL3Conf = { "type": "10" };
 			for (var i = 0; i < params10_plain.length; i++) {
 				var v10 = E("ss_node_table_" + params10_plain[i]) ? $.trim(E("ss_node_table_" + params10_plain[i]).value) : "";
+				if (params10_plain[i] == "masque_warp_pubkey" && v10 && typeof l3_normalize_p256_b64 == "function") {
+					var addPubNorm = l3_normalize_p256_b64(v10);
+					if (addPubNorm) v10 = addPubNorm;
+				}
 				ns[p + "_" + params10_plain[i] + "_" + node_id] = v10;
 				addLiveL3Conf[params10_plain[i]] = v10;
 			}
 			for (var i = 0; i < params10_b64.length; i++) {
 				var s10 = E("ss_node_table_" + params10_b64[i]) ? $.trim(E("ss_node_table_" + params10_b64[i]).value) : "";
+				if (params10_b64[i] == "masque_warp_privkey" && s10 && typeof l3_normalize_p256_b64 == "function") {
+					var addPrivNorm = l3_normalize_p256_b64(s10);
+					if (addPrivNorm) s10 = addPrivNorm;
+				}
 				ns[p + "_" + params10_b64[i] + "_" + node_id] = s10 ? Base64.encode(s10) : "";
 			}
 			var addFmRaw = E("ss_node_table_l3_finalmask_json") ? $.trim(E("ss_node_table_l3_finalmask_json").value) : "";
-			ns[p + "_l3_finalmask_json_" + node_id] = addFmRaw ? Base64.encode(pack_js(addFmRaw)) : "";
+			var addFmPacked = addFmRaw;
+			if (addFmRaw) { try { addFmPacked = pack_js(addFmRaw); } catch (e) { addFmPacked = addFmRaw; } }
+			ns[p + "_l3_finalmask_json_" + node_id] = addFmPacked ? Base64.encode(addFmPacked) : "";
 			addLiveL3Conf["l3_finalmask_json"] = addFmRaw;
 			ns[p + "_type_" + node_id] = "10";
 		}
@@ -12616,15 +12711,25 @@ function edit_ss_node_conf(flag) {
 			editLiveL3Conf = { "type": "10" };
 			for (var i = 0; i < params10e_plain.length; i++) {
 				var ev10 = E("ss_node_table_" + params10e_plain[i]) ? $.trim(E("ss_node_table_" + params10e_plain[i]).value) : "";
+				if (params10e_plain[i] == "masque_warp_pubkey" && ev10 && typeof l3_normalize_p256_b64 == "function") {
+					var evPubNorm = l3_normalize_p256_b64(ev10);
+					if (evPubNorm) ev10 = evPubNorm;
+				}
 				ns[p + "_" + params10e_plain[i] + "_" + edit_id] = ev10;
 				editLiveL3Conf[params10e_plain[i]] = ev10;
 			}
 			for (var i = 0; i < params10e_b64.length; i++) {
 				var es10 = E("ss_node_table_" + params10e_b64[i]) ? $.trim(E("ss_node_table_" + params10e_b64[i]).value) : "";
+				if (params10e_b64[i] == "masque_warp_privkey" && es10 && typeof l3_normalize_p256_b64 == "function") {
+					var esPrivNorm = l3_normalize_p256_b64(es10);
+					if (esPrivNorm) es10 = esPrivNorm;
+				}
 				ns[p + "_" + params10e_b64[i] + "_" + edit_id] = es10 ? Base64.encode(es10) : "";
 			}
 			var editFmRaw = E("ss_node_table_l3_finalmask_json") ? $.trim(E("ss_node_table_l3_finalmask_json").value) : "";
-			ns[p + "_l3_finalmask_json_" + edit_id] = editFmRaw ? Base64.encode(pack_js(editFmRaw)) : "";
+			var editFmPacked = editFmRaw;
+			if (editFmRaw) { try { editFmPacked = pack_js(editFmRaw); } catch (e) { editFmPacked = editFmRaw; } }
+			ns[p + "_l3_finalmask_json_" + edit_id] = editFmPacked ? Base64.encode(editFmPacked) : "";
 			editLiveL3Conf["l3_finalmask_json"] = editFmRaw;
 			ns[p + "_type_" + edit_id] = "10";
 		}
@@ -18737,6 +18842,25 @@ function quick_switch_node(nodeId, fromCardDblClick) {
 		show_shunt_node_block_layer(nodeId);
 		return false;
 	}
+	var qsIpv6On = String(db_ss["ss_basic_proxy_ipv6"] || "0") == "1";
+	var qsIpv6Out = String(db_ss["ss_basic_proxy_ipv6_outbound"] || "follow");
+	if (qsIpv6On && qsIpv6Out == "follow" && typeof is_l3_node_id_v6_ready == "function" && !is_l3_node_id_v6_ready(nodeId)) {
+		if (mode != "7" || !is_shunt_direct_target(db_ss.ss_basic_shunt_default_node)) {
+			alert("阻断（L3_NO_V6_LOCAL_ADDR）：节点 #" + nodeId + " 为纯 IPv4 L3 隧道，未配置 IPv6 隧道地址，在 IPv6 代理跟随模式下无法切换！请补配 IPv6 地址，或将全局 IPv6 策略改为 reject/双栈节点。");
+			return false;
+		}
+	}
+	if (mode != "7" && typeof get_node_dialer_raw_meta == "function" && typeof validate_chain_dialer_selection == "function") {
+		var qsMeta = get_node_dialer_raw_meta(nodeId);
+		var qsDialer = qsMeta.unresolved ? "__unresolved__" : qsMeta.dialer;
+		if (qsDialer) {
+			var qsChainChk = validate_chain_dialer_selection(nodeId, qsDialer, confs[nodeId]["type"], confs[nodeId]["ss_obfs"]);
+			if (!qsChainChk.ok) {
+				alert(qsChainChk.reason);
+				return false;
+			}
+		}
+	}
 	var running = is_saved_service_running();
 	if (running && String(get_saved_current_node_id()) == nodeId) {
 		render_hot_switch_toast("info", "当前已在使用节点 " + get_node_display_name(nodeId), {
@@ -20401,6 +20525,7 @@ function toggleKeyMask(o, show){
 														、<a href="https://github.com/EAimTY/tuic" target="_blank"><em><u>tuic</u></em></a>    				<!--fancyss-full-->
 														、<a href="https://github.com/apernet/hysteria" target="_blank"><em><u>Hysteria2</u></em></a>
 														、<a href="https://github.com/anytls/anytls-go" target="_blank"><em><u>AnyTLS</u></em></a>				<!--fancyss-full-->
+														、<em>L3隧道(WG/MASQUE)</em>
 														的科学上网工具。
 														<a href="https://t.me/joinchat/AAAAAEC7pgV9vPdPcJ4dJw" target="_blank"><em>Telegram交流群</em></a>
 													</li>
@@ -20561,8 +20686,8 @@ function toggleKeyMask(o, show){
 																	<td width="20%" align="center" id="vmessTitle" onclick="tabclickhandler(3);">Vmess节点</td>
 																	<td width="20%" align="center" id="vlessTitle" onclick="tabclickhandler(4);">Vless节点</td>
 																	<td width="20%" align="center" id="trojanTitle" onclick="tabclickhandler(5);">Trojan节点</td>
-																	</tr>
-																	<tr>
+																	</tr><!--fancyss-full-->
+																	<tr><!--fancyss-full-->
 																	<td width="20%" align="center" id="naiveTitle" onclick="tabclickhandler(6);">Naïve节点</td>		<!--fancyss-full-->
 																	<td width="20%" align="center" id="tuicTitle" onclick="tabclickhandler(7);">tuic节点</td>		<!--fancyss-full-->
 																	<td width="20%" align="center" id="hy2Title" onclick="tabclickhandler(8);">hysteria2节点</td>
@@ -20692,16 +20817,16 @@ function toggleKeyMask(o, show){
 																		{ title: '快速导入 (.conf / URI / WARP)', data:{show:'l3_on'}, id:'ss_node_table_l3_quick_import', type:'textarea', rows:'3', ph:ph_l3_quick_import, style:'width:320px', suffix:' <a type="button" class="ss_btn" style="cursor:pointer;vertical-align:top;" onclick="return apply_l3_quick_import(\'ss_node_table\');">解析填入</a>'},
 																		{ title: 'L3 隧道载体', data:{show:'l3_on'}, id:'ss_node_table_l3_proto', type:'select', func:'v', options:option_l3_proto, style:'width:412px', value: "wireguard"},
 																		// l3 - wireguard
-																		{ title: '本地私钥 (secretKey)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_secret_key', type:'text', maxlen:'128', style:'width:400px', ph:'44 位 Base64 或 64 位 Hex'},
+																		{ title: '本地私钥 (secretKey)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_secret_key', type:'password', maxlen:'128', style:'width:400px', ph:'44 位 Base64 或 64 位 Hex', peekaboo:'1'},
 																		{ title: '对端公钥 (publicKey)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_public_key', type:'text', maxlen:'128', style:'width:400px', ph:'44 位 Base64 或 64 位 Hex'},
-																		{ title: '预共享密钥 (PSK，可选)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_preshared_key', type:'text', maxlen:'128', style:'width:400px', ph:'没有请留空'},
+																		{ title: '预共享密钥 (PSK，可选)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_preshared_key', type:'password', maxlen:'128', style:'width:400px', ph:'没有请留空', peekaboo:'1'},
 																		{ title: '本地隧道地址 (address)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_local_addr', type:'text', maxlen:'256', style:'width:280px', func:'oninput="update_l3_dynamic_ui(\'ss_node_table\');"', ph:'172.16.0.2/32,2606:4700:110::2/128', suffix:'<span id="ss_node_table_wg_stack_badge" class="l3-stack-badge"></span>'},
 																		{ title: 'Reserved (WARP 3B，可选)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_reserved', type:'text', maxlen:'64', style:'width:400px', ph:'如 12,34,56 或 010203 或 AQID'},
 																		{ title: 'MTU (1280-1500)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_mtu', type:'text', maxlen:'8', style:'width:400px', func:'oninput="update_l3_dynamic_ui(\'ss_node_table\');"', value: "1280"},
 																		{ title: 'KeepAlive (秒，0 关闭)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_keepalive', type:'text', maxlen:'8', style:'width:400px', value: "25"},
 																		{ title: '用户态 TUN (noKernelTun)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_no_kernel_tun', type:'select', options:option_wg_nkt, style:'width:412px', value: "1"},
 																		{ title: '直连 UDP 伪装 (FinalMask)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_fm_mode', type:'select', func:'v', options:option_wg_fm_mode, style:'width:412px', value: "0"},
-																		{ title: '* Salamander 混淆密码', data:{show:'l3_wg_fm_pass_on'}, id:'ss_node_table_wg_fm_pass', type:'text', maxlen:'256', style:'width:400px', ph:'与服务端一致的混淆密码'},
+																		{ title: '* Salamander 混淆密码', data:{show:'l3_wg_fm_pass_on'}, id:'ss_node_table_wg_fm_pass', type:'password', maxlen:'256', style:'width:400px', ph:'与服务端一致的混淆密码', peekaboo:'1'},
 																		// l3 - masque
 																		{ title: 'MASQUE 模式', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_mode', type:'select', func:'v', options:option_masque_mode, style:'width:412px', value: "standard"},
 																		{ title: '传输 ALPN (H3 / H2)', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_alpn', type:'select', func:'v', options:option_masque_alpn, style:'width:412px', value: "h3"},
@@ -20712,9 +20837,9 @@ function toggleKeyMask(o, show){
 																		{ title: 'HTTP Host (可选)', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_host', type:'text', maxlen:'256', style:'width:400px', ph:'没有请留空'},
 																		{ title: 'HTTP Path (必须 / 开头)', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_path', type:'text', maxlen:'256', style:'width:400px', ph:'标准默认 /.well-known/masque/ip/*/*/，WARP 默认 /'},
 																		{ title: 'Basic 用户名 (不可含 :)', data:{show:'l3_mq_std_on'}, id:'ss_node_table_masque_user', type:'text', maxlen:'128', style:'width:400px', ph:'无认证可留空'},
-																		{ title: 'Basic 密码', data:{show:'l3_mq_std_on'}, id:'ss_node_table_masque_pass', type:'text', maxlen:'256', style:'width:400px', ph:'无认证可留空'},
+																		{ title: 'Basic 密码', data:{show:'l3_mq_std_on'}, id:'ss_node_table_masque_pass', type:'password', maxlen:'256', style:'width:400px', ph:'无认证可留空', peekaboo:'1'},
 																		{ title: '服务端隧道协议栈', data:{show:'l3_mq_std_on'}, id:'ss_node_table_masque_ip_stack', type:'select', options:option_masque_ip_stack, style:'width:412px', value: "dual"},
-																		{ title: 'WARP 私钥 (ECDSA P-256)', data:{show:'l3_mq_warp_on'}, id:'ss_node_table_masque_warp_privkey', type:'text', maxlen:'1024', style:'width:400px', ph:'PKCS#8 或 SEC1 P-256 PEM/Base64'},
+																		{ title: 'WARP 私钥 (ECDSA P-256)', data:{show:'l3_mq_warp_on'}, id:'ss_node_table_masque_warp_privkey', type:'password', maxlen:'1024', style:'width:400px', ph:'PKCS#8 或 SEC1 P-256 PEM/Base64', peekaboo:'1'},
 																		{ title: 'WARP 公钥 (SPKI P-256)', data:{show:'l3_mq_warp_on'}, id:'ss_node_table_masque_warp_pubkey', type:'text', maxlen:'1024', style:'width:400px', ph:'SPKI P-256 PEM/Base64'},
 																		{ title: 'WARP 本地地址 (最多1v4+1v6)', data:{show:'l3_mq_warp_on'}, id:'ss_node_table_masque_local_addr', type:'text', maxlen:'256', style:'width:280px', func:'oninput="update_l3_dynamic_ui(\'ss_node_table\');"', ph:'172.16.0.2,2606:4700:110::2', suffix:'<span id="ss_node_table_mq_stack_badge" class="l3-stack-badge"></span>'},
 																		// l3 - common advanced

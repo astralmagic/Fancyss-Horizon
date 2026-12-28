@@ -1766,8 +1766,9 @@ fss_shunt_global_ipv6_outbound_tag() {
 }
 
 fss_shunt_validate_l3_ipv6_preflight() {
-	local outbound_mode="" priority_mode="" g6_target="" def_target="" base_id=""
-	local json="" jq_bin="" sep="" rule_id="" target_id="" ipv6_mode="" ipv6_id="" ipv6_identity="" ipv6_target="" remark="" node_name=""
+	local override_default_id="${1:-}"
+	local outbound_mode="" priority_mode="" g6_target="" def_target="" base_id="" sys_id=""
+	local json="" jq_bin="" sep="" rule_id="" target_id="" target_identity="" resolved_target="" ipv6_mode="" ipv6_id="" ipv6_identity="" ipv6_target="" remark="" node_name=""
 	local global_overrides_inherit="0"
 
 	FSS_L3_IPV6_ERROR_CODE=""
@@ -1800,7 +1801,11 @@ fss_shunt_validate_l3_ipv6_preflight() {
 		esac
 	elif [ "${outbound_mode}" = "follow" ]; then
 		# Path 2: Mode 7 global follow -> default shunt target handles IPv6
-		def_target="$(fss_shunt_get_effective_default_target 2>/dev/null)" || def_target=""
+		if [ -n "${override_default_id}" ]; then
+			def_target="${override_default_id}"
+		else
+			def_target="$(fss_shunt_get_effective_default_target 2>/dev/null)" || def_target=""
+		fi
 		base_id="${def_target%%:*}"
 		case "${base_id}" in
 		""|*[!0-9]*) ;;
@@ -1815,17 +1820,18 @@ fss_shunt_validate_l3_ipv6_preflight() {
 		esac
 	fi
 
-	# Paths 3 & 4: Mode 7 per-rule explicit IPv6 node & inherited IPv6 rule
+	# Paths 3, 4 & 5: Mode 7 per-rule explicit IPv6 node, inherited IPv6 rule, and follow-system rule
 	jq_bin="$(fss_pick_jq_bin 2>/dev/null)" || return 0
 	json="$(fss_shunt_rules_json 2>/dev/null)" || return 0
 	[ -n "${json}" ] || return 0
 	sep="$(printf '\037')"
+	sys_id="${override_default_id:-$(fss_get_current_node_id 2>/dev/null || true)}"
 
-	while IFS="${sep}" read -r rule_id target_id ipv6_mode ipv6_id ipv6_identity remark
+	while IFS="${sep}" read -r rule_id target_id target_identity ipv6_mode ipv6_id ipv6_identity remark
 	do
 		[ -n "${rule_id}" ] || continue
 		case "${ipv6_mode}" in
-		reject)
+		reject|direct)
 			continue
 			;;
 		node)
@@ -1842,15 +1848,29 @@ fss_shunt_validate_l3_ipv6_preflight() {
 				;;
 			esac
 			;;
+		follow)
+			case "${sys_id}" in
+			""|*[!0-9]*) ;;
+			*)
+				if fss_node_is_l3_tunnel "${sys_id}" && ! fss_node_l3_has_v6 "${sys_id}"; then
+					node_name="$(fss_get_node_field_plain "${sys_id}" "name" 2>/dev/null)"
+					FSS_L3_IPV6_ERROR_CODE="L3_NO_V6_LOCAL_ADDR"
+					FSS_L3_IPV6_ERROR_REASON="分流规则「${remark:-${rule_id}}」IPv6 跟随的系统主节点 #${sys_id}${node_name:+（${node_name}）} 为纯 IPv4 L3 隧道；请补配 IPv6 地址，或将该规则 IPv6 设为 reject"
+					return 1
+				fi
+				;;
+			esac
+			;;
 		""|inherit)
 			if [ "${global_overrides_inherit}" != "1" ]; then
-				case "${target_id}" in
+				resolved_target="$(fss_shunt_resolve_target_id "${target_id}" "${target_identity}" 2>/dev/null)" || resolved_target="${target_id}"
+				case "${resolved_target}" in
 				""|*[!0-9]*) ;;
 				*)
-					if fss_node_is_l3_tunnel "${target_id}" && ! fss_node_l3_has_v6 "${target_id}"; then
-						node_name="$(fss_get_node_field_plain "${target_id}" "name" 2>/dev/null)"
+					if fss_node_is_l3_tunnel "${resolved_target}" && ! fss_node_l3_has_v6 "${resolved_target}"; then
+						node_name="$(fss_get_node_field_plain "${resolved_target}" "name" 2>/dev/null)"
 						FSS_L3_IPV6_ERROR_CODE="L3_NO_V6_LOCAL_ADDR"
-						FSS_L3_IPV6_ERROR_REASON="分流规则「${remark:-${rule_id}}」继承 IPv4 出口的 L3 节点 #${target_id}${node_name:+（${node_name}）} 未配置 IPv6 隧道地址；请补配 IPv6 地址，或将该规则 IPv6 设为 reject（过滤 AAAA 自动走 IPv4 L3）"
+						FSS_L3_IPV6_ERROR_REASON="分流规则「${remark:-${rule_id}}」继承 IPv4 出口的 L3 节点 #${resolved_target}${node_name:+（${node_name}）} 未配置 IPv6 隧道地址；请补配 IPv6 地址，或将该规则 IPv6 设为 reject（过滤 AAAA 自动走 IPv4 L3）"
 						return 1
 					fi
 					;;
@@ -1859,7 +1879,7 @@ fss_shunt_validate_l3_ipv6_preflight() {
 			;;
 		esac
 	done <<-EOF
-$(printf '%s' "${json}" | "${jq_bin}" -r '.[]? | select((.enabled // 1 | tostring) != "0") | "\(.id // "" | tostring)\u001f\(.target_node_id // "" | tostring)\u001f\(.ipv6_mode // "inherit" | tostring)\u001f\(.ipv6_node_id // "" | tostring)\u001f\(.ipv6_node_identity // "" | tostring)\u001f\(.remark // "" | tostring)"' 2>/dev/null)
+$(printf '%s' "${json}" | "${jq_bin}" -r '.[]? | select((.enabled // 1 | tostring) != "0") | "\(.id // "" | tostring)\u001f\(.target_node_id // "" | tostring)\u001f\(.target_node_identity // "" | tostring)\u001f\(.ipv6_mode // "inherit" | tostring)\u001f\(.ipv6_node_id // "" | tostring)\u001f\(.ipv6_node_identity // "" | tostring)\u001f\(.remark // "" | tostring)"' 2>/dev/null)
 EOF
 	return 0
 }

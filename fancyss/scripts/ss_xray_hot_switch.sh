@@ -610,12 +610,18 @@ hot_switch_normalize_outbound_file() {
 	[ -n "${LINUX_VER:-}" ] || LINUX_VER="$(uname -r 2>/dev/null | awk -F'.' '{print $1$2}' || true)"
 	[ "${LINUX_VER:-}" = "26" ] && strip_tfo="1"
 	if ! meta_raw="$(run jq -er -s --arg tag "${base_tag}" --arg dp "${dialer_tag}" --arg strip_tfo "${strip_tfo}" '
+		def endpoint_host($ep):
+			if ($ep | type) != "string" or ($ep | length) == 0 then empty
+			elif ($ep | test("^\\[[^]]+\\]:[0-9]+$")) then ($ep | sub("^\\["; "") | sub("\\]:[0-9]+$"; ""))
+			elif ($ep | test("^[^:]+:[0-9]+$")) then ($ep | sub(":[0-9]+$"; ""))
+			else $ep end;
 		select(length == 1 and (.[0] | type == "object" and ((.protocol // "") | type == "string" and length > 0)))
 		| .[0]
 		| (if ($dp | length) > 0 then
 			.streamSettings = ((.streamSettings // {}) | if type == "object" then . else {} end)
 			| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $dp})
 			| (if (.proxySettings | type) == "object" and ((.proxySettings.tag // "") == "") then del(.proxySettings.tag) else . end)
+			| (if ((.protocol // "") | ascii_downcase) == "wireguard" and (.settings | type) == "object" then .settings.noKernelTun = true else . end)
 		else
 			if (.streamSettings.sockopt | type) == "object" then
 				del(.streamSettings.sockopt.dialerProxy)
@@ -647,7 +653,7 @@ hot_switch_normalize_outbound_file() {
 		end)
 		| (if $tag != "" then .tag = $tag else . end)
 		| tojson,
-		  ([.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // ""),
+		  ([.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address, (.settings.peers[]?.endpoint | endpoint_host(.))] | map(select(type == "string" and length > 0)) | .[0] // ""),
 		  (.protocol // ""),
 		  (if .protocol == "shadowsocks" then .settings.servers[0].method // "" else "" end),
 		  (if .protocol == "shadowsocks" then .settings.servers[0].password // "" else "" end)

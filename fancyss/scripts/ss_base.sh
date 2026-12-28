@@ -214,6 +214,7 @@ fss_base_apply_node_derived_env() {
 			[ -n "${ss_basic_wg_fm_pass}" ] && ss_basic_wg_fm_pass=$(printf '%s' "${ss_basic_wg_fm_pass}" | base64_decode)
 			[ -n "${ss_basic_masque_pass}" ] && ss_basic_masque_pass=$(printf '%s' "${ss_basic_masque_pass}" | base64_decode)
 			[ -n "${ss_basic_masque_warp_privkey}" ] && ss_basic_masque_warp_privkey=$(printf '%s' "${ss_basic_masque_warp_privkey}" | base64_decode)
+			[ -n "${ss_basic_l3_finalmask_json}" ] && ss_basic_l3_finalmask_json=$(fss_l3_decode_finalmask_json "${ss_basic_l3_finalmask_json}")
 		fi
 	else
 		if [ "$(fss_detect_storage_schema 2>/dev/null)" = "2" ]; then

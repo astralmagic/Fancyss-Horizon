@@ -4074,7 +4074,7 @@ single_test_node(){
 	echo "${test_node}" > ${TMP2}/${single_file}
 	local node_type=$(wt_node_get type ${test_node})
 	case ${node_type} in
-	0|3|4|5|8)
+	0|3|4|5|8|10)
 		test_xray_group ${single_file} xg
 		;;
 	1)
