@@ -466,6 +466,11 @@ jobs:
             done
           done
 
+      - name: Rehearse 4.0 checks without publishing
+        run: |
+          python3 tests/test_m0_candidate.py -v
+          python3 scripts/fss4_candidate.py packages > packages/m0-candidate.json
+
       - name: Upload HND packages
         uses: actions/upload-artifact@v4
         with:
@@ -476,6 +481,7 @@ jobs:
             packages/fancyss_hnd_v8_full.tar.gz
             packages/fancyss_hnd_v8_lite.tar.gz
             packages/version.json.js
+            packages/m0-candidate.json
           retention-days: 7
 
   fss4-tests:
@@ -737,31 +743,12 @@ jobs:
         run: python3 tests/test_ss_http_obfs_and_udp.py -v
 
   release:
+    # Never publish an integration build, including manual dispatch on a tag.
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, fss4-tests, ss-obfs-protocol]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    permissions: {}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: fancyss-hnd-packages
-          path: packages
-
-      - name: Publish HND packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Reject tag on the 4.0 development workflow
         run: |
-          set -euo pipefail
-          tag="${GITHUB_REF#refs/tags/}"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --title "Fancyss Horizon $tag" --generate-notes
-          fi
-          gh release upload "$tag" \
-            packages/fancyss_hnd_full.tar.gz \
-            packages/fancyss_hnd_lite.tar.gz \
-            packages/fancyss_hnd_v8_full.tar.gz \
-            packages/fancyss_hnd_v8_lite.tar.gz \
-            packages/version.json.js \
-            --clobber
+          echo "::error::4.0 development builds cannot be published. See issue 93."
+          exit 1
