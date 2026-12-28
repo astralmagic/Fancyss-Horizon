@@ -624,6 +624,7 @@ jobs:
                 FSS4_BROWSER_STRICT=1 \
                 FSS4_NAV_EVIDENCE_DIR="$RUNNER_TEMP/fss4-nav-evidence" \
                 node tests/fss4_nav_browser.js
+              python3 tests/fss4_m0_index.py --json > "$RUNNER_TEMP/fss4-nav-evidence/requirements.json"
               ;;
             roles)
               python3 tests/test_fss4_roles.py -v
