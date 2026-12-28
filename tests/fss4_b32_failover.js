@@ -66,6 +66,9 @@ for(const schema of [1,2]) {
     for(const corrupt of [
         c=>delete c.proof, c=>c.proofs={p8:{...c.proof,consumed:true}}, c=>c.refs[0].uid='A:u8',
         c=>c.refs[3].frontOk=false, c=>c.proof.expiresAtMs=c.nowMs, c=>c.proof.consumed=true,
+        c=>c.followVerifications['rtc.4'].family='6',
+        (c,b)=>delete b.kv[b.schema===1?'fss_failover_node_identity':'fss_node_failover_identity'],
+        (c,b)=>c.schema=3-b.schema, (c,b)=>b.refs.push(null),
         c=>c.grant.revoked=true, c=>c.grant.followOwners=[], c=>c.usedProofIds=['p8'],
         c=>c.round.eventId='old', c=>c.wanPending=true, c=>c.actionInFlight=true,
         c=>delete c.followVerifications, c=>c.followVerifications['rtc.4'].path=[],
@@ -81,11 +84,14 @@ for(const schema of [1,2]) {
         corrupt(ctx,x,req);
         assert.equal(M.evaluate(x,req,ctx).handoff,null,String(corrupt));
     }
-    const expected = schema===1?['shunt.runner','ssconf_basic_node','ss_failover_s4_3']:
+    const expected = schema===1?['shunt.runner','ssconf_basic_node','ss_failover_s4_3','fss_failover_node_identity']:
         ['shunt.runner','fss_node_current','fss_node_failover_backup','fss_node_current_identity','fss_node_failover_identity'];
     assert.deepEqual(ok.handoff.previewRequest.data.changes.map(c=>c.field),expected);
     assert.equal(ok.handoff.previewRequest.data.baseRevision,req.epoch.savedRevision);
     assert.deepEqual(ok.handoff.authorizedFollowOwners,['rtc.4']);
+    const kv={...x.kv};
+    for(const change of ok.handoff.changes) kv[change.field]=change.after;
+    assert.equal(M.inspect({...x,kv,system:'A:u8'}).backup,'A:u2');
     assert.ok(!ok.handoff.changes.some(c=>/rule|fallback|default_node/.test(c.field)));
 }
 console.log('PASS #83 grant and full-path evidence before isolated handoff');
