@@ -31,6 +31,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import fss4_evidence_gate as gate_checks
+from fss4_device_comparison import template
 import fss4_baseline_fixtures as F  # noqa: E402
 
 MATRIX_JSON = ROOT / "doc/implementation/fss4-acceptance-matrix.json"
@@ -89,7 +91,7 @@ def _layer_ready_for_release(ly: dict[str, Any], *, allow_packaged_na: bool = Fa
     )
 
 
-def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = None) -> list[str]:
+def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = None, reviewed_sha256: str | None = None) -> list[str]:
     """Validate layered acceptance matrix schema, references, and full anti-inflation invariants.
 
     Returns a list of error strings (empty list means valid).
@@ -125,6 +127,11 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
             val = ly[lname]
             if val == "skipped" or val not in VALID_STATUSES:
                 errors.append(f"{item_label}.{lname}: illegal status {val!r}")
+        for layer, key in (("runtime_loaded", "runtimeEvidence"), ("hardware", "hardwareEvidence")):
+            if ly.get(layer) == "pass":
+                candidate = doc.get("releaseGate", {}).get("candidate", {})
+                if not gate_checks.validate_binding(item, key, candidate):
+                    errors.append(f"{item_label}: missing or stale {key}")
         if ly.get("runtime_loaded") == "pass":
             check_evidence_block(item_label, "runtimeEvidence", RUNTIME_REQUIRED_FIELDS, item)
         if ly.get("hardware") == "pass":
@@ -151,6 +158,10 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
         if it.get("phase") not in (0, 1, 2, 3, 4):
             errors.append(f"#{num}: invalid phase {it.get('phase')!r}")
         check_layers(f"subIssue#{num}", it)
+        if it.get("layers", {}).get("packaged") == "not_applicable" and num not in (107,109):
+            errors.append(f"#{num}: applicable package cannot be skipped")
+        if it.get("layers", {}).get("source") == "pass" and not it.get("evidenceTests") and num != 93:
+            errors.append(f"#{num}: no source evidence")
         if repo_root is not None:
             for tpath in it.get("evidenceTests", []):
                 if not isinstance(tpath, str) or not tpath.startswith("tests/"):
@@ -184,6 +195,9 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
     for c in cases80:
         cid = c.get("id", "?")
         check_layers(f"case:{cid}", c)
+        if (c.get("layers", {}).get("packaged") == "not_applicable" and
+                not (cid.startswith(("S107-", "S109-")) or cid in ("S108-05","S108-06","S108-07","S108-08","S108-20"))):
+            errors.append(f"{cid}: applicable package cannot be skipped")
         for req in CASE80_REQUIRED_FIELDS:
             if req not in c:
                 errors.append(f"case:{cid}: missing required field {req}")
@@ -235,10 +249,14 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
     psl = doc.get("packageSchemaLifecycleMatrix", [])
     if len(psl) != 32:
         errors.append(f"packageSchemaLifecycleMatrix expected 32 entries, got {len(psl)}")
-    psl_ids = {row["id"] for row in F.build_package_schema_lifecycle_matrix()}
+    lifecycle = {row["id"]: row for row in F.build_package_schema_lifecycle_matrix()}
+    psl_ids = set(lifecycle)
     if {row.get("id") for row in psl} != psl_ids:
         errors.append("packageSchemaLifecycleMatrix must cover each lifecycle exactly once")
     for entry in psl:
+        source = lifecycle.get(entry.get("id"), {})
+        if any(entry.get(k) != source.get(k) for k in ("applicable", "schema", "package", "datasetDigest")):
+            errors.append("lifecycle identity or applicability changed")
         check_layers(f"psl:{entry.get('id')}", entry)
         for req in PSL_REQUIRED_FIELDS:
             if req not in entry:
@@ -289,7 +307,10 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
         if summary.get(lname) != expected_counts:
             errors.append(f"releaseGate.summaryCountsByLayer.{lname} mismatch: {summary.get(lname)} != {expected_counts}")
 
+    if type(gate.get("releaseReady")) is not bool or gate.get("verdict") != ("READY" if gate.get("releaseReady") else "BLOCKED"):
+        errors.append("inconsistent release decision")
     if gate.get("releaseReady") is True:
+        errors.extend(gate_checks.release_errors(doc, reviewed_sha256))
         blockers: list[str] = []
         if gate.get("blockingReasons") or gate.get("verdict") == "BLOCKED":
             blockers.append("releaseGate")
@@ -297,8 +318,6 @@ def validate_acceptance_matrix(doc: dict[str, Any], *, repo_root: Path | None = 
             if any(pc.get(k) != "pass" for k in ("located", "operable", "commit", "recovery")):
                 blockers.append(f"preset:{pc.get('id')}")
         for it in sub_issues:
-            if it.get("issue") == 93:
-                continue
             ly = it.get("layers") or {}
             if not _layer_ready_for_release(ly, allow_packaged_na=True):
                 blockers.append(f"subIssue#{it.get('issue')}({it.get('priority')})")
@@ -1092,8 +1111,8 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
             self.assertEqual(cov["count"], entry["count"])
             self.assertEqual(cov["siteCount"], entry["site_count"])
             self.assertEqual(cov["ipCount"], entry["ip_count"])
-            self.assertEqual(cov["commit"], "untested")
-            self.assertEqual(cov["recovery"], "untested")
+            for key in ("commit","recovery"):
+                self.assertIn(cov[key], VALID_STATUSES)
             for sa in entry.get("site_assets", []):
                 p = RULES_NG2_ROOT / "site" / f"{sa}.txt"
                 self.assertTrue(p.is_file() and p.stat().st_size > 0, f"missing/empty site asset {p}")
@@ -1115,21 +1134,12 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         errors = validate_acceptance_matrix(doc, repo_root=ROOT)
         self.assertEqual(errors, [], f"acceptance matrix validation failed: {errors}")
 
-        # Verify release gate is honestly BLOCKED right now
-        self.assertFalse(doc["releaseGate"]["releaseReady"])
-        self.assertEqual(doc["releaseGate"]["verdict"], "BLOCKED")
-        for reason in (
-            "phase3_incomplete",
-            "real_router_hardware_untested",
-            "performance_thresholds_unconfirmed",
-        ):
-            self.assertIn(reason, doc["releaseGate"]["blockingReasons"])
-        self.assertNotIn("phase2_incomplete", doc["releaseGate"]["blockingReasons"])
-
-        # Verify specific Phase 0 case honesty fixes (S107-10 untested, S108-05..08/20 packaged=not_applicable, S107-05/06 include shunt)
+        # The historical state is a regression fixture, never the expected live verdict.
+        snapshot = load_json_unique(ROOT / "tests/fss4_b36_snapshot.json")
+        self.assertEqual(snapshot["releaseGate"]["verdict"], "BLOCKED")
+        self.assertEqual(snapshot["S107-10"]["source"], "untested")
+        self.assertTrue(all(v == ["untested","untested"] for v in snapshot["preset"].values()))
         cases_by_id = {c["id"]: c for c in doc["phase0Cases"]}
-        self.assertEqual(cases_by_id["S107-10"]["layers"]["source"], "untested")
-        self.assertEqual(cases_by_id["S107-10"]["layers"]["packaged"], "not_applicable")
         self.assertIn("tests/test_fss4_shunt.py", cases_by_id["S107-05"]["evidenceTests"])
         self.assertIn("tests/test_fss4_shunt.py", cases_by_id["S107-06"]["evidenceTests"])
         for cid in ("S108-05", "S108-06", "S108-07", "S108-08", "S108-20"):
@@ -1140,33 +1150,12 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         for entry in doc["phase0MethodEnvelopes"]:
             self.assertEqual(entry["envelopeDigest"], live_envs[entry["method"]]["datasetDigest"])
 
-        # Verify Phase 2 issues pass source/packaged while runtime_loaded/hardware stay untested; Phase 3 credits only the four reviewed workbenches
-        by_issue = {it["issue"]: it for it in doc["subIssues"]}
-        for num, it in by_issue.items():
-            if it["phase"] == 2:
-                self.assertEqual(it["layers"]["source"], "pass", f"Phase 2 #{num}.source must be pass")
-                self.assertEqual(it["layers"]["packaged"], "pass", f"Phase 2 #{num}.packaged must be pass")
-                self.assertEqual(it["layers"]["runtime_loaded"], "untested", f"Phase 2 #{num}.runtime_loaded must be untested")
-                self.assertEqual(it["layers"]["hardware"], "untested", f"Phase 2 #{num}.hardware must be untested")
-                self.assertGreaterEqual(len(it["evidenceTests"]), 2, f"Phase 2 #{num} must list on-disk evidenceTests")
-            if it["phase"] == 3:
-                reviewed = num in (104, 105, 124, 125)
-                for ln in VALID_LAYERS:
-                    expected = "pass" if reviewed and ln in ("source", "packaged") else "untested"
-                    self.assertEqual(it["layers"][ln], expected, f"Phase 3 #{num}.{ln}")
-                if reviewed:
-                    self.assertIn("tests/test_fss4_maintenance.py", it["evidenceTests"])
-                    self.assertGreaterEqual(len(it["evidenceTests"]), 4)
-                elif num == 126:
-                    self.assertEqual(it["evidenceTests"], ["tests/fss4_update_preflight.js"])
-                else:
-                    self.assertEqual(it["evidenceTests"], [])
-            if it["phase"] == 4:
-                self.assertEqual(num, 93)
-                for ln in VALID_LAYERS:
-                    self.assertEqual(it["layers"][ln], "untested", f"#93 overall gate .{ln} must stay untested")
-                self.assertEqual(it.get("scaffoldStatus"), "pass")
-            self.assertNotEqual(it["layers"]["hardware"], "pass", f"#{num} cannot claim hardware pass yet")
+        for it in doc["subIssues"]:
+            old = snapshot["issues"][str(it["issue"])]
+            if it["phase"] in (2,3,4):
+                reviewed = it["phase"] == 2 or it["issue"] in (104,105,124,125)
+                for layer in VALID_LAYERS:
+                    self.assertEqual(old[layer], "pass" if reviewed and layer in ("source","packaged") else "untested")
 
         # Verify 32 matrix entries match fss4_baseline_fixtures.py digests 1-to-1
         live_32 = {e["id"]: e for e in F.build_package_schema_lifecycle_matrix()}
@@ -1204,15 +1193,36 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         # Construct a synthetic "almost-complete" matrix to verify EACH single remaining incomplete gate blocks releaseReady=True!
         def make_all_green_clone() -> dict[str, Any]:
             g = copy.deepcopy(doc)
-            rt_ev = {"commit": "30c6264", "device": "AX86U", "firmware": "388.8", "loadedRevision": "13", "evidencePath": "doc/ev_rt.md"}
-            hw_ev = {"commit": "30c6264", "packageDigest": "0" * 32, "device": "AX86U", "firmware": "388.8", "evidencePath": "doc/ev_hw.md"}
+            def build(version):
+                return dict(version=version, commit=gate_checks.digest(version)[:40],
+                            packages={p:gate_checks.digest([p,version]) for p in gate_checks.PACKAGES})
+            target, old = build("synthetic"), build("3.6.10")
+            g["releaseGate"]["candidate"] = target
+            for it in g["subIssues"]:
+                if not it["evidenceTests"]:
+                    it["evidenceTests"] = it.get("partialEvidence", []) or ["tests/test_fss4_acceptance_baseline.py"]
+            samples = list(template())
+            for row in samples:
+                version = old if row["version"] == "3.6.10" else target
+                row.update(commit=version["commit"], packageDigest=version["packages"][row["package"]],
+                           firmwareId=gate_checks.digest("firmware"), deviceId=gate_checks.digest("device"),
+                           inputDigest=gate_checks.digest([row["schema"],row["nodes"]]),
+                           **dict.fromkeys(gate_checks.METRICS,1))
+            g["performanceBenchmarks"].update(samples=samples, approvedTolerancePercent=5,
+                                               approvalId="fixture", referenceBuild=old)
             for collection in (g["subIssues"], g["phase0Cases"], g["canvasScenarios"], g["decisions"], g["epicCrossPageChecks"], g["packageSchemaLifecycleMatrix"]):
                 for item in collection:
                     if item.get("applicable", True) is False:
                         continue
                     item["layers"] = {"source": "pass", "packaged": "pass", "runtime_loaded": "pass", "hardware": "pass"}
-                    item["runtimeEvidence"] = dict(rt_ev)
-                    item["hardwareEvidence"] = dict(hw_ev)
+                    pkg = item.get("package","hnd_full")
+                    evidence = dict(commit=target["commit"], package=pkg, packageDigest=target["packages"][pkg],
+                                    device="simulated", firmware="388.8", schema=item.get("schema","schema1"),
+                                    inputDigest=gate_checks.digest(item.get("id",item.get("issue"))),
+                                    requestId="simulated", evidenceSha256=gate_checks.digest("fixture"),
+                                    evidencePath="fixture.json")
+                    item["runtimeEvidence"] = dict(evidence, loadedRevision=13)
+                    item["hardwareEvidence"] = evidence
             for case in g["phase0Cases"]:
                 case["verificationColumns"] = dict.fromkeys(CASE80_VERIFICATION_COLUMNS, "pass")
             for preset in g["fieldAndPresetCoverage"]["shuntPresetCoverage"]:
@@ -1225,24 +1235,45 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
             for row in g["performanceBenchmarks"]["matrix"]:
                 row["status"] = "pass"
                 row["runsRecorded"] = 5
-                row.update(device="AX86U", firmware="388.8", tolerance="+5%", packageDigest="0" * 64)
+                row.update(device="AX86U", firmware="388.8", tolerance="+5%", packageDigest=target["packages"][row["package"]])
                 for metric in row["metrics"].values():
-                    metric.update(median=1, max=2, baseline3610Median=1, baseline3610Max=2)
+                    metric.update(median=1, max=1, baseline3610Median=1, baseline3610Max=1)
             g["releaseGate"]["releaseReady"] = True
             for ln in VALID_LAYERS:
                 g["releaseGate"]["summaryCountsByLayer"][ln] = {"pass": 30, "fail": 0, "untested": 0, "not_applicable": 0}
             return g
 
         green = make_all_green_clone()
-        self.assertEqual(validate_acceptance_matrix(green), [], "synthetic all-green clone must pass baseline validator")
+        def checked(candidate):
+            # This pin exists exclusively in the synthetic unit test. Re-pin negatives to exercise each check.
+            return validate_acceptance_matrix(candidate, reviewed_sha256=gate_checks.digest(candidate))
+        self.assertTrue(validate_acceptance_matrix(green))
+        self.assertTrue(validate_acceptance_matrix(green, reviewed_sha256=gate_checks.digest(doc)))
+        for mutate in (
+            lambda x: x["performanceBenchmarks"].pop("approvalId"),
+            lambda x: x["performanceBenchmarks"]["samples"].pop(),
+            lambda x: x["performanceBenchmarks"]["samples"][-1].update(dnsLatencyMs=99),
+            lambda x: x["performanceBenchmarks"]["samples"][-1].update(schema="schema1"),
+            lambda x: x["performanceBenchmarks"]["samples"][0].update(commit=gate_checks.digest("stale")[:40]),
+            lambda x: x["releaseGate"]["candidate"]["packages"].pop("hnd_lite"),
+            lambda x: x["subIssues"][0]["hardwareEvidence"].update(firmware=""),
+            lambda x: x["subIssues"][0]["runtimeEvidence"].update(packageDigest=gate_checks.digest("old")),
+            lambda x: x["subIssues"][0]["runtimeEvidence"].pop("requestId"),
+            lambda x: x["subIssues"].pop(),
+            lambda x: x["packageSchemaLifecycleMatrix"][1].update(applicable=False),
+        ):
+            bad = copy.deepcopy(green)
+            mutate(bad)
+            self.assertTrue(checked(bad))
+        self.assertEqual(checked(green), [], "synthetic all-green clone must pass baseline validator")
         for key in ("located", "operable", "commit", "recovery"):
             incomplete = copy.deepcopy(green)
             incomplete["fieldAndPresetCoverage"]["shuntPresetCoverage"][-1][key] = "untested"
-            self.assertTrue(validate_acceptance_matrix(incomplete), key)
+            self.assertTrue(checked(incomplete), key)
         for key in CASE80_VERIFICATION_COLUMNS:
             incomplete = copy.deepcopy(green)
             incomplete["phase0Cases"][-1]["verificationColumns"][key] = "fail"
-            self.assertTrue(validate_acceptance_matrix(incomplete), key)
+            self.assertTrue(checked(incomplete), key)
         for group in ("packageSchemaLifecycleMatrix", "performanceBenchmarks", "fieldAndPresetCoverage"):
             duplicate = copy.deepcopy(green)
             rows = duplicate[group]
@@ -1251,14 +1282,14 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
             elif group == "fieldAndPresetCoverage":
                 rows = rows["shuntPresetCoverage"]
             rows[1] = copy.deepcopy(rows[0])
-            self.assertTrue(validate_acceptance_matrix(duplicate), group)
+            self.assertTrue(checked(duplicate), group)
         for key, value in (("packageDigest", "TBD"), ("minRuns", 0), ("metrics", {})):
             incomplete = copy.deepcopy(green)
             incomplete["performanceBenchmarks"]["matrix"][0][key] = value
-            self.assertTrue(validate_acceptance_matrix(incomplete), key)
+            self.assertTrue(checked(incomplete), key)
         contradictory = copy.deepcopy(green)
         contradictory["releaseGate"]["blockingReasons"] = ["hardware_pending"]
-        self.assertTrue(validate_acceptance_matrix(contradictory))
+        self.assertTrue(checked(contradictory))
 
         # 1) Single P1 predecessor incomplete blocks releaseReady=True
         p1_inc = make_all_green_clone()
@@ -1266,24 +1297,24 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         p1_item["layers"]["hardware"] = "untested"
         p1_inc["releaseGate"]["summaryCountsByLayer"]["hardware"]["pass"] -= 1
         p1_inc["releaseGate"]["summaryCountsByLayer"]["hardware"]["untested"] += 1
-        self.assertTrue(validate_acceptance_matrix(p1_inc), "incomplete P1 predecessor must block releaseReady=true")
+        self.assertTrue(checked(p1_inc), "incomplete P1 predecessor must block releaseReady=true")
 
         # 2) Single packaged layer untested blocks releaseReady=True
         pkg_inc = make_all_green_clone()
         pkg_inc["subIssues"][4]["layers"]["packaged"] = "untested"
         pkg_inc["releaseGate"]["summaryCountsByLayer"]["packaged"]["pass"] -= 1
         pkg_inc["releaseGate"]["summaryCountsByLayer"]["packaged"]["untested"] += 1
-        self.assertTrue(validate_acceptance_matrix(pkg_inc), "incomplete packaged layer must block releaseReady=true")
+        self.assertTrue(checked(pkg_inc), "incomplete packaged layer must block releaseReady=true")
 
         # 3) Single phase0Case incomplete blocks releaseReady=True
         case_inc = make_all_green_clone()
         case_inc["phase0Cases"][0]["layers"]["source"] = "untested"
-        self.assertTrue(validate_acceptance_matrix(case_inc), "incomplete phase0Cases must block releaseReady=true")
+        self.assertTrue(checked(case_inc), "incomplete phase0Cases must block releaseReady=true")
 
         # 4) Single perf matrix row with runsRecorded < minRuns blocks releaseReady=True
         perf_inc = make_all_green_clone()
         perf_inc["performanceBenchmarks"]["matrix"][0]["runsRecorded"] = 3
-        self.assertTrue(validate_acceptance_matrix(perf_inc), "incomplete perf matrix runs must block releaseReady=true")
+        self.assertTrue(checked(perf_inc), "incomplete perf matrix runs must block releaseReady=true")
 
         # Companion markdown sanity check
         md_text = MATRIX_MD.read_text(encoding="utf-8")
