@@ -188,9 +188,10 @@
             ['1','2'].indexOf(p.plan) < 0 || !uint(p.count) || p.count > 4096 ||
             (p.elapsedMs !== null && (!uint(p.elapsedMs) || p.elapsedMs > 10000)) ||
             ['ok','failed','timeout','refused','nxdomain','empty'].indexOf(p.result) < 0 ||
+            (p.aliases != null && (!uint(p.aliases) || p.aliases > 16 || ['ok','empty'].indexOf(p.result) < 0)) ||
             (p.result === 'ok') !== (p.count > 0)) return null;
         return {target:name,type:type,plan:p.plan,revision:p.loadedRevision,
-            sampledAt:p.sampledAt,result:p.result,count:p.count,elapsedMs:p.elapsedMs,
+            sampledAt:p.sampledAt,result:p.result,count:p.count,elapsedMs:p.elapsedMs,aliases:uint(p.aliases) ? p.aliases : null,
             upstream:p.upstream,clientVerified:false,writes:0};
     }
     return {sampleName:sampleName,sample:sample,groups:groups.slice(),sources:Object.keys(downloads),prepare:prepare,dns:dns,restart:restart,logs:logs};
