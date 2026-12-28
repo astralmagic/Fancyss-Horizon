@@ -7,20 +7,23 @@
         if (!Routes.checkTraceRequestData(req)) return {error:'INVALID_REQUEST'};
         var r = Routes.computeRoutesTraceModel(req, table);
         if (r.__fault) return {error:r.__fault.code};
-        var status = Routes.traceStatus(r), loaded = table.view === 'loaded' && req.epoch.loadedRevision !== null;
+        // A request for the loaded view can still compile to a prediction.
+        var status = Routes.traceStatus(r), requested = table.view === 'loaded';
+        var loaded = requested && r.evidence === 'loaded' && req.epoch.loadedRevision <= req.epoch.savedRevision &&
+            Routes.loadedOk(table,{view:table.view,epoch:req.epoch});
         var path = r.entered ? r.path : [];
         return {status:status, reason:r.reason, label:Routes.traceResultLabel(r),
             acl:r.aclId, rule:r.entered ? r.ruleId : null, path:path, source:r.source,
-            action:r.action, family:r.family, loaded:loaded, revision:loaded ? req.epoch.loadedRevision : req.epoch.savedRevision,
+            action:r.action, family:r.family, loaded:loaded, revision:requested ? req.epoch.loadedRevision : req.epoch.savedRevision,
             prediction:true, canProbe:loaded && status === 'matched' && ['proxy','direct'].indexOf(r.action) >= 0,
             repair:!r.entered ? 'acl' : r.action === 'blocked' ? 'roles' : r.source === 'system' ? 'failover' : 'rules'};
     }
     function key(req, route) {
-        return Routes.canon([req,route.acl,route.rule,route.action,route.path,route.source,route.loaded,route.revision]);
+        return Routes.canon([req,route]);
     }
     function inspect(req, table, observations, now, maxAge) {
         var r = trace(req,table);
-        var view = {route:r, installed:'unknown', request:'not_started', client:'unknown', writes:0};
+        var view = {route:r, installed:'unknown', request:'not_started', client:'unknown', clientVerified:false, writes:0};
         if (r.error || !r.loaded) return view;
         ['installed','request','client'].forEach(function(name) {
             var s = observations && observations[name];
@@ -48,18 +51,21 @@
             return {family:family,route:view.route,installed:view.installed,request:view.request,client:view.client};
         });
     }
-    function aggregate(rows) {
+    function aggregate(rows, epoch) {
         var byTag = Object.create(null), count = 0, up = 0, down = 0;
-        (rows || []).forEach(function(row) {
-            if (!row || !row.tag) return;
+        // Never mix counters from a different run or an unbound sample.
+        (Array.isArray(rows) ? rows : []).forEach(function(row) {
+            if (!row || typeof row.tag !== 'string' || !row.tag.trim() || !Routes.isUint(row.at) ||
+                Routes.canon(row.epoch) !== Routes.canon(epoch)) return;
             if (!byTag[row.tag]) count++;
             var prev = byTag[row.tag];
             if (!prev || row.at > prev.at) byTag[row.tag] = row;
+            else if (row.at === prev.at && (row.up !== prev.up || row.down !== prev.down)) byTag[row.tag] = {at:row.at};
         });
         Object.keys(byTag).forEach(function(tag) {
             var r = byTag[tag];
-            up = up !== null && Routes.isUint(r.up) ? up + r.up : null;
-            down = down !== null && Routes.isUint(r.down) ? down + r.down : null;
+            up = up !== null && Routes.isUint(r.up) && Routes.isUint(up + r.up) ? up + r.up : null;
+            down = down !== null && Routes.isUint(r.down) && Routes.isUint(down + r.down) ? down + r.down : null;
         });
         return {targets:count, upload:count ? up : null, download:count ? down : null};
     }
@@ -84,10 +90,11 @@
             expire(now);
             if (!active || !reply || active.id !== reply.id || now < active.from) return false;
             var r = trace(req,table), expected = active.binding, from = active.from;
-            active = null;
-            if (!r.canProbe || expected !== key(req,r) || !reply.query || !reply.route ||
+            if (!r.canProbe || expected !== key(req,r)) { active = null; return false; }
+            if (!reply.query || !reply.route ||
                 key(reply.query,reply.route) !== expected || reply.kind !== 'request' ||
                 !Routes.isUint(reply.at) || reply.at < from || reply.at > now) return false;
+            active = null;
             last = {id:reply.id,at:reply.at,samePath:reply.samePath === true,
                 result:['ok','failed','timeout','empty'].indexOf(reply.result) < 0 ? 'unknown' : reply.result};
             return true;
