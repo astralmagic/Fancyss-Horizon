@@ -1,0 +1,388 @@
+{
+  "commit": "b0220a8a63d37827d828b290a6da1164e8a964db",
+  "releaseGate": {
+    "releaseReady": false,
+    "verdict": "BLOCKED",
+    "blockingReasons": [
+      "phase3_incomplete",
+      "real_router_hardware_untested",
+      "performance_thresholds_unconfirmed"
+    ],
+    "summaryCountsByLayer": {
+      "source": {
+        "pass": 24,
+        "fail": 0,
+        "untested": 6,
+        "not_applicable": 0
+      },
+      "packaged": {
+        "pass": 22,
+        "fail": 0,
+        "untested": 6,
+        "not_applicable": 2
+      },
+      "runtime_loaded": {
+        "pass": 0,
+        "fail": 0,
+        "untested": 30,
+        "not_applicable": 0
+      },
+      "hardware": {
+        "pass": 0,
+        "fail": 0,
+        "untested": 30,
+        "not_applicable": 0
+      }
+    }
+  },
+  "issues": {
+    "106": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "107": {
+      "source": "pass",
+      "packaged": "not_applicable",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "108": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "109": {
+      "source": "pass",
+      "packaged": "not_applicable",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "84": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "81": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "82": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "89": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "92": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "86": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "96": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "87": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "88": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "90": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "100": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "101": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "102": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "97": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "98": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "99": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "124": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "125": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "104": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "126": {
+      "source": "untested",
+      "packaged": "untested",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "105": {
+      "source": "pass",
+      "packaged": "pass",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "83": {
+      "source": "untested",
+      "packaged": "untested",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "85": {
+      "source": "untested",
+      "packaged": "untested",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "91": {
+      "source": "untested",
+      "packaged": "untested",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "103": {
+      "source": "untested",
+      "packaged": "untested",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    },
+    "93": {
+      "source": "untested",
+      "packaged": "untested",
+      "runtime_loaded": "untested",
+      "hardware": "untested"
+    }
+  },
+  "S107-10": {
+    "source": "untested",
+    "packaged": "not_applicable",
+    "runtime_loaded": "untested",
+    "hardware": "untested"
+  },
+  "preset": {
+    "ai": [
+      "untested",
+      "untested"
+    ],
+    "openai": [
+      "untested",
+      "untested"
+    ],
+    "claude": [
+      "untested",
+      "untested"
+    ],
+    "gemini": [
+      "untested",
+      "untested"
+    ],
+    "ai-other": [
+      "untested",
+      "untested"
+    ],
+    "telegram": [
+      "untested",
+      "untested"
+    ],
+    "twitter": [
+      "untested",
+      "untested"
+    ],
+    "discord": [
+      "untested",
+      "untested"
+    ],
+    "github": [
+      "untested",
+      "untested"
+    ],
+    "google": [
+      "untested",
+      "untested"
+    ],
+    "apple": [
+      "untested",
+      "untested"
+    ],
+    "media": [
+      "untested",
+      "untested"
+    ],
+    "youtube": [
+      "untested",
+      "untested"
+    ],
+    "netflix": [
+      "untested",
+      "untested"
+    ],
+    "disney": [
+      "untested",
+      "untested"
+    ],
+    "max": [
+      "untested",
+      "untested"
+    ],
+    "primevideo": [
+      "untested",
+      "untested"
+    ],
+    "appletv": [
+      "untested",
+      "untested"
+    ],
+    "spotify": [
+      "untested",
+      "untested"
+    ],
+    "tiktok": [
+      "untested",
+      "untested"
+    ],
+    "bilibili": [
+      "untested",
+      "untested"
+    ],
+    "games": [
+      "untested",
+      "untested"
+    ],
+    "steam": [
+      "untested",
+      "untested"
+    ],
+    "nintendo": [
+      "untested",
+      "untested"
+    ],
+    "xbox": [
+      "untested",
+      "untested"
+    ],
+    "playstation": [
+      "untested",
+      "untested"
+    ],
+    "games-other": [
+      "untested",
+      "untested"
+    ],
+    "networktest": [
+      "untested",
+      "untested"
+    ],
+    "connectivity-check": [
+      "untested",
+      "untested"
+    ],
+    "cloudflare": [
+      "untested",
+      "untested"
+    ],
+    "social-media": [
+      "untested",
+      "untested"
+    ],
+    "microsoft": [
+      "untested",
+      "untested"
+    ],
+    "trackerslist": [
+      "untested",
+      "untested"
+    ],
+    "bybit": [
+      "untested",
+      "untested"
+    ],
+    "cryptocurrency": [
+      "untested",
+      "untested"
+    ],
+    "google-cn": [
+      "untested",
+      "untested"
+    ],
+    "apple-cn": [
+      "untested",
+      "untested"
+    ],
+    "chnlist": [
+      "untested",
+      "untested"
+    ],
+    "proxy": [
+      "untested",
+      "untested"
+    ],
+    "gfw": [
+      "untested",
+      "untested"
+    ]
+  }
+}
