@@ -1999,7 +1999,12 @@
 			parts[c.name] = c.status;
 		}
 		var serviceKnown = typeof snapshot.serviceRunning === 'boolean';
-		var protectedNow = task.guardState === 'protected' || (task.protection && task.protection.active === true);
+		var safeGuards = ['unchanged', 'restored'];
+		var protectedNow = (own(task, 'guardState') && safeGuards.indexOf(task.guardState) < 0) ||
+			(own(task, 'guardActive') && task.guardActive !== false) ||
+			(own(task, 'protection') && (!isObj(task.protection) || task.protection.active !== false ||
+				(own(task.protection, 'state') && safeGuards.indexOf(task.protection.state) < 0) ||
+				(own(task, 'guardState') && own(task.protection, 'state') && task.guardState !== task.protection.state)));
 		var originalMatches = (!own(task, 'serviceRunning') || task.serviceRunning === snapshot.serviceRunning) &&
 			(!own(task, 'originalEnabled') || task.originalEnabled === snapshot.enabled);
 		var versionsMatch = !own(task, 'savedRevision') && !own(task, 'loadedRevision') ||
