@@ -3,7 +3,6 @@
 # fancyss script for asuswrt/merlin based router with software center
 
 source /koolshare/scripts/ss_base.sh
-mkdir -p /tmp/upload
 alias echo_date='echo 【$(TZ=UTC-8 date -R +%Y%m%d\ %X)】:'
 main_url=""  # 4.0 internal builds have no remote plugin feed.
 
@@ -175,6 +174,13 @@ update_ss(){
 
 case $2 in
 update)
+	# Disabled feeds must not truncate logs or discard an offline install's recovery state.
+	if [ -z "$main_url" ]; then
+		http_response "$1"
+		echo_date "4.0 内部构建仅支持已核验的离线安装包。"
+		exit 1
+	fi
+	mkdir -p /tmp/upload
 	if ! mkdir /tmp/fancyss_update.lock 2>/dev/null; then
 		http_response "$1"
 		exit 1
