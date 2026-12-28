@@ -307,7 +307,7 @@
                     var r = v.route, line = 'IPv' + v.family + ' · ';
                     if (r.error) line += '路径不可用 · ' + r.error;
                     else {
-                        line += (r.loaded ? '加载版 ' : '保存版 ') + show(r.revision) + ' 预测 · ' + r.reason;
+                        line += (r.loaded ? '加载版 ' : x.table.view === 'loaded' ? '加载未核验 · ' : '保存版 ') + show(r.revision) + ' 预测 · ' + r.reason;
                         if (r.status === 'not_entered') line += ' · 未进入';
                         else if (r.status === 'pending') line += ' · 等待 WAN IPv6 就绪';
                         else line += ' · ' + (sourceNames[r.label] || r.rule || '来源未知') +

@@ -1920,7 +1920,7 @@
 		computeRoutesCompileModel: computeRoutesCompileModel, computeRoutesCompileDetailed: computeRoutesCompileDetailed, computeRoutesCompileEnvelope: computeRoutesCompileEnvelope,
 		computeRoutesTraceModel: computeRoutesTraceModel, computeRoutesTraceDetailed: computeRoutesTraceDetailed, computeRoutesTraceEnvelope: computeRoutesTraceEnvelope,
 		computeCompile: computeRoutesCompileEnvelope, computeTrace: computeRoutesTraceEnvelope, computeModel: computeRoutesCompileModel,
-		compileResult: compileResult, traceStatus: traceStatus, traceResultLabel: traceResultLabel,
+		compileResult: compileResult, loadedOk: loadedOk, traceStatus: traceStatus, traceResultLabel: traceResultLabel,
 		faultEnvelope: faultEnvelope, hasDuplicateJsonKey: function(text) { return Txn.hasDuplicateJsonKey(text); },
 		createRoutesAdapter: createRoutesAdapter,
 	};
