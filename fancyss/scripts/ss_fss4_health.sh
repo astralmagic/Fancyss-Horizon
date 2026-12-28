@@ -784,7 +784,8 @@ def hl_handoff_success($d; $ctx; $grant; $polStrategy; $curSys; $eventKey; $proo
 		| (if $schema == 1 then
 			[{field:"shunt.runner", before:"hot", after:"failover"},
 			 {field:"ssconf_basic_node", before:hl_loc_for_uid($curSys; $ctx; $metaMap; $refsList), after:hl_loc_for_uid($d.candidate; $ctx; $metaMap; $refsList)}]
-			+ (if $swapBackup then [{field:"ss_failover_s4_3", before:hl_loc_for_uid($oldBackup; $ctx; $metaMap; $refsList), after:hl_loc_for_uid($newBackup; $ctx; $metaMap; $refsList)}] else [] end)
+			+ (if $swapBackup then [{field:"ss_failover_s4_3", before:hl_loc_for_uid($oldBackup; $ctx; $metaMap; $refsList), after:hl_loc_for_uid($newBackup; $ctx; $metaMap; $refsList)},
+				{field:"fss_failover_node_identity", before:$oldBackup, after:$newBackup}] else [] end)
 		   else
 			hl_ident_for_uid($curSys; $ctx; $metaMap) as $curId
 			| hl_ident_for_uid($d.candidate; $ctx; $metaMap) as $candId

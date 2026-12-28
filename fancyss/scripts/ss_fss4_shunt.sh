@@ -297,7 +297,7 @@ def build_outs($routes; $allByUid; $ss; $v4only):
 	($c.field | tostring) as $cf
 	| if ($cf == "node.ipv4Only" or $cf == "ss_basic_node_ipv4_only") then .ss_basic_node_ipv4_only = ($c.after | tostring)
 	elif $cf == "shunt.kvPatch" then (. + (try ($c.after | fromjson) catch {}))
-	elif ($hasFailoverRunner and ($cf | IN("fss_node_current","fss_node_failover_backup","fss_node_current_identity","fss_node_failover_identity","ssconf_basic_node","ss_failover_s4_3"))) then .[$cf] = ($c.after | tostring)
+	elif ($hasFailoverRunner and ($cf | IN("fss_node_current","fss_node_failover_backup","fss_node_current_identity","fss_node_failover_identity","ssconf_basic_node","ss_failover_s4_3","fss_failover_node_identity"))) then .[$cf] = ($c.after | tostring)
 	elif (((($cf | test("^(ss_basic_shunt_|ss_basic_proxy_ipv6|ss_acl_|fss_node_|ssconf_basic_|ss_basic_fw_batch_restore$|ss_basic_fp_reuse_)")) and (($cf | test("identity")) | not)) and ($cf != "ss_basic_dns_plan") and ($cf != "shunt.candidateKvHash") and ($cf != "shunt.scopeDigest") and ($cf != "shunt.diff"))) then .[$cf] = ($c.after | tostring)
 	else . end)) as $kvP
 | (if ($scope.candidateKv | type) == "object" then ($kvP + $scope.candidateKv) else $kvP end) as $candKv
@@ -949,7 +949,7 @@ FSS4_SHUNT_JQ_PREVIEW_VALID='
 def is_uint: (type == "number") and (floor == .) and (. >= 0) and (. <= 9007199254740991);
 def is_id: (type == "string") and (length >= 1) and (length <= 128) and (. != ".") and (. != "..") and ((gsub("[A-Za-z0-9._:-]"; "") | length) == 0);
 def failover_field:
-	IN("fss_node_current","fss_node_failover_backup","fss_node_current_identity","fss_node_failover_identity","ssconf_basic_node","ss_failover_s4_3");
+	IN("fss_node_current","fss_node_failover_backup","fss_node_current_identity","fss_node_failover_identity","ssconf_basic_node","ss_failover_s4_3","fss_failover_node_identity");
 def safe_field($isFailover):
 	. as $f |
 	($f == "node.ipv4Only") or ($f == "shunt.runner") or ($f == "shunt.applyMode") or ($f == "shunt.table") or
@@ -985,6 +985,8 @@ else .[0] as $r
     else
       (([ $d.changes[]? | select(.field == "shunt.runner" and .after == "failover") ] | length) > 0) as $isFailover
       | if ($isFailover and ($d.grantId == null)) then f("GRANT_REQUIRED"; "grantId"; "preview")
+        elif (any($d.changes[]; .field == "fss_failover_node_identity") and (any($d.changes[]; .field == "ss_failover_s4_3") | not))
+          then f("SCOPE_DENIED"; "changes.fss_failover_node_identity"; "preview")
         else
           (reduce range(0; ($d.changes | length)) as $i ({seen: {}, bad: null, dup: null, runnerBad: false, valBad: false, tableBad: false, sanitized: []};
             ($d.changes[$i]) as $c | ($c.field) as $f |

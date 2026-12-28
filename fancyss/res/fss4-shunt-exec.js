@@ -77,7 +77,8 @@
 		'fss_node_current_identity',
 		'fss_node_failover_identity',
 		'ssconf_basic_node',
-		'ss_failover_s4_3'
+		'ss_failover_s4_3',
+		'fss_failover_node_identity'
 	];
 	var RECEIPT_STATES = ['accepted', 'saved', 'loading', 'loaded', 'saved_only', 'old_running', 'failed', 'protected', 'unknown'];
 	var COMPONENT_STATES = ['pending', 'unchanged', 'verified', 'restored', 'failed', 'unknown', 'skipped'];
@@ -1684,7 +1685,7 @@
 		var runner = hasItem(RUNNERS, runnerRaw) ? runnerRaw : 'hot';
 		var isFailoverRunner = runner === 'failover';
 
-		/* Fix #7: Enforce failover 6-key scope isolation & grant/chain gate! */
+		/* Fix #7: Enforce failover key scope isolation & grant/chain gate! */
 		var candKv = deepClone(baseKv);
 		for (i = 0; i < changes.length; i++) {
 			var ch = changes[i];
@@ -1694,6 +1695,9 @@
 				return {err: errorPlan('SCOPE_DENIED', 'changes.' + cf, {field: cf, reason: 'dns.plan key denied in shunt.apply scope'}, secrets)};
 			}
 			if (hasItem(FAILOVER_WRITE_KEYS, cf)) {
+				if (cf === 'fss_failover_node_identity' && !changes.some(function(c) {
+					return c && c.field === 'ss_failover_s4_3';
+				})) return {err: errorPlan('SCOPE_DENIED', 'changes.' + cf, {field:cf}, secrets)};
 				if (!isFailoverRunner) {
 					return {err: errorPlan('SCOPE_DENIED', 'changes.' + cf, {field: cf, reason: 'failover-owned keys require failover runner'}, secrets)};
 				}
@@ -3710,6 +3714,9 @@
 			{field: 'ssconf_basic_node', before: curSysLoc, after: candLoc},
 			{field: 'ss_failover_s4_3', before: curBakLoc, after: nextBakLoc}
 		];
+		if (schema === 1 && nextBakUid && nextBakUid !== curBakUid) {
+			changes.push({field:'fss_failover_node_identity', before:curBakUid, after:nextBakUid});
+		}
 
 		var epoch = isObj(inp.epoch) ? deepClone(inp.epoch) : {
 			bootId: 'B1', wanEpoch: 4, runEpoch: 7, savedRevision: 12, loadedRevision: 12,
