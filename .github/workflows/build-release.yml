@@ -723,7 +723,13 @@ jobs:
 
       - name: Rehearse both R12 stores and collect offline templates
         if: matrix.suite == 'nav-frontend'
-        run: python3 tests/test_fss4_m0_rehearsal.py --kit "$RUNNER_TEMP/fss4-nav-evidence/r12"
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/fss4-nav-evidence/r12"
+          python3 tests/test_fss4_m0_rehearsal.py --kit "$kit"
+          FSS_PUPPETEER_CORE="$RUNNER_TEMP/fss4-nav-e2e/node_modules/puppeteer-core" \
+            FSS_BROWSER="$(command -v google-chrome || command -v google-chrome-stable)" \
+            node tests/fss4_m1_browser_pair.js "$kit"
 
       - name: Upload fss4 navigation browser evidence
         if: ${{ !cancelled() && matrix.suite == 'nav-frontend' }}
