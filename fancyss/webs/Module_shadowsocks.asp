@@ -25040,7 +25040,7 @@ function toggleKeyMask(o, show){
 			entry6: options.entry6 !== undefined ? Boolean(options.entry6) : String(dbSs.ss_basic_proxy_ipv6 || "0") === "1",
 			policy6: options.policy6 || (String(dbSs.ss_basic_proxy_ipv6_priority || "") === "override" ? "override" : "fallback"),
 			nodeV4Only: options.nodeV4Only !== undefined ? Boolean(options.nodeV4Only) : String(dbSs.ss_basic_node_ipv4_only || "0") === "1",
-			hotReloadEnabled: options.hotReloadEnabled !== undefined ? Boolean(options.hotReloadEnabled) : String(dbSs.ss_basic_shunt_hot_reload || "1") !== "0",
+			hotReloadEnabled: options.hotReloadEnabled !== undefined ? Boolean(options.hotReloadEnabled) : String(dbSs.ss_basic_shunt_hot_reload) === "1",
 			kv: safeKv,
 			secrets: collectedSecrets
 		};

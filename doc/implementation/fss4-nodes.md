@@ -48,3 +48,15 @@
   - 源码自动化测试（Linux Podman 容器 `localhost/fss4-test:ubuntu24`）：`tests/fss4_nodes.js`、`tests/fss4_page_nodes.js`、`tests/fss4_nav.js`、`tests/test_fss4_roles.py`、`tests/test_fss4_acceptance_baseline.py`、`tests/test_fss4_maintenance.py`、`tests/proxy_form_save.js`、`tests/node_edit_save.js`、`tests/test_security_fixes.py` 均通过。
   - 安装包检查：四包（`hnd`/`hnd_v8` × `full`/`lite`）打包与资产一致性由 `test_fss4_maintenance.py::test_08`、`test_fss4_roles.py` 与 `test_fss4_acceptance_baseline.py` 覆盖通过。
   - **实机验收**：**未测**（本轮未在真实 HND/HND v8 路由器上安装与运行）。
+
+## 3.6.11–3.6.13 切换能力进入 4.0
+
+对应 #81、#82、#86、#87、#88、#105、#124 与 #205。稳定版来源为 `612bf9d`。
+
+- 浏览节点只查看用途。通过“设为系统代理”“设为未命中出口”或“单节点模式切换”打开预计操作，确认后才进入统一草稿。系统代理与固定兜底即使同号也不互相接管。取消保留其他页面的草稿。
+- “性能与启动”把非分流 `ss_basic_xray_node_hot_switch` 和分流 `ss_basic_shunt_hot_reload` 分开。前者是相对 3.6.10 新增的持久偏好。已有值保留，新装及缺键默认关，改变本机 API 配置需完整重启。五个内部优化开关维持只读。
+- 非分流预览按稳定身份、已加载版本、配置摘要和启动、WAN、运行代次核对当前方案。证据不足、另有草稿时要求复核。运行时仍需在锁内检查核心、前置链、DNS、监听及防火墙。独立 IPv6 出口热切失败不得轻量重载。
+- 分流规则保存只更新草稿。应用时保留未改动规则与 SOCKS/API 的顺序，读回 Xray 路由后才替换已应用清单。兜底切换不得吞掉未应用的规则。恢复原始路由和磁盘配置后仍需回读。
+- `switchPlan` 只表示预计路径，不能用来确认执行结果。兼容页的 ACK、运行日志和本地状态刷新不能推进 4.0 已加载版本。#82 真实写入仍限 `dns.plan`，#93 需按两种存储分别验证实机后另行开放。未执行安装、切流或实机恢复。
+
+回归入口包括 `tests/fss4_nodes.js`、`tests/fss4_page_nodes.js`、`tests/fss4_cron_core.js`、`tests/fss4_page_cron_core.js`、`tests/fss4_shunt_rules.js` 与双栈页面测试。兼容执行层另验 `test_fast_node_switch.py`、`test_xray_node_hot_switch.py`、`test_hot_switch_ui_ux.py`、`test_shunt_probe.py`。
