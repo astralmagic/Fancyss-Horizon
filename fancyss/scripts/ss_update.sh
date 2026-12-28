@@ -5,7 +5,7 @@
 source /koolshare/scripts/ss_base.sh
 mkdir -p /tmp/upload
 alias echo_date='echo 【$(TZ=UTC-8 date -R +%Y%m%d\ %X)】:'
-main_url="https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/packages"
+main_url=""  # 4.0 internal builds have no remote plugin feed.
 
 # --------------------------------------
 # 6.x.4708			2.6.36.4		arm
@@ -89,6 +89,10 @@ restart_websocketd_after_update(){
 }
 
 update_ss(){
+	[ -n "$main_url" ] || {
+		echo_date "4.0 内部构建仅支持已核验的离线安装包。"
+		return 1
+	}
 	echo_date "更新过程中请不要刷新本页面或者关闭路由等，不然可能导致问题！"
 	echo_date "检查科学上网插件更新，使用主服务器：github"
 	echo_date "检测主服务器在线版本号..."

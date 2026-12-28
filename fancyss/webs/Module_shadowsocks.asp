@@ -17953,21 +17953,8 @@ function updatelist(arg) {
 	push_data("ss_rule_update.sh", arg,  dbus_post);
 }
 function version_show() {
-	if(!db_ss["ss_basic_version_local"]) db_ss["ss_basic_version_local"] = "0.0.0"
-	$("#ss_version_show").html("<a class='hintstyle' href='javascript:void(0);'><i>当前版本：" + db_ss['ss_basic_version_local'] + "</i></a>");
-	$.ajax({
-		url: 'https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/packages/version.json.js',
-		type: 'GET',
-		dataType: 'json',
-		success: function(res) {
-			var md5_key = "md5_" + PKG_ARCH + "_" + PKG_TYPE;
-			if (typeof(res["version"]) != "undefined" && res["version"].length > 0 && res[md5_key]) {
-				if (versionCompare(res["version"], db_ss["ss_basic_version_local"])) {
-					$("#updateBtn").html("<i>升级到：" + res.version + "</i>");
-				}
-			}
-		}
-	});
+	$("#ss_version_show").text("当前版本：" + (db_ss["ss_basic_version_local"] || "未知") + "（内部验证）");
+	$("#updateBtn").text("仅限离线验证").attr("aria-disabled", "true");
 }
 function message_show() {
 	if (db_ss["ss_close_mesg"] == "0") return;
@@ -17981,9 +17968,8 @@ function scroll_msg() {
 	}
 }
 function update_ss() {
-	var dbus_post = {};
-	db_ss["ss_basic_action"] = "7";
-	push_data("ss_update.sh", "update", dbus_post);
+	alert("4.0 内部构建不接收稳定通道的插件更新。请使用已核对摘要的离线安装包。");
+	return false;
 }
 
 function tabSelect(w) {
