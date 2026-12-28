@@ -7,7 +7,7 @@ const sample={schema:1,kind:'dns-sample',group:'cdn',type:'A',plan:'1',loadedRev
     sampledAt:7,result:'ok',count:1,elapsedMs:2,upstream:null,writes:0};
 assert.equal(L.sample(sample,'cdn','A').target,'www.qq.com');
 assert.equal(L.sampleName('custom'),null);
-for (const drift of [{group:'apple-cn'},{type:'AAAA'},{plan:'3'},{result:'refused'},{count:0},{upstream:'private'},{writes:1}])
+for (const drift of [{group:'apple-cn'},{type:'AAAA'},{plan:'3'},{result:'refused'},{count:0},{upstream:'private'},{aliases:17},{aliases:-1},{writes:1}])
     assert.equal(L.sample({...sample,...drift},'cdn','A'),null);
 const script='fancyss/scripts/ss_fss4_dig.sh';
 assert.doesNotMatch(fs.readFileSync(script,'utf8'),/kill|wget|ipset |dbus set|\/tmp\/upload/);
@@ -39,17 +39,35 @@ if (process.platform==='linux') {
             assert(r && r.revision===5 && r.plan==='2');
             return r;
         }
-        const good=';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra;\nexample. 30 IN A 192.0.2.1\n;; Query time: 3 msec';
+        const good=';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra;\nwww.qq.com. 30 IN A 192.0.2.1\n;; Query time: 3 msec';
         const start='27 127.0.0.1/5050 query[A] www.qq.com from 127.0.0.1\n';
         const sent='27 127.0.0.1/5050 forwarded www.qq.com to 127.0.0.1#7913\n';
         assert.equal(run(good,{trace:start+sent}).upstream,'loopback');
         assert.equal(run(good,{trace:start+sent+sent}).upstream,null);
         assert.equal(run(good,{trace:start+sent.replace('5050','5051')}).upstream,null);
         assert.equal(run(good,{trace:start+'27 127.0.0.1/5050 cached www.qq.com is 192.0.2.1'}).upstream,'cache');
+        const chain=good.replace('www.qq.com. 30 IN A',[
+            'edge.example. 30 IN A 192.0.2.2',
+            'WWW.QQ.COM. 30 IN CNAME first.example.',
+            'first.example. 30 IN CNAME EDGE.EXAMPLE.',
+            'edge.example. 30 IN A'].join('\n'));
+        assert.equal(run(chain).aliases,2);
+        assert.equal(run(chain).count,2);
+        assert.equal(run(good).aliases,0);
+        for (const bad of [good.replace('www.qq.com','other.example'),
+            chain+'\nwww.qq.com. 30 IN CNAME other.example.',
+            chain+'\nextra.example. 30 IN A 192.0.2.4',
+            chain.replace('EDGE.EXAMPLE.','www.qq.com.'),
+            chain+'\nfirst.example. 30 IN A 192.0.2.5',
+            good.replace(' 30 IN A 192.0.2.1',' 30 IN CNAME WWW.QQ.COM.')]) {
+            assert.equal(run(bad).result,'failed');
+            assert.equal(run(bad).aliases,null);
+        }
         for (const group of L.groups) {
-            assert.equal(run(good,{group}).result,'ok');
-            assert.equal(run(good,{group,type:'AAAA'}).result,'empty');
-            assert.equal(run(good.replace('A 192.0.2.1','AAAA ::1'),{group,type:'AAAA'}).elapsedMs,3);
+            const current=good.replace('www.qq.com',L.sampleName(group));
+            assert.equal(run(current,{group}).result,'ok');
+            assert.equal(run(current,{group,type:'AAAA'}).result,'empty');
+            assert.equal(run(current.replace('A 192.0.2.1','AAAA ::1'),{group,type:'AAAA'}).elapsedMs,3);
         }
         assert.equal(run(good.replace('qr','qr tc')).result,'failed');
         assert.equal(run(good.replace('NOERROR','NXDOMAIN')).result,'nxdomain');
