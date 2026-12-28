@@ -41,7 +41,7 @@ async function main() {
         assert.equal(run(id,'returned').status,0);
         put(ks+'/ss/ssconfig.sh','config');
         put(ks+'/ss/version',version);
-        put(root+'/bin/dbus','#!/bin/sh\n[ "$1" = get ] || exit 1\ncase "$2" in *version*) echo 4.0;; *_install) echo 4;; *_name) echo shadowsocks;; esac\n',0o700);
+        put(root+'/bin/dbus','#!/bin/sh\n[ "$1" = get ] || exit 1\ncase "$2" in ss_basic_enable) cat "$FSS4_TEST_ROOT/intent";; *version*) echo 4.0;; *_install) echo 4;; *_name) echo shadowsocks;; esac\n',0o700);
         const env={...process.env,FSS4_SKIP_BASE_SH:'1',FSS4_TEST_MODE:'1',FSS4_TEST_ROOT:root,
             PATH:root+'/bin:'+process.env.PATH};
         function query(key=id) {
@@ -50,6 +50,7 @@ async function main() {
         }
         const boot='/proc/sys/kernel/random/boot_id';
         put(root+boot,fs.readFileSync(boot));
+        put(root+'/intent','0');
         const first=query().data;
         assert.equal(first.bootRelation,'same');
         put(root+boot,'00000000-1111-2222-3333-444444444444');
@@ -57,6 +58,8 @@ async function main() {
         assert.equal(query().data.interrupted,false);
         assert.ok(!JSON.stringify(query()).includes('1111-2222'));
         assert.equal(first.current,true);
+        assert.equal(first.enableNow,'disabled');
+        assert.equal(first.xrayNow,'unknown');
         assert.equal(first.filesNow,'verified');
         assert.equal(first.registrationNow,'verified');
         assert.equal(first.websocketNow,'unknown');
@@ -70,6 +73,27 @@ async function main() {
         assert.equal(query().data.websocketNow,'unknown');
         fs.symlinkSync('socket:[1234]',root+'/proc/88/fd/4');
         assert.equal(query().data.websocketNow,'listening');
+        const tcp=root+'/proc/net/tcp', tcp6=root+'/proc/net/tcp6';
+        put(tcp6,'1: 00000000:0323 0 0A 0 0 0 0 0 3123\n');
+        assert.equal(query().data.websocketNow,'unknown');
+        put(tcp6,'');
+        put(root+'/proc/92/comm','xray\n');
+        put(root+'/proc/92/stat','92 (xray) '+'2 '.repeat(20));
+        fs.mkdirSync(root+'/proc/92/fd');
+        fs.symlinkSync('/data/xray',root+'/proc/92/exe');
+        fs.symlinkSync('socket:[301]',root+'/proc/92/fd/3');
+        fs.symlinkSync('socket:[302]',root+'/proc/92/fd/4');
+        fs.appendFileSync(tcp,'2: 0100007F:2765 0 0A 0 0 0 0 0 301\n3: 0100007F:5BA0 0 0A 0 0 0 0 0 302\n');
+        put(root+'/intent','1');
+        const drift=query().data;
+        assert.equal(drift.enableNow,'enabled');
+        assert.equal(drift.originalEnabled,false);
+        assert.equal(drift.xrayNow,'listening');
+        assert.doesNotMatch(JSON.stringify(drift),/socket:|\/data|\/proc/);
+        fs.unlinkSync(root+'/proc/92/fd/4');
+        assert.equal(query().data.xrayNow,'unknown');
+        put(root+'/bin/sleep','#!/bin/sh\necho 0 > "$FSS4_TEST_ROOT/intent"\n',0o700);
+        assert.notEqual(query().kind,'response');
         put(ks+'/ss/ssconfig.sh','changed');
         assert.equal(query().data.filesNow,'unknown');
         assert.equal(run('999-2','prepared').status,0);
@@ -79,6 +103,8 @@ async function main() {
         const prev=query().data;
         assert.equal(prev.requestId,id);
         assert.equal(prev.current,false);
+        assert.equal(prev.enableNow,'unknown');
+        assert.equal(prev.xrayNow,'unknown');
         assert.equal(prev.websocketNow,'unknown');
         fs.unlinkSync(dir+'/'+id);
         fs.symlinkSync(dir+'/latest',dir+'/'+id);
