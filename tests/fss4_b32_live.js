@@ -44,14 +44,16 @@ async function run(){
             assert.doesNotMatch(out,/private|127\.0|status-tool/);
             return O.runtimeReadback(JSON.parse(out)).samples;
         };
-        put(state,JSON.stringify({results:[good,{name:'china',ok:false,status_code:0}]}));
+        put(state,JSON.stringify({updated_at_ms:Date.now(),results:[good,{name:'china',ok:false,status_code:0}]}));
         let view=readSamples();
         assert.equal(view.source,'daemon');
         assert.equal(view.china,'failed');
         assert.equal(view.foreign4,'ok');
         assert.equal(view.foreign6,'unknown');
-        put(state,JSON.stringify({results:[good,good]}));
+        put(state,JSON.stringify({updated_at_ms:Date.now(),results:[good,good]}));
         assert.equal(readSamples().foreign4,'unknown');
+        put(state,JSON.stringify({updated_at_ms:Date.now()-11000,results:[good]}));
+        assert.equal(readSamples(),undefined);
         fs.utimesSync(root+state,1,1);
         assert.equal(readSamples(),undefined);
     }finally{ fs.rmSync(root,{recursive:true,force:true}); }

@@ -55,11 +55,18 @@ fss4_status_capture() (
 		[ "$(stat -c %s "$path")" -le 131072 ] && [ "$(stat -c %u "$path")" = "$(id -u)" ] || exit 1
 	case "$(stat -c %a "$path")" in 600|640|644) ;; *) exit 1 ;; esac
 	first="$(stat -c %i:%s:%Y "$path")" && stamp="${first##*:}" || exit 1
-	fss4_status_after_start "$p" "$x" "$stamp" || exit 1
 	cp "$path" "$1" && [ -s "$1" ] && cmp -s "$1" "$path" &&
 		[ "$first" = "$(stat -c %i:%s:%Y "$path")" ] && [ "$p" = "$(fss4_status_producer)" ] &&
 		[ "$x" = "$(fss4_rt_owner)" ] || exit 1
 	now="$(date +%s)"
 	[ "$stamp" -le "$now" ] && [ "$((now - stamp))" -lt 10 ] || exit 1
-	printf '%s %s\n' "${p%% *}" "$stamp"
+	# The daemon timestamps the start of the cycle. A touched file or a
+	# slow probe completed after a restart must not renew an older sample.
+	at="$("${jq_bin:-jq}" -ers '
+		select(length==1) | .[0].updated_at_ms |
+		select(type=="number" and .>0 and .<9007199254740992 and .==floor) |
+		. / 1000 | floor' "$1")" || exit 1
+	[ "$at" -le "$stamp" ] && [ "$((now - at))" -lt 10 ] || exit 1
+	fss4_status_after_start "$p" "$x" "$at" || exit 1
+	printf '%s %s\n' "${p%% *}" "$at"
 ) 2>/dev/null
