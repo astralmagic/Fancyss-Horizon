@@ -494,6 +494,7 @@ try {
     for (const [k, v] of Object.entries(perPkg)) {
         pkgSummary[k] = {
             totalControls: v.totalControls,
+            hasNodeHotSwitch: v.nonButtons.includes("ss_basic_xray_node_hot_switch"),
             nonButtonControls: v.nonButtonControls,
             buttonControls: v.buttonControls,
             basicTablePairs: v.basicTablePairs,
@@ -1018,7 +1019,7 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
             self.assertEqual(res["availability"], "restricted", f"{fid} not restricted in Lite help")
             self.assertEqual(res["focusId"], "fss4-config-limitation", f"{fid} focusId mismatch in Lite help")
 
-        # Cross-check live audit numbers + 7-control delta against acceptance matrix JSON
+        # Cross-check live audit numbers + 8-control delta against acceptance matrix JSON
         matrix = load_json_unique(MATRIX_JSON)
         fpc = matrix["fieldAndPresetCoverage"]
         live = fpc["liveAuditedNext40"]
@@ -1038,7 +1039,11 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         delta = live["liveDomVs3610Delta"]
         self.assertEqual(full_a["nonButtonControls"] - denom["fullFormIds"], delta["deltaCount"])
         self.assertEqual(lite_a["nonButtonControls"] - denom["liteFormIds"], delta["deltaCount"])
-        self.assertEqual(len(delta["nonPersistedControls"]), delta["deltaCount"])
+        self.assertEqual(len(delta["nonPersistedControls"]), 7)
+        self.assertEqual(delta["addedPersistedControls"], ["ss_basic_xray_node_hot_switch"])
+        self.assertEqual(len(delta["nonPersistedControls"]) + len(delta["addedPersistedControls"]), delta["deltaCount"])
+        for pkg in F.PACKAGES:
+            self.assertTrue(audit["perPkg"][pkg]["hasNodeHotSwitch"], pkg)
 
         # build.sh Lite binary/block pruning, 4-package build, manifest template, and each Phase 1 read-only script check
         bsh = BUILD_SH.read_text(encoding="utf-8")

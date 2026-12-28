@@ -7317,17 +7317,18 @@
       "shuntPresets": 40
     },
     "liveAuditedNext40": {
-      "fullTotalDomControls": 347,
-      "fullNonButtonControls": 330,
+      "fullTotalDomControls": 348,
+      "fullNonButtonControls": 331,
       "fullButtonControls": 17,
       "fullBasicTablePairs": 91,
-      "liteTotalDomControls": 325,
-      "liteNonButtonControls": 308,
+      "liteTotalDomControls": 326,
+      "liteNonButtonControls": 309,
       "liteButtonControls": 17,
       "liteBasicTablePairs": 80,
       "liveDomVs3610Delta": {
-        "deltaCount": 7,
-        "explanation": "Live ASP DOM has 330 (Full) / 308 (Lite) non-button controls vs 323 (Full) / 301 (Lite) persisted 3.6.10 form-setting IDs; the exact +7 delta in both editions consists of 5 view-only status/log textareas, 1 file upload widget, and 1 modal UX checkbox.",
+        "deltaCount": 8,
+        "addedPersistedControls": ["ss_basic_xray_node_hot_switch"],
+        "explanation": "Live ASP DOM has 331 (Full) / 309 (Lite) non-button controls vs 323 (Full) / 301 (Lite) persisted 3.6.10 form-setting IDs; both editions add an opt-in Xray node hot-switch preference plus 5 view-only status/log textareas, 1 file upload widget, and 1 modal UX checkbox.",
         "nonPersistedControls": [
           "continue_add_box",
           "log_content1",
