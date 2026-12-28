@@ -1,6 +1,7 @@
 """The 4.0 development channel must not consume the stable plugin feed."""
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -33,6 +34,32 @@ assert.deepEqual(Object.keys(db_ss),['ss_basic_version_local']);
         self.assertEqual(proc.returncode, 1)
         self.assertIn('离线', proc.stdout)
         self.assertEqual(proc.stderr, '')
+
+
+    def test_disabled_rpc_preserves_install_state(self):
+        script = (ROOT/'scripts/ss_update.sh').read_text()
+        stubs = """
+get_pkg_arch() { echo hnd; }
+get_pkg_type() { echo full; }
+http_response() { echo "ack=$1"; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = script.replace('source /koolshare/scripts/ss_base.sh', stubs)
+            script = script.replace('/tmp/', tmp + '/')
+            paths = [root/'upload/ss_log.txt', root/'fancyss_self_update_installing',
+                     root/'fancyss_deferred_websocketd/marker']
+            for path in paths:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('original')
+            before = sorted(root.rglob('*'))
+            proc = subprocess.run(['sh', '-c', script, 'ss_update.sh', '17', 'update'],
+                                  capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn('ack=17', proc.stdout)
+            self.assertIn('离线', proc.stdout)
+            self.assertEqual(sorted(root.rglob('*')), before)
+            self.assertTrue(all(p.read_text() == 'original' for p in paths))
 
 
 if __name__ == '__main__':
