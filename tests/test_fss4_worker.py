@@ -114,7 +114,8 @@ class Worker(unittest.TestCase):
             (root / f"proc/{pid}/exe").symlink_to("/jffs/.koolshare/bin/status-tool")
             put(f"proc/{pid}/cmdline", "status-tool\0" + mode +
                 "\0--state-file\0/tmp/upload/ss_status_daemon.json\0--foreign-proxy\0socks5://127.0.0.1:23456\0")
-        file = put("tmp/upload/ss_status_daemon.json", '{"results":[]}')
+        now = int(time.time())
+        file = put("tmp/upload/ss_status_daemon.json", json.dumps(dict(results=[], updated_at_ms=now*1000)))
         boot = int(time.time()) - 100
         kernel = put("proc/stat", f"btime {boot}\n")
         def capture(core=1):
@@ -131,7 +132,12 @@ fss4_status_capture "$PWD/private"
         self.assertTrue(good.stdout.startswith("serve "), good)
         self.assertEqual(file.read_bytes(), (root / "private").read_bytes())
         hz = os.sysconf("SC_CLK_TCK")
-        stamp = int(file.stat().st_mtime) - boot
+        stamp = now - boot
+        valid = file.read_text()
+        for invalid in [None, (now-10)*1000, (now+60)*1000, "bad"]:
+            file.write_text(json.dumps(dict(results=[], updated_at_ms=invalid)))
+            self.assertNotEqual(capture().returncode, 0)
+        file.write_text(valid)
         self.assertNotEqual(capture(hz * stamp).returncode, 0)
         self.assertNotEqual(capture(hz * (stamp - 1)).returncode, 0)
         self.assertEqual(capture(hz * (stamp - 2)).returncode, 0)
