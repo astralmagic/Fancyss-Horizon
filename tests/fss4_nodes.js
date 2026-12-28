@@ -807,4 +807,48 @@ assert.ok(!/\b(push_data|push_data_ws|dummy_script|save_row|update_ss|select_nod
 	assert.equal(edInh.editor.delegatedTo, '#88');
 }
 
+// LTS switching belongs to an explicit role preview. No locator-only optimistic success.
+{
+	const base = {
+		fss_data_schema: '2', fss_node_order: '2,8',
+		fss_node_current: '2', fss_node_current_identity: 'subA:u2',
+		fss_node_2: b64Json(makeNodeBlob(2)), fss_node_8: b64Json(makeNodeBlob(8)),
+		ss_basic_enable: '1', ss_basic_status: '1', ss_basic_mode: '2',
+		ss_basic_xray_node_hot_switch: '1', ss_basic_shunt_default_node: '2',
+		ss_basic_shunt_default_node_identity: 'subA:u2'
+	};
+	function preview(kvPatch = {}, evidencePatch = {}, action = 'setSystem', params = {}) {
+		const kv = {...base, ...kvPatch};
+		const {epoch, evidence} = makeVerifiedEpochAndEvidence(kv);
+		const drafts = Drafts.createDraftSession({savedKv: kv});
+		const store = Nodes.createNodeLibraryStore({kv, loadedKv: kv, epoch,
+			loadedEvidence: {...evidence, ...evidencePatch}, draftSession: drafts});
+		store.selectNode('subA:u8');
+		assert.equal(drafts.getDraftCount(), 0);
+		const p = store.openRoleAction(action, 'subA:u8', params).editor.preview.switchPlan;
+		assert.equal(p.writes, 0);
+		assert.equal(p.loadedVerified, false);
+		assert.equal(p.evidence, 'predicted');
+		assert.ok(!JSON.stringify(p).includes('example.invalid'));
+		assert.deepEqual(store.getSavedKvSnapshot(), kv);
+		if (p.route === 'blocked') assert.equal(store.confirmRoleAction().ok, false);
+		store.cancelRoleAction();
+		assert.equal(drafts.getDraftCount(), 0);
+		return p.route;
+	}
+	assert.equal(preview(), 'hot');
+	assert.equal(preview({ss_basic_enable:'0'}), 'draft');
+	assert.equal(preview({ss_basic_xray_node_hot_switch:'0'}), 'light');
+	assert.equal(preview({ss_basic_xray_node_hot_switch:'0', ss_basic_proxy_ipv6:'1', ss_basic_proxy_ipv6_outbound:'node'}), 'full');
+	assert.equal(preview({}, {wanEpoch:5}), 'review');
+	assert.equal(preview({}, {kvDigest:'other'}), 'review');
+	assert.equal(preview({}, {verified:false}), 'review');
+	assert.equal(preview({ss_basic_mode:'7'}, {}, 'singleNodeSwitch', {singleMode:'2'}), 'full');
+	assert.equal(preview({ss_basic_mode:'7'}, {}, 'setSystem'), 'shunt');
+	assert.equal(preview({ss_basic_mode:'7', ss_basic_shunt_hot_reload:'0'}, {}, 'setFallback'), 'full');
+	assert.equal(preview({ss_basic_mode:'7', ss_basic_shunt_hot_reload:'1'}, {}, 'setFallback'), 'shunt');
+	assert.equal(preview({fss_node_8:b64Json(makeNodeBlob(8, {_dialer_proxy:'8'}))}), 'blocked');
+	assert.equal(preview({fss_node_8:b64Json(makeNodeBlob(8, {xray_use_json:'1'}))}), 'full');
+}
+
 console.log('tests/fss4_nodes.js: all checks passed');

@@ -537,7 +537,10 @@ for (const qr of ['0', '1']) {
 	// Verify pendingRemoved renders when system switches from u2 to u8
 	pNav.sandbox.Fss4Nav.navigateHash('#nodes');
 	findByAttr(mainEl, 'data-fss4-nodes-item-uid', 'subA:u8')[0].click();
+	assert.ok(!mainEl.textContent.includes('预计操作 ·'));
 	findByAttr(mainEl, 'data-fss4-nodes-role-action', 'setSystem')[0].click();
+	assert.ok(mainEl.textContent.includes('预计操作 ·'));
+	assert.equal(pNav.sandbox.Fss4NodesPage.getStore().getDetailViewModel('subA:u8').roleEditor.preview.switchPlan.loadedVerified, false);
 	findByAttr(mainEl, 'data-fss4-nodes-action', 'confirm-role')[0].click();
 	findByAttr(mainEl, 'data-fss4-nodes-item-uid', 'subA:u2')[0].click();
 	assert.equal(findByAttr(mainEl, 'data-fss4-nodes-usage-section', 'pending-removed').length, 1, 'pendingRemoved section rendered');

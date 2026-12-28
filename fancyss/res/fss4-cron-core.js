@@ -47,7 +47,8 @@
 	var PERF_FIELDS = [
 		'ss_basic_mcore',
 		'ss_basic_tfo',
-		'ss_basic_shunt_hot_reload'
+		'ss_basic_shunt_hot_reload',
+		'ss_basic_xray_node_hot_switch'
 	];
 
 	var STARTUP_SKIP_FIELDS = [
@@ -154,6 +155,15 @@
 			platformLimit: '写入内核 tcp_fastopen=3 并下发到 SS/V2Ray/Xray 进程；与单节点/Hysteria2 协议自身 TFO 设置完全分开；arm 2.6 内核不适用。',
 			restartScope: 'full_restart',
 			effectTiming: '下次启动或完整重启后生效',
+			defaultValue: '0'
+		},
+		ss_basic_xray_node_hot_switch: {
+			field: 'ss_basic_xray_node_hot_switch',
+			label: 'Xray 节点无重启热切',
+			protocols: '非分流模式的 Xray 同核心节点，包含通过预检的前置链',
+			platformLimit: '需本机 API、有效前置链与一致的 DNS、防火墙和监听配置。热切失败时须重新核对可用的回退范围。',
+			restartScope: 'full_restart',
+			effectTiming: '明确应用并重启后生效，缺省关闭。分流规则另用 Xray 热重载开关。',
 			defaultValue: '0'
 		},
 		ss_basic_shunt_hot_reload: {
@@ -299,7 +309,7 @@
 		'ss_reboot_check', 'ss_basic_week', 'ss_basic_day', 'ss_basic_inter_min',
 		'ss_basic_inter_hour', 'ss_basic_inter_day', 'ss_basic_inter_pre', 'ss_basic_custom',
 		'ss_basic_time_hour', 'ss_basic_time_min', 'ss_basic_mcore', 'ss_basic_tfo',
-		'ss_basic_shunt_hot_reload', 'ss_basic_nonetcheck', 'ss_basic_nochnipcheck',
+		'ss_basic_shunt_hot_reload', 'ss_basic_xray_node_hot_switch', 'ss_basic_nonetcheck', 'ss_basic_nochnipcheck',
 		'ss_basic_nofrnipcheck', 'ss_basic_noruncheck', 'ss_basic_fw_batch_restore',
 		'ss_basic_fp_reuse_dnsmasq', 'ss_basic_fp_reuse_chnroute', 'ss_basic_fp_reuse_xray',
 		'ss_basic_fp_reuse_airport_dns', 'ss_basic_status_mode', 'ss_basic_hy2_tfo_switch',
@@ -1587,6 +1597,7 @@
 			ss_basic_mcore: '0',
 			ss_basic_tfo: '0',
 			ss_basic_shunt_hot_reload: '0',
+			ss_basic_xray_node_hot_switch: '0',
 			ss_basic_nonetcheck: '1',
 			ss_basic_nochnipcheck: '0',
 			ss_basic_nofrnipcheck: '0',
@@ -1979,7 +1990,7 @@
 			var missing = [];
 			for (var i = 0; i < CORE_PREF_FIELDS.length; i++) {
 				var k = CORE_PREF_FIELDS[i];
-				if (lifecycle === 'fresh_install' || lifecycle === 'post_clear') {
+				if (lifecycle === 'fresh_install' || (lifecycle === 'post_clear' && k !== 'ss_basic_xray_node_hot_switch')) {
 					out[k] = defaults[k];
 				} else if (own(kv, k) && kv[k] !== undefined && kv[k] !== null && String(kv[k]) !== '') {
 					out[k] = String(kv[k]) === '1' ? '1' : '0';
@@ -3195,6 +3206,11 @@
 			var mcoreActive = planMeta.mode !== '7' && planMeta.protocolType === '1' && arch !== 'arm';
 			var tfoActive = (planMeta.mode === '7' || planMeta.protocolType === '0' || planMeta.protocolType === '3' || planMeta.protocolType === '4') && arch !== 'arm';
 
+			var nodeHot = PERF_META.ss_basic_xray_node_hot_switch;
+			var nodeHotReason = planMeta.mode === '7' ? '当前处于分流模式，仅保留此偏好。'
+				: (!inArr(['0', '3', '4', '5', '8'], planMeta.protocolType) ? '当前节点不适用 Xray 节点热切。'
+				: (draftCore[nodeHot.field] !== '1' ? '未启用。切换时按运行条件评估轻量重载或完整重启。'
+				: '已选择此偏好。切换前仍需核实本机 API、节点和前置链，保存偏好不会切换节点。'));
 			var perfItems = [
 				{
 					field: 'ss_basic_mcore',
@@ -3235,6 +3251,14 @@
 					effectTiming: PERF_META.ss_basic_shunt_hot_reload.effectTiming,
 					restartScope: 'save_only',
 					hotReloadState: hotReload
+				},
+				{
+					field: nodeHot.field, label: nodeHot.label,
+					checked: draftCore[nodeHot.field] === '1',
+					savedValue: savedCore[nodeHot.field],
+					protocols: nodeHot.protocols, platformLimit: nodeHot.platformLimit,
+					effectTiming: nodeHot.effectTiming, restartScope: nodeHot.restartScope,
+					runtimeConditionNote: nodeHotReason
 				}
 			];
 
