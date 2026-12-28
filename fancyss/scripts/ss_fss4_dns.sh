@@ -667,7 +667,7 @@ def delay_for($delays; $n):
   | if ($d | type) == "number" and $d > 0 then $d else 60 end;
 
 def make_item($nt; $eid; $e; $cv; $cw; $ctid; $now; $q):
-  ($q | map(select(.id == $eid) | (.attempts // 0))[0] // 0) as $oldAtt
+  ($q | map(select(.id == $eid and .version == $cv and .wanEpoch == $cw and .tableId == $ctid) | (.attempts // 0))[0] // 0) as $oldAtt
   | (if ($e.payload | type) == "object" then $e.payload else {} end) as $pl
   | (($e.tableId | if (type == "string") and (. != "") then . else null end) // $ctid) as $evTid
   | if $nt == "wan6_defer" then {id: $eid, type: "wan6_wait", version: $cv, wanEpoch: $cw, tableId: $evTid, status: "waiting", needsWan6: true, attempts: $oldAtt, nextAtSec: $now, payload: $pl, ok: ($e.ok != false)}
@@ -688,7 +688,7 @@ def make_item($nt; $eid; $e; $cv; $cw; $ctid; $now; $q):
 def apply_item_effect($item; $wan6ok):
   ($item.type) as $it
   | if ($it == "wan6_wait" or $it == "wan6_apply") then .runtime6 = "ready"
-    elif $it == "redial_recover" then .runtime6 = (if ($wan6ok or ($item.needsWan6 != true)) then "ready" else "pending" end)
+    elif $it == "redial_recover" then .runtime6 = (if $wan6ok then "ready" else "pending" end)
     elif $it == "sub_domain" then
       (($item.payload.domain // "") | tostring | ascii_downcase | sub("\\.$"; "")) as $nd
       | (($item.payload.sourceId // $item.payload.uid // $item.payload.source // "subscription") | safe_sid | if . == "" then "subscription" else . end) as $sid
@@ -704,19 +704,23 @@ def apply_item_effect($item; $wan6ok):
         else . end
     else . end;
 
-def tid_ok($etid; $ctid):
-  if (($ctid | type) != "string") or ($ctid == "") then true
-  else (($etid | type) == "string") and ($etid != "") and ($etid == $ctid)
-  end;
+def valid_counter: type == "number" and . >= 0 and . <= 9007199254740991 and floor == .;
+def current($e; $c):
+  ($e | type == "object") and ($c.currentVersion | valid_counter) and ($c.wanEpoch | valid_counter)
+  and $e.version == $c.currentVersion and $e.wanEpoch == $c.wanEpoch
+  and ((if $e.tableId == "" then null else $e.tableId end) == $c.tableId);
+def same_generation($c): .s.seenGeneration == null or current(.s.seenGeneration; $c);
+def remember($eid; $c):
+  (if same_generation($c) then . else .s.seenEventIds = [] end)
+  | .s.seenGeneration = {version:$c.currentVersion, wanEpoch:$c.wanEpoch, tableId:$c.tableId}
+  | .s.seenEventIds |= ((. + [$eid])[-64:]);
 
 def run_one($e_in; $c):
   ($e_in | if type == "object" then . else {} end) as $eo
   | ($eo.type | ntype) as $nt
   | (if (($eo.id // $eo.eventId) != null) then (($eo.id // $eo.eventId) | tostring)
        else ($nt + "-" + ($c.currentVersion | tostring) + "-" + ($c.wanEpoch | tostring)) end) as $eid
-  | ($eo.version) as $v
-  | ($eo.wanEpoch) as $w
-  | ((($v | type) == "number") and (($w | type) == "number") and ($v == $c.currentVersion) and ($w == $c.wanEpoch) and tid_ok($eo.tableId; $c.tableId)) as $isCur
+  | current($eo; $c) as $isCur
   | .report.processed += 1
   | if ($nt == "disable" or $nt == "user_close") then
       if ($isCur | not) then .report.discarded += 1
@@ -725,19 +729,19 @@ def run_one($e_in; $c):
         | .s.enabled = false
         | (if $nt == "user_close" then .s.userClosed = true else . end)
         | .s.queue = []
-        | (.s.seenEventIds + [$eid]) as $ids | .s.seenEventIds = ($ids | .[-64:])
+        | remember($eid; $c)
         | .report.cancelled += $ql
         | .report.accepted += 1
         | .report.cancelEvents += 1
         | .report.lastAction = "cancel_queue"
       end
     elif ($isCur | not) then .report.discarded += 1
-    elif ((.s.seenEventIds // []) | index($eid)) != null then .report.duplicates += 1
+    elif same_generation($c) and ((.s.seenEventIds // []) | index($eid)) != null then .report.duplicates += 1
     else
       (make_item($nt; $eid; $eo; $c.currentVersion; $c.wanEpoch; $c.tableId; $c.nowSec; .s.queue)) as $item
       | if $item == null then .report.discarded += 1
         else
-          .s.seenEventIds |= ((. + [$eid])[-64:])
+          remember($eid; $c)
           | .report.accepted += 1
           | if (.s.enabled and (.s.userClosed | not)) then
               (if $nt == "wan6_defer" then .s.runtime6 = "pending" else . end)
@@ -751,11 +755,12 @@ def run_one($e_in; $c):
 def drain($c):
   (.s.queue // []) as $q0
   | reduce $q0[] as $item ({keep: [], s: .s, report: .report};
-      if (($item.version != $c.currentVersion) or ($item.wanEpoch != $c.wanEpoch) or (tid_ok($item.tableId; $c.tableId) | not)) then
+      if (current($item; $c) | not) or
+         ($item.type == "sub_domain" and ((.s.removedSources // []) | index($item.payload.sourceId)) != null) then
         .report.discarded += 1
       elif (.s.enabled == false or .s.userClosed == true) then
         .report.cancelled += 1
-      elif (($item.needsWan6 == true or $item.type == "wan6_apply") and ($c.wan6Ready | not)) then
+      elif (($item.needsWan6 == true or $item.type == "wan6_apply" or $item.type == "wan6_wait") and ($c.wan6Ready | not)) then
         .keep += [($item + {status: "waiting"})] | .report.deferred += 1
       elif (($item.nextAtSec // 0) > $c.nowSec) then
         .keep += [$item] | .report.deferred += 1
@@ -786,8 +791,8 @@ def drain($c):
 | (($maxRaw | if . < 1 then 1 elif . > 10 then 10 else . end)) as $maxA
 | (($cin.retryDelays | if type == "array" and length > 0 then . else [60,180,300] end) | map(select(type == "number" and . > 0))) as $delays0
 | (if ($delays0 | length) > 0 then $delays0 else [60,180,300] end) as $delays
-| ($cin.wan6Ready | if . == false then false else true end) as $wan6ok
-| {currentVersion: ($cin.currentVersion // 0), wanEpoch: ($cin.wanEpoch // 0), tableId: ($cin.tableId // null), nowSec: $now, maxAttempts: $maxA, retryDelays: $delays, wan6Ready: $wan6ok, drainQueue: ($cin.drainQueue != false)} as $c
+| ($cin.wan6Ready == true) as $wan6ok
+| {currentVersion: $cin.currentVersion, wanEpoch: $cin.wanEpoch, tableId: ($cin.tableId | if type == "string" and . != "" then . else null end), nowSec: $now, maxAttempts: $maxA, retryDelays: $delays, wan6Ready: $wan6ok, drainQueue: ($cin.drainQueue != false)} as $c
 | ($origState | norm_rt) as $baseS
 | {s: $baseS, report: {processed:0, accepted:0, applied:0, discarded:0, duplicates:0, cancelled:0, cancelEvents:0, deferred:0, retried:0, completed:0, exhausted:0, businessWrites:0}, lastAction: null} as $init
 | (reduce (($ev[0] // []) | if type == "array" then . else [] end)[] as $e ($init; run_one($e; $c))) as $afterEv
@@ -1491,7 +1496,7 @@ fss4_dns_note_failure() {
 	' "${work}/note/params.json"
 }
 
-FSS4_DNS_RT_PROJ_JQ='(.runtime // {}) | del(.lastFailure, .backoff, .queue, .failedRetries, .seenEventIds, .lastEventReport, .cancelReason)'
+FSS4_DNS_RT_PROJ_JQ='(.runtime // {}) | del(.lastFailure, .backoff, .queue, .failedRetries, .seenEventIds, .seenGeneration, .lastEventReport, .cancelReason)'
 
 # Verify old published runtime config/groups/cache/ready, publishCount and dns-runtime.json all survived unchanged.
 fss4_dns_runtime_preserved() {
@@ -1722,7 +1727,7 @@ fss4_dns_exec_inner() {
 		 nowSec: (if ($ss[0].nowSec | type) == "number" then $ss[0].nowSec else $nowfb end),
 		 maxAttempts: (if ($ss[0].maxAttempts | type) == "number" then $ss[0].maxAttempts else 3 end),
 		 retryDelays: ($ss[0].retryDelays // [60,180,300]),
-		 wan6Ready: ($ss[0].wan6Ready | if . == false then false else true end)}
+		 wan6Ready: ($ss[0].wan6Ready == true)}
 	' > "${work}/ev_ctx.json"
 	"${FSS4_DNS_JQ}" -cn --slurpfile st "${work}/rt_in.json" --slurpfile ev "${work}/ev_list.json" --slurpfile ctx "${work}/ev_ctx.json" "${FSS4_DNS_JQ_EVENT}" > "${work}/ev_out.json" 2>/dev/null || \
 		"${FSS4_DNS_JQ}" -cn --slurpfile rt "${work}/rt_in.json" '{state:$rt[0], report:{discarded:0,applied:0,businessWrites:0}, dirty:false}' > "${work}/ev_out.json"
@@ -1743,11 +1748,11 @@ fss4_dns_exec_inner() {
 		# Same-generation disable/user_close cancels queue, persists enabled:false, never publishes, 0 business writes.
 		"${FSS4_DNS_JQ}" -cn --slurpfile ss "${work}/ss_run.json" --slurpfile rt "${work}/rt.reduced.json" '
 			{userClosed: (($ss[0].userClosed == true) or ($rt[0].userClosed == true)),
-			 seenEventIds: (($rt[0].seenEventIds // []) | if type == "array" then . else [] end)}
+			 seenGeneration: $rt[0].seenGeneration, seenEventIds: (($rt[0].seenEventIds // []) | if type == "array" then . else [] end)}
 		' > "${work}/dis.params.json"
 		fss4_dns_cas_update_ss "${work}/dis.cas" '
 			($b[0]) as $doc | ($x[0]) as $p |
-			$doc + {runtime: (($doc.runtime // {}) + {enabled:false, userClosed:$p.userClosed, queue:[], seenEventIds:$p.seenEventIds})}
+			$doc + {runtime: (($doc.runtime // {}) + {enabled:false, userClosed:$p.userClosed, queue:[], seenEventIds:$p.seenEventIds, seenGeneration:$p.seenGeneration})}
 			| (if ($doc | has("enabled")) then .enabled = false else . end)
 			| del(.events)
 		' "${work}/dis.params.json"
@@ -1990,9 +1995,9 @@ fss4_dns_exec_inner() {
 			lastPublish: {requestId: $rid, version: $ver, wanEpoch: $wan, dnsPlan: $c[0].dnsPlan, nodeV4Only: $nv, candidateDigest: $c[0].candidateDigest},
 			lastFailure: ($rt[0].lastFailure // null),
 			backoff: {attempts: 0, delaySec: 0, nextAtSec: 0},
-			queue: ([ ($base.queue // [])[]? | select((.type // "") != "dns_apply_retry" and ((.version // $ver) != $ver)) ]),
+			queue: ([ ($base.queue // [])[]? | select(.type != "dns_apply_retry" and .version == $ver and .wanEpoch == $wan) ]),
 			failedRetries: ($base.failedRetries // []),
-			seenEventIds: ($base.seenEventIds // []),
+			seenEventIds: ($base.seenEventIds // []), seenGeneration: $base.seenGeneration,
 			enabled: (if $base.enabled == false then false else true end),
 			userClosed: ($base.userClosed == true),
 			config6: ($base.config6 // "inherit"), runtime6: ($base.runtime6 // "unknown"),
