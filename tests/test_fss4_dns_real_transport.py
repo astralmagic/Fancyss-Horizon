@@ -1760,6 +1760,62 @@ echo ';; Query time: 7 msec'
         self.assertEqual(cf_ep["data"]["path"], "epoch")
         self.assertEqual(cf_ep["data"]["writes"], 0)
 
+    def test_18_probe_and_original_query_reject_unpaired_dns_evidence(self) -> None:
+        sb = self.make_sandbox("paired_readback")
+        _, probe = sb.http_probe()
+        token = probe["data"]["sessionToken"]
+        plan = sb.ws_rpc("change.preview", token, make_preview_env(probe["data"], "apply", []))
+        applied = sb.ws_rpc("change.confirm", token, make_confirm_env(plan["data"], "U_INITIAL"))
+        self.assertEqual(applied["data"]["state"], "loaded")
+        runtime = sb.txn / "dns-runtime.json"
+        state = sb.txn / "real-state.json"
+        old_rt, old_st = runtime.read_bytes(), state.read_bytes()
+        _, original = sb.http_probe()
+        self.assertEqual(original["data"]["loadedRevision"], 0)
+        change = [{"field": "ss_basic_dns_plan", "before": "1", "after": "2"}]
+        save = sb.ws_rpc("change.preview", token, make_preview_env(original["data"], "save", change))
+        for label, updates in (("wan", {}), ("udp", {"udpVerified": False}), ("tcp", {"tcpVerified": False}),
+                               ("query", {"query": "failed"}), ("request", {"lastRequestId": "other"}),
+                               ("revision", {"savedRevision": 1}), ("generation", {"runEpoch": 2}),
+                               ("missing_runtime", {}), ("missing_state", {})):
+            with self.subTest(label=label):
+                extra = {"FSS4_WAN_EPOCH": "5"} if label == "wan" else {}
+                runtime.write_text(json.dumps(dict(json.loads(old_rt), **updates)))
+                if label == "missing_runtime":
+                    runtime.unlink()
+                if label == "missing_state":
+                    state.unlink()
+                _, observed = sb.http_probe(extra_env=extra)
+                for key in ("loadedRevision", "loadedDns", "runtimeEvidence"):
+                    self.assertIsNone(observed["data"][key], key)
+                self.assertIsNone(observed["data"]["epoch"]["loadedRevision"])
+                before = tree_bytes(sb.txn)
+                _, query = sb.http_query("U_INITIAL", extra_env=extra)
+                self.assertEqual(query["data"]["state"], "unknown")
+                self.assertEqual(tree_bytes(sb.txn), before)
+                if label == "tcp":
+                    denied = sb.ws_rpc("change.confirm", token, make_confirm_env(save["data"], "U_STALE"))
+                    self.assertEqual(denied["data"]["code"], "CONFLICT")
+                    self.assertEqual(denied["data"]["writes"], 0)
+                state.write_bytes(old_st)
+                state.chmod(0o600)
+        self.assertEqual(sb.dbus_set_calls(), [])
+        self.assertEqual(len(sb.reload_calls()), 1)
+        runtime.write_bytes(old_rt)
+        runtime.chmod(0o600)
+        # Save-only advances the state request ID, never the runtime generation.
+        _, current = sb.http_probe()
+        plan = sb.ws_rpc("change.preview", token, make_preview_env(current["data"], "save", change))
+        saved = sb.ws_rpc("change.confirm", token, make_confirm_env(plan["data"], "U_SAVE"))
+        self.assertEqual(saved["data"]["state"], "saved_only")
+        _, current = sb.http_probe()
+        d = current["data"]
+        self.assertEqual((d["savedRevision"], d["loadedRevision"], d["loadedDns"]), (1, 0, "1"))
+        self.assertEqual(d["runtimeEvidence"]["lastRequestId"], "U_INITIAL")
+        self.assertEqual(sb.dbus_set_calls(), ["set ss_basic_dns_plan=2"])
+        self.assertEqual(len(sb.reload_calls()), 1)
+        self.assert_no_token_leaks(sb, token)
+
     def test_16_tombstoned_loaded_contradiction_and_rollback_state_failure(self) -> None:
         # 1) Tombstoned loaded replay after reboot/tamper MUST return unknown + reconcile (not stale cached loaded)!
         sb = self.make_sandbox("tomb_contradict")
