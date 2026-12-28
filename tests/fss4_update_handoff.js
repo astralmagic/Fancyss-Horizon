@@ -25,3 +25,27 @@ if(process.platform === 'linux') {
 	require('node:child_process').execFileSync('python3',['tests/check_fss4_update_durability.py','-v'],{stdio:'inherit'});
 }
 console.log('PASS #126 segmented recovery');
+
+// A conflicting receipt must not be promoted by the last phase or by a log marker.
+for (const running of [true,false]) {
+	const before = {requestId:snap.requestId,enabled:running,serviceRunning:running};
+	const loaded = {...good, savedRevision:13,loadedRevision:13,rollback:'not_required',
+		originalEnabled:running,serviceRunning:running};
+	assert.equal(M.updateProgress(before,loaded).stage,'complete');
+	for (const extra of [
+		{components:{}}, {components:[null]}, {components:[{name:'service',status:'failed'},...good.components]},
+		{loadedVerified:'false'}, {failure:{code:'START_FAILED'}}, {rollback:'failed'}, {guardState:'protected'},
+		{protection:{active:true}}, {loadedRevision:12}, {loadedRevision:null}, {serviceRunning:!running},
+		{originalEnabled:!running}]) {
+		const out = M.updateProgress(before,{...loaded,...extra});
+		assert.equal(out.stage,'unknown');
+		assert.equal(out.next,'query');
+		assert.equal(out.businessWrites,0);
+	}
+	assert.equal(M.updateProgress({requestId:snap.requestId},good).stage,'unknown');
+	const back = task('old_running','restored',{rollback:'restored',serviceRunning:running});
+	assert.equal(M.updateProgress(before,back).stage,'restored');
+	assert.equal(M.updateProgress(before,{...back,guardState:'protected'}).stage,'unknown');
+	assert.equal(M.updateProgress(before,{...back,serviceRunning:!running}).stage,'unknown');
+}
+console.log('PASS #126 contradictory update evidence never reports completion');
