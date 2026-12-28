@@ -101,12 +101,17 @@
 		hy2_obfs: [['0', '停用'], ['1', 'salamander']],
 		hy2_cg: ['reno', 'bbr', 'brutal', 'force-brutal'],
 		l3_proto: [['wireguard', 'WireGuard (UDP + 可选 FinalMask)'], ['masque', 'MASQUE (RFC 9484 H3 / H2)']],
-		l3_domain_strategy: [['ForceIP', 'ForceIP（推荐）'], ['ForceIPv4', 'ForceIPv4'], ['ForceIPv6', 'ForceIPv6'], ['ForceIPv4v6', 'ForceIPv4v6'], ['ForceIPv6v4', 'ForceIPv6v4']],
+		l3_domain_strategy: [
+			['ForceIP', 'ForceIP（推荐）'], ['ForceIPv4', 'ForceIPv4'], ['ForceIPv6', 'ForceIPv6'],
+			['ForceIPv4v6', 'ForceIPv4v6'], ['ForceIPv6v4', 'ForceIPv6v4'],
+			['UseIP', 'UseIP'], ['UseIPv4', 'UseIPv4'], ['UseIPv6', 'UseIPv6'],
+			['UseIPv4v6', 'UseIPv4v6'], ['UseIPv6v4', 'UseIPv6v4'], ['AsIs', 'AsIs']
+		],
 		wg_no_kernel_tun: [['1', '开启（推荐：用户态 gVisor）'], ['0', '关闭（需内核 WireGuard）']],
 		wg_fm_mode: [['0', '关闭（标准 WireGuard）'], ['salamander', 'Salamander 混淆'], ['noise', 'Noise 噪声填充'], ['custom', '自定义 FinalMask JSON']],
 		masque_mode: [['standard', '标准 RFC 9484 服务端'], ['warp', 'Cloudflare WARP (ECDSA P-256)']],
 		masque_alpn: [['h3', 'HTTP/3 (QUIC / UDP)'], ['h2', 'HTTP/2 (TCP + TLS · 可穿纯 TCP 前置)']],
-		masque_ip_stack: [['dual', '双栈 (IPv4 + IPv6)'], ['v4only', '仅 IPv4 (D4 阻断 IPv6)']]
+		masque_ip_stack: [['dual', '双栈 (IPv4 + IPv6)'], ['v4only', '仅 IPv4 (D4 阻断 IPv6)'], ['v6only', '仅 IPv6']]
 	};
 
 	/* 118 Full (107 Lite) synonym field pairs between ss_node_table_* and ss_basic_* (90/79 baseline + 28 type=10 L3 fields) */
@@ -603,6 +608,9 @@
 			} : {save: false, run: false, shunt: false, front: false, udp: false, share: false};
 			if (inPkg && useJson) baseCap.shareReason = 'UNSUPPORTED_SHARE';
 		}
+		var customL3 = trimStr(opts.customL3Proto || '').toLowerCase();
+		var isCustomL3 = (customL3 === 'wireguard' || customL3 === 'masque');
+		var isL3Node = (tn === 10 || isCustomL3);
 		var fullOnly = Boolean(proto && proto.fullOnly);
 		var unsupportedInLite = fullOnly && ed === 'lite';
 		var ssTlsObfs = tn === 0 && obfs === 'tls';
@@ -620,9 +628,9 @@
 			run: Boolean(baseCap.run),
 			landing: Boolean(baseCap.shunt),
 			shunt: Boolean(baseCap.shunt),
-			front: Boolean(baseCap.front),
+			front: isL3Node ? false : Boolean(baseCap.front),
 			udp: Boolean(baseCap.udp),
-			l3Tunnel: tn === 10,
+			l3Tunnel: isL3Node,
 			localUdpDnsRelay: tn === 6 ? false : (tn === 9 ? false : Boolean(baseCap.udp)),
 			anytlsUdpFlag: anytlsUdpFlag === '1',
 			share: Boolean(baseCap.share),
@@ -637,7 +645,7 @@
 					? 'SS TLS 混淆可单节点编辑/运行，但不能分配为分流出口或前置代理。'
 					: (tn === 9 && anytlsUdpFlag !== '1'
 						? 'AnyTLS 仅支持单节点运行；普通 UDP 需以实际包能力标记（ss_basic_anytls_udp=1）为准，不按版本名称直接放开。'
-						: (tn === 10
+						: (isL3Node
 							? 'L3 隧道（WireGuard / MASQUE）仅支持作为单节点或分流最终落地出站（可绑定前置代理），按安全规则 D2 禁止被其他节点选为链式前置跳。'
 							: '')))
 		};
@@ -961,11 +969,68 @@
 	}
 
 	/* Pure ES5 L3 Tunnel (type=10: WireGuard + FinalMask / MASQUE RFC 9484) helpers */
+	function l3IsValidIpv4(raw, allowCidr) {
+		var s = trimStr(raw);
+		if (!s) return false;
+		var host = s;
+		var sl = s.indexOf('/');
+		if (sl !== -1) {
+			if (!allowCidr) return false;
+			var pfx = s.slice(sl + 1);
+			if (!/^[0-9]{1,2}$/.test(pfx)) return false;
+			var pn = parseInt(pfx, 10);
+			if (isNaN(pn) || pn < 0 || pn > 32) return false;
+			host = s.slice(0, sl);
+		}
+		var parts = host.split('.');
+		if (parts.length !== 4) return false;
+		for (var i = 0; i < 4; i++) {
+			if (!/^[0-9]{1,3}$/.test(parts[i])) return false;
+			var oct = parseInt(parts[i], 10);
+			if (isNaN(oct) || oct < 0 || oct > 255) return false;
+		}
+		return true;
+	}
+
+	function l3IsValidIpv6(raw, allowCidr) {
+		var s = trimStr(raw);
+		if (!s || s.indexOf(':') === -1) return false;
+		var host = s;
+		var sl = s.indexOf('/');
+		if (sl !== -1) {
+			if (!allowCidr) return false;
+			var pfx = s.slice(sl + 1);
+			if (!/^[0-9]{1,3}$/.test(pfx)) return false;
+			var pn = parseInt(pfx, 10);
+			if (isNaN(pn) || pn < 0 || pn > 128) return false;
+			host = s.slice(0, sl);
+		}
+		if (!host || !/^[0-9A-Fa-f:.]+$/.test(host) || host.indexOf(':::') !== -1) return false;
+		var halves = host.split('::');
+		if (halves.length > 2) return false;
+		var groups = 0;
+		for (var h = 0; h < halves.length; h++) {
+			if (!halves[h]) continue;
+			var segs = halves[h].split(':');
+			for (var i = 0; i < segs.length; i++) {
+				var seg = segs[i];
+				if (!seg) return false;
+				if (seg.indexOf('.') !== -1) {
+					if (h !== halves.length - 1 || i !== segs.length - 1 || !l3IsValidIpv4(seg, false)) return false;
+					groups += 2;
+				} else {
+					if (!/^[0-9A-Fa-f]{1,4}$/.test(seg)) return false;
+					groups += 1;
+				}
+			}
+		}
+		return halves.length === 2 ? (groups < 8) : (groups === 8);
+	}
+
 	function l3AddrListHasV4(raw) {
 		var items = nstr(raw).split(/[,;\s]+/);
 		for (var i = 0; i < items.length; i++) {
-			var s = items[i].replace(/\/[0-9]+$/, '').replace(/^\s+|\s+$/g, '');
-			if (/^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(s)) return true;
+			if (items[i] && l3IsValidIpv4(items[i], true)) return true;
 		}
 		return false;
 	}
@@ -973,8 +1038,7 @@
 	function l3AddrListHasV6(raw) {
 		var items = nstr(raw).split(/[,;\s]+/);
 		for (var i = 0; i < items.length; i++) {
-			var s = items[i].replace(/\/[0-9]+$/, '').replace(/^\s+|\s+$/g, '');
-			if (s.indexOf(':') !== -1 && /^[0-9A-Fa-f:.]+$/.test(s)) return true;
+			if (items[i] && l3IsValidIpv6(items[i], true)) return true;
 		}
 		return false;
 	}
@@ -997,51 +1061,97 @@
 		return out;
 	}
 
-	function l3ValidateP256Key(raw) {
+	function l3NormalizeP256Key(raw) {
 		var s = trimStr(raw);
-		if (!s) return false;
+		if (!s) return '';
 		s = s.replace(/-----BEGIN [^-]+-----/g, '').replace(/-----END [^-]+-----/g, '').replace(/\s+/g, '');
-		if (!/^[A-Za-z0-9+/=_-]+$/.test(s) || s.length < 40) return false;
+		if (!/^[A-Za-z0-9+/=_-]+$/.test(s) || s.length < 40) return '';
 		var std = s.replace(/-/g, '+').replace(/_/g, '/');
 		while ((std.length % 4) !== 0) std += '=';
 		var bytes = l3B64ToBytes(std);
-		if (!bytes || bytes.length < 32) return false;
+		if (!bytes || bytes.length < 32) return '';
 		var hex = '';
 		for (var i = 0; i < bytes.length; i++) {
 			var h = (bytes[i] & 255).toString(16);
 			hex += (h.length < 2 ? '0' + h : h);
 		}
-		return hex.indexOf('06082a8648ce3d030107') !== -1;
+		return hex.indexOf('06082a8648ce3d030107') !== -1 ? std : '';
+	}
+
+	function l3ValidateP256Key(raw) {
+		return Boolean(l3NormalizeP256Key(raw));
+	}
+
+	function l3ValidateWgReserved(raw) {
+		var s = trimStr(raw);
+		if (!s) return true;
+		var cleaned = s.replace(/^\[|\]$/g, '');
+		var parts = cleaned.split(/[\s,]+/).filter(Boolean);
+		if (parts.length === 3) {
+			for (var i = 0; i < 3; i++) {
+				if (!/^[0-9]{1,3}$/.test(parts[i])) return false;
+				var n = parseInt(parts[i], 10);
+				if (isNaN(n) || n < 0 || n > 255) return false;
+			}
+			return true;
+		}
+		var hex = cleaned.replace(/^0x/i, '');
+		if (/^[0-9A-Fa-f]{6}$/.test(hex)) return true;
+		if (/^[A-Za-z0-9+/_-]{4}$/.test(cleaned)) {
+			var std = cleaned.replace(/-/g, '+').replace(/_/g, '/');
+			var bytes = l3B64ToBytes(std);
+			if (bytes && bytes.length === 3) return true;
+		}
+		return false;
 	}
 
 	function l3UriDecodeOnce(s) {
 		try {
-			return decodeURIComponent(nstr(s).replace(/\+/g, '%20'));
+			return decodeURIComponent(nstr(s));
 		} catch (e) {
 			return nstr(s);
 		}
 	}
 
-	function detectCustomL3ProtoFromDoc(doc, rawJsonOverride) {
-		if (!isObj(doc)) return '';
+	function detectCustomL3MetaFromDoc(doc, rawJsonOverride) {
+		if (!isObj(doc)) return null;
 		var tn = normType(doc.type);
 		var rawJson = '';
 		if (tn === 3 && String(doc.v2ray_use_json || '') === '1') rawJson = rawJsonOverride || nstr(doc.v2ray_json);
 		else if (tn === 4 && String(doc.xray_use_json || '') === '1') rawJson = rawJsonOverride || nstr(doc.xray_json);
-		else return '';
+		else return null;
 		var txt = trimStr(rawJson);
-		if (!txt) return '';
+		if (!txt) return null;
 		if (txt.charAt(0) !== '{') txt = trimStr(b64DecodeUtf8(txt));
-		if (!txt || txt.charAt(0) !== '{') return '';
+		if (!txt || txt.charAt(0) !== '{') return null;
 		try {
 			var parsed = JSON.parse(txt);
 			var ob = (parsed && isObj(parsed.outbound)) ? parsed.outbound
 				: (parsed && Array.isArray(parsed.outbounds) && parsed.outbounds.length > 0 ? parsed.outbounds[0] : null);
 			var p = (ob && ob.protocol) ? trimStr(ob.protocol).toLowerCase() : '';
-			return (p === 'wireguard' || p === 'masque') ? p : '';
-		} catch (e) {
-			return '';
-		}
+			if (p === 'wireguard') {
+				var wAddrs = (ob.settings && Array.isArray(ob.settings.address)) ? ob.settings.address.map(String).join(',') : '';
+				return {customL3Proto: 'wireguard', l3V6Ready: wAddrs.indexOf(':') !== -1};
+			}
+			if (p === 'masque') {
+				var alpnArr = ob.streamSettings && ob.streamSettings.tlsSettings && ob.streamSettings.tlsSettings.alpn;
+				var alpn = (Array.isArray(alpnArr) && alpnArr.length > 0 && trimStr(alpnArr[0]).toLowerCase() === 'h2') ? 'h2' : 'h3';
+				var warp = ob.streamSettings && ob.streamSettings.masqueSettings && ob.streamSettings.masqueSettings.warp;
+				var isWarp = isObj(warp);
+				var v6 = true;
+				if (isWarp) {
+					var mAddrs = Array.isArray(warp.address) ? warp.address.map(String).join(',') : '';
+					v6 = mAddrs.indexOf(':') !== -1;
+				}
+				return {customL3Proto: 'masque', masqueMode: isWarp ? 'warp' : 'standard', masqueAlpn: alpn, l3V6Ready: v6};
+			}
+		} catch (e) {}
+		return null;
+	}
+
+	function detectCustomL3ProtoFromDoc(doc, rawJsonOverride) {
+		var meta = detectCustomL3MetaFromDoc(doc, rawJsonOverride);
+		return meta ? meta.customL3Proto : '';
 	}
 
 	function validateL3DraftFields(draftFields, secretVaultDraft) {
@@ -1058,15 +1168,19 @@
 			var dnsParts = rdns.split(/[,;\s]+/);
 			for (var d = 0; d < dnsParts.length; d++) {
 				if (!dnsParts[d]) continue;
-				if (!l3AddrListHasV4(dnsParts[d]) && !l3AddrListHasV6(dnsParts[d])) {
-					errs.push({field: 'l3_remote_dns', code: 'INVALID_L3_DNS', message: '远端隧道 DNS 仅支持纯 IPv4/IPv6 地址，非法项：' + dnsParts[d]});
+				if (!l3IsValidIpv4(dnsParts[d], false) && !l3IsValidIpv6(dnsParts[d], false)) {
+					errs.push({field: 'l3_remote_dns', code: 'INVALID_L3_DNS', message: '远端隧道 DNS 仅支持纯 IPv4/IPv6 地址（不可含 /CIDR），非法项：' + dnsParts[d]});
 					break;
 				}
 			}
 		}
 
+		var fmModeAll = (trimStr(draftFields.wg_fm_mode) || '0').toLowerCase();
+		var fmActive = (proto === 'masque') || (fmModeAll === 'custom');
 		var fmRaw = trimStr(secretVaultDraft.l3_finalmask_json);
-		if (fmRaw) {
+		if (proto !== 'masque' && fmModeAll === 'custom' && !fmRaw) {
+			errs.push({field: 'l3_finalmask_json', code: 'REQUIRED', message: '自定义 FinalMask 模式下必须填写 FinalMask JSON'});
+		} else if (fmActive && fmRaw) {
 			try {
 				var fmObj = JSON.parse(fmRaw);
 				if (!isObj(fmObj)) {
@@ -1106,8 +1220,8 @@
 				var mAddrs = trimStr(draftFields.masque_local_addr).split(/[,;\s]+/).filter(Boolean);
 				var v4c = 0, v6c = 0, badAddr = '';
 				for (var ma = 0; ma < mAddrs.length; ma++) {
-					if (l3AddrListHasV4(mAddrs[ma])) v4c += 1;
-					else if (l3AddrListHasV6(mAddrs[ma])) v6c += 1;
+					if (l3IsValidIpv4(mAddrs[ma], true)) v4c += 1;
+					else if (l3IsValidIpv6(mAddrs[ma], true)) v6c += 1;
 					else badAddr = mAddrs[ma];
 				}
 				if (badAddr || (v4c + v6c) < 1 || v4c > 1 || v6c > 1) {
@@ -1117,6 +1231,10 @@
 				var mUser = trimStr(draftFields.masque_user);
 				if (mUser.indexOf(':') !== -1) {
 					errs.push({field: 'masque_user', code: 'INVALID_USER', message: 'MASQUE Basic 用户名不可包含冒号 (:)'});
+				}
+				var mStackVal = (trimStr(draftFields.masque_ip_stack) || 'dual').toLowerCase();
+				if (mStackVal !== 'dual' && mStackVal !== 'v4only' && mStackVal !== 'v6only') {
+					errs.push({field: 'masque_ip_stack', code: 'INVALID_ENUM', message: 'MASQUE 服务端协议栈仅支持 dual、v4only 或 v6only'});
 				}
 			}
 		} else {
@@ -1132,11 +1250,15 @@
 				errs.push({field: 'wg_local_addr', code: 'INVALID_L3_ADDR', message: 'WireGuard 本地隧道地址必填 1-4 个合法 IPv4/IPv6 CIDR'});
 			} else {
 				for (var wa = 0; wa < wAddrs.length; wa++) {
-					if (!l3AddrListHasV4(wAddrs[wa]) && !l3AddrListHasV6(wAddrs[wa])) {
+					if (!l3IsValidIpv4(wAddrs[wa], true) && !l3IsValidIpv6(wAddrs[wa], true)) {
 						errs.push({field: 'wg_local_addr', code: 'INVALID_L3_ADDR', message: 'WireGuard 本地隧道地址包含非法项：' + wAddrs[wa]});
 						break;
 					}
 				}
+			}
+			var resvStr = trimStr(draftFields.wg_reserved);
+			if (resvStr && !l3ValidateWgReserved(resvStr)) {
+				errs.push({field: 'wg_reserved', code: 'INVALID_RESERVED', message: 'WireGuard Reserved 需为 3 个 0-255 整数、6 位 Hex 或 3 字节 Base64'});
 			}
 			var mtuStr = trimStr(draftFields.wg_mtu || '1280');
 			var mtuVal = /^[0-9]+$/.test(mtuStr) ? parseInt(mtuStr, 10) : -1;
@@ -1148,8 +1270,7 @@
 			if (kaVal < 0 || kaVal > 65535) {
 				errs.push({field: 'wg_keepalive', code: 'INVALID_KEEPALIVE', message: 'WireGuard KeepAlive 必须是 0-65535 整数'});
 			}
-			var fmMode = (trimStr(draftFields.wg_fm_mode) || '0').toLowerCase();
-			if (fmMode === 'salamander' && !trimStr(secretVaultDraft.wg_fm_pass)) {
+			if (fmModeAll === 'salamander' && !trimStr(secretVaultDraft.wg_fm_pass)) {
 				errs.push({field: 'wg_fm_pass', code: 'REQUIRED', message: '启用 Salamander 混淆时必须填写混淆密码'});
 			}
 		}
@@ -1210,8 +1331,10 @@
 				if (q.ds) fields.l3_domain_strategy = q.ds;
 				if (q.dns) fields.l3_remote_dns = q.dns;
 				if (isWarp) {
-					secrets.masque_warp_privkey = q.privkey || q.privatekey || '';
-					fields.masque_warp_pubkey = q.pubkey || q.publickey || '';
+					var rawWPriv = q.privkey || q.privatekey || '';
+					var rawWPub = q.pubkey || q.publickey || '';
+					secrets.masque_warp_privkey = l3NormalizeP256Key(rawWPriv) || rawWPriv;
+					fields.masque_warp_pubkey = l3NormalizeP256Key(rawWPub) || rawWPub;
 					fields.masque_local_addr = q.address || '';
 				} else {
 					if (auth) {
@@ -1225,7 +1348,10 @@
 					}
 					if (q.user) fields.masque_user = q.user;
 					if (q.pass) secrets.masque_pass = q.pass;
-					if (q.stack || q.ip_stack || q.ipstack) fields.masque_ip_stack = q.stack || q.ip_stack || q.ipstack;
+					var rawStack = trimStr(q.stack || q.ip_stack || q.ipstack || '').toLowerCase();
+					if (rawStack === 'v4only' || rawStack === 'v6only' || rawStack === 'dual') {
+						fields.masque_ip_stack = rawStack;
+					}
 				}
 			} else {
 				fields.l3_proto = 'wireguard';
@@ -1250,7 +1376,7 @@
 			try {
 				var j = JSON.parse(text);
 				var priv = j.private_key || j.privateKey || (j.warp && j.warp.privateKey) || '';
-				var pub = j.public_key || j.publicKey || j.endpoint_public_key || j.endpointPublicKey || (j.peer && j.peer.public_key) || (j.warp && j.warp.publicKey) || '';
+				var pub = j.public_key || j.publicKey || j.endpoint_pub_key || j.endpoint_public_key || j.endpointPublicKey || (j.peer && j.peer.public_key) || (j.warp && j.warp.publicKey) || '';
 				var addrList = [];
 				if (Array.isArray(j.address)) addrList = j.address;
 				else if (j.ipv4 || j.ipv6) { if (j.ipv4) addrList.push(j.ipv4); if (j.ipv6) addrList.push(j.ipv6); }
@@ -1259,17 +1385,19 @@
 					if (j.interface.addresses.v4) addrList.push(j.interface.addresses.v4);
 					if (j.interface.addresses.v6) addrList.push(j.interface.addresses.v6);
 				}
-				if (priv && pub && l3ValidateP256Key(priv)) {
+				var normPriv = l3NormalizeP256Key(priv);
+				var normPub = l3NormalizeP256Key(pub);
+				if (normPriv && pub) {
 					fields.l3_proto = 'masque';
 					fields.masque_mode = 'warp';
 					fields.masque_alpn = 'h3';
-					var ep = nstr(j.endpoint_v4 || j.endpoint || j.address || '162.159.198.1');
+					var ep = nstr(j.endpoint_v4 || j.endpoint || j.endpoint_v6 || '162.159.198.1');
 					var epHp = parseAuthorityHostPort(ep);
 					fields.server = epHp.host || ep;
 					fields.port = epHp.port || nstr(j.port || '443');
 					fields.masque_sni = nstr(j.sni || 'consumer-masque.cloudflareclient.com');
-					secrets.masque_warp_privkey = priv;
-					fields.masque_warp_pubkey = pub;
+					secrets.masque_warp_privkey = normPriv;
+					fields.masque_warp_pubkey = normPub || trimStr(pub);
 					fields.masque_local_addr = addrList.join(',');
 					return {ok: true, proto: 'masque', fields: fields, secrets: secrets, reason: ''};
 				}
@@ -1290,10 +1418,16 @@
 				if (key === 'privatekey') secrets.wg_secret_key = val;
 				else if (key === 'publickey') fields.wg_public_key = val;
 				else if (key === 'presharedkey') secrets.wg_preshared_key = val;
-				else if (key === 'address') fields.wg_local_addr = val.replace(/\s+/g, '');
+				else if (key === 'address') {
+					var cleanAddr = val.replace(/\s+/g, '');
+					if (cleanAddr) fields.wg_local_addr = fields.wg_local_addr ? (fields.wg_local_addr + ',' + cleanAddr) : cleanAddr;
+				}
 				else if (key === 'mtu') fields.wg_mtu = val;
 				else if (key === 'persistentkeepalive') fields.wg_keepalive = val;
-				else if (key === 'dns') fields.l3_remote_dns = val.replace(/\s+/g, '');
+				else if (key === 'dns') {
+					var cleanDns = val.replace(/\s+/g, '');
+					if (cleanDns) fields.l3_remote_dns = fields.l3_remote_dns ? (fields.l3_remote_dns + ',' + cleanDns) : cleanDns;
+				}
 				else if (key === 'reserved') fields.wg_reserved = val;
 				else if (key === 'endpoint') {
 					var ehp = parseAuthorityHostPort(val);
@@ -1330,7 +1464,7 @@
 				stack = (m4 && m6) ? 'dual' : (m4 ? 'v4only' : (m6 ? 'v6only' : 'invalid'));
 				v6Ready = m6;
 			} else {
-				stack = mStack === 'v4only' ? 'v4only' : 'dual';
+				stack = (mStack === 'v4only' || mStack === 'v6only') ? mStack : 'dual';
 				v6Ready = mStack !== 'v4only';
 			}
 		} else {
@@ -1911,8 +2045,8 @@
 			};
 			if (Refs && typeof Refs.l3MetaForNode === 'function') {
 				var l3In = extendObj({}, n._doc || {}, {type: n.type, locator: n.locator});
-				var cL3 = detectCustomL3ProtoFromDoc(n._doc);
-				if (cL3) l3In.customL3Proto = cL3;
+				var cL3Meta = detectCustomL3MetaFromDoc(n._doc);
+				if (cL3Meta) extendObj(l3In, cL3Meta);
 				var lm = Refs.l3MetaForNode(l3In, {});
 				if (lm && lm.isL3) {
 					exObj.l3Proto = lm.proto;
@@ -1921,7 +2055,7 @@
 					exObj.l3V6Ready = lm.v6Ready;
 					if (lm.mtu !== null && lm.mtu !== undefined) exObj.wgMtu = lm.mtu;
 					if (lm.hasFinalMask) exObj.l3HasFm = true;
-					if (cL3) exObj.customL3Proto = cL3;
+					if (cL3Meta && cL3Meta.customL3Proto) exObj.customL3Proto = cL3Meta.customL3Proto;
 				}
 			}
 			extras[String(n.locator)] = exObj;
@@ -2126,9 +2260,12 @@
 		for (var i = 0; i < (parsed.nodes || []).length; i++) {
 			var n = parsed.nodes[i];
 			var ndoc = n._doc || {};
-			var nCustL3 = detectCustomL3ProtoFromDoc(ndoc);
+			var nCustMeta = detectCustomL3MetaFromDoc(ndoc);
+			var nCustL3 = nCustMeta ? nCustMeta.customL3Proto : '';
 			var nL3Proto = n.type === 10 ? (trimStr(ndoc.l3_proto || 'wireguard').toLowerCase()) : nCustL3;
-			var nMqAlpn = n.type === 10 ? (trimStr(ndoc.masque_alpn || 'h3').toLowerCase()) : '';
+			var nMqAlpn = n.type === 10
+				? (trimStr(ndoc.masque_alpn || 'h3').toLowerCase())
+				: ((nCustMeta && nCustMeta.masqueAlpn) ? nCustMeta.masqueAlpn : '');
 			var nWgMtu = parseInt(trimStr(ndoc.wg_mtu || '1280'), 10);
 			if (isNaN(nWgMtu)) nWgMtu = 1280;
 			var nHasFm = Boolean((n.type === 10 && nL3Proto !== 'masque' && trimStr(ndoc.wg_fm_mode || '0') !== '' && trimStr(ndoc.wg_fm_mode || '0') !== '0') || trimStr(ndoc.l3_finalmask_json || ''));
@@ -2151,9 +2288,11 @@
 			};
 			uidToLoc[n.uid] = n.locator;
 		}
-		var candCustL3 = trimStr(candidate.customL3Proto || '');
+		var candCustL3 = trimStr(candidate.customL3Proto || '').toLowerCase();
 		var candL3Proto = candType === 10 ? (trimStr(candidate.l3_proto || 'wireguard').toLowerCase()) : candCustL3;
-		var candMqAlpn = candType === 10 ? (trimStr(candidate.masque_alpn || 'h3').toLowerCase()) : '';
+		var candMqAlpn = candType === 10
+			? (trimStr(candidate.masque_alpn || 'h3').toLowerCase())
+			: (candCustL3 === 'masque' ? (trimStr(candidate.masque_alpn || 'h3').toLowerCase()) : '');
 		var candWgMtu = parseInt(trimStr(candidate.wg_mtu || '1280'), 10);
 		if (isNaN(candWgMtu)) candWgMtu = 1280;
 		nodeMap[String(candLoc)] = {
@@ -2222,7 +2361,7 @@
 				return {ok: true, code: null, branch: branchId, offendingNode: null, path: [ln.uid], cycle: [], hopCount: 1, warnings: [], reason: null};
 			}
 			// Landing must support shunt/chain landing when using a front proxy (allows type=10 L3 tunnel as landing!)
-			var landCap = getProtocolCapability(ln.type, edition, {ss_obfs: ln.ssObfs, anytlsUdp: anytlsUdp});
+			var landCap = getProtocolCapability(ln.type, edition, {ss_obfs: ln.ssObfs, anytlsUdp: anytlsUdp, customL3Proto: ln.customL3Proto});
 			if (!landCap.landing) {
 				return {
 					ok: false, code: 'INCOMPATIBLE_PROTOCOL', branch: branchId, offendingNode: ln.uid,
@@ -2233,7 +2372,7 @@
 			var isLandingL3 = (ln.type === 10 || Boolean(ln.customL3Proto));
 			var requiresUdpFront = ln.type === 10
 				? (ln.l3Proto !== 'masque' || ln.masqueAlpn !== 'h2')
-				: (ln.customL3Proto === 'wireguard');
+				: (ln.customL3Proto === 'wireguard' || (ln.customL3Proto === 'masque' && ln.masqueAlpn !== 'h2'));
 
 			var cur = dp.loc;
 			while (cur !== null && cur !== undefined) {
@@ -2272,7 +2411,7 @@
 						reason: '规则 D2：L3 隧道节点 ' + nodeLabel(cur) + ' 禁止作为链式前置跳（分支：' + branchId + '）'
 					};
 				}
-				var cCap = getProtocolCapability(cn.type, edition, {ss_obfs: cn.ssObfs, anytlsUdp: anytlsUdp});
+				var cCap = getProtocolCapability(cn.type, edition, {ss_obfs: cn.ssObfs, anytlsUdp: anytlsUdp, customL3Proto: cn.customL3Proto});
 				if (!cCap.front) {
 					return {
 						ok: false, code: 'INCOMPATIBLE_FRONT', branch: branchId, offendingNode: cn.uid,
@@ -2299,15 +2438,15 @@
 							message: '规则 D3 提示：前置节点 ' + nodeLabel(cur) + ' 为 Shadowsocks，请确认对端已开启 UDP 转发，否则 ' + (ln.l3Proto === 'masque' ? 'MASQUE/H3' : 'WireGuard') + ' 握手将超时。'
 						});
 					}
-					if (cn.v2rayMux) {
-						warnings.push({
-							field: 'dialer_proxy',
-							code: 'FRONT_MUX_HOL',
-							branch: branchId,
-							nodeUid: cn.uid,
-							message: '前置节点 ' + nodeLabel(cur) + ' 开启了 VMess Mux，承载 UDP/L3 隧道可能导致队头阻塞（HOL），建议关闭 Mux。'
-						});
-					}
+				}
+				if (isLandingL3 && cn.v2rayMux) {
+					warnings.push({
+						field: 'dialer_proxy',
+						code: 'FRONT_MUX_HOL',
+						branch: branchId,
+						nodeUid: cn.uid,
+						message: '前置节点 ' + nodeLabel(cur) + ' 开启了 VMess Mux，承载 L3 隧道可能导致队头阻塞（HOL），建议关闭 Mux。'
+					});
 				}
 				seq.push(cur);
 				if (seq.length > maxHops) {
@@ -2598,8 +2737,9 @@
 				return {host: s.slice(1, rb), port: rest.charAt(0) === ':' ? rest.slice(1) : ''};
 			}
 		}
-		var ci = s.lastIndexOf(':');
-		if (ci !== -1) return {host: s.slice(0, ci), port: s.slice(ci + 1)};
+		var firstColon = s.indexOf(':');
+		var lastColon = s.lastIndexOf(':');
+		if (firstColon !== -1 && firstColon === lastColon) return {host: s.slice(0, lastColon), port: s.slice(lastColon + 1)};
 		return {host: s, port: ''};
 	}
 
@@ -3354,7 +3494,8 @@
 			var candLoc = mode === 'edit' ? currentLocator : computeNextLocator();
 			var candUid = mode === 'edit' ? currentUid : ('draft:new_' + String(nextTempId));
 			var candDialerChanged = mode === 'edit' && localSnapshot && nstr(draftFields.dialer_proxy) !== nstr(localSnapshot.fields.dialer_proxy);
-			var candCustomL3 = detectCustomL3ProtoFromDoc(draftFields, tn === 4 ? secretVaultDraft.xray_json : secretVaultDraft.v2ray_json);
+			var candCustomMeta = detectCustomL3MetaFromDoc(draftFields, tn === 4 ? secretVaultDraft.xray_json : secretVaultDraft.v2ray_json);
+			var candCustomL3 = candCustomMeta ? candCustomMeta.customL3Proto : '';
 			var candL3Proto = (trimStr(draftFields.l3_proto || 'wireguard')).toLowerCase();
 			var candHasFm = (tn === 10 && candL3Proto !== 'masque' && trimStr(draftFields.wg_fm_mode || '0') !== '' && trimStr(draftFields.wg_fm_mode || '0') !== '0') ||
 				Boolean(trimStr(secretVaultDraft.l3_finalmask_json));
@@ -3368,7 +3509,7 @@
 				dialerUnresolved: (!candDialerChanged && currentNodeRecord) ? Boolean(currentNodeRecord.dialerUnresolved) : false,
 				dialerName: (!candDialerChanged && currentNodeRecord) ? nstr(currentNodeRecord.dialerName) : '',
 				l3_proto: draftFields.l3_proto,
-				masque_alpn: draftFields.masque_alpn,
+				masque_alpn: tn === 10 ? draftFields.masque_alpn : ((candCustomMeta && candCustomMeta.masqueAlpn) || ''),
 				wg_mtu: draftFields.wg_mtu,
 				wg_fm_mode: draftFields.wg_fm_mode,
 				hasFinalmask: candHasFm,
@@ -3502,6 +3643,12 @@
 					var val;
 					if (fd.sensitive) {
 						val = nstr(secretVaultDraft[k]);
+						if (tn === 10 && k === 'masque_warp_privkey' && val) {
+							val = l3NormalizeP256Key(val) || val;
+						}
+					} else if (k === 'masque_warp_pubkey' && tn === 10) {
+						var rawPubSave = nstr(draftFields[k]);
+						val = rawPubSave ? (l3NormalizeP256Key(rawPubSave) || rawPubSave) : '';
 					} else if (k === 'hy2_port') {
 						var nh = normalizeHy2PortSpec(draftFields.hy2_port);
 						val = nh.ok ? nh.normalized : trimStr(draftFields.hy2_port);
@@ -4676,7 +4823,9 @@
 		decodeStoredSecretOnce: decodeStoredSecretOnce,
 		validateCustomJson: validateCustomJson,
 		inspectXhttpChannels: inspectXhttpChannels,
+		l3NormalizeP256Key: l3NormalizeP256Key,
 		l3ValidateP256Key: l3ValidateP256Key,
+		detectCustomL3MetaFromDoc: detectCustomL3MetaFromDoc,
 		detectCustomL3ProtoFromDoc: detectCustomL3ProtoFromDoc,
 		validateL3DraftFields: validateL3DraftFields,
 		parseL3QuickImport: parseL3QuickImport,

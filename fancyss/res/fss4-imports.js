@@ -440,7 +440,9 @@
 			}
 			if (/^[a-z][a-z0-9+.-]*:\/\//i.test(ln)) {
 				addSecretToken(list, seen, ln);
-				var cm = /:\/\/([^@\s/]+)@/.exec(ln);
+				var cm = /^(?:wg|wireguard):\/\//i.test(ln)
+					? /:\/\/([^@\s]+)@/.exec(ln)
+					: /:\/\/([^@\s/]+)@/.exec(ln);
 				if (cm && cm[1]) {
 					addSecretToken(list, seen, cm[1]);
 					var decAuth = uriPercentDecodeOnce(cm[1]);
@@ -1485,7 +1487,7 @@
 				masque_path: trimStr(q.path || ''),
 				masque_user: mUser,
 				masque_pass: mPass,
-				masque_ip_stack: stackRaw === 'v4only' ? 'v4only' : 'dual',
+				masque_ip_stack: (stackRaw === 'v4only' || stackRaw === 'v6only') ? stackRaw : 'dual',
 				masque_warp_privkey: warpPriv,
 				masque_warp_pubkey: isWarp ? trimStr(q.pubkey || q.publickey || '') : '',
 				masque_local_addr: isWarp ? trimStr(q.address || '') : '',
@@ -1521,9 +1523,11 @@
 			var k = trimStr(ln.slice(0, eq)).toLowerCase();
 			var v = trimStr(ln.slice(eq + 1));
 			if (section === 'peer' && curPeer) {
-				curPeer[k] = v;
+				if (k === 'allowedips' && curPeer[k]) curPeer[k] = curPeer[k] + ',' + v;
+				else curPeer[k] = v;
 			} else {
-				iface[k] = v;
+				if ((k === 'address' || k === 'dns' || k === 'allowedips') && iface[k]) iface[k] = iface[k] + ',' + v;
+				else iface[k] = v;
 			}
 		}
 		if (peers.length === 0) {
@@ -2276,7 +2280,7 @@
 					masque_path: trimStr(p.path || ''),
 					masque_user: mqMode === 'standard' ? nstr(p.username !== undefined ? p.username : (p.user !== undefined ? p.user : '')) : '',
 					masque_pass: mqMode === 'standard' ? mqPass : '',
-					masque_ip_stack: mqStack === 'v4only' ? 'v4only' : 'dual',
+					masque_ip_stack: (mqStack === 'v4only' || mqStack === 'v6only') ? mqStack : 'dual',
 					masque_warp_privkey: mqMode === 'warp' ? mqPriv : '',
 					masque_warp_pubkey: mqMode === 'warp' ? trimStr(p['public-key'] || p.pubkey || '') : '',
 					masque_local_addr: mqMode === 'warp' ? mqAddrs.filter(Boolean).join(',') : '',
@@ -2734,7 +2738,7 @@
 					if (n.masque_user || n.masque_pass) {
 						mAuth = encodeUriUserinfoComponent(n.masque_user || '') + (n.masque_pass ? (':' + encodeUriUserinfoComponent(n.masque_pass)) : '') + '@';
 					}
-					if (n.masque_ip_stack === 'v4only') qm.push('stack=v4only');
+					if (n.masque_ip_stack === 'v4only' || n.masque_ip_stack === 'v6only') qm.push('stack=' + encodeUriUserinfoComponent(n.masque_ip_stack));
 				}
 				return 'masque://' + mAuth + formatRemoteHostPort(n.server, n.port || '443') + (qm.length ? ('?' + qm.join('&')) : '') + frag;
 			}
@@ -2803,6 +2807,11 @@
 						'alpn: ' + yamlSingleQuote(n.masque_alpn || 'h3')
 					];
 					if (n.masque_sni) partsM.push('sni: ' + yamlSingleQuote(n.masque_sni));
+					if (n.masque_fingerprint) partsM.push('client-fingerprint: ' + yamlSingleQuote(n.masque_fingerprint));
+					if (n.masque_pcs) partsM.push('pcs: ' + yamlSingleQuote(n.masque_pcs));
+					if (n.masque_vcn) partsM.push('vcn: ' + yamlSingleQuote(n.masque_vcn));
+					if (n.masque_host) partsM.push('host: ' + yamlSingleQuote(n.masque_host));
+					if (n.masque_path) partsM.push('path: ' + yamlSingleQuote(n.masque_path));
 					if (n.masque_mode === 'warp') {
 						if (n.masque_warp_privkey) partsM.push('private-key: ' + yamlSingleQuote(n.masque_warp_privkey));
 						if (n.masque_warp_pubkey) partsM.push('public-key: ' + yamlSingleQuote(n.masque_warp_pubkey));
@@ -2810,8 +2819,10 @@
 					} else {
 						if (n.masque_user) partsM.push('username: ' + yamlSingleQuote(n.masque_user));
 						if (n.masque_pass) partsM.push('password: ' + yamlSingleQuote(n.masque_pass));
-						if (n.masque_ip_stack === 'v4only') partsM.push('ip-stack: \'v4only\'');
+						if (n.masque_ip_stack === 'v4only' || n.masque_ip_stack === 'v6only') partsM.push('ip-stack: ' + yamlSingleQuote(n.masque_ip_stack));
 					}
+					if (n.l3_domain_strategy && n.l3_domain_strategy !== 'ForceIP') partsM.push('domain-strategy: ' + yamlSingleQuote(n.l3_domain_strategy));
+					if (n.l3_remote_dns) partsM.push('dns: ' + yamlSingleQuote(n.l3_remote_dns));
 					lines.push('  - {' + partsM.join(', ') + '}');
 				} else {
 					var partsW = [
@@ -2824,7 +2835,13 @@
 					];
 					if (n.wg_preshared_key) partsW.push('pre-shared-key: ' + yamlSingleQuote(n.wg_preshared_key));
 					if (n.wg_local_addr) partsW.push('address: ' + yamlSingleQuote(n.wg_local_addr));
+					if (n.wg_reserved) partsW.push('reserved: ' + yamlSingleQuote(n.wg_reserved));
 					if (n.wg_mtu) partsW.push('mtu: ' + nstr(n.wg_mtu));
+					if (n.wg_keepalive && n.wg_keepalive !== '25') partsW.push('persistent-keepalive: ' + nstr(n.wg_keepalive));
+					if (n.wg_fm_mode && n.wg_fm_mode !== '0') partsW.push('fm-mode: ' + yamlSingleQuote(n.wg_fm_mode));
+					if (n.wg_fm_pass) partsW.push('fm-pass: ' + yamlSingleQuote(n.wg_fm_pass));
+					if (n.l3_domain_strategy && n.l3_domain_strategy !== 'ForceIP') partsW.push('domain-strategy: ' + yamlSingleQuote(n.l3_domain_strategy));
+					if (n.l3_remote_dns) partsW.push('dns: ' + yamlSingleQuote(n.l3_remote_dns));
 					lines.push('  - {' + partsW.join(', ') + '}');
 				}
 			}

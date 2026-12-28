@@ -129,11 +129,11 @@ def hl_check_handoff_data:
 	and ($d.grantId | hl_is_id) and ($d.candidate | hl_is_id) and ($d.verifiedPathDigest | hl_nonempty(128))
 	and ($d.followOwners | type) == "array" and all($d.followOwners[]?; hl_is_id) and ($d.proofId | hl_is_id);
 def hl_is_sensitive_key($k):
-	($k | type) == "string" and ($k | length) > 0 and ($k | test("password|passwd|passphrase|secret|token|uuid|api_?key|private_?key|privkey|sub_?url"; "i"));
+	($k | type) == "string" and ($k | length) > 0 and ($k | test("password|passwd|passphrase|secret|token|uuid|api_?key|private_?key|privkey|preshared|pre_?shared_?key|fm_?pass|masque_pass|finalmask|sub_?url"; "i"));
 def hl_is_sensitive_string($s):
 	($s | type) == "string" and ($s | length) > 0 and
 	(($s | test("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"; "i")) or
-	 ($s | test("(password|passwd|passphrase|secret|token|uuid|api_?key|private_?key|sub_?url)\\s*[:=]\\s*[^\\s,;&]+"; "i")) or
+	 ($s | test("(password|passwd|passphrase|secret|secretKey|token|uuid|api_?key|private_?key|privkey|preshared|preSharedKey|fm_?pass|masque_pass|finalmask|sub_?url)\\s*[:=]\\s*[^\\s,;&]+"; "i")) or
 	 ($s | test("Bearer\\s+[A-Za-z0-9._~+/=-]{4,}|Basic\\s+[A-Za-z0-9+/=]{6,}")) or
 	 ($s | contains("://")));
 def hl_redact_value($v; $keyHint):
@@ -318,7 +318,8 @@ def hl_walk_step($byLoc; $extras; $ed; $cur; $seq; $expIdent):
 		  elif (($seq | length) > 0) and ($cn.state != null and $cn.state != "ready") then
 			{seq:($seq + [$cur]), code:"FRONT_UNREADY", cycle:[]}
 		  elif (($seq | length) > 0) and ($cn.type != null) and
-		       ((hl_cap_for_type($cn.type; (($extras[($cur | tostring)] // {}).ssObfs // ""); $ed) | .front) | not) then
+		       ((($extras[($cur | tostring)] // {}).customL3Proto // $cn.customL3Proto // "" | tostring | ascii_downcase | (. == "wireguard" or . == "masque")) or
+		        ((hl_cap_for_type($cn.type; (($extras[($cur | tostring)] // {}).ssObfs // ""); $ed) | .front) | not)) then
 			{seq:($seq + [$cur]), code:"FRONT_INCOMPATIBLE", cycle:[]}
 		  elif (($seq | length) + 1) > 8 then {seq:($seq + [$cur])[:8], code:"CHAIN_DEPTH", cycle:[]}
 		  else
@@ -362,11 +363,22 @@ def hl_candidate_node_check($uid; $meta; $view; $opts):
 	  else
 		(if $node != null then
 			($node.type // $m.type) as $nt
-			| ($m.ssObfs // (($vw.extras // {})[($node.locator | tostring)] // {}).ssObfs // "") as $obfs
+			| (($vw.extras // {})[($node.locator | tostring)] // {}) as $exN
+			| ($m.ssObfs // $exN.ssObfs // "") as $obfs
 			| hl_cap_for_type($nt; $obfs; ($vw.edition // $m.edition // "full")) as $cap
-			| ($vw.kvFlags.mode // $vw.kv.ss_basic_mode // "") as $kvm
+			| ($vw.kv // {} | if type == "object" then . else {} end) as $kv
+			| ($vw.kvFlags.mode // $kv.ss_basic_mode // "") as $kvm
 			| ($o.shunt == true or $m.shuntRequired == true or ($kvm | tostring) == "7") as $needShunt
+			| ((($kv.ss_basic_proxy_ipv6 // "") | tostring) == "1" or ($vw.entry6 == true)) as $ipv6Active
+			| (($kv.ss_basic_proxy_ipv6_outbound // "follow") | tostring | if . == "" then "follow" else ascii_downcase end) as $g6Out
+			| (($exN.customL3Proto // $node.customL3Proto // "") | tostring | ascii_downcase) as $custCand
+			| (($nt | hl_numval) == 10 or $custCand == "wireguard" or $custCand == "masque") as $isL3Cand
+			| (if ($exN | has("l3V6Ready")) and ($exN.l3V6Ready | type) == "boolean" then $exN.l3V6Ready
+			   elif ($node | has("l3V6Ready")) and ($node.l3V6Ready | type) == "boolean" then $node.l3V6Ready
+			   elif (($node.l3Meta | type) == "object") and ($node.l3Meta | has("v6Ready")) and ($node.l3Meta.v6Ready | type) == "boolean" then $node.l3Meta.v6Ready
+			   else true end) as $v6ReadyCand
 			| if ($nt != null and $needShunt and ($cap.shunt | not)) or ($nt != null and ($needShunt | not) and ($cap.run | not)) then {ok:false, reason:"INCOMPATIBLE"}
+			  elif ($ipv6Active and $g6Out == "follow" and $isL3Cand and ($v6ReadyCand | not)) then {ok:false, reason:"INCOMPATIBLE"}
 			  elif ($node.state == "invalid" or ($node.state != null and $node.state != "ready")) then {ok:false, reason:"LINK_INVALID"}
 			  else null end
 		 else null end) as $nc0

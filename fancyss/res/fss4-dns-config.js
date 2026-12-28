@@ -180,8 +180,8 @@
 		FIELD_KEYS.push(FIELD_INVENTORY[fi].key);
 	}
 
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|password|passwd|secret|token|cookie|authorization|uuid|public[_-]?key|private[_-]?key|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|rss_protocol_param|protocol_param|obfs_param|credential|api[_-]?key|ss_subscribe_profile_payload)/i;
-	var XRAY_NODE_TYPES = [0, 3, 4, 5, 8];
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|password|passwd|secret|token|cookie|authorization|uuid|public[_-]?key|private[_-]?key|privkey|preshared|pre[_-]?shared[_-]?key|fm_pass|fmpass|finalmask|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|rss_protocol_param|protocol_param|obfs_param|credential|api[_-]?key|ss_subscribe_profile_payload)/i;
+	var XRAY_NODE_TYPES = [0, 3, 4, 5, 8, 10];
 
 	function own(o, k) { return o !== null && o !== undefined && hasOwn.call(o, k); }
 	function resolveDnsExec(override) {
@@ -392,7 +392,7 @@
 		var s = strVal(input, '');
 		if (!s) return '';
 		/* Proxy share URIs */
-		s = s.replace(/\b(?:ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|anytls|naive\+https|naive\+quic|socks5|socks5h):\/\/[^\s"'<>]+/gi, '[REDACTED_URI]');
+		s = s.replace(/\b(?:ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|anytls|naive\+https|naive\+quic|wg|wireguard|masque|socks5|socks5h):\/\/[^\s"'<>]+/gi, '[REDACTED_URI]');
 		/* HTTP(S) URLs with credentials, query tokens, or subscription paths */
 		s = s.replace(/https?:\/\/[^@\s"'<>]+@[^\s"'<>]+/gi, '[REDACTED_URL]');
 		s = s.replace(/https?:\/\/[^\s"'<>]*(?:subscribe|sub(?![a-z])|token|auth|secret|key|pass|uuid)[^\s"'<>]*/gi, '[REDACTED_URL]');

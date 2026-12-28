@@ -2003,7 +2003,7 @@ fss_migrate_legacy_nodes() {
 	else
 		fss_report_progress "${progress_cb}" "阶段2/4：未检测到可用 node-tool，回退 shell 迁移流程..."
 	fi
-	if [ -n "${node_tool}" ] && ! fss_legacy_nodes_have_xhttp_h3; then
+	if [ -n "${node_tool}" ] && ! fss_legacy_nodes_have_xhttp_h3 && ! fss_legacy_nodes_have_l3_tunnel; then
 		fss_report_progress "${progress_cb}" "阶段2/4：使用 node-tool 快速迁移旧版节点数据..."
 		fss_clear_v2_nodes >/dev/null 2>&1 || true
 		dbus set fss_data_migrating=1
@@ -3421,6 +3421,10 @@ fss_legacy_nodes_have_xhttp_h3() {
 	dbus list ssconf_basic_xray_network_security_alpn_h3_ 2>/dev/null | awk -F '=' '$2 == "1" { found = 1 } END { exit !found }'
 }
 
+fss_legacy_nodes_have_l3_tunnel() {
+	dbus list ssconf_basic_type_ 2>/dev/null | awk -F '=' '$2 == "10" { found = 1; exit } END { exit !found }'
+}
+
 fss_l3_tunnel_ids() {
 	local cache="${FSS_L3_TUNNEL_CACHE_FILE:-/tmp/ss_l3_tunnel.ids}"
 	local ts="" cached_ts="" jq_bin="" matches="" tmp=""
@@ -4021,7 +4025,7 @@ fss_refresh_node_direct_cache() {
 	mkdir -p "${cache_dir}" || return 1
 	rm -f "${tmp_file}" "${airport_tmp}"
 	node_tool="$(fss_pick_node_tool 2>/dev/null)" || node_tool=""
-	if [ -n "${node_tool}" ] && fss_node_tool_supports_command "${node_tool}" "airport-domains"; then
+	if [ -n "${node_tool}" ] && ! fss_any_l3_tunnel_nodes && fss_node_tool_supports_command "${node_tool}" "airport-domains"; then
 		if "${node_tool}" warm-cache --direct-domains >/dev/null 2>&1 && "${node_tool}" airport-domains --format text > "${airport_tmp}" 2>/dev/null; then
 			sort -u "${airport_tmp}" -o "${airport_tmp}" 2>/dev/null || true
 			if [ -s "${airport_tmp}" ];then
@@ -4235,7 +4239,9 @@ fss_export_current_node_env() {
 
 	schema=$(fss_detect_storage_schema)
 	if [ "${schema}" = "2" ];then
-		fss_export_current_node_env_with_node_tool "${node_id}" "$@" && return 0
+		if [ "$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" != "10" ]; then
+			fss_export_current_node_env_with_node_tool "${node_id}" "$@" && return 0
+		fi
 		node_json=$(fss_v2_get_node_json_by_id "${node_id}") || return 1
 		jq_bin="$(fss_pick_jq_bin)"
 		[ -n "${jq_bin}" ] || return 1
@@ -5401,7 +5407,7 @@ fss_node_front_udp_grade() {
 		"")
 			printf 'full\n'
 			;;
-		http|blackhole|dns)
+		http|blackhole|dns|freedom)
 			printf 'none\n'
 			;;
 		shadowsocks)
@@ -6314,7 +6320,7 @@ fss_hy2_hop_seconds() {
 
 fss_l3_normalize_reserved() {
 	local raw="$1"
-	local trimmed="" b="" bytes="" count=0 out=""
+	local trimmed="" jq_bin=""
 
 	trimmed="$(printf '%s' "${raw}" | tr -d ' \t\r\n')"
 	[ -n "${trimmed}" ] || return 0
@@ -6341,20 +6347,34 @@ fss_l3_normalize_reserved() {
 		return $?
 		;;
 	*)
-		# Accept 3-byte Base64 (e.g., Cloudflare WARP client_id)
-		bytes="$(printf '%s' "${trimmed}" | base64 -d 2>/dev/null | od -An -tu1 2>/dev/null | tr -s ' \t\r\n' ' ')"
-		[ -n "${bytes}" ] || return 1
-		for b in ${bytes}; do
-			case "${b}" in
-			''|*[!0-9]*) return 1 ;;
-			esac
-			[ "${b}" -ge 0 ] && [ "${b}" -le 255 ] || return 1
-			count=$((count + 1))
-			out="${out:+${out},}${b}"
-		done
-		[ "${count}" = "3" ] || return 1
-		printf '%s\n' "${out}"
-		return 0
+		# Accept 3-byte Base64 (e.g., Cloudflare WARP client_id) using pure jq (zero od dependency)
+		jq_bin="$(fss_pick_jq_bin 2>/dev/null)" || return 1
+		_FSS_B64_RES="${trimmed}" "${jq_bin}" -rn '
+			def b64_bytes($raw):
+				($raw | gsub("[ \\t\\r\\n]"; "") | gsub("-"; "+") | gsub("_"; "/")) as $s0
+				| ($s0 | length) as $l0
+				| if $l0 == 0 or ($l0 % 4) == 1 then error("bad b64 len")
+				  else
+					($s0 + (if ($l0 % 4) == 2 then "==" elif ($l0 % 4) == 3 then "=" else "" end)) as $s
+					| "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" as $alph
+					| [ range(0; ($s | length); 4) as $i
+						| ($s[$i:$i+1]) as $c0 | ($s[$i+1:$i+2]) as $c1 | ($s[$i+2:$i+3]) as $c2 | ($s[$i+3:$i+4]) as $c3
+						| ($alph | index($c0)) as $v0 | ($alph | index($c1)) as $v1
+						| (if $c2 == "=" then -1 else ($alph | index($c2)) end) as $v2
+						| (if $c3 == "=" then -1 else ($alph | index($c3)) end) as $v3
+						| if $v0 == null or $v1 == null or $v2 == null or $v3 == null then error("bad b64 char")
+						  elif ($v2 == -1 and $v3 != -1) then error("bad b64 pad")
+						  else
+							(($v0 * 4) + (($v1 / 16) | floor)),
+							(if $v2 >= 0 then ((($v1 % 16) * 16) + (($v2 / 4) | floor)) else empty end),
+							(if $v3 >= 0 then ((($v2 % 4) * 64) + $v3) else empty end)
+						  end
+					  ]
+				  end;
+			b64_bytes(env._FSS_B64_RES // "") as $b
+			| if ($b | length) == 3 then "\($b[0]),\($b[1]),\($b[2])" else error("not 3 bytes") end
+		' 2>/dev/null
+		return $?
 		;;
 	esac
 }
@@ -6376,22 +6396,60 @@ fss_l3_decode_finalmask_json() {
 	esac
 }
 
-fss_l3_validate_p256_key() {
+fss_l3_normalize_p256_b64() {
 	local raw="$1"
-	local b64_body="" hex=""
+	local jq_bin=""
 
 	[ -n "${raw}" ] || return 1
-	# Strip optional PEM armor lines (supports PKCS#8, SEC1, or SPKI PEM, or raw Base64 DER)
-	b64_body="$(printf '%s\n' "${raw}" | sed '/^-----BEGIN /d; /^-----END /d' | tr -d ' \t\r\n')"
-	[ -n "${b64_body}" ] || return 1
-	hex="$(printf '%s' "${b64_body}" | base64 -d 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \t\r\n' | tr 'A-F' 'a-f')"
-	[ -n "${hex}" ] || return 1
-	# ASN.1 DER OID 1.2.840.10045.3.1.7 (ECDSA P-256 / prime256v1): 06 08 2a 86 48 ce 3d 03 01 07
-	case "${hex}" in
-	*06082a8648ce3d030107*)
-		return 0
-		;;
-	esac
+	jq_bin="$(fss_pick_jq_bin 2>/dev/null)" || return 1
+	# Strip optional PEM armor (both multiline AND single-line stripped by HTML <input>), normalize URL-safe
+	# base64 & padding, decode via pure jq (zero od dependency), and verify ECDSA P-256 OID 1.2.840.10045.3.1.7.
+	_FSS_P256_RAW="${raw}" "${jq_bin}" -rn '
+		def norm_b64($raw):
+			($raw
+			 | gsub("-----BEGIN [^-]+-----"; "")
+			 | gsub("-----END [^-]+-----"; "")
+			 | gsub("[ \\t\\r\\n]"; "")
+			 | gsub("-"; "+")
+			 | gsub("_"; "/")) as $s0
+			| ($s0 | length) as $l0
+			| if $l0 == 0 or ($l0 % 4) == 1 then error("bad b64 len")
+			  else ($s0 + (if ($l0 % 4) == 2 then "==" elif ($l0 % 4) == 3 then "=" else "" end)) end;
+		def b64_bytes($s):
+			"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" as $alph
+			| [ range(0; ($s | length); 4) as $i
+				| ($s[$i:$i+1]) as $c0 | ($s[$i+1:$i+2]) as $c1 | ($s[$i+2:$i+3]) as $c2 | ($s[$i+3:$i+4]) as $c3
+				| ($alph | index($c0)) as $v0 | ($alph | index($c1)) as $v1
+				| (if $c2 == "=" then -1 else ($alph | index($c2)) end) as $v2
+				| (if $c3 == "=" then -1 else ($alph | index($c3)) end) as $v3
+				| if $v0 == null or $v1 == null or $v2 == null or $v3 == null then error("bad b64 char")
+				  elif ($v2 == -1 and $v3 != -1) then error("bad b64 pad")
+				  else
+					(($v0 * 4) + (($v1 / 16) | floor)),
+					(if $v2 >= 0 then ((($v1 % 16) * 16) + (($v2 / 4) | floor)) else empty end),
+					(if $v3 >= 0 then ((($v2 % 4) * 64) + $v3) else empty end)
+				  end
+			  ];
+		def has_p256_oid($b):
+			# ASN.1 DER OID 1.2.840.10045.3.1.7 (prime256v1): 06 08 2a 86 48 ce 3d 03 01 07
+			[6, 8, 42, 134, 72, 206, 61, 3, 1, 7] as $oid
+			| ($b | length) as $blen
+			| if $blen < 10 then false
+			  else any(range(0; $blen - 9); $b[.:.+10] == $oid) end;
+		norm_b64(env._FSS_P256_RAW // "") as $b64
+		| b64_bytes($b64) as $bytes
+		| if has_p256_oid($bytes) then $b64 else error("missing P-256 OID") end
+	' 2>/dev/null
+	return $?
+}
+
+fss_l3_validate_p256_key() {
+	fss_l3_normalize_p256_b64 "$1" >/dev/null 2>&1
+}
+
+fss_l3_build_fail() {
+	FSS_L3_BUILD_ERROR="$1"
+	printf '%s\n' "${FSS_L3_BUILD_ERROR}" >&2
 	return 1
 }
 
@@ -6431,29 +6489,31 @@ fss_build_l3_outbound_json() {
 	local mq_pass="${MASQUE_PASS:-}"
 	local mq_warp_priv="${MASQUE_WARP_PRIVKEY:-}"
 	local mq_warp_pub="${MASQUE_WARP_PUBKEY:-}"
+	local mq_warp_priv_norm=""
+	local mq_warp_pub_norm=""
 	local mq_local_addr="${MASQUE_LOCAL_ADDR:-}"
 	local mq_ip_stack="${MASQUE_IP_STACK:-dual}"
 	local out_json=""
 
 	FSS_L3_BUILD_ERROR=""
 	jq_bin="$(fss_pick_jq_bin)" || {
-		FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 缺少 jq"
+		fss_l3_build_fail "L3_FIELD_INVALID: 缺少 jq"
 		return 1
 	}
 
 	[ -n "${l3_proto}" ] || l3_proto="wireguard"
 	[ -n "${server}" ] || {
-		FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 对端服务器地址不能为空"
+		fss_l3_build_fail "L3_FIELD_INVALID: 对端服务器地址不能为空"
 		return 1
 	}
 	case "${port}" in
 	''|*[!0-9]*)
-		FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 对端端口必须是 1-65535 整数"
+		fss_l3_build_fail "L3_FIELD_INVALID: 对端端口必须是 1-65535 整数"
 		return 1
 		;;
 	esac
 	if [ "${port}" -lt 1 ] || [ "${port}" -gt 65535 ]; then
-		FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 对端端口超出范围 (1-65535)"
+		fss_l3_build_fail "L3_FIELD_INVALID: 对端端口超出范围 (1-65535)"
 		return 1
 	fi
 
@@ -6461,7 +6521,7 @@ fss_build_l3_outbound_json() {
 	"" ) domain_strategy="ForceIP" ;;
 	AsIs|UseIP|UseIPv4|UseIPv6|UseIPv4v6|UseIPv6v4|ForceIP|ForceIPv4|ForceIPv6|ForceIPv4v6|ForceIPv6v4) ;;
 	*)
-		FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 非法 domainStrategy (${domain_strategy})"
+		fss_l3_build_fail "L3_FIELD_INVALID: 非法 domainStrategy (${domain_strategy})"
 		return 1
 		;;
 	esac
@@ -6474,30 +6534,30 @@ fss_build_l3_outbound_json() {
 		[ -n "${wg_mtu}" ] || wg_mtu="1280"
 		case "${wg_mtu}" in
 		''|*[!0-9]*)
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: WireGuard MTU 必须为整数 (1280-1500)"
+			fss_l3_build_fail "L3_FIELD_INVALID: WireGuard MTU 必须为整数 (1280-1500)"
 			return 1
 			;;
 		esac
 		if [ "${wg_mtu}" -lt 1280 ] || [ "${wg_mtu}" -gt 1500 ]; then
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: WireGuard MTU 超出范围 (1280-1500)"
+			fss_l3_build_fail "L3_FIELD_INVALID: WireGuard MTU 超出范围 (1280-1500)"
 			return 1
 		fi
 
 		[ -n "${wg_ka}" ] || wg_ka="25"
 		case "${wg_ka}" in
 		''|*[!0-9]*)
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: WireGuard KeepAlive 必须为整数 (0-65535)"
+			fss_l3_build_fail "L3_FIELD_INVALID: WireGuard KeepAlive 必须为整数 (0-65535)"
 			return 1
 			;;
 		esac
 		if [ "${wg_ka}" -lt 0 ] || [ "${wg_ka}" -gt 65535 ]; then
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: WireGuard KeepAlive 超出范围 (0-65535)"
+			fss_l3_build_fail "L3_FIELD_INVALID: WireGuard KeepAlive 超出范围 (0-65535)"
 			return 1
 		fi
 
 		if [ -n "${wg_res_raw}" ]; then
 			wg_res="$(fss_l3_normalize_reserved "${wg_res_raw}")" || {
-				FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: WireGuard Reserved 必须为 3 字节 (如 12,34,56 或 3B Base64)"
+				fss_l3_build_fail "L3_FIELD_INVALID: WireGuard Reserved 必须为 3 字节 (如 12,34,56 或 3B Base64)"
 				return 1
 			}
 		fi
@@ -6512,7 +6572,7 @@ fss_build_l3_outbound_json() {
 		case "${wg_fm_mode}" in
 		0|salamander|noise|custom) ;;
 		*)
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 未知 WireGuard FinalMask 模式 (${wg_fm_mode})"
+			fss_l3_build_fail "L3_FIELD_INVALID: 未知 WireGuard FinalMask 模式 (${wg_fm_mode})"
 			return 1
 			;;
 		esac
@@ -6520,31 +6580,32 @@ fss_build_l3_outbound_json() {
 			wg_fm_mode="0"
 		fi
 		if [ "${wg_fm_mode}" = "salamander" ] && [ -z "${wg_fm_pass}" ]; then
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: Salamander 伪装密码不能为空"
+			fss_l3_build_fail "L3_FIELD_INVALID: Salamander 伪装密码不能为空"
 			return 1
 		fi
 		if [ "${wg_fm_mode}" = "custom" ] && [ -z "${fm_json}" ]; then
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 自定义 FinalMask JSON 不能为空"
+			fss_l3_build_fail "L3_FIELD_INVALID: 自定义 FinalMask JSON 不能为空"
 			return 1
 		fi
 
-		out_json="$("${jq_bin}" -n \
+		# Pass all secret values via environment variables (env.*) instead of --arg so ps/cmdline never exposes secrets.
+		out_json="$(_L3_WG_SECRET="${wg_secret}" \
+			_L3_WG_PSK="${wg_psk}" \
+			_L3_WG_FM_PASS="${wg_fm_pass}" \
+			_L3_FM_JSON="${fm_json}" \
+			"${jq_bin}" -n \
 			--arg tag "${tag}" \
 			--arg server "${server}" \
 			--argjson port "${port}" \
 			--arg ds "${domain_strategy}" \
 			--arg remote_dns "${remote_dns}" \
-			--arg secret "${wg_secret}" \
 			--arg pub "${wg_pub}" \
-			--arg psk "${wg_psk}" \
 			--arg local_addr "${wg_addr}" \
 			--arg reserved "${wg_res}" \
 			--argjson mtu "${wg_mtu}" \
 			--argjson keepalive "${wg_ka}" \
 			--arg nkt "${wg_nkt}" \
-			--arg fm_mode "${wg_fm_mode}" \
-			--arg fm_pass "${wg_fm_pass}" \
-			--arg fm_json "${fm_json}" '
+			--arg fm_mode "${wg_fm_mode}" '
 			def trim: gsub("^[ \\t\\r\\n]+|[ \\t\\r\\n]+$"; "");
 			def is_wg_key($k):
 				($k | test("^[0-9A-Fa-f]{64}$")) or ($k | test("^[A-Za-z0-9+/_-]{43}=?$"));
@@ -6592,13 +6653,17 @@ fss_build_l3_outbound_json() {
 					| if $ok then $obj else error("udphop must be last in finalmask.udp") end
 				  else $obj end;
 
-			if ($secret | trim) == "" or (is_wg_key($secret | trim) | not) then
+			(env._L3_WG_SECRET // "") as $secret
+			| (env._L3_WG_PSK // "") as $psk
+			| (env._L3_WG_FM_PASS // "") as $fm_pass
+			| (env._L3_FM_JSON // "") as $fm_json
+			| if ($secret | trim) == "" or (is_wg_key($secret | trim) | not) then
 				error("invalid wg_secret_key")
-			elif ($pub | trim) == "" or (is_wg_key($pub | trim) | not) then
+			  elif ($pub | trim) == "" or (is_wg_key($pub | trim) | not) then
 				error("invalid wg_public_key")
-			elif (($psk | trim) != "" and (is_wg_key($psk | trim) | not)) then
+			  elif (($psk | trim) != "" and (is_wg_key($psk | trim) | not)) then
 				error("invalid wg_preshared_key")
-			else . end
+			  else . end
 			| (($local_addr | split("[,; \\t\\r\\n]+"; "") | map(trim) | map(select(length > 0))) | map(norm_cidr(.))) as $addrs
 			| if ($addrs | length) < 1 or ($addrs | length) > 4 then
 				error("wg_local_addr must contain 1-4 valid IPv4/IPv6 addresses")
@@ -6644,7 +6709,7 @@ fss_build_l3_outbound_json() {
 				)
 			  }
 		' 2>&1)" || {
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: ${out_json}"
+			fss_l3_build_fail "L3_FIELD_INVALID: ${out_json}"
 			return 1
 		}
 		printf '%s\n' "${out_json}"
@@ -6656,7 +6721,7 @@ fss_build_l3_outbound_json() {
 		case "${mq_mode}" in
 		standard|warp) ;;
 		*)
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 非法 masque_mode (${mq_mode})"
+			fss_l3_build_fail "L3_FIELD_INVALID: 非法 masque_mode (${mq_mode})"
 			return 1
 			;;
 		esac
@@ -6665,7 +6730,7 @@ fss_build_l3_outbound_json() {
 		case "${mq_alpn}" in
 		h3|h2) ;;
 		*)
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 非法 masque_alpn (${mq_alpn}，仅支持 h3/h2)"
+			fss_l3_build_fail "L3_FIELD_INVALID: 非法 masque_alpn (${mq_alpn}，仅支持 h3/h2)"
 			return 1
 			;;
 		esac
@@ -6674,7 +6739,7 @@ fss_build_l3_outbound_json() {
 		case "${mq_ip_stack}" in
 		dual|v4only|v6only) ;;
 		*)
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 非法 masque_ip_stack (${mq_ip_stack})"
+			fss_l3_build_fail "L3_FIELD_INVALID: 非法 masque_ip_stack (${mq_ip_stack})"
 			return 1
 			;;
 		esac
@@ -6683,7 +6748,7 @@ fss_build_l3_outbound_json() {
 			case "${mq_path}" in
 			/*) ;;
 			*)
-				FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: MASQUE path 必须以 / 开头"
+				fss_l3_build_fail "L3_FIELD_INVALID: MASQUE path 必须以 / 开头"
 				return 1
 				;;
 			esac
@@ -6692,20 +6757,21 @@ fss_build_l3_outbound_json() {
 		if [ "${mq_mode}" = "standard" ]; then
 			case "${mq_user}" in
 			*:*)
-				FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: MASQUE standard 用户名严禁包含冒号 (:)"
+				fss_l3_build_fail "L3_FIELD_INVALID: MASQUE standard 用户名严禁包含冒号 (:)"
 				return 1
 				;;
 			esac
 		else
-			# WARP mode requires ECDSA P-256 privateKey and SPKI publicKey (mutually exclusive with user/pass)
-			if ! fss_l3_validate_p256_key "${mq_warp_priv}"; then
-				FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: WARP 私钥必须为合法 ECDSA P-256 PKCS#8/SEC1 PEM 或 Base64（拒绝 P-384/Ed25519）"
+			# WARP mode requires ECDSA P-256 privateKey and SPKI publicKey (mutually exclusive with user/pass).
+			# Normalize optional multiline/single-line PEM armor into raw standard Base64 DER for Xray.
+			mq_warp_priv_norm="$(fss_l3_normalize_p256_b64 "${mq_warp_priv}")" || {
+				fss_l3_build_fail "L3_FIELD_INVALID: WARP 私钥必须为合法 ECDSA P-256 PKCS#8/SEC1 PEM 或 Base64（拒绝 P-384/Ed25519）"
 				return 1
-			fi
-			if ! fss_l3_validate_p256_key "${mq_warp_pub}"; then
-				FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: WARP 公钥必须为合法 ECDSA P-256 SPKI PEM 或 Base64"
+			}
+			mq_warp_pub_norm="$(fss_l3_normalize_p256_b64 "${mq_warp_pub}")" || {
+				fss_l3_build_fail "L3_FIELD_INVALID: WARP 公钥必须为合法 ECDSA P-256 SPKI PEM 或 Base64"
 				return 1
-			fi
+			}
 		fi
 
 		# Auto-fill SNI from original server if it's a domain name and SNI is empty
@@ -6713,13 +6779,16 @@ fss_build_l3_outbound_json() {
 			mq_sni="${orig_server}"
 		fi
 
-		out_json="$("${jq_bin}" -n \
+		# Pass all secret values via environment variables (env.*) instead of --arg so ps/cmdline never exposes secrets.
+		out_json="$(_L3_FM_JSON="${fm_json}" \
+			_L3_MQ_PASS="${mq_pass}" \
+			_L3_MQ_WARP_PRIV="${mq_warp_priv_norm}" \
+			"${jq_bin}" -n \
 			--arg tag "${tag}" \
 			--arg server "${server}" \
 			--argjson port "${port}" \
 			--arg ds "${domain_strategy}" \
 			--arg remote_dns "${remote_dns}" \
-			--arg fm_json "${fm_json}" \
 			--arg mq_mode "${mq_mode}" \
 			--arg mq_alpn "${mq_alpn}" \
 			--arg mq_sni "${mq_sni}" \
@@ -6729,9 +6798,7 @@ fss_build_l3_outbound_json() {
 			--arg mq_host "${mq_host}" \
 			--arg mq_path "${mq_path}" \
 			--arg mq_user "${mq_user}" \
-			--arg mq_pass "${mq_pass}" \
-			--arg mq_warp_priv "${mq_warp_priv}" \
-			--arg mq_warp_pub "${mq_warp_pub}" \
+			--arg mq_warp_pub "${mq_warp_pub_norm}" \
 			--arg mq_local_addr "${mq_local_addr}" '
 			def trim: gsub("^[ \\t\\r\\n]+|[ \\t\\r\\n]+$"; "");
 			def is_ipv4($ip):
@@ -6775,7 +6842,10 @@ fss_build_l3_outbound_json() {
 					  else $obj end
 				end;
 
-			parse_remote_dns($remote_dns) as $rdns
+			(env._L3_FM_JSON // "") as $fm_json
+			| (env._L3_MQ_PASS // "") as $mq_pass
+			| (env._L3_MQ_WARP_PRIV // "") as $mq_warp_priv
+			| parse_remote_dns($remote_dns) as $rdns
 			| validate_custom_fm($fm_json) as $finalmask
 			| (
 				{
@@ -6837,14 +6907,14 @@ fss_build_l3_outbound_json() {
 				)
 			  }
 		' 2>&1)" || {
-			FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: ${out_json}"
+			fss_l3_build_fail "L3_FIELD_INVALID: ${out_json}"
 			return 1
 		}
 		printf '%s\n' "${out_json}"
 		return 0
 	fi
 
-	FSS_L3_BUILD_ERROR="L3_FIELD_INVALID: 暂不支持的 L3 载体 (${l3_proto})"
+	fss_l3_build_fail "L3_FIELD_INVALID: 暂不支持的 L3 载体 (${l3_proto})"
 	return 1
 }
 

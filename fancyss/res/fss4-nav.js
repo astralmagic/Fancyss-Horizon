@@ -99,8 +99,9 @@ function protocolCapability(type, edition, extra) {
 	var ed = edition === "lite" ? "lite" : "full";
 	var allowed = !(proto.fullOnly && ed === "lite");
 	var isSsTlsObfs = key === "0" && extra && String(extra.ss_obfs || "0") === "tls";
-	var isL3 = !!proto.l3Tunnel || !!(extra && (String(extra.customL3Proto || "") === "wireguard" || String(extra.customL3Proto || "") === "masque"));
-	var l3Proto = key === "10" ? String((extra && (extra.l3_proto || extra.l3Proto)) || "wireguard").toLowerCase() : String((extra && extra.customL3Proto) || "").toLowerCase();
+	var customL3 = String((extra && extra.customL3Proto) || "").toLowerCase();
+	var isL3 = !!proto.l3Tunnel || (customL3 === "wireguard" || customL3 === "masque");
+	var l3Proto = key === "10" ? String((extra && (extra.l3_proto || extra.l3Proto)) || "wireguard").toLowerCase() : customL3;
 	var masqueAlpn = String((extra && (extra.masque_alpn || extra.masqueAlpn)) || "h3").toLowerCase();
 	var requiresUdpFront = isL3 && (l3Proto !== "masque" || masqueAlpn !== "h2");
 	return {

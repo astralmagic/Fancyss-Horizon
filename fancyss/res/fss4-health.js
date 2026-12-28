@@ -300,12 +300,12 @@
 
 	function isSensitiveKey(k) {
 		if (typeof k !== 'string' || !k) return false;
-		return /password|passwd|passphrase|secret|token|uuid|api_?key|private_?key|privkey|sub_?url/i.test(k);
+		return /password|passwd|passphrase|secret|token|uuid|api_?key|private_?key|privkey|preshared|pre_?shared_?key|fm_?pass|masque_pass|finalmask|sub_?url/i.test(k);
 	}
 	function isSensitiveString(s) {
 		if (typeof s !== 'string' || s.length === 0) return false;
 		if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(s)) return true;
-		if (/(password|passwd|passphrase|secret|token|uuid|api_?key|private_?key|sub_?url)\s*[:=]\s*[^\s,;&]+/i.test(s)) return true;
+		if (/(password|passwd|passphrase|secret|secretKey|token|uuid|api_?key|private_?key|privkey|preshared|preSharedKey|fm_?pass|masque_pass|finalmask|sub_?url)\s*[:=]\s*[^\s,;&]+/i.test(s)) return true;
 		if (/(Bearer\s+[A-Za-z0-9._~+/=-]{4,}|Basic\s+[A-Za-z0-9+/=]{6,})/.test(s)) return true;
 		if (s.indexOf('://') !== -1) return true;
 		return false;
@@ -641,7 +641,8 @@
 				}
 				if (cn.type !== undefined && cn.type !== null) {
 					var exF = extras[String(cur)] || {};
-					if (!capForType(cn.type, exF.ssObfs, ed, anytlsUdp).front) {
+					var custF = String(alt(exF.customL3Proto, cn.customL3Proto) || '').toLowerCase();
+					if (custF === 'wireguard' || custF === 'masque' || !capForType(cn.type, exF.ssObfs, ed, anytlsUdp).front) {
 						code = 'FRONT_INCOMPATIBLE'; seq.push(cur); break;
 					}
 				}
@@ -686,12 +687,26 @@
 			var anytlsUdp = (view && view.anytlsUdp) || '0';
 			var extras = (view && view.extras) || {};
 			var exN = extras[String(node.locator)] || {};
-			var cap = capForType(node.type !== undefined ? node.type : m.type, alt(m.ssObfs, exN.ssObfs), edition, anytlsUdp);
-			var kvMode = view && view.kvFlags ? view.kvFlags.mode : (view && view.kv ? view.kv.ss_basic_mode : undefined);
+			var candType = node.type !== undefined ? node.type : m.type;
+			var cap = capForType(candType, alt(m.ssObfs, exN.ssObfs), edition, anytlsUdp);
+			var kv = (view && isObj(view.kv)) ? view.kv : {};
+			var kvMode = view && view.kvFlags ? view.kvFlags.mode : kv.ss_basic_mode;
 			var needShunt = o.shunt === true || m.shuntRequired === true || String(alt(kvMode, '')) === '7';
 			if (node.type !== undefined || m.type !== undefined) {
 				if (needShunt && !cap.shunt) return {ok: false, reason: 'INCOMPATIBLE'};
 				if (!needShunt && !cap.run) return {ok: false, reason: 'INCOMPATIBLE'};
+			}
+			var ipv6Active = String(alt(kv.ss_basic_proxy_ipv6, '')) === '1' || (view && view.entry6 === true);
+			var g6Out = String(alt(kv.ss_basic_proxy_ipv6_outbound, 'follow') || 'follow').toLowerCase();
+			if (ipv6Active && g6Out === 'follow') {
+				var custCand = String(alt(exN.customL3Proto, node.customL3Proto) || '').toLowerCase();
+				var isL3Cand = numVal(candType) === 10 || custCand === 'wireguard' || custCand === 'masque';
+				if (isL3Cand) {
+					var v6ReadyCand = typeof exN.l3V6Ready === 'boolean' ? exN.l3V6Ready
+						: (typeof node.l3V6Ready === 'boolean' ? node.l3V6Ready
+							: (isObj(node.l3Meta) && typeof node.l3Meta.v6Ready === 'boolean' ? node.l3Meta.v6Ready : true));
+					if (v6ReadyCand === false) return {ok: false, reason: 'INCOMPATIBLE'};
+				}
 			}
 			if (node.state === 'invalid' || (node.state !== undefined && node.state !== null && node.state !== 'ready')) {
 				return {ok: false, reason: 'LINK_INVALID'};

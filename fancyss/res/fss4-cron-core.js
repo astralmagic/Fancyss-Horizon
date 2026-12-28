@@ -294,7 +294,7 @@
 		'PST8PDT': 'PST8PDT,M3.2.0/2,M11.1.0/2'
 	};
 
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_json_\d+$|^ss_basic_.*_pass$|^sslinks_login_password$|^sslinks_login_result$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|auth_data|uuid|publickey|private[_-]?key|privateKey|shortid|psk|pre[_-]?shared[_-]?key|preSharedKey|api[_-]?key|apiKey|subscribe[_-]?url|sub[_-]?url|sub_bak_url|naive_user|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|rss_protocol_param|trojan_uuid|xray_uuid|v2ray_uuid|v2ray_json|xray_json|tuic_json|input[_-]?handle|grant[_-]?id|credential|rawUri|raw_uri|rawUrl|raw_url|(^|[_.-])(pass|auth|private|link|links|pbk|sid|psk|pwd|pw)($|[_.-]))/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_json_\d+$|^ss_basic_.*_pass$|^sslinks_login_password$|^sslinks_login_result$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|auth_data|uuid|publickey|private[_-]?key|privateKey|privkey|shortid|psk|preshared|pre[_-]?shared[_-]?key|preSharedKey|fm_pass|fmpass|finalmask|api[_-]?key|apiKey|subscribe[_-]?url|sub[_-]?url|sub_bak_url|naive_user|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|rss_protocol_param|trojan_uuid|xray_uuid|v2ray_uuid|v2ray_json|xray_json|tuic_json|input[_-]?handle|grant[_-]?id|credential|rawUri|raw_uri|rawUrl|raw_url|(^|[_.-])(pass|auth|private|privkey|link|links|pbk|sid|psk|pwd|pw)($|[_.-]))/i;
 	var SAFE_DISPLAY_KEYS = [
 		'cronExpression', 'cruLine', 'command', 'routerTimezone', 'nowFormatted', 'humanSchedule',
 		'ss_reboot_check', 'ss_basic_week', 'ss_basic_day', 'ss_basic_inter_min',
@@ -310,12 +310,12 @@
 	];
 	var AUTH_HEADER_RE = /\b(Authorization\s*[:=]\s*)(?:Bearer|Basic|Token|Digest)\s+[^\s"',;]+/gi;
 	var BEARER_BARE_RE = /\b(Bearer|Basic|Token)\s+[^\s,;"'<>}]+/gi;
-	var SHARE_URI_RE = /\b(?:ss|ssr|vmess|vless|trojan|naive\+https|naive\+quic|tuic|hysteria2|hy2|anytls):\/\/[^\s"'<>]+/gi;
+	var SHARE_URI_RE = /\b(?:ss|ssr|vmess|vless|trojan|naive\+https|naive\+quic|tuic|hysteria2|hy2|anytls|wg|wireguard|masque):\/\/[^\s"'<>]+/gi;
 	var CRED_HTTP_RE = /\b(https?:\/\/)([^@\s/]+)@/gi;
 	var HTTP_URI_RE = /\bhttps?:\/\/[^\s"'<>]+/gi;
 	var MASKED_HTTP_URI_RE = /^https?:\/\/[^/\s:?#@]+(?::\d+)?\/\[redacted\]$/i;
-	var QUERY_SECRET_RE = /([?&](?:token|access_token|auth|key|api[_-]?key|apiKey|private[_-]?key|privateKey|pass|password|passwd|secret|sig|signature|uuid|pwd|sub|obfs-password|pbk|sid|psk|pre[_-]?shared[_-]?key|preSharedKey)=)([^&#\s"'<>]+)/gi;
-	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|hy2_pass|hy2_obfs_pass|naive_pass|anytls_pass|secret|token|auth_data|uuid|xray_uuid|v2ray_uuid|trojan_uuid|authorization|auth|cookie|publicKey|publickey|shortId|shortid|private[_-]?key|privateKey|api[_-]?key|apiKey|pbk|sid|psk|pre[_-]?shared[_-]?key|preSharedKey|pwd|pw|subscribe_url|sub_bak_url|rawUrl|raw_url)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,&;\s}"']+)/gi;
+	var QUERY_SECRET_RE = /([?&](?:token|access_token|auth|key|api[_-]?key|apiKey|private[_-]?key|privateKey|privkey|pass|password|passwd|secret|sig|signature|uuid|pwd|sub|obfs-password|pbk|sid|psk|fmpass|fm_pass|pre[_-]?shared[_-]?key|preSharedKey)=)([^&#\s"'<>]+)/gi;
+	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|hy2_pass|hy2_obfs_pass|naive_pass|anytls_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|secret|token|auth_data|uuid|xray_uuid|v2ray_uuid|trojan_uuid|authorization|auth|cookie|publicKey|publickey|shortId|shortid|private[_-]?key|privateKey|privkey|api[_-]?key|apiKey|pbk|sid|psk|fmpass|fm_pass|pre[_-]?shared[_-]?key|preSharedKey|pwd|pw|subscribe_url|sub_bak_url|rawUrl|raw_url)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,&;\s}"']+)/gi;
 	var UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 	var hasOwn = Object.prototype.hasOwnProperty;

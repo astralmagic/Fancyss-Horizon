@@ -108,13 +108,13 @@ def l3_meta_for_node($n; $extras):
 			(if $proto == "masque" then
 				(if $mMode == "warp" then
 					(nstr($ex.masqueLocalAddr // $node.masque_local_addr // $node.masqueLocalAddr // "")) as $mAddr
-					| if $mAddr != "" then l3_addr_list_has_v6($mAddr) else true end
+					| if $mAddr != "" then l3_addr_list_has_v6($mAddr) else false end
 				 else
 					((nstr($ex.masqueIpStack // $node.masque_ip_stack // $node.masqueIpStack // "") | ascii_downcase) != "v4only")
 				 end)
 			 else
 				(nstr($ex.wgLocalAddr // $node.wg_local_addr // $node.wgLocalAddr // "")) as $wAddr
-				| if $wAddr != "" then l3_addr_list_has_v6($wAddr) else true end
+				| if $wAddr != "" then l3_addr_list_has_v6($wAddr) else false end
 			 end)
 		   else true end) as $v6Ready
 		| (nstr($ex.wgMtu // $node.wg_mtu // $node.wgMtu // "")) as $mtuRaw
@@ -1038,7 +1038,7 @@ def posloc($s): if ($s | type) == "string" and ($s | test("^[1-9][0-9]{0,8}$")) 
 def sstr($v): if $v == null then "" elif ($v | type) == "string" then $v else ($v | tostring) end;
 def nes2($v): if $v == null then null elif ($v | type) == "string" then (if ($v | length) > 0 then $v else null end) else ($v | tostring) end;
 def l3_kv_v6_ready($raw):
-	any((sstr($raw) | split(",") | map(split(";")) | flatten | map(split(" ")) | flatten)[];
+	any((sstr($raw) | split(",") | map(split(";")) | flatten | map(split(" ")) | flatten | map(split("\t")) | flatten)[];
 		(sub("/[0-9]+$"; "") | gsub("^\\s+|\\s+$"; "")) as $s
 		| ($s | contains(":")) and ($s | test("^[0-9A-Fa-f:.]+$")));
 def l3_custom_json_meta($useJson; $rawJson):
@@ -1053,33 +1053,36 @@ def l3_custom_json_meta($useJson; $rawJson):
 		| (if ($ob | type) == "object" then (sstr($ob.protocol) | ascii_downcase) else "" end) as $p
 		| if $p == "wireguard" then
 			{customL3Proto:"wireguard", l3Proto:"wireguard",
-			 l3V6Ready:(if (($ob.settings.address | type) == "array") then l3_kv_v6_ready(($ob.settings.address | join(","))) else true end)}
+			 l3V6Ready:(if (($ob.settings.address | type) == "array") then l3_kv_v6_ready(($ob.settings.address | map(tostring) | join(","))) else false end)}
 		  elif $p == "masque" then
 			(($ob.streamSettings.tlsSettings.alpn // []) | if type == "array" and length > 0 then (.[0] | tostring | ascii_downcase) else "h3" end) as $alpn
 			| ($ob.streamSettings.masqueSettings.warp // null) as $warp
 			| {customL3Proto:"masque", l3Proto:"masque", masqueAlpn:$alpn,
 			   masqueMode:(if ($warp | type) == "object" then "warp" else "standard" end),
-			   l3V6Ready:(if ($warp | type) == "object" and (($warp.address | type) == "array") then l3_kv_v6_ready(($warp.address | join(","))) else true end)}
+			   l3V6Ready:(if ($warp | type) == "object" then (if (($warp.address | type) == "array") then l3_kv_v6_ready(($warp.address | map(tostring) | join(","))) else false end) else true end)}
 		  else {} end
 	end;
 def l3_doc_meta($doc):
-	if (sstr($doc.type) == "10") then
+	(sstr($doc.type)) as $t
+	| if ($t == "10") then
 		(sstr($doc.l3_proto) | ascii_downcase | if . == "masque" then "masque" else "wireguard" end) as $lp
 		| (sstr($doc.masque_mode) | ascii_downcase | if . == "warp" then "warp" else "standard" end) as $mm
 		| (sstr($doc.masque_alpn) | ascii_downcase | if . == "h2" then "h2" else "h3" end) as $ma
-		| (sstr($doc.masque_ip_stack) | ascii_downcase | if . == "v4only" then "v4only" else "dual" end) as $ms
+		| (sstr($doc.masque_ip_stack) | ascii_downcase | if . == "v4only" then "v4only" elif . == "v6only" then "v6only" else "dual" end) as $ms
 		| (if $lp == "masque" then
 			(if $mm == "warp" then l3_kv_v6_ready($doc.masque_local_addr) else ($ms != "v4only") end)
 		   else l3_kv_v6_ready($doc.wg_local_addr) end) as $v6
 		| {l3Proto:$lp, masqueMode:$mm, masqueAlpn:$ma, masqueIpStack:$ms, l3V6Ready:$v6,
 		   wgMtu:sstr($doc.wg_mtu), wgFmMode:sstr($doc.wg_fm_mode),
 		   l3HasFm:((sstr($doc.l3_finalmask_json) != "") or ($lp == "wireguard" and sstr($doc.wg_fm_mode) != "" and sstr($doc.wg_fm_mode) != "0"))}
-	else
+	elif ($t == "4") then
+		((sstr($doc.xray_use_json) == "1") or ($doc.xray_use_json == true)) as $xuj
+		| if $xuj then l3_custom_json_meta(true; sstr($doc.xray_json)) else {} end
+	elif ($t == "3") then
 		((sstr($doc.v2ray_use_json) == "1") or ($doc.v2ray_use_json == true)) as $vuj
-		| ((sstr($doc.xray_use_json) == "1") or ($doc.xray_use_json == true)) as $xuj
-		| if $xuj then l3_custom_json_meta(true; sstr($doc.xray_json))
-		  elif $vuj then l3_custom_json_meta(true; sstr($doc.v2ray_json))
-		  else {} end
+		| if $vuj then l3_custom_json_meta(true; sstr($doc.v2ray_json)) else {} end
+	else
+		{}
 	end;
 . as $kv
 | (if ($kv.fss_data_schema // "") == "2" then 2 else 1 end) as $schema

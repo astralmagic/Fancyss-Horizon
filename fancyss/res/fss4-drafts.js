@@ -19,7 +19,7 @@
 	var OPEN_WRITE_SCOPES = [SCOPE_DNS_PLAN];
 	var DEFAULT_DNS_APPLY_EFFECTS = ['reload_dns', 'verify_udp_tcp', 'verify_query'];
 	var TRANSPORT_CAPABILITIES = ['authenticated', 'sameOrigin', 'opaqueHandle', 'queryableResponse', 'prewriteIsolated'];
-	var SENSITIVE_RE = /(password|passwd|secret|token|uuid|subscribe.*url|sub.*url|sub_url|api[_-]?key|private[_-]?key|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|ss_basic_.*_pass|publickey|shortid|ss_online_links|ss_base64_links|ss_basic_.*_json|ss_subscribe_profile_payload)/i;
+	var SENSITIVE_RE = /(password|passwd|secret|token|uuid|subscribe.*url|sub.*url|sub_url|api[_-]?key|private[_-]?key|privkey|preshared|pre[_-]?shared[_-]?key|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|finalmask|ss_basic_.*_pass|publickey|shortid|ss_online_links|ss_base64_links|ss_basic_.*_json|ss_subscribe_profile_payload)/i;
 	var KEY_RE = /^[A-Za-z0-9._:-]{1,160}$/;
 	var FIELD_NAME_RE = /^[A-Za-z0-9_.:-]{1,96}$/;
 	var UPLOAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
