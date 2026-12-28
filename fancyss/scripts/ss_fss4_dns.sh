@@ -178,7 +178,18 @@ def check_changes($chs; $curPlan; $curV4):
     end
 '
 
-FSS4_DNS_JQ_COMPILE='
+FSS4_DNS_JQ_ADDRESSES='
+def addresses($key):
+  (if has($key) then .[$key] else .[$key | ascii_downcase] end)
+  | if type != "array" then []
+    elif $key == "A" then
+      map(select(type == "string") | split(".")
+          | select(length == 4 and all(.[]; test("^(0|[1-9][0-9]{0,2})$") and (tonumber <= 255)))
+          | join("."))
+    else . end;
+'
+
+FSS4_DNS_JQ_COMPILE="${FSS4_DNS_JQ_ADDRESSES}"'
 def lowdom: (tostring | ascii_downcase | gsub("^[ \t\r\n]+|[ \t\r\n]+$"; "") | sub("\\.$"; ""));
 def is_ip4: test("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$");
 def is_dom: (type == "string") and ((contains(":") | not) and (is_ip4 | not) and test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"));
@@ -422,15 +433,15 @@ def upstream_norm($gdef):
 | (reduce $ndKeys[] as $d ({};
      ($ans[$d] // {}) as $a
      | ($a | if type == "object" then . else {} end) as $ao
-     | ($ao | has("A")) as $hasA
-     | ($ao.A // $ao.a // []) as $aList
-     | ($ao.AAAA // $ao.aaaa // []) as $aaaaList
-     | (($hasA and (($aList | length) == 0)) and $nodeV4Only) as $noA
-     | ($hasA and (($aList | length) == 0) and (($aaaaList | length) == 0)) as $bothEmpty
+     | ($ans | has($d)) as $answered
+     | ($ao | addresses("A")) as $aList
+     | ($ao | addresses("AAAA")) as $aaaaList
+     | (($answered and (($aList | length) == 0)) and $nodeV4Only) as $noA
+     | ($answered and (($aList | length) == 0) and (($aaaaList | length) == 0)) as $bothEmpty
      | .[$d] = {
          domain: $d,
-         preferredFamily: (if (($aList | length) > 0) or ($hasA | not) then "A" elif (($aaaaList | length) > 0) then (if $nodeV4Only then "none" else "AAAA" end) else "none" end),
-         query: (if $nodeV4Only or (($aList | length) > 0) or ($hasA | not) then "A" else "AAAA" end),
+         preferredFamily: (if (($aList | length) > 0) or ($answered | not) then "A" elif (($aaaaList | length) > 0) then (if $nodeV4Only then "none" else "AAAA" end) else "none" end),
+         query: (if $nodeV4Only or (($aList | length) > 0) or ($answered | not) then "A" else "AAAA" end),
          reuseCachedAAAA: (if $nodeV4Only then false else true end),
          dropAAAA: (if $nodeV4Only then true else false end),
          unavailable: ($noA or $bothEmpty),
@@ -477,7 +488,7 @@ def upstream_norm($gdef):
 | del(.candidateCore.nodeAvailability)
 '
 
-FSS4_DNS_JQ_PRECHECK='
+FSS4_DNS_JQ_PRECHECK="${FSS4_DNS_JQ_ADDRESSES}"'
 def bval($d): if . == null then $d elif (. == true or . == "1" or . == "true") then true else false end;
 def ok($sum): {ok: true, code: null, path: null, retry: null, bootstrap: $sum.bootstrap, groupSummary: $sum.groupSummary};
 def fail($code; $path; $retry; $bootTargets):
@@ -528,17 +539,12 @@ def fail($code; $path; $retry; $bootTargets):
         | (reduce $dDomains[] as $d ({bad: null, noA: null, checked: 0};
              .checked = (.checked + 1)
              | ($s.precheckAnswers // {}) as $pa
-             | ($s.answers // {}) as $ans
+             | ($s.answers // $s.resolve // {}) as $ans
              | (if ($pa | type) == "object" and ($pa | has($d)) then $pa[$d]
                 elif ($ans | type) == "object" and ($ans | has($d)) then $ans[$d]
-                else null end) as $pa0
-             | (if $pa0 == null then {A: ["192.0.2.10"], AAAA: []}
-                elif ($pa0 | type) == "object" then $pa0
-                else {A: [], AAAA: []} end) as $po
-             | (if ($po | has("A")) then ($po.A // []) else ["192.0.2.10"] end) as $al
-             | ($po.AAAA // $po.aaaa // []) as $aal
-             | (if ($al | type) == "array" then ($al | length) else 0 end) as $an
-             | (if ($aal | type) == "array" then ($aal | length) else 0 end) as $aan
+                else {A: ["192.0.2.10"]} end | if type == "object" then . else {} end) as $po
+             | ($po | addresses("A") | length) as $an
+             | ($po | addresses("AAAA") | length) as $aan
              | if (.noA == null) and $c.nodeV4Only and ($an == 0) then .noA = $d
                elif (.bad == null) and (($po.ok == false) or ($an == 0 and $aan == 0) or ($an == 0 and (($s.wan6Ready | bval(true)) == false))) then .bad = $d
                else . end)) as $gres
