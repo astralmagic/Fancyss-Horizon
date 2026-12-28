@@ -11,8 +11,12 @@
             v.split('.').every(function(l) { return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(l); });
     }
     function prepare(x,p) {
+        x = x || {}; p = p || {};
         var error = null, custom = p.group === 'custom';
+        var impact = x.toolReady !== true || x.cacheRequired === true;
         if (!uint(x.loadedRevision)) error = 'NO_LOADED_REVISION';
+        else if ((impact || x.bootId !== undefined || x.wanEpoch !== undefined) &&
+            (typeof x.bootId !== 'string' || !x.bootId.trim() || !uint(x.wanEpoch) || !uint(x.runEpoch))) error = 'NO_EPOCH';
         else if (x.online !== true) error = 'OFFLINE';
         else if (x.spaceReady !== true) error = 'SPACE_UNKNOWN_OR_LOW';
         else if (custom ? !domain(p.domain) : groups.indexOf(p.group) === -1) error = 'INVALID_TARGET';
@@ -21,7 +25,7 @@
         return {error:error, loadedRevision:x.loadedRevision, draftExcluded:x.draft === true, writes:0,
             target:custom && !error ? p.domain.toLowerCase() : custom ? null : p.group, type:p.type,
             install:x.toolReady === true ? null : p.install, clearCache:x.cacheRequired === true,
-            needsConfirm:x.toolReady !== true || x.cacheRequired === true};
+            group:p.group, bootId:x.bootId, wanEpoch:x.wanEpoch, runEpoch:x.runEpoch, needsConfirm:impact};
     }
     function restart(x) {
         if (!uint(x.loadedRevision) || x.running !== true || x.dnsmasq !== 'active') return null;
@@ -30,20 +34,24 @@
     }
     function dns() {
         var seq = 0, active = {}, results = {}, key;
+        function reset() { active = {}; results = {}; key = null; }
         function begin(x,p,confirmed) {
             var v = prepare(x,p);
-            if (v.error || (v.needsConfirm && confirmed !== JSON.stringify(v))) return null;
-            var k = JSON.stringify([v.target,v.loadedRevision,x.runEpoch]);
+            if (v.error || !uint(v.runEpoch) || (v.needsConfirm && confirmed !== JSON.stringify(v))) {
+                reset(); return null;
+            }
+            var k = JSON.stringify([v.group,v.target,v.loadedRevision,v.bootId,v.wanEpoch,v.runEpoch]);
             if (key !== k) { active = {}; results = {}; key = k; }
             delete results[p.type];
-            v.runEpoch = x.runEpoch;
             v.id = ++seq;
             active[p.type] = JSON.parse(JSON.stringify(v));
             return v;
         }
         function accept(r) {
-            var task = r && active[r.type];
-            if (!task || r.runEpoch !== task.runEpoch || r.id !== task.id || r.target !== task.target || r.loadedRevision !== task.loadedRevision ||
+            if (!r || (r.type !== 'A' && r.type !== 'AAAA')) return false;
+            var task = active[r.type];
+            if (!task || r.group !== task.group || r.bootId !== task.bootId || r.wanEpoch !== task.wanEpoch) return false;
+            if (r.runEpoch !== task.runEpoch || r.id !== task.id || r.target !== task.target || r.loadedRevision !== task.loadedRevision ||
                 ['ok','timeout','refused','empty','failed'].indexOf(r.state) < 0) return false;
             delete active[r.type];
             results[r.type] = {state:r.state, loadedRevision:task.loadedRevision, duration:uint(r.duration) ? r.duration : null,
@@ -52,7 +60,7 @@
             return true;
         }
         return {begin:begin, accept:accept, read:function() {return JSON.parse(JSON.stringify(results));},
-            reset:function() {active = {}; results = {}; key = null;}};
+            reset:reset};
     }
     // Fixed same-origin files already published by the status and DNS tools.
     // Never invoke the legacy download action or persist the response body.
@@ -79,7 +87,8 @@
                 match = /^\d+\s+\S+\s+(mainland_ip!|overseas_ip!|-{3,})\s/.exec(line);
                 if (!match) return;
                 event = match[1][0] === '-' ? 'failed' : 'success';
-            } else if (source === 'dig' && /^;;/.test(line)) {
+            } else if (source === 'dig') {
+                if (!/^;;/.test(line)) return;
                 if (/status: REFUSED\b/.test(line)) event = 'refused';
                 else if (/timed out/.test(line)) event = 'timeout';
                 else if (/status: (NXDOMAIN|SERVFAIL)\b/.test(line)) event = 'failed';
@@ -104,7 +113,7 @@
     }
     function logs(limit) {
         var size = [1000,2000,3000,4000].indexOf(limit) >= 0 ? limit : 1000;
-        var state = Object.create(null), selected, seq = 0;
+        var state = Object.create(null), selected, seq = 0, pending, resolverGroup;
         Object.keys(downloads).forEach(function(name) {
             state[name] = {items:[], paused:false, status:'empty', truncated:false, cursor:null};
         });
@@ -114,17 +123,19 @@
             state[name] = {items:[], paused:state[name].paused, status:'empty', truncated:false, cursor:null};
         }
         function select(name) {
-            if (!state[name]) return false;
+            if (typeof name !== 'string' || !state[name]) return false;
             selected = name; seq++; return true;
         }
         function pause(value) { if (selected) { state[selected].paused = value === true; seq++; } }
         function poll() {
             var s = state[selected];
-            return !s || s.paused ? null : {id:++seq,source:selected,cursor:s.cursor};
+            if (!s || s.paused) return null;
+            pending = ++seq;
+            return {id:pending,source:selected,cursor:s.cursor};
         }
         function accept(r) {
             var s = state[selected];
-            if (!s || s.paused || !r || r.source !== selected || r.id !== seq) return false;
+            if (!s || s.paused || !r || r.source !== selected || r.id !== seq || pending !== seq) return false;
             seq++;
             if (!Array.isArray(r.rows)) { s.status = 'failed'; return false; }
             r.rows.forEach(function(row) {
@@ -147,8 +158,14 @@
         // A legacy file can rotate or shrink. Replace a complete snapshot
         // atomically, and discard responses after pause or source changes.
         function refresh(fetchFile,group) {
+            if (selected === 'resolver' && !state[selected].paused && resolverGroup !== group) {
+                resetSource(selected);
+                resolverGroup = group;
+            }
             var token = poll(), path = token && fileFor(token.source,group);
-            if (!path || typeof fetchFile !== 'function') return Promise.resolve(false);
+            if (!token) return Promise.resolve(false);
+            pending = null;
+            if (!path || typeof fetchFile !== 'function') return Promise.resolve(finish(null));
             function finish(rows) {
                 var s = state[selected];
                 if (!s || token.id !== seq || token.source !== selected || s.paused) return false;
@@ -173,6 +190,7 @@
             var v = read();
             if (!v || !downloads[selected] || state[selected].status === 'failed' || !uint(from) || !uint(to) || from > to) return null;
             return {source:selected, action:downloads[selected], from:from, to:to, truncated:v.truncated,
+                group:selected === 'resolver' && groups.indexOf(resolverGroup) >= 0 ? resolverGroup : null,
                 items:v.items.filter(function(r) { return r.at === null ?
                     from === 0 && to === 9007199254740991 : r.at >= from && r.at <= to; })};
         }
