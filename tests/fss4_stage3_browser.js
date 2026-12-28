@@ -286,6 +286,24 @@ async function exerciseStage3(id) {
         ok(root.textContent.includes('可用节点6'),root.textContent);
         sample.failover.nodes=[];
         ok(page('first-setup').includes('请先添加'),'empty');
+        const previous=window.Fss4ImportsPage;
+        try {
+            const center=Fss4Imports.createImportsCenter({kv:{ss_basic_enable:'0'},schema:2,edition:window.PKG_TYPE});
+            window.Fss4ImportsPage={getCenter:()=>center};
+            sample.failover.kv.ss_basic_enable='0';
+            const content='vless://'+[8,4,4,4,12].map(n=>'a'.repeat(n)).join('-')+'@fixture.invalid:443?security=tls&type=tcp#test';
+            center.ingestFile({name:'first.txt',content,size:content.length});
+            const v=center.getViewModel().file;
+            ok(page('first-setup').includes('请先添加'),'parsing does not save');
+            ok(center.confirmImport({source:'file',planId:v.pendingPlanId,inputGeneration:v.inputGeneration,inputDigest:v.inputDigest}).ok,'save');
+            ok(page('first-setup').includes('仅保存，未启用') && root.textContent.includes('可用节点1') &&
+                !root.textContent.includes('fixture.invalid'),root.textContent);
+            sample.failover.kv.ss_basic_enable='1';
+            ok(!page('first-setup').includes('仅保存，未启用'),'stale disabled state');
+        } finally {
+            window.Fss4ImportsPage=previous;
+            delete sample.failover.kv.ss_basic_enable;
+        }
         sample.failover.nodes=nodes;
     } else if (id === 'b32-flow') {
         ok(page('shunt-status').includes('去重目标1'),'tag');
