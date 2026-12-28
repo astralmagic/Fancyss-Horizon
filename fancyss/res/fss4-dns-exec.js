@@ -533,6 +533,19 @@
 		return typeof s === 'string' && IPV4_SHAPE_RE.test(s);
 	}
 
+	// Unspecified domains can use the offline fixture. Explicit answers must supply their own A data.
+	function nodeAddresses(answer, key) {
+		if (!isObj(answer)) return [];
+		var values = own(answer, key) ? answer[key] : answer[key.toLowerCase()];
+		if (!Array.isArray(values)) return [];
+		if (key !== 'A') return values;
+		return values.filter(function(ip) {
+			return isIpv4Shape(ip) && ip.split('.').every(function(part) {
+				return Number(part) <= 255 && String(Number(part)) === part;
+			});
+		});
+	}
+
 	function isValidDomain(s) {
 		if (typeof s !== 'string') return false;
 		if (s.indexOf(':') !== -1 || isIpv4Shape(s)) return false;
@@ -1033,7 +1046,7 @@
 		var dDomains = uniqueSorted(dDomList);
 		var gfail = Array.isArray(sx.groupFail) ? sx.groupFail.map(function(x) { return strVal(x, ''); }) : [];
 		var pa = isObj(sx.precheckAnswers) ? sx.precheckAnswers : {};
-		var ans = isObj(sx.answers) ? sx.answers : {};
+		var ans = isObj(sx.answers) ? sx.answers : (isObj(sx.resolve) ? sx.resolve : {});
 		var wan6Ready = boolVal(sx.wan6Ready, true);
 
 		var noADom = null;
@@ -1042,15 +1055,12 @@
 		for (i = 0; i < dDomains.length; i++) {
 			d = dDomains[i];
 			checked++;
-			var pa0 = own(pa, d) ? pa[d] : (own(ans, d) ? ans[d] : null);
-			var po = pa0 === null ? {A: ['192.0.2.10'], AAAA: []} : (isObj(pa0) ? pa0 : {A: [], AAAA: []});
-			var al = own(po, 'A') ? (Array.isArray(po.A) ? po.A : []) : ['192.0.2.10'];
-			var aal = Array.isArray(po.AAAA) ? po.AAAA : (Array.isArray(po.aaaa) ? po.aaaa : []);
-			var an = al.length;
-			var aan = aal.length;
+			var po = own(pa, d) ? pa[d] : (own(ans, d) ? ans[d] : {A: ['192.0.2.10']});
+			var an = nodeAddresses(po, 'A').length;
+			var aan = nodeAddresses(po, 'AAAA').length;
 			if (noADom === null && cand.nodeV4Only && an === 0) {
 				noADom = d;
-			} else if (badDom === null && (po.ok === false || (an === 0 && aan === 0) || (an === 0 && wan6Ready === false))) {
+			} else if (badDom === null && (!isObj(po) || po.ok === false || (an === 0 && aan === 0) || (an === 0 && wan6Ready === false))) {
 				badDom = d;
 			}
 		}
@@ -1594,16 +1604,16 @@
 			var dr = domainRecords[i];
 			if (!hasItem(dr.roles, 'node') && !hasItem(dr.roles, 'front')) continue;
 			var ao = isObj(ansMap[dr.domain]) ? ansMap[dr.domain] : {};
-			var hasA = own(ao, 'A');
-			var aList = Array.isArray(ao.A) ? ao.A : (Array.isArray(ao.a) ? ao.a : []);
-			var aaaaList = Array.isArray(ao.AAAA) ? ao.AAAA : (Array.isArray(ao.aaaa) ? ao.aaaa : []);
-			var noA = hasA && aList.length === 0 && nodeV4Only;
-			var bothEmpty = hasA && aList.length === 0 && aaaaList.length === 0;
-			var prefFam = (aList.length > 0 || !hasA) ? 'A' : (aaaaList.length > 0 ? (nodeV4Only ? 'none' : 'AAAA') : 'none');
+			var answered = own(ansMap, dr.domain);
+			var aList = nodeAddresses(ao, 'A');
+			var aaaaList = nodeAddresses(ao, 'AAAA');
+			var noA = answered && aList.length === 0 && nodeV4Only;
+			var bothEmpty = answered && aList.length === 0 && aaaaList.length === 0;
+			var prefFam = (aList.length > 0 || !answered) ? 'A' : (aaaaList.length > 0 ? (nodeV4Only ? 'none' : 'AAAA') : 'none');
 			nodeAvailability[dr.domain] = {
 				domain: dr.domain,
 				preferredFamily: prefFam,
-				query: (nodeV4Only || aList.length > 0 || !hasA) ? 'A' : 'AAAA',
+				query: (nodeV4Only || aList.length > 0 || !answered) ? 'A' : 'AAAA',
 				reuseCachedAAAA: !nodeV4Only,
 				dropAAAA: nodeV4Only,
 				unavailable: noA || bothEmpty,
