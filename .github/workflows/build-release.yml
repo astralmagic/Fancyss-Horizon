@@ -189,7 +189,9 @@ jobs:
               assert "gist.githubusercontent.com/hq450" not in text, path
           update = Path("fancyss/scripts/ss_update.sh").read_text()
           assert '"$(versioncmp ${ss_basic_version_local} ${fancyss_version_online})" == "1"' in update
-          assert 'astralmagic/Fancyss-Horizon/lts/packages' in update
+          page = Path("fancyss/webs/Module_shadowsocks.asp").read_text()
+          assert 'astralmagic/Fancyss-Horizon/lts/packages' not in update + page
+          assert 'main_url=""' in update and '[ -n "$main_url" ] || {' in update
           xray = Path("fancyss/scripts/ss_xray.sh").read_text()
           newer_branch = xray.split('elif [ "${COMP}" == "-1" ]', 1)[1].split("else", 1)[0]
           assert "update_now" not in newer_branch
