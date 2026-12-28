@@ -73,3 +73,39 @@ async function history() {
     assert.equal(book.read().items.length,0);
 }
 history().then(()=>console.log('PASS #103 fixed history sources')).catch(e=>{console.error(e);process.exitCode=1;});
+
+const live={...x,bootId:'boot',wanEpoch:3,cacheRequired:true};
+const approval=JSON.stringify(M.prepare(live,p));
+const tasks=M.dns();
+for(const delta of [{runEpoch:8},{bootId:'restart'},{wanEpoch:4},{loadedRevision:8},{bootId:''}])
+    assert.equal(tasks.begin({...live,...delta},p,approval),null);
+const accepted=tasks.begin(live,p,approval);
+assert.ok(accepted);
+for(const type of ['constructor','__proto__','toString',['A'],undefined])
+    assert.equal(tasks.accept({type,state:'ok'}),false);
+for(const delta of [{bootId:'old'},{wanEpoch:4},{group:'cdn'},{type:'AAAA'}])
+    assert.equal(tasks.accept({...accepted,...delta,state:'ok'}),false);
+assert.ok(tasks.accept({...accepted,state:'ok'}));
+const delayed=tasks.begin(live,p,approval);
+assert.equal(tasks.begin({...live,online:false},p,approval),null);
+assert.equal(tasks.accept({...delayed,state:'ok'}),false);
+assert.deepEqual(tasks.read(),{});
+async function isolation(){
+    const history=M.logs(1000), all=()=>history.download(0,Number.MAX_SAFE_INTEGER);
+    history.select('resolver');
+    assert.equal(history.accept({id:1,source:'resolver',rows:[]}),false);
+    const get=async()=>({status:200,text:async()=>'1 192.0.2.1 mainland_ip! private.invalid'});
+    assert.ok(await history.refresh(get,'cdn'));
+    assert.equal(all().group,'cdn');
+    const next=history.refresh(get,'chnlist');
+    assert.equal(history.read().items.length,0);
+    assert.equal(all().items.length,0);
+    assert.ok(await next);
+    assert.equal(all().group,'chnlist');
+    assert.equal(await history.refresh(get,'not-a-group'),false);
+    assert.equal(all(),null);
+    history.select('dig');
+    assert.equal(await history.refresh(()=>({status:200,text:async()=>'【20261227 20:01:02】: 更新成功'})),false);
+    assert.equal(all(),null);
+}
+isolation().then(()=>console.log('PASS #103 confirmation, resolver groups and late results')).catch(e=>{console.error(e);process.exitCode=1;});
