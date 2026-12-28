@@ -32,9 +32,13 @@ for (const running of [true,false]) {
 	const loaded = {...good, savedRevision:13,loadedRevision:13,rollback:'not_required',
 		originalEnabled:running,serviceRunning:running};
 	assert.equal(M.updateProgress(before,loaded).stage,'complete');
+	assert.equal(M.updateProgress(before,{...loaded,guardState:'unchanged',
+		protection:{state:'unchanged',active:false}}).stage,'complete');
 	for (const extra of [
 		{components:{}}, {components:[null]}, {components:[{name:'service',status:'failed'},...good.components]},
 		{loadedVerified:'false'}, {failure:{code:'START_FAILED'}}, {rollback:'failed'}, {guardState:'protected'},
+		{guardState:'active'}, {guardState:'unknown'}, {guardActive:true}, {protection:null},
+		{protection:{state:'unknown',active:false}}, {guardState:'restored',protection:{state:'unchanged',active:false}},
 		{protection:{active:true}}, {loadedRevision:12}, {loadedRevision:null}, {serviceRunning:!running},
 		{originalEnabled:!running}]) {
 		const out = M.updateProgress(before,{...loaded,...extra});
