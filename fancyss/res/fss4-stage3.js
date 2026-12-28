@@ -221,8 +221,16 @@
                 item('上传 / 下载字节',show(ov.upload) + ' / ' + show(ov.download)); item('定制合集',ov.bundles);
             }
         } else if (page === 'first-setup') {
-            var c = O.choices(x.nodes);
+            var imports = w.Fss4ImportsPage, center = imports && imports.getCenter && imports.getCenter(), first = null;
+            if (center && Array.isArray(x.nodes) && !x.nodes.length && x.kv && x.kv.ss_basic_enable === '0') {
+                var vm = center.getViewModel();
+                if (vm.edition === w.PKG_TYPE && vm.storageSchema === x.schema) {
+                    first = O.savedImport(vm,center.getSavedNodes(),w.Fss4Network.capabilityForProtocol);
+                }
+            }
+            var c = O.choices(first ? first.nodes : x.nodes);
             title('首次配置 · 不改变当前启停');
+            if (first) item('本页导入预演','仅保存，未启用。设备状态尚未核验');
             item('稳定身份已核对的可用节点',c.run.length); item('推荐方案',c.mode);
             item('出口',c.requiresSelection ? '请分别确认系统和未命中出口' : c.system || '待选择');
             item('操作顺序','解析 → 确认并仅保存 → 核对影响 → 单独启用');
