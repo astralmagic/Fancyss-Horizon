@@ -15,6 +15,7 @@
         if (schema !== 1 && schema !== 2) error = 'UNKNOWN_SCHEMA';
         else if (id !== null && !backup) error = 'MISSING';
         else if (uid && (!backup || uid !== backup.uid)) error = 'IDENTITY_MISMATCH';
+        else if (backup && !find(nodes, 'uid', backup.uid)) error = 'IDENTITY_MISMATCH';
         else if (backup && backup.uid === x.system) error = 'SELF';
         else if (backup) error = Health.candidateNodeCheck(backup.uid, backup, x.view, {shunt:x.shunt}).reason;
         if (error === 'OK') error = null;
@@ -30,7 +31,7 @@
         var node = uid === null ? null : find(x.nodes || [], 'uid', uid), kv = {}, schema = Number(x.schema);
         if (schema !== 1 && schema !== 2) return {error:'UNKNOWN_SCHEMA'};
         if (uid !== null && (!node || !node.uid || !/^[1-9][0-9]*$/.test(String(node.locator)) ||
-            x.system === uid || node.compatible !== true || !Health.candidateNodeCheck(uid,node,x.view,{shunt:x.shunt}).ok)) {
+            find(x.nodes,'locator',node.locator) !== node || x.system === uid || node.compatible !== true || !Health.candidateNodeCheck(uid,node,x.view,{shunt:x.shunt}).ok)) {
             return {error:'INVALID_BACKUP'};
         }
         kv[schema === 2 ? 'fss_node_failover_backup' : 'ss_failover_s4_3'] = node ? String(node.locator) : '';
@@ -60,29 +61,84 @@
         return result;
     }
     function evaluate(x, req, ctx) {
+        if (!x || !req || !Array.isArray(x.refs) || x.refs.some(function(r) {return !r;}) ||
+            !Array.isArray(x.nodes) || x.nodes.some(function(n) {return !n;})) return {preview:null,writes:0,handoff:null};
         var preview = rehearse(x,req.policy);
         var held = {preview:preview,writes:0,handoff:null};
-        if (!preview.eligible || !Health.epochStrictMatches(x.epoch,req.epoch) || req.system !== x.system ||
-            !ctx || ctx.shunt !== x.shunt) return held;
+        if (!preview.eligible || !Health.checkEvaluateData(req) || !Health.epochStrictMatches(x.epoch,req.epoch) ||
+            req.system !== x.system || !ctx || ctx.shunt !== x.shunt || ctx.system !== x.system ||
+            (ctx.schema !== undefined && ctx.schema !== Number(x.schema)) ||
+            !ctx.policy || Health.canon(ctx.policy) !== Health.canon(req.policy) || !ctx.grant ||
+            ctx.grant.grantId !== x.grantId || ctx.grant.policyVersion !== x.epoch.savedRevision ||
+            ctx.nowMs !== req.nowMs || Health.canon(ctx.order || []) !== Health.canon(req.order) ||
+            !Array.isArray(ctx.refs) || !Array.isArray(x.refs) || !Array.isArray(x.nodes)) return held;
         var evaluation = Health.evaluateHealthModel(req,ctx).out;
         held.decision = evaluation;
         if (!evaluation || evaluation.decision !== 'request_action' || req.policy.action !== 'switch') return held;
         var v = ctx.verification, node = find(x.nodes,'uid',evaluation.candidate);
         if (!node || editBackup(x,node.uid).error || !v || v.candidate !== node.uid || v.verified !== true ||
-            !Health.epochStrictMatches(x.epoch,v.epoch) || !v.sampleId || !req.window.length || v.sampleId !== req.window[req.window.length-1].sampleId || !v.pathDigest || !x.refs ||
-            !x.refs.some(function(r) { return r.role === 'system' && r.uid === x.system; }) ||
-            x.refs.some(function(r) { return r.binding === 'follow' && r.active && r.frontOk !== true; })) return held;
+            !Health.epochStrictMatches(x.epoch,v.epoch) || !v.sampleId || !req.window.length ||
+            v.sampleId !== req.window[req.window.length-1].sampleId || v.landingUid !== node.uid ||
+            !Array.isArray(v.path) || v.path[v.path.length-1] !== node.uid ||
+            (v.pathDigest && v.pathDigest !== v.verifiedPathDigest)) return held;
+        var follows = [], systemCount = 0;
+        for (var i=0; i<x.refs.length; i++) {
+            var ref = x.refs[i];
+            if (ref.role === 'system') {
+                if (ref.uid !== x.system || ref.active !== true) return held;
+                systemCount++;
+            } else if (ref.binding === 'follow' && ref.active !== false) {
+                var token = ref.owner + '.' + ref.family;
+                if (ref.active !== true || ref.frontOk !== true || follows.indexOf(token) >= 0) return held;
+                follows.push(token);
+            }
+        }
+        var current = ctx.refs.filter(function(r) {return r && r.role === 'system';});
+        if (systemCount !== 1 || current.length !== 1 || current[0].uid !== x.system || current[0].active !== true ||
+            ctx.refs.some(function(r) {return !r || (r.binding === 'follow' && r.active === true && r.frontOk === false);})) return held;
+        // Reuse #109's server-side model for the proof, current grant, event and each active family.
+        var proof = ctx.proof;
+        if (ctx.proofs) {
+            var matches = Array.isArray(ctx.proofs) ? ctx.proofs.filter(function(p) {return p && p.proofId === v.proofId;}) :
+                [ctx.proofs[v.proofId]];
+            if (matches.length !== 1 || !matches[0] || (proof && Health.canon(proof) !== Health.canon(matches[0]))) return held;
+            proof = matches[0];
+        }
+        if (!proof || !v.proofId || proof.proofId !== v.proofId || proof.ok !== true ||
+            !Health.isUint(proof.expiresAtMs) || proof.sampleId !== v.sampleId || !Array.isArray(proof.followOwners) ||
+            follows.some(function(token) {
+                var check = ctx.followVerifications && ctx.followVerifications[token];
+                return !check || check.ok !== true || check.landingUid !== node.uid ||
+                    String(check.family) !== token.slice(token.lastIndexOf('.')+1) ||
+                    !Array.isArray(check.path) || check.path[check.path.length-1] !== node.uid ||
+                    !proof.followPathDigests || !proof.followPathDigests[token];
+            })) return held;
+        var verified = Health.handoffHealthModel({grantId:x.grantId,epoch:x.epoch,eventId:req.eventId,
+            sampleId:v.sampleId,candidate:node.uid,proofId:v.proofId,verifiedPathDigest:v.verifiedPathDigest,
+            followOwners:follows},ctx);
+        if (verified.fault || !verified.out || verified.out.decision !== 'submitted') return held;
         var system = find(x.nodes,'uid',x.system), backup = find(x.nodes,'uid',inspect(x).backup);
-        if (!system || (req.policy.strategy === 'backup' && (!backup || backup.uid !== node.uid))) return held;
+        if (!system || find(x.nodes,'locator',system.locator) !== system || (req.policy.strategy === 'backup' && (!backup || backup.uid !== node.uid))) return held;
         var swap = req.policy.strategy === 'backup';
-        held.handoff = ShuntExec.buildFailoverHandoff({schema:Number(x.schema), grantId:x.grantId,
-            candidate:node, candidateChainVerified:true, verifiedPathDigest:v.pathDigest,
+        if (swap && Health.readFailoverBackupIdentity(x.kv,x.schema) !== backup.uid) return held;
+        var handoff = ShuntExec.buildFailoverHandoff({schema:Number(x.schema), grantId:x.grantId,epoch:x.epoch,
+            candidate:node, candidateChainVerified:true, verifiedPathDigest:v.verifiedPathDigest,
             currentSystemUid:x.system, currentSystemLocator:system.locator,
             currentBackupUid:backup && backup.uid, currentBackupLocator:backup && backup.locator,
             nextBackupUid:swap ? x.system : (backup ? backup.uid : ''),
             nextBackupLocator:swap ? system.locator : (backup ? backup.locator : ''),
-            followOwners:x.refs.filter(function(r) {return r.active && r.binding === 'follow';}).map(function(r) {return r.owner;}),
-            fixedRoles:preview.unchanged});
+            followOwners:follows, fixedRoles:preview.unchanged});
+        if (!handoff.ok) return held;
+        // #124 also exposes legacy aliases. Preview only the active storage and authorized roles.
+        handoff.changes = handoff.changes.filter(function(c) {
+            if (c.field === 'shunt.runner') return true;
+            if (handoff.schema === 1) return c.field === 'ssconf_basic_node' ||
+                (swap && (c.field === 'ss_failover_s4_3' || c.field === 'fss_failover_node_identity'));
+            return c.field === 'fss_node_current' || c.field === 'fss_node_current_identity' ||
+                (swap && (c.field === 'fss_node_failover_backup' || c.field === 'fss_node_failover_identity'));
+        });
+        handoff.previewRequest.data.changes = handoff.changes.slice();
+        held.handoff = handoff;
         return held;
     }
     return {inspect:inspect,editBackup:editBackup,rehearse:rehearse,evaluate:evaluate};
