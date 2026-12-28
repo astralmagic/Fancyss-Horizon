@@ -26,6 +26,7 @@ async function run(){
             fs.writeFileSync(root+file,body,{mode:0o600});
         }
         put('/var/run/status-tool.pid','81');
+        put('/proc/stat','btime '+(Math.floor(Date.now()/1000)-100)+'\n');
         put('/proc/81/stat','81 (status-tool) '+'1 '.repeat(20));
         fs.symlinkSync('/jffs/.koolshare/bin/status-tool',root+'/proc/81/exe');
         put('/proc/81/cmdline',['status-tool','daemon','--state-file','/tmp/upload/ss_status_daemon.json',
@@ -36,7 +37,7 @@ async function run(){
             const out=cp.execFileSync('busybox',['ash','-c',[
                 '. fancyss/scripts/ss_fss4_runtime.sh',
                 '. fancyss/scripts/ss_fss4_status_read.sh',
-                'fss4_rt_owner() { echo bound; }',
+                'fss4_rt_owner() { echo "proc 1 11 22"; }',
                 'fss4_rt_compare() { return 1; }',
                 'fss4_runtime_read jq "$FSS4_TEST_ROOT"'
             ].join('\n')],{encoding:'utf8',env:{...process.env,FSS4_TEST_MODE:'1',FSS4_TEST_ROOT:root}});
