@@ -7860,9 +7860,9 @@
       {
         "id": "chnlist",
         "label": "国内常见",
-        "count": 115706,
-        "siteCount": 107927,
-        "ipCount": 7779,
+        "count": 115648,
+        "siteCount": 107865,
+        "ipCount": 7783,
         "policy": "direct",
         "located": "pass",
         "operable": "pass",
@@ -7884,8 +7884,8 @@
       {
         "id": "gfw",
         "label": "GFW 扩展",
-        "count": 6635,
-        "siteCount": 6635,
+        "count": 6666,
+        "siteCount": 6666,
         "ipCount": 0,
         "policy": "proxy",
         "located": "pass",
