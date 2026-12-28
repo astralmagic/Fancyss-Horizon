@@ -128,9 +128,15 @@
             p.rules > 8192 || p.outbounds > p.rules) return null;
         var view = {owner:p.listenerOwner,order:p.order,rules:p.rules,outbounds:p.outbounds,
             sampledAt:p.sampledAt,clientVerified:false,writes:0}, v=p.traffic, s=p.samples;
+        if (p.listenerOwner && p.metrics && revisionId(p.metrics.uptime) && revisionId(p.metrics.rssKiB)) {
+            view.metrics = {uptime:p.metrics.uptime,rssKiB:p.metrics.rssKiB};
+        }
         if (p.order === 'matched' && v && revisionId(v.targets) && v.targets > 0 && v.targets <= p.outbounds &&
             revisionId(v.upload) && revisionId(v.download)) {
             view.traffic = {targets:v.targets,upload:v.upload,download:v.download};
+            if (revisionId(v.shared) && v.shared <= v.targets && v.shared <= p.rules-v.targets) {
+                view.traffic.shared = v.shared;
+            }
         }
         if (p.listenerOwner && s && ['daemon','serve'].indexOf(s.source) >= 0 && revisionId(s.at) &&
             s.at <= p.sampledAt && p.sampledAt-s.at < 10) {
