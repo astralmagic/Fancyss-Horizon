@@ -30,24 +30,43 @@ ws_owner() {
 	case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
 	[ "$(readlink "$proc/$pid/exe")" = "$(readlink -f "$ks/bin/websocketd")" ] &&
 		[ -x "$ks/bin/websocketd" ] || return 1
-	start="$(awk '{print $22}' "$proc/$pid/stat")" || return 1
+	start="$(awk '$2=="(websocketd)" && $22 ~ /^[0-9]+$/ {print $22}' "$proc/$pid/stat")" || return 1
 	[ -n "$start" ] || return 1
+	local sockets= found
 	for target in "$proc/net/tcp" "$proc/net/tcp6"; do
 		[ -r "$target" ] || continue
-		for inode in $(awk '$2 ~ /:0323$/ && $4 == "0A" && $10 ~ /^[1-9][0-9]*$/ {print $10}' "$target"); do
-			for fd in "$proc/$pid"/fd/*; do
-				if [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$inode]" ]; then
-					printf '%s-%s-%s' "$pid" "$start" "$inode"
-					return 0
-				fi
-			done
-		done
+		found="$(awk '$2 ~ /:0323$/ && $4=="0A" {if ($10 !~ /^[1-9][0-9]*$/) exit 1; print $10}' "$target")" || return 1
+		sockets="$sockets $found"
 	done
-	return 1
+	# A second IPv4/IPv6 listener is acceptable only if owned by the same daemon.
+	set -- $sockets
+	[ "$#" -gt 0 ] && [ "$#" -le 8 ] || return 1
+	for inode do
+		found=no
+		for fd in "$proc/$pid"/fd/*; do
+			if [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$inode]" ]; then found=yes; break; fi
+		done
+		[ "$found" = yes ] || return 1
+	done
+	printf '%s-%s-%s' "$pid" "$start" "$*"
+}
+
+# Keep process evidence independent of the saved switch and installer result.
+install_observe() {
+	files=unknown; reg=unknown; intent=unknown
+	if regular "$ks/ss/ssconfig.sh" && regular "$ks/ss/version" &&
+		[ "$(cat "$ks/ss/version")" = "$version" ] &&
+		[ "$(md5sum < "$ks/ss/ssconfig.sh" | awk '{print $1}')" = "$digest" ]; then files=verified; fi
+	if [ "$(dbus get ss_basic_version_local)" = "$version" ] &&
+		[ "$(dbus get softcenter_module_shadowsocks_version)" = "$version" ] &&
+		[ "$(dbus get softcenter_module_shadowsocks_install)" = 4 ] &&
+		[ "$(dbus get softcenter_module_shadowsocks_name)" = shadowsocks ]; then reg=verified; fi
+	case "$(dbus get ss_basic_enable || true)" in 0) intent=disabled ;; 1) intent=enabled ;; esac
 }
 
 install_query() {
 	local dir="$ks/configs/fancyss/install-v1" path row latest=no ws=unknown files=unknown reg=unknown
+	local intent=unknown core=unknown prior xray owner
 	local id version enabled digest phase registration service comm extra first boot live epoch=unknown
 	printf '%s\n' "$rid" | grep -Eq '^[0-9]{1,20}-[0-9]{1,10}$' || fail INVALID_TASK
 	[ "$(readlink -f "$dir")" = "$dir" ] && [ "$(stat -c '%a' "$dir")" = 700 ] &&
@@ -79,26 +98,25 @@ EOF
 	# History is immutable. Never attribute today's files or processes to an older task.
 	if regular "$dir/latest" && [ "$(cat "$dir/latest")" = "$row" ]; then
 		latest=yes
-		if regular "$ks/ss/ssconfig.sh" && regular "$ks/ss/version" &&
-			[ "$(cat "$ks/ss/version")" = "$version" ] &&
-			[ "$(md5sum < "$ks/ss/ssconfig.sh" | awk '{print $1}')" = "$digest" ]; then files=verified; fi
-		if [ "$(dbus get ss_basic_version_local)" = "$version" ] &&
-			[ "$(dbus get softcenter_module_shadowsocks_version)" = "$version" ] &&
-			[ "$(dbus get softcenter_module_shadowsocks_install)" = 4 ] &&
-			[ "$(dbus get softcenter_module_shadowsocks_name)" = shadowsocks ]; then reg=verified; fi
-		if first="$(ws_owner 2>/dev/null)" && [ -n "$first" ]; then
-			sleep 1
-			[ "$(ws_owner 2>/dev/null || true)" != "$first" ] || ws=listening
-		fi
+		. "$(dirname "$0")/ss_fss4_runtime.sh" || fail PROCESS_UNKNOWN
+		install_observe
+		prior="$files $reg $intent"
+		first="$(ws_owner 2>/dev/null)" || first=
+		xray="$(fss4_rt_owner 2>/dev/null)" || xray=
+		if [ -n "$first$xray" ]; then sleep 1; fi
+		if [ -n "$first" ] && owner="$(ws_owner 2>/dev/null)" && [ "$owner" = "$first" ]; then ws=listening; fi
+		if [ -n "$xray" ] && owner="$(fss4_rt_owner 2>/dev/null)" && [ "$owner" = "$xray" ]; then core=listening; fi
+		install_observe
+		[ "$prior" = "$files $reg $intent" ] || fail TASK_CHANGED
 		[ "$(cat "$dir/latest")" = "$row" ] && [ "$(cat "$path")" = "$row" ] || fail TASK_CHANGED
 	fi
 	jq -cn --arg boot "$epoch" --arg id "$id" --arg ver "$version" --arg en "$enabled" --arg phase "$phase" \
 		--arg reg "$registration" --arg srv "$service" --arg comm "$comm" --arg latest "$latest" \
-		--arg files "$files" --arg currentReg "$reg" --arg ws "$ws" \
+		--arg files "$files" --arg currentReg "$reg" --arg ws "$ws" --arg core "$core" --arg intent "$intent" \
 		'{v:1,method:"install.query",kind:"response",data:{requestId:$id,version:$ver,originalEnabled:($en=="1"),
 			bootRelation:$boot,interrupted:($boot=="changed" and ($phase=="prepared" or $phase=="files_verified")),
 		  phase:$phase,registration:$reg,service:$srv,communication:$comm,current:($latest=="yes"),
-			filesNow:$files,registrationNow:$currentReg,websocketNow:$ws,nextAction:"reconcile",writes:0}}'
+			filesNow:$files,registrationNow:$currentReg,websocketNow:$ws,xrayNow:$core,enableNow:$intent,nextAction:"reconcile",writes:0}}'
 }
 if [ "${1:-}" = install-query ]; then install_query; exit 0; fi
 

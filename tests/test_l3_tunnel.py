@@ -1136,6 +1136,71 @@ fss_shunt_validate_l3_ipv6_preflight "1" >/dev/null 2>&1 && echo "FOLLOW=ok" || 
             self.assertEqual(out["IDENT"], "blocked:L3_NO_V6_LOCAL_ADDR")
             self.assertEqual(out["FOLLOW"], "blocked:L3_NO_V6_LOCAL_ADDR")
 
+    def test_hot_switch_type10_eligibility_addr_and_d4_guard(self):
+        self.assertTrue(HOT_SWITCH_PATH.is_file(), "ss_xray_hot_switch.sh must exist on next/4.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "dbus.store"
+            nodes = {
+                "1": {"_schema": 2, "_id": "1", "type": "10", "name": "WG-V4", "l3_proto": "wireguard", "server": "wg.example.invalid", "port": "51820", "wg_secret_key": WG_PRIV, "wg_public_key": WG_PUB, "wg_local_addr": "172.16.0.2/32"},
+                "2": {"_schema": 2, "_id": "2", "type": "10", "name": "WG-Dual", "l3_proto": "wireguard", "server": "2001:db8::42", "port": "51820", "wg_secret_key": WG_PRIV, "wg_public_key": WG_PUB, "wg_local_addr": "172.16.0.2/32,fd00::2/128"},
+            }
+            kv = {"fss_data_schema": "2", "fss_node_order": "1,2", "fss_node_current": "2", "ss_basic_proxy_ipv6": "1", "ss_basic_proxy_ipv6_outbound": "follow"}
+            for nid, obj in nodes.items():
+                kv[f"fss_node_{nid}"] = b64_json(obj)
+            harness = make_fake_dbus_harness(store, kv)
+            wg_v6_ob = Path(tmp) / "wg_v6.json"
+            wg_v6_ob.write_text(json.dumps({"protocol": "wireguard", "settings": {"peers": [{"endpoint": "[2001:db8::42]:51820"}]}}), encoding="utf-8")
+            wg_dom_ob = Path(tmp) / "wg_dom.json"
+            wg_dom_ob.write_text(json.dumps({"protocol": "wireguard", "settings": {"peers": [{"endpoint": "wg.example.invalid:51820"}]}}), encoding="utf-8")
+            script = f"""
+{harness}
+FSS_XRAY_HOT_SWITCH_SKIP_SOURCE=1
+FSS_XRAY_HOT_SWITCH_LIB_ONLY=1
+. "{NODE_COMMON_PATH}"
+. "{HOT_SWITCH_PATH}"
+hot_switch_require_ready() {{ return 0; }}
+hot_switch_ensure_state_dir() {{ return 0; }}
+hot_switch_node_eligible 1 && echo "ELIG1=yes" || echo "ELIG1=no"
+hot_switch_node_eligible 2 && echo "ELIG2=yes" || echo "ELIG2=no"
+printf 'ADDR_V6=%s\\n' "$(hot_switch_extract_outbound_addr "{wg_v6_ob}")"
+printf 'ADDR_DOM=%s\\n' "$(hot_switch_extract_outbound_addr "{wg_dom_ob}")"
+d4_log="$(hot_switch_single_node 1 2>&1 || printf 'RC=%s' "$?")"
+printf 'D4_OUT=%s\\n' "$(printf '%s' "${{d4_log}}" | tr '\\n' ' ')"
+"""
+            res = run_sh(script)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            out = dict(line.split("=", 1) for line in res.stdout.strip().splitlines() if "=" in line)
+            self.assertEqual(out["ELIG1"], "yes")
+            self.assertEqual(out["ELIG2"], "yes")
+            self.assertEqual(out["ADDR_V6"], "2001:db8::42")
+            self.assertEqual(out["ADDR_DOM"], "wg.example.invalid")
+            self.assertIn("L3_NO_V6_LOCAL_ADDR", out["D4_OUT"])
+            self.assertIn("RC=1", out["D4_OUT"])
+
+    def test_ssconfig_firewall_profile_hot_switch_and_failover_v6_modes(self):
+        ssconf_src = SSCONFIG_PATH.read_text(encoding="utf-8")
+        fp_fns = extract_functions(SSCONFIG_PATH, ["firewall_profile", "firewall_profile_matches"])
+        self.assertIn("0|3|4|5|8|10)", ssconf_src, "ssconfig.sh must include type=10 in firewall_profile_matches and Tier 1b hot-switch")
+        self.assertIn("3|4|5|8|10)", ssconf_src, "ssconfig.sh firewall_profile must map type=10 to xray")
+        self.assertIn('_fo_v6_mode}" = "follow"', ssconf_src, "failover_switch D4 check must only block when IPv6 outbound mode is follow")
+        script = f"""
+{fp_fns}
+ipv6_proxy_has_rule_policy() {{ return 1; }}
+ipv6_proxy_runtime_mode() {{ printf 'tproxy_v6'; }}
+ss_basic_mode=2
+mangle=1
+ss_basic_proxy_ipv6=0
+ss_basic_type=4
+printf 'FP4=%s\\n' "$(firewall_profile)"
+ss_basic_type=10
+printf 'FP10=%s\\n' "$(firewall_profile)"
+"""
+        res = run_sh(script)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        out = dict(line.split("=", 1) for line in res.stdout.strip().splitlines() if "=" in line)
+        self.assertEqual(out["FP4"], "2:xray:1")
+        self.assertEqual(out["FP10"], "2:xray:1")
+
 
 if __name__ == "__main__":
     unittest.main()

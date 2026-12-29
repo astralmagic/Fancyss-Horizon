@@ -1418,7 +1418,10 @@
 		var previewChanges = [{field: 'shunt.runner', before: 'hot', after: 'failover'}];
 		if (schema === 1) {
 			previewChanges.push({field: 'ssconf_basic_node', before: locFor(curSys), after: locFor(d.candidate)});
-			if (swapBackup) previewChanges.push({field: 'ss_failover_s4_3', before: locFor(oldBackup), after: locFor(newBackup)});
+			if (swapBackup) {
+				previewChanges.push({field: 'ss_failover_s4_3', before: locFor(oldBackup), after: locFor(newBackup)});
+				previewChanges.push({field: 'fss_failover_node_identity', before: oldBackup, after: newBackup});
+			}
 		} else {
 			previewChanges.push({field: 'fss_node_current', before: locFor(curSys), after: locFor(d.candidate)});
 			if (swapBackup) previewChanges.push({field: 'fss_node_failover_backup', before: locFor(oldBackup), after: locFor(newBackup)});

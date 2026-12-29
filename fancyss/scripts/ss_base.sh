@@ -207,7 +207,7 @@ fss_base_apply_node_derived_env() {
 	elif [ "${ss_basic_type}" == "9" ];then
 		ss_basic_password="${ss_basic_anytls_pass}"
 		ss_basic_server=${ss_basic_anytls_server}
-	elif [ "${ss_basic_type}" == "10" ];then
+	elif [ "${ss_basic_type}" = "10" ];then
 		if [ "$(fss_detect_storage_schema 2>/dev/null)" != "2" ]; then
 			[ -n "${ss_basic_wg_secret_key}" ] && ss_basic_wg_secret_key=$(printf '%s' "${ss_basic_wg_secret_key}" | base64_decode)
 			[ -n "${ss_basic_wg_preshared_key}" ] && ss_basic_wg_preshared_key=$(printf '%s' "${ss_basic_wg_preshared_key}" | base64_decode)
@@ -1895,6 +1895,10 @@ get_avail_ports(){
 kill_used_port(){
 	# ports will be used in fancyss
 	local ports="3333 3334 23456 7913 1051 1052 2051 2052 2055 2056 1091 1092 1093"
+	# Do not reserve a disabled API or stop an unrelated owner of 10085.
+	if [ "${ss_basic_mode:-2}" = "7" ] || [ "${ss_basic_xray_node_hot_switch:-0}" = "1" ]; then
+		ports="$ports 10085"
+	fi
 	local relay_port
 	local relay_port_base="${SMARTDNS_RELAY_PORT_BASE}"
 	local relay_port_max="${SMARTDNS_RELAY_PORT_MAX}"
@@ -1920,6 +1924,9 @@ kill_used_port(){
 			for _conflic_pid in $(fss_port_owner_pids "${used_port}" 2>/dev/null)
 			do
 				_conflic_prg="$(cat "${FSS_PROC_ROOT:-/proc}/${_conflic_pid}/comm" 2>/dev/null)"
+				if [ "$used_port" = "10085" ] && [ "$_conflic_prg" != "xray" ]; then
+					continue
+				fi
 				if [ "${FSS_SKIP_XRAY_PORT_CLEANUP}" = "1" ] && [ "${_conflic_prg}" = "xray" ]; then
 					echo_date "[hot-reload] 冲突端口 ${used_port} 当前由 xray 占用，保留现有进程。"
 					continue

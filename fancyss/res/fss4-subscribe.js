@@ -965,10 +965,18 @@
 		var idt = trimStr(identRaw);
 		var locNum = /^[1-9]\d*$/.test(trimStr(locRaw)) ? parseInt(trimStr(locRaw), 10) : null;
 		if (idt) {
+			// A bare identity can occur in several subscriptions. A locator is not proof of ownership.
+			var exact = [], matches = [];
 			for (i = 0; i < nodes.length; i++) {
-				if (nodes[i].uid === idt || nodes[i].identity === idt) {
-					return {uid: nodes[i].uid, locator: nodes[i].locator};
-				}
+				if (nodes[i].uid === idt) exact.push(nodes[i]);
+				if (nodes[i].identity === idt) matches.push(nodes[i]);
+			}
+			if (exact.length) matches = exact;
+			if (matches.length === 1) return {uid: matches[0].uid, locator: matches[0].locator};
+			if (matches.length > 1) {
+				var unresolved = 'ambiguous:' + idt;
+				while (nodes.some(function(node) { return node.uid === unresolved; })) unresolved += '_';
+				return {uid: unresolved, locator: locNum};
 			}
 			return {uid: idt.indexOf(':') !== -1 ? idt : ('expected:' + idt), locator: locNum};
 		}
@@ -2325,7 +2333,13 @@
 
 		function storePlan(plan) {
 			lastActionError = null;
-			if (plan && plan.planId) plansById[plan.planId] = plan;
+			if (plan && plan.planId) {
+				if (includes(['sync_profile', 'save_and_sync_profile', 'sync_all', 'retry_failed_sync',
+					'delete_profile', 'save_and_subscribe_legacy'], plan.actionKind)) {
+					plan._draftRefs = canonicalJson(readConcurrentDrafts().draftRefs);
+				}
+				plansById[plan.planId] = plan;
+			}
 			pendingPreview = plan;
 			return plan;
 		}
@@ -2483,6 +2497,14 @@
 			return draftRefs;
 		}
 
+		function includeDraftRefs(current, extra) {
+			if (!Array.isArray(extra)) return current;
+			// Keep conflicting slots so refs.plan can reject the ambiguity.
+			return current.concat(extra.filter(function(ref) {
+				return !current.some(function(item) { return canonicalJson(item) === canonicalJson(ref); });
+			}));
+		}
+
 		function readConcurrentDrafts() {
 			if (!draftSession || typeof draftSession.getDiffModel !== 'function') {
 				return {hasUnsaved: false, count: 0, items: [], draftRefs: []};
@@ -2569,6 +2591,11 @@
 					draftKept: true,
 					object: plan.scope && plan.scope[0] ? plan.scope[0] : 'subscribe'
 				};
+			}
+			// A new reference can appear without changing savedRevision. Never invalidate a completed replay.
+			if (own(plan, '_draftRefs') && plan._draftRefs !== canonicalJson(readConcurrentDrafts().draftRefs)) {
+				return {ok: false, code: 'CONFLICT', path: 'draftRefs', retry: 'preview', writes: 0,
+					downloads: 0, requestId: reqId, draftKept: true};
 			}
 			if (digest && digest !== plan.inputDigest) {
 				return {
@@ -2704,7 +2731,10 @@
 
 		function cancelProfileEditor() {
 			editorState = {open: false, profileId: null, isNew: false, draft: null, validation: null, urlInputRaw: ''};
-			if (pendingPreview && (pendingPreview.actionKind === 'save_profile' || pendingPreview.actionKind === 'save_and_sync_profile')) pendingPreview = null;
+			if (pendingPreview && (pendingPreview.actionKind === 'save_profile' || pendingPreview.actionKind === 'save_and_sync_profile')) {
+				delete plansById[pendingPreview.planId];
+				pendingPreview = null;
+			}
 			lastActionError = null;
 			notify();
 			return {cancelled: true, writes: 0, downloads: 0};
@@ -2863,6 +2893,7 @@
 		function sanitizePlanForCaller(plan) {
 			if (!isObj(plan)) return null;
 			var copy = deepClone(plan);
+			delete copy._draftRefs;
 			delete copy._draftPayload;
 			delete copy._incomingNormalized;
 			delete copy._incomingByProfile;
@@ -3315,7 +3346,7 @@
 
 			/* Call REAL #106 Fss4Refs refs.plan with op:'subscription.refresh' + concurrent draftRefs! */
 			var concurrent = readConcurrentDrafts();
-			var extraDraftRefs = Array.isArray(syncOpts.draftRefs) ? syncOpts.draftRefs : concurrent.draftRefs;
+			var extraDraftRefs = includeDraftRefs(concurrent.draftRefs, syncOpts.draftRefs);
 			var refreshSimNodes = [];
 			for (i = 0; i < incNodes.length; i++) {
 				refreshSimNodes.push({
@@ -3546,7 +3577,7 @@
 				};
 			}
 
-			if (sourcePrev.summary && sourcePrev.summary.pendingRepair > 0 && !execOpts.forceUnsafe) {
+			if (sourcePrev.summary && sourcePrev.summary.pendingRepair > 0) {
 				var firstPend = (sourcePrev.items && sourcePrev.items.pendingRepair && sourcePrev.items.pendingRepair[0]) || {code: 'PENDING_REPAIR'};
 				return {
 					ok: false,
@@ -3564,7 +3595,7 @@
 
 			var refsData = sourcePrev.refsPlan;
 			var refsEnv = sourcePrev.refsPlanEnvelope;
-			if ((!refsData || refsData.allowed !== true) && !execOpts.forceUnsafe) {
+			if (!refsData || refsData.allowed !== true) {
 				var errCode = (refsData && refsData.issues && refsData.issues[0])
 					? refsData.issues[0].code
 					: ((refsEnv && refsEnv.kind === 'error' && refsEnv.data && refsEnv.data.code) ? refsEnv.data.code : 'REFS_BLOCKED');
@@ -4058,7 +4089,7 @@
 				op: op,
 				subjects: [prof.id],
 				candidateId: delOpts.candidateId !== undefined ? delOpts.candidateId : null,
-				draftRefs: Array.isArray(delOpts.draftRefs) ? delOpts.draftRefs : readConcurrentDrafts().draftRefs
+				draftRefs: includeDraftRefs(readConcurrentDrafts().draftRefs, delOpts.draftRefs)
 			}, {}, refsApi);
 
 			var refsData = (refsEnv && refsEnv.kind === 'response') ? refsEnv.data : null;
@@ -4230,6 +4261,7 @@
 			defaultsUrlInputRaw = '';
 			defaultsDirty = false;
 			if (pendingPreview && (pendingPreview.actionKind === 'save_defaults' || pendingPreview.actionKind === 'save_and_subscribe_legacy')) {
+				delete plansById[pendingPreview.planId];
 				pendingPreview = null;
 			}
 			lastActionError = null;
@@ -4544,6 +4576,7 @@
 
 		function cancelPreview() {
 			var had = Boolean(pendingPreview);
+			if (pendingPreview) delete plansById[pendingPreview.planId];
 			pendingPreview = null;
 			lastActionError = null;
 			notify();

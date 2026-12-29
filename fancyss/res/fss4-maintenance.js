@@ -1989,15 +1989,35 @@
 		var row = {requestId:rid, stage:'unknown', message:'状态未明，查询原任务', next:'query', components:{}, businessWrites:0};
 		if (!task || task.requestId !== rid || task.kind !== 'receipt' || task.queryError) return row;
 		var keys = ['files','registration','version','comm','service'], parts = row.components;
-		(task.components || []).forEach(function(c) {
-			if (keys.indexOf(c.name) !== -1) parts[c.name] = c.status;
-		});
+		if (!Array.isArray(task.components)) return row;
+		for (var i = 0; i < task.components.length; i++) {
+			var c = task.components[i];
+			if (!isObj(c) || typeof c.name !== 'string' || typeof c.status !== 'string') return row;
+			if (keys.indexOf(c.name) < 0) continue;
+			// A duplicate cannot overwrite a failed phase, even if the final entry says verified.
+			if (own(parts, c.name)) return row;
+			parts[c.name] = c.status;
+		}
+		var serviceKnown = typeof snapshot.serviceRunning === 'boolean';
+		var safeGuards = ['unchanged', 'restored'];
+		var protectedNow = (own(task, 'guardState') && safeGuards.indexOf(task.guardState) < 0) ||
+			(own(task, 'guardActive') && task.guardActive !== false) ||
+			(own(task, 'protection') && (!isObj(task.protection) || task.protection.active !== false ||
+				(own(task.protection, 'state') && safeGuards.indexOf(task.protection.state) < 0) ||
+				(own(task, 'guardState') && own(task.protection, 'state') && task.guardState !== task.protection.state)));
+		var originalMatches = (!own(task, 'serviceRunning') || task.serviceRunning === snapshot.serviceRunning) &&
+			(!own(task, 'originalEnabled') || task.originalEnabled === snapshot.enabled);
+		var versionsMatch = !own(task, 'savedRevision') && !own(task, 'loadedRevision') ||
+			(isUint(task.savedRevision) && task.savedRevision === task.loadedRevision);
 		function all(value) { return keys.every(function(k) { return parts[k] === value; }); }
-		if (task.state === 'loaded' && task.loadedVerified && all('verified')) {
+		if (task.state === 'loaded' && task.loadedVerified === true && all('verified') &&
+			serviceKnown && originalMatches && versionsMatch && !task.failure && !protectedNow &&
+			(!own(task, 'rollback') || task.rollback === 'not_required')) {
 			row.stage = 'complete';
 			row.message = snapshot.serviceRunning === false ? '更新完成，原已停用' : '更新完成，五项回读一致';
 			row.next = 'none';
-		} else if (task.state === 'old_running' && task.rollback === 'restored' && all('restored')) {
+		} else if (task.state === 'old_running' && task.rollback === 'restored' && all('restored') &&
+			serviceKnown && originalMatches && !protectedNow) {
 			row.stage = 'restored';
 			row.message = snapshot.serviceRunning === false ? '已恢复原停用状态' : '已恢复原服务';
 			row.next = 'review';

@@ -825,4 +825,28 @@ function stripCommentsAndStrings(src) {
 	}
 })();
 
+// The extra preference is separate from the historical 18 controls and #67 flags.
+{
+	const key = 'ss_basic_xray_node_hot_switch';
+	const draftSession = Drafts.createDraftSession({savedKv: {ss_basic_dns_plan:'1'}});
+	draftSession.setIntent({field:'ss_basic_dns_plan', before:'1', after:'2', page:'#dns', scope:'dns.plan'});
+	const center = CC.createCronCoreCenter({kv:{ss_basic_mode:'2', ss_basic_type:'4'}, draftSession});
+	assert.equal(center.getCoreViewModel().draft[key], '0');
+	assert.equal(center.setCoreField(key, '1').diff.restartScope, 'full_restart');
+	assert.deepEqual(center.stageCoreToDraft().stagedFields, [key]);
+	const vm = center.getCoreViewModel();
+	assert.equal(vm.saved[key], '0');
+	assert.equal(vm.draft.ss_basic_shunt_hot_reload, '0');
+	assert.equal(vm.internalOptimizations.rows.length, 5);
+	assert.equal(draftSession.getDraftCount(), 2);
+	center.cancelCoreDraft();
+	assert.deepEqual(draftSession.getDiffModel().items.map(i=>i.field), ['ss_basic_dns_plan']);
+	for (const lifecycle of ['upgrade','post_clear','fresh_install']) {
+		const c = CC.createCronCoreCenter({kv:{[key]:'1', ss_basic_mode:'7'}, lifecycle});
+		const state = c.getCoreViewModel();
+		assert.equal(state.draft[key], lifecycle === 'fresh_install' ? '0' : '1');
+		assert.match(state.performance.items.find(x=>x.field === key).runtimeConditionNote, /分流模式/);
+	}
+}
+
 console.log('fss4_cron_core.js: ALL TESTS PASSED');

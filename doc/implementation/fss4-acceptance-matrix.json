@@ -633,7 +633,7 @@
         "tests/test_fss4_update.py",
         "tests/fss4_b32_live.js"
       ],
-      "notes": "Trusted read-only collection and five-segment query projection. Isolated installer registration and handoff checks. Full recovery remains simulated. Installer activation and device recovery not verified. Per-task receipts and reconstruction of a private recovery tree. Boot comparison and isolated recovery activation with replay checks."
+      "notes": "Trusted read-only collection and five-segment query projection. Isolated installer registration and handoff checks. Full recovery remains simulated. Installer activation and device recovery not verified. Per-task receipts and reconstruction of a private recovery tree. Boot comparison and isolated recovery activation with replay checks. Read back current enable intent and both Xray listeners separately from the historical receipt."
     },
     {
       "issue": 105,
@@ -687,7 +687,7 @@
         "tests/test_fss4_health.py",
         "tests/fss4_b32_live.js"
       ],
-      "notes": "Both storage schemas, identity checks, shared settings and server-side worker with isolated state. No production policy persistence or automatic cutover verified. Snapshot binding and transaction dispatch use isolated fixtures. Producer identity and generation-bound reconciliation."
+      "notes": "Both storage schemas, identity checks, shared settings and server-side worker with isolated state. No production policy persistence or automatic cutover verified. Snapshot binding and transaction dispatch use isolated fixtures. Producer identity and generation-bound reconciliation. Compare cycle start and file timestamps with both process generations."
     },
     {
       "issue": 85,
@@ -718,7 +718,7 @@
         "tests/fss4_b32_observation.js",
         "tests/fss4_b32_live.js"
       ],
-      "notes": "Component-only DNS readback and first-use confirmation model. No real import or activation verified. Dual listener ownership and ordered rule projection only. Cumulative traffic is deduplicated by current proxy outbound."
+      "notes": "Component-only DNS readback and first-use confirmation model. No real import or activation verified. Dual listener ownership and ordered rule projection only. Cumulative traffic is deduplicated by current proxy outbound. Check native stats-query output, shared tags, uptime and resident memory."
     },
     {
       "issue": 91,
@@ -750,7 +750,7 @@
         "tests/fss4_b32_observation.js",
         "tests/fss4_b32_terminal.js"
       ],
-      "notes": "Saved route prediction, keyed observations and cancellable probes using an offline provider. No on-device or end-client request verified. A router SOCKS control cannot attest a selected LAN path. Local HAR and a browser control cannot establish the LAN path."
+      "notes": "Saved route prediction, keyed observations and cancellable probes using an offline provider. No on-device or end-client request verified. A router SOCKS control cannot attest a selected LAN path. Local HAR and a browser control cannot establish the LAN path. Resolve both families independently and reject cached or mapped HAR evidence."
     },
     {
       "issue": 103,
@@ -778,7 +778,7 @@
         "tests/fss4_b32_custom_dns.js",
         "tests/test_fss4_dns_real_transport.py"
       ],
-      "notes": "DNS preflight, isolated replies, history and redacted export model. Same-origin history reads exercised offline. No commands or device logs verified. Local resolver preset checks use a test double. Session-only custom queries and first-hop evidence use isolated fixtures."
+      "notes": "DNS preflight, isolated replies, history and redacted export model. Same-origin history reads exercised offline. No commands or device logs verified. Local resolver preset checks use a test double. Session-only custom queries and first-hop evidence use isolated fixtures. Check answer ownership through bounded CNAME chains and isolate overlapping requests."
     },
     {
       "issue": 93,
@@ -2512,31 +2512,35 @@
         "unrelatedWrites": 0,
         "pending6": 41
       },
-      "observed": "untested in shell (SCOPE_DENIED pending #98)",
-      "diff": "pending_issue_98",
+      "observed": "schema1/2 mock registry: saveDownloads=0, syncJobs=1, unrelatedWrites=0, pending6=41",
+      "diff": "none_in_source",
       "evidence": {
         "sourceTests": [
-          "tests/fss4_change.js"
+          "tests/fss4_change.js",
+          "tests/test_fss4_profile.py",
+          "tests/fss4_subscribe.js"
         ],
         "runtimeEvidencePath": "",
         "hardwareEvidencePath": ""
       },
       "evidenceTests": [
-        "tests/fss4_change.js"
+        "tests/fss4_change.js",
+        "tests/test_fss4_profile.py",
+        "tests/fss4_subscribe.js"
       ],
       "verificationColumns": {
-        "schemaValidation": "untested",
-        "adapterUnit": "untested",
+        "schemaValidation": "pass",
+        "adapterUnit": "pass",
         "packagedRegression": "not_applicable",
         "hardware": "untested"
       },
       "layers": {
-        "source": "untested",
+        "source": "pass",
         "packaged": "not_applicable",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "notes": "Phase 2 #98 JS workbench (tests/fss4_subscribe.js) passes source and packaged checks; shell ss_fss4_change.sh mock scope still returns SCOPE_DENIED so S107-10 stays honestly untested at shell layer."
+      "notes": "S107-10 uses the restricted test plugin profile:A only. Sync enqueues one mock task and never reports a download or a loaded revision. Unregistered scopes still fail. No packaged executor or router credit."
     },
     {
       "id": "S107-11",
@@ -7317,17 +7321,18 @@
       "shuntPresets": 40
     },
     "liveAuditedNext40": {
-      "fullTotalDomControls": 347,
-      "fullNonButtonControls": 330,
+      "fullTotalDomControls": 348,
+      "fullNonButtonControls": 331,
       "fullButtonControls": 17,
       "fullBasicTablePairs": 91,
-      "liteTotalDomControls": 325,
-      "liteNonButtonControls": 308,
+      "liteTotalDomControls": 326,
+      "liteNonButtonControls": 309,
       "liteButtonControls": 17,
       "liteBasicTablePairs": 80,
       "liveDomVs3610Delta": {
-        "deltaCount": 7,
-        "explanation": "Live ASP DOM has 330 (Full) / 308 (Lite) non-button controls vs 323 (Full) / 301 (Lite) persisted 3.6.10 form-setting IDs; the exact +7 delta in both editions consists of 5 view-only status/log textareas, 1 file upload widget, and 1 modal UX checkbox.",
+        "deltaCount": 8,
+        "addedPersistedControls": ["ss_basic_xray_node_hot_switch"],
+        "explanation": "Live ASP DOM has 331 (Full) / 309 (Lite) non-button controls vs 323 (Full) / 301 (Lite) persisted 3.6.10 form-setting IDs; both editions add an opt-in Xray node hot-switch preference plus 5 view-only status/log textareas, 1 file upload widget, and 1 modal UX checkbox.",
         "nonPersistedControls": [
           "continue_add_box",
           "log_content1",
@@ -7860,9 +7865,9 @@
       {
         "id": "chnlist",
         "label": "国内常见",
-        "count": 115706,
-        "siteCount": 107927,
-        "ipCount": 7779,
+        "count": 115648,
+        "siteCount": 107865,
+        "ipCount": 7783,
         "policy": "direct",
         "located": "pass",
         "operable": "pass",
@@ -7884,8 +7889,8 @@
       {
         "id": "gfw",
         "label": "GFW 扩展",
-        "count": 6635,
-        "siteCount": 6635,
+        "count": 6666,
+        "siteCount": 6666,
         "ipCount": 0,
         "policy": "proxy",
         "located": "pass",

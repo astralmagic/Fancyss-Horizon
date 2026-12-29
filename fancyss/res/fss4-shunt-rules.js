@@ -68,6 +68,7 @@
 		ss_basic_shunt_default_dialer_node: 1,
 		ss_basic_shunt_default_dialer_node_identity: 1,
 		ss_basic_shunt_ingress_mode: 1,
+		ss_basic_shunt_hot_reload: 1,
 		ss_basic_shunt_rule_ts: 1,
 		ss_basic_shunt_rules: 1,
 		ss_basic_shunt_custom_presets: 1,
@@ -3408,6 +3409,10 @@
 			return {
 				route: 'rules',
 				pageId: ROUTE_PAGES.rules,
+				applyNotice: state.mode !== '7' ? '当前未启用分流模式，编辑仅保留为草稿。'
+					: (state.kv.ss_basic_shunt_hot_reload === '1'
+						? '保存仅更新草稿。预览并确认应用后，先核对路由和前置，再按条件热重载。不能复用时需确认完整重启。'
+						: '保存仅更新草稿。分流热重载未启用，预览并确认应用后需完整重启。'),
 				mode: state.mode,
 				activeMode7: state.mode === '7',
 				rules: ruleRows,
@@ -3858,6 +3863,7 @@
 				' | IPv6 有效序列：' + (pre.order6.length ? pre.order6.join(' -> ') : '（阻断/无）')));
 			preBox.appendChild(mkEl(doc, 'div', 'fss4-sr-meta',
 				'预检状态：' + (pre.canApply ? '可提交草稿' : ('已阻断：' + pre.blockingIssues.map(function(x) { return x.code; }).join(', ')))));
+			preBox.appendChild(mkEl(doc, 'div', 'fss4-sr-meta', vm.applyNotice));
 			var footerBtns = mkEl(doc, 'div', 'fss4-sr-row-actions');
 			footerBtns.appendChild(mkBtn(doc, '撤销分流草稿（零写入）', 'fss4-sr-btn', function() {
 				manager.discardAllShuntDrafts();

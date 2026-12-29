@@ -6,6 +6,40 @@
     function number(n) { return typeof n === 'number' && isFinite(n) && n >= 0 ? n : null; }
     function revisionId(n) { return number(n) !== null && n % 1 === 0 && n <= 9007199254740991; }
     function ready(n) { return n && typeof n.uid === 'string' && n.uid.trim() && n.valid === true && n.run === true; }
+    function uniqueNodes(nodes) {
+        var seen = Object.create(null);
+        return Array.isArray(nodes) && nodes.every(function(n) {
+            if (!n || typeof n.uid !== 'string' || !n.uid || n.uid !== n.uid.trim() || seen[n.uid] ||
+                n.valid !== true || typeof n.run !== 'boolean' || typeof n.shunt !== 'boolean' || (n.shunt && !n.run)) return false;
+            seen[n.uid] = true;
+            return true;
+        });
+    }
+    // Only carry identity and capabilities across the import/welcome boundary.
+    function savedImport(vm, saved, capability) {
+        var r = vm && vm.lastImportResult, ret = r && r.postImportReturn;
+        if (!ret || r.ok !== true || ret.isFirstTimeImport !== true || ret.requiresSeparateEnableConfirm !== true ||
+            ret.exitKeepsServiceStopped !== true || ret.serviceStarted !== false || ret.serviceRunning !== false ||
+            r.serviceStarted !== false || r.serviceRunning !== false || vm.serviceRunning !== false ||
+            !vm.rolesSnapshot || vm.rolesSnapshot.serviceRunning !== false || r.rolesUnchanged !== true ||
+            r.refsGraphVerified !== true || r.concurrentDraftsUntouched !== true || r.profilesCreated !== 0 ||
+            r.loadedRevision !== null || vm.loadedRevision !== null || r.savedRevision !== vm.savedRevision ||
+            !revisionId(r.savedRevision) || r.savedRevision < 1 || ['full','lite'].indexOf(vm.edition) < 0 ||
+            !Array.isArray(saved) || !saved.length || !Array.isArray(r.importedNodes) ||
+            saved.length !== r.importedCount || saved.length !== r.importedNodes.length || saved.length !== vm.savedNodeCount ||
+            saved.length !== ret.importedCount || saved.length !== r.writes || typeof capability !== 'function') return null;
+        var locators = Object.create(null), nodes = saved.map(function(n,i) {
+            var row = r.importedNodes[i];
+            if (!row || !n || !revisionId(n.locator) || !n.locator || locators[n.locator] || row.locator !== n.locator ||
+                row.uid !== n.uid || !/^manual:imp_[a-f0-9]+$/.test(n.uid) || String(row.protocolType) !== String(n.type)) return null;
+            locators[n.locator] = true;
+            var cap = capability(n.type,n.ss_obfs,vm.edition,false,
+                n.xray_use_json === '1' || n.v2ray_use_json === '1' || n.use_json === '1');
+            return cap && {uid:n.uid,valid:cap.save === true,run:cap.run,shunt:cap.shunt};
+        });
+        if (!uniqueNodes(nodes)) return null;
+        return {nodes:nodes,revision:r.savedRevision,enabled:false};
+    }
     function choices(nodes) {
         var counts = Object.create(null);
         nodes = Array.isArray(nodes) ? nodes : [];
@@ -31,8 +65,10 @@
         function imported(r) {
             if (!pending || !r || r.handle !== pending.handle || r.state !== 'saved_only' ||
                 r.enabled !== false || r.previousRevision !== revision || !revisionId(r.savedRevision) ||
-                r.savedRevision <= revision || !Array.isArray(r.nodes)) return false;
-            if (choices(r.nodes).run.length !== r.nodes.filter(ready).length) return false;
+                r.savedRevision !== revision + 1 || !uniqueNodes(r.nodes) || r.nodes.length !== pending.count ||
+                (r.serviceStarted !== undefined && r.serviceStarted !== false) ||
+                (r.serviceRunning !== undefined && r.serviceRunning !== false) ||
+                (r.rolesUnchanged !== undefined && r.rolesUnchanged !== true)) return false;
             nodes = copy(r.nodes); revision = r.savedRevision;
             cancel(); return true;
         }
@@ -62,12 +98,19 @@
     function overview(x) {
         var live = x.loaded || {}, rev = revisionId(live.revision) ? live.revision : null,
             saved = revisionId(x.savedRevision) ? x.savedRevision : null;
-        var pending = rev !== null && saved !== null && rev !== saved;
-        var state = x.startFailed === true ? 'failed' : x.running === false ? 'stopped' :
+        var unsafe = (rev !== null && (saved === null || rev > saved)) ||
+            (x.guardState !== undefined && x.guardState !== 'unchanged') ||
+            (x.externalDrift !== undefined && x.externalDrift !== false) ||
+            (x.startFailed !== undefined && typeof x.startFailed !== 'boolean') ||
+            (live.loadedVerified !== undefined && live.loadedVerified !== true);
+        if (unsafe) rev = null;
+        var pending = rev !== null && saved !== null && rev < saved;
+        var state = x.startFailed === true ? 'failed' : unsafe ? 'unknown' : x.running === false ? 'stopped' :
             x.running === true && rev !== null ? 'running' : 'unknown';
         var verified = state === 'running', seen = Object.create(null), count = 0, invalid = 0;
         if (!verified) live = {};
         var rows = !verified || !Array.isArray(live.services) ? [] : live.services.map(function(r,i) {
+            if (!r || typeof r !== 'object') r = {invalid:true};
             if (r.invalid) invalid++;
             function leg(v) {
                 if (!v || !v.tag) return null;
@@ -128,9 +171,15 @@
             p.rules > 8192 || p.outbounds > p.rules) return null;
         var view = {owner:p.listenerOwner,order:p.order,rules:p.rules,outbounds:p.outbounds,
             sampledAt:p.sampledAt,clientVerified:false,writes:0}, v=p.traffic, s=p.samples;
+        if (p.listenerOwner && p.metrics && revisionId(p.metrics.uptime) && revisionId(p.metrics.rssKiB)) {
+            view.metrics = {uptime:p.metrics.uptime,rssKiB:p.metrics.rssKiB};
+        }
         if (p.order === 'matched' && v && revisionId(v.targets) && v.targets > 0 && v.targets <= p.outbounds &&
             revisionId(v.upload) && revisionId(v.download)) {
             view.traffic = {targets:v.targets,upload:v.upload,download:v.download};
+            if (revisionId(v.shared) && v.shared <= v.targets && v.shared <= p.rules-v.targets) {
+                view.traffic.shared = v.shared;
+            }
         }
         if (p.listenerOwner && s && ['daemon','serve'].indexOf(s.source) >= 0 && revisionId(s.at) &&
             s.at <= p.sampledAt && p.sampledAt-s.at < 10) {
@@ -141,5 +190,5 @@
         }
         return view;
     }
-    return {runtimeReadback:runtimeReadback,choices:choices,start:start,overview:overview,toggle:toggle,dnsReadback:dnsReadback};
+    return {savedImport:savedImport,runtimeReadback:runtimeReadback,choices:choices,start:start,overview:overview,toggle:toggle,dnsReadback:dnsReadback};
 }));

@@ -26,6 +26,7 @@ async function run(){
             fs.writeFileSync(root+file,body,{mode:0o600});
         }
         put('/var/run/status-tool.pid','81');
+        put('/proc/stat','btime '+(Math.floor(Date.now()/1000)-100)+'\n');
         put('/proc/81/stat','81 (status-tool) '+'1 '.repeat(20));
         fs.symlinkSync('/jffs/.koolshare/bin/status-tool',root+'/proc/81/exe');
         put('/proc/81/cmdline',['status-tool','daemon','--state-file','/tmp/upload/ss_status_daemon.json',
@@ -36,21 +37,23 @@ async function run(){
             const out=cp.execFileSync('busybox',['ash','-c',[
                 '. fancyss/scripts/ss_fss4_runtime.sh',
                 '. fancyss/scripts/ss_fss4_status_read.sh',
-                'fss4_rt_owner() { echo bound; }',
+                'fss4_rt_owner() { echo "proc 1 11 22"; }',
                 'fss4_rt_compare() { return 1; }',
                 'fss4_runtime_read jq "$FSS4_TEST_ROOT"'
             ].join('\n')],{encoding:'utf8',env:{...process.env,FSS4_TEST_MODE:'1',FSS4_TEST_ROOT:root}});
             assert.doesNotMatch(out,/private|127\.0|status-tool/);
             return O.runtimeReadback(JSON.parse(out)).samples;
         };
-        put(state,JSON.stringify({results:[good,{name:'china',ok:false,status_code:0}]}));
+        put(state,JSON.stringify({updated_at_ms:Date.now(),results:[good,{name:'china',ok:false,status_code:0}]}));
         let view=readSamples();
         assert.equal(view.source,'daemon');
         assert.equal(view.china,'failed');
         assert.equal(view.foreign4,'ok');
         assert.equal(view.foreign6,'unknown');
-        put(state,JSON.stringify({results:[good,good]}));
+        put(state,JSON.stringify({updated_at_ms:Date.now(),results:[good,good]}));
         assert.equal(readSamples().foreign4,'unknown');
+        put(state,JSON.stringify({updated_at_ms:Date.now()-11000,results:[good]}));
+        assert.equal(readSamples(),undefined);
         fs.utimesSync(root+state,1,1);
         assert.equal(readSamples(),undefined);
     }finally{ fs.rmSync(root,{recursive:true,force:true}); }

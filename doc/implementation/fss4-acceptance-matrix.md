@@ -46,7 +46,7 @@ Registered in `.github/workflows/build-release.yml` inside the existing `fss4-te
 
 1. Deterministic digest reproducibility & completeness for all 32 matrix entries, 4 scale tiers (Full/Lite), `shunt_ceiling`, `r12_baseline`, and all 10 Phase 0 method envelopes.
 2. Live shell verification of all 28 applicable lifecycle KVs + `r12_baseline` through real `ss_fss4_snapshot.sh`, and `shunt_ceiling` valid 8-hop vs 9-hop `CHAIN_DEPTH` & `CHAIN_CYCLE` through real `ss_fss4_refs.sh`.
-3. Live 4-package field & preset audit using `build.sh`'s real `gen_folder` Lite pruning (via `tests/fss4_nav.js::stagePackages()`), auditing 9 vs 6 protocols, 22 Full-only controls matching `FULL_ONLY_FIELDS`, the `+7` non-persisted DOM control delta (`330/308` live non-button controls vs `323/301` persisted form IDs), per-preset coverage for all 40 `SHUNT_PRESET_MANIFEST` entries (`located`/`operable`/`commit`/`recovery`), 0 stranded controls, and 0 duplicate active IDs.
+3. Live 4-package field & preset audit using `build.sh`'s real `gen_folder` Lite pruning (via `tests/fss4_nav.js::stagePackages()`), auditing 9 vs 6 protocols, 22 Full-only controls matching `FULL_ONLY_FIELDS`, one additional persisted Xray node hot-switch preference and seven non-persisted controls (`331/309` live non-button controls vs `323/301` persisted form IDs), per-preset coverage for all 40 `SHUNT_PRESET_MANIFEST` entries (`located`/`operable`/`commit`/`recovery`), 0 stranded controls, and 0 duplicate active IDs.
 4. Strict JSON validation (duplicate-key rejection), on-disk existence check for every referenced test across all 30 sub-issues and 80 Phase 0 cases (`S106-01..S109-20`), full 7-field matrix/case schema check, and anti-inflation enforcement across all 29 `#93` predecessors (P0 + P1), 80 cases, scenarios, decisions, cross-page checks, 32 lifecycle rows, and 16 performance benchmark cells.
 5. Recursive secret scan (strict RFC 5737 + base64 decode) across all generated datasets and matrix documents, plus `sanitize_record` redaction checks.
 
@@ -78,7 +78,7 @@ Allowed status values are strictly `pass`, `fail`, `untested`, and `not_applicab
 | Phase 4 (`#93` release gate; PR1 scaffold + cross-page CI pass) | 1 untested | 1 untested | 1 untested | 1 untested |
 | **Total (30 sub-issues)** | **24 pass / 6 untested** | **22 pass / 2 N/A / 6 untested** | **30 untested** | **30 untested** |
 
-Note: Within the 80 Phase 0 cases, `S107-10` (`profile:A` save/sync) remains honestly marked `untested` for the shell executor (`ss_fss4_change.sh` mock scope) even though the `#98` JS workbench (`tests/fss4_subscribe.js`) passes; `S108-05..08` / `S108-20` mark `packaged: "not_applicable"` because live DNS/shunt execution exercises unpackaged mock executors (`ss_fss4_dns.sh`/`ss_fss4_shunt.sh`).
+S107-10 now passes the source replay in both schemas. The test registers only `profile:A` through the #107 router. Save changes only the watched weekday and queues nothing. Sync persists one restricted job, preserves the IPv6 draft (41) and does not advance loadedRevision. Unregistered scopes, cross-profile edits and stale previews fail closed. The fixture under `tests/fixtures` is excluded from packages. Device behavior remains untested. The same package exception applies to `S108-05..08` / `S108-20` because live DNS/shunt execution exercises unpackaged mock executors (`ss_fss4_dns.sh`/`ss_fss4_shunt.sh`).
 
 Release Gate Verdict: **`BLOCKED`** (`phase3_incomplete`, `real_router_hardware_untested`, `performance_thresholds_unconfirmed`).
 
@@ -157,6 +157,18 @@ Fill in only after authorized real-device execution; redact all credentials, rea
 | #103 | `b35-custom` 验证自定义域名按需发送、类型切换和迟到拒收。后端测试验证会话、查询代次和 dnsmasq 转发归属。 | 对照 A 与 AAAA、缓存、超时和无记录。仅已启用专用日志且能按序号与来源端口唯一关联时显示首跳类别。无日志时上游未知。断开 WS 后不得降级传参或重放。 |
 
 生产自动切换与安装目录恢复执行器继续留在包外。设备运行、性能对照和发布状态须以另行验收结果为准。
+
+#### Batch 3.6 复审
+
+每包 84 项导航和 47 条跨页用例，四包合计 336 项导航和 188 次跨页验证。本轮增加 5 条离线用例。各项的实机结果仍待记录，沿用上表的设备、单包摘要、存储和恢复证据要求。
+
+| 任务 | 离线用例 | 设备核对与判定 |
+| --- | --- | --- |
+| #126 | `b36-install` | 核对原启停和当前开关，分别记录 803 与 Xray 双端口的归属。注入外来监听或中途变更后不得报告稳定。需另测管理通信及业务访问。 |
+| #83 | `b36-fresh` | 重启采集器或核心，保留此前十秒内的文件。旧轮次、仅刷新文件时间或启动时间不明时应显示未知。新一轮分别记录国内、国外 IPv4、IPv6。 |
+| #85 | `b36-metrics` | 核对原生 stats-query 的就绪标志与计数。两条规则共用标签只算一次，直连及无关标签不计入。与同进程运行秒数、驻留内存对照，区分零和未知。 |
+| #91 | `b36-dual` | 用同一设备和端口对照 IPv4 与 IPv6，分别核对入口、规则、前置、落地与停止原因。换端口后清除旧结果。已保存预测不能代替已加载或终端实测。 |
+| #103 | `b36-alias` | 核对直接回答、多跳 CNAME、循环、空回答和无关域名。快速切换 A 与 AAAA，旧回包不得覆盖新请求或提前解锁。只记录跳数和同族记录数。 |
 
 #### 同机对照数据
 

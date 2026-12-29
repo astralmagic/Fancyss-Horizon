@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const M = require('../fancyss/res/fss4-diagnostics');
 const R=require('../fancyss/res/fss4-routes');
 const epoch=R.makeEpoch();
-const snapshot={epoch,snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
+const snapshot={epoch,loadedEvidence:{...epoch,verified:true,readback:true},snapshotId:'R12',schema:2,nodes:[{locator:1,uid:'N:1',identity:'n1',source:'N',type:4,state:'ready'}],
     refs:['system','fallback'].map(role=>({owner:role==='system'?'sys':'def',role,family:'both',binding:'fixed',uid:'N:1',locator:1,active:true,front:'inherit',frontUid:null})),
     rules:[],kv:{ss_basic_mode:'7'},acl:{mainMode:7,rows:[]},capabilities:{udp:true,ext:true,mangle:true}};
 const det=R.computeRoutesCompileDetailed(R.makeCompileData({view:'loaded'}),snapshot);
@@ -14,6 +14,19 @@ assert.ok(route.canProbe);
 const client={query:req,route,kind:'client',result:'ok',samePath:true,at:100};
 const view=(c,now=101)=>M.inspect(req,table,{client:c},now,50);
 assert.equal(view(client).clientVerified,true);
+assert.equal(view({...client,route:{...route,loaded:false}}).client,'expired');
+assert.equal(view({...client,route:{...route,revision:999}}).client,'expired');
+const original=JSON.stringify(req);
+const dual=M.inspectBoth(req,table,{'4':{client},'6':{client}},101,50);
+assert.deepEqual(dual.map(v=>v.family),['4','6']);
+assert.equal(dual[0].client,'ok');
+assert.notEqual(dual[1].client,'ok');
+assert.equal(dual[0].route.label,'fallback');
+assert.equal(JSON.stringify(req),original);
+assert.equal(M.inspectBoth({...req,device:{...req.device,address:'192.0.2.2'}},table),null);
+assert.equal(M.inspectBoth({...req,device:{...req.device,domain:'::1'}},table),null);
+assert.ok(M.inspectBoth({...req,epoch:{...epoch,wanEpoch:42}},table).every(v=>v.route.error==='STALE_TABLE'));
+assert.ok(M.inspectBoth(req,{...table,view:'saved'},{'4':{client}},101,50).every(v=>v.client==='unknown'));
 assert.equal(view({...client,kind:'foreign4'}).clientVerified,false);
 assert.equal(view({...client,samePath:false}).client,'limited');
 assert.equal(view(client,150).client,'expired');
@@ -73,3 +86,26 @@ async function probes() {
     assert.equal(await M.createProbe(()=>Promise.reject(new Error('offline')),current).run(),'failed');
 }
 probes().then(()=>console.log('PASS #91 single-flight probe')).catch(e=>{console.error(e);process.exitCode=1;});
+
+for(const change of [{family:'6'},{status:'blocked'},{reason:'WAN6_PENDING'},{canProbe:false},{label:'not_entered'}]) {
+    const mismatch={...client,route:{...route,...change}};
+    assert.equal(view(mismatch).client,'expired');
+    const flow=M.session(), task=flow.begin(req,table,99);
+    assert.equal(flow.receive({...mismatch,kind:'request',id:task.id},req,table,101),false);
+    assert.ok(flow.receive({...reply,id:task.id},req,table,101));
+    assert.equal(flow.receive({...reply,id:task.id},req,table,101),false);
+}
+for(const change of [{verified:false},{readback:false},{runEpoch:42},{wanEpoch:42},{bootId:'other'},{loadedRevision:11}]) {
+    const stale={...table,loadedEvidence:{...snapshot.loadedEvidence,...change}};
+    assert.equal(M.trace(req,stale).loaded,false);
+    assert.equal(M.session().begin(req,stale,101),null);
+    assert.equal(M.inspect(req,stale,{client},101,50).clientVerified,false);
+}
+const predicted=R.computeRoutesCompileDetailed(R.makeCompileData({view:'loaded'}),{...snapshot,loadedEvidence:null}).table;
+assert.equal(predicted.evidence,'predicted');
+const request=R.makeTraceData({tableId:predicted.tableId});
+assert.ok(M.inspectBoth(request,predicted,{},101,50).every(v=>!v.route.loaded && !v.route.canProbe));
+assert.deepEqual(M.aggregate([{...row,epoch},{...row,epoch:{...epoch,runEpoch:42},at:2,up:99},
+    {...row,tag:'old'}],epoch),{targets:1,upload:0,download:5});
+assert.equal(M.aggregate([row,{...row,up:3}]).upload,null);
+console.log('PASS #91 loaded evidence and sample isolation');

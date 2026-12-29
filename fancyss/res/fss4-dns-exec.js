@@ -533,6 +533,19 @@
 		return typeof s === 'string' && IPV4_SHAPE_RE.test(s);
 	}
 
+	// Unspecified domains can use the offline fixture. Explicit answers must supply their own A data.
+	function nodeAddresses(answer, key) {
+		if (!isObj(answer)) return [];
+		var values = own(answer, key) ? answer[key] : answer[key.toLowerCase()];
+		if (!Array.isArray(values)) return [];
+		if (key !== 'A') return values;
+		return values.filter(function(ip) {
+			return isIpv4Shape(ip) && ip.split('.').every(function(part) {
+				return Number(part) <= 255 && String(Number(part)) === part;
+			});
+		});
+	}
+
 	function isValidDomain(s) {
 		if (typeof s !== 'string') return false;
 		if (s.indexOf(':') !== -1 || isIpv4Shape(s)) return false;
@@ -1033,7 +1046,7 @@
 		var dDomains = uniqueSorted(dDomList);
 		var gfail = Array.isArray(sx.groupFail) ? sx.groupFail.map(function(x) { return strVal(x, ''); }) : [];
 		var pa = isObj(sx.precheckAnswers) ? sx.precheckAnswers : {};
-		var ans = isObj(sx.answers) ? sx.answers : {};
+		var ans = isObj(sx.answers) ? sx.answers : (isObj(sx.resolve) ? sx.resolve : {});
 		var wan6Ready = boolVal(sx.wan6Ready, true);
 
 		var noADom = null;
@@ -1042,15 +1055,12 @@
 		for (i = 0; i < dDomains.length; i++) {
 			d = dDomains[i];
 			checked++;
-			var pa0 = own(pa, d) ? pa[d] : (own(ans, d) ? ans[d] : null);
-			var po = pa0 === null ? {A: ['192.0.2.10'], AAAA: []} : (isObj(pa0) ? pa0 : {A: [], AAAA: []});
-			var al = own(po, 'A') ? (Array.isArray(po.A) ? po.A : []) : ['192.0.2.10'];
-			var aal = Array.isArray(po.AAAA) ? po.AAAA : (Array.isArray(po.aaaa) ? po.aaaa : []);
-			var an = al.length;
-			var aan = aal.length;
+			var po = own(pa, d) ? pa[d] : (own(ans, d) ? ans[d] : {A: ['192.0.2.10']});
+			var an = nodeAddresses(po, 'A').length;
+			var aan = nodeAddresses(po, 'AAAA').length;
 			if (noADom === null && cand.nodeV4Only && an === 0) {
 				noADom = d;
-			} else if (badDom === null && (po.ok === false || (an === 0 && aan === 0) || (an === 0 && wan6Ready === false))) {
+			} else if (badDom === null && (!isObj(po) || po.ok === false || (an === 0 && aan === 0) || (an === 0 && wan6Ready === false))) {
 				badDom = d;
 			}
 		}
@@ -1594,16 +1604,16 @@
 			var dr = domainRecords[i];
 			if (!hasItem(dr.roles, 'node') && !hasItem(dr.roles, 'front')) continue;
 			var ao = isObj(ansMap[dr.domain]) ? ansMap[dr.domain] : {};
-			var hasA = own(ao, 'A');
-			var aList = Array.isArray(ao.A) ? ao.A : (Array.isArray(ao.a) ? ao.a : []);
-			var aaaaList = Array.isArray(ao.AAAA) ? ao.AAAA : (Array.isArray(ao.aaaa) ? ao.aaaa : []);
-			var noA = hasA && aList.length === 0 && nodeV4Only;
-			var bothEmpty = hasA && aList.length === 0 && aaaaList.length === 0;
-			var prefFam = (aList.length > 0 || !hasA) ? 'A' : (aaaaList.length > 0 ? (nodeV4Only ? 'none' : 'AAAA') : 'none');
+			var answered = own(ansMap, dr.domain);
+			var aList = nodeAddresses(ao, 'A');
+			var aaaaList = nodeAddresses(ao, 'AAAA');
+			var noA = answered && aList.length === 0 && nodeV4Only;
+			var bothEmpty = answered && aList.length === 0 && aaaaList.length === 0;
+			var prefFam = (aList.length > 0 || !answered) ? 'A' : (aaaaList.length > 0 ? (nodeV4Only ? 'none' : 'AAAA') : 'none');
 			nodeAvailability[dr.domain] = {
 				domain: dr.domain,
 				preferredFamily: prefFam,
-				query: (nodeV4Only || aList.length > 0 || !hasA) ? 'A' : 'AAAA',
+				query: (nodeV4Only || aList.length > 0 || !answered) ? 'A' : 'AAAA',
 				reuseCachedAAAA: !nodeV4Only,
 				dropAAAA: nodeV4Only,
 				unavailable: noA || bothEmpty,
@@ -2590,7 +2600,7 @@
 			keepOldAttempts: true,
 			buildPayload: function(pl) { return pl; },
 			applyEffect: function(s, item, wan6Ready) {
-				s.runtime6 = (wan6Ready || item.needsWan6 !== true) ? 'ready' : 'pending';
+				s.runtime6 = wan6Ready ? 'ready' : 'pending';
 			}
 		},
 		dns_reload: {
@@ -2750,9 +2760,10 @@
 			}
 		}
 		if (retryDelays.length === 0) retryDelays = RETRY_BACKOFF_SCHEDULE.slice();
-		var wan6Ready = cin.wan6Ready === false ? false : true;
-		var curVer = numVal(cin.currentVersion, 0);
-		var curWan = numVal(cin.wanEpoch, 0);
+		var wan6Ready = cin.wan6Ready === true;
+		var curVer = cin.currentVersion;
+		var curWan = cin.wanEpoch;
+		var bound = isUint(curVer) && isUint(curWan);
 		var curTableId = (typeof cin.tableId === 'string' && cin.tableId !== '') ? cin.tableId : null;
 		var drainQueue = cin.drainQueue !== false;
 
@@ -2781,14 +2792,26 @@
 		var seenItemKeys = Object.create(null);
 
 		function tableIdMatches(evTableId) {
-			if (curTableId === null) return true;
+			if (curTableId === null) return evTableId === null || evTableId === undefined || evTableId === '';
 			if (typeof evTableId !== 'string' || evTableId === '') return false;
 			return evTableId === curTableId;
 		}
 
+		var generation = {version: curVer, wanEpoch: curWan, tableId: curTableId};
+		function current(item) {
+			return bound && isObj(item) && item.version === curVer && item.wanEpoch === curWan && tableIdMatches(item.tableId);
+		}
+
+		function remember(id) {
+			if (s.seenGeneration && !current(s.seenGeneration)) s.seenEventIds = [];
+			s.seenGeneration = generation;
+			s.seenEventIds.push(id);
+			if (s.seenEventIds.length > 64) s.seenEventIds = s.seenEventIds.slice(-64);
+		}
+
 		function findOldAttempts(q, eid) {
 			for (var qi = 0; qi < q.length; qi++) {
-				if (q[qi] && q[qi].id === eid) return numVal(q[qi].attempts, 0);
+				if (current(q[qi]) && q[qi].id === eid) return numVal(q[qi].attempts, 0);
 			}
 			return 0;
 		}
@@ -2832,7 +2855,7 @@
 			var vMatch = typeof eo.version === 'number' && eo.version === curVer;
 			var wMatch = typeof eo.wanEpoch === 'number' && eo.wanEpoch === curWan;
 			var tMatch = tableIdMatches(eo.tableId);
-			var isCur = vMatch && wMatch && tMatch;
+			var isCur = bound && vMatch && wMatch && tMatch;
 
 			report.processed++;
 			if (nt === 'disable' || nt === 'user_close') {
@@ -2844,8 +2867,7 @@
 					s.enabled = false;
 					if (nt === 'user_close') s.userClosed = true;
 					s.queue = [];
-					s.seenEventIds.push(eid);
-					if (s.seenEventIds.length > 64) s.seenEventIds = s.seenEventIds.slice(s.seenEventIds.length - 64);
+					remember(eid);
 					report.cancelled += ql;
 					report.accepted++;
 					report.cancelEvents++;
@@ -2861,7 +2883,7 @@
 					writes: 0,
 					duplicateRules: 0
 				});
-			} else if (hasItem(s.seenEventIds, eid)) {
+			} else if ((!s.seenGeneration || current(s.seenGeneration)) && hasItem(s.seenEventIds, eid)) {
 				report.duplicates++;
 			} else {
 				var item = makeItem(nt, eid, eo);
@@ -2869,8 +2891,7 @@
 					report.discarded++;
 					report.discardedEvents.push({id: eid, type: nt, code: 'STALE_EVENT_DISCARDED', writes: 0, duplicateRules: 0});
 				} else {
-					s.seenEventIds.push(eid);
-					if (s.seenEventIds.length > 64) s.seenEventIds = s.seenEventIds.slice(s.seenEventIds.length - 64);
+					remember(eid);
 					report.accepted++;
 					if (s.enabled && !s.userClosed) {
 						if (nt === 'wan6_defer') s.runtime6 = 'pending';
@@ -2897,13 +2918,14 @@
 			var keep = [];
 			for (i = 0; i < s.queue.length; i++) {
 				var qiItem = s.queue[i];
-				var itemCur = qiItem.version === curVer && qiItem.wanEpoch === curWan && tableIdMatches(qiItem.tableId);
+				var itemCur = current(qiItem) && !(qiItem.type === 'sub_domain' && qiItem.payload &&
+					hasItem(s.removedSources, qiItem.payload.sourceId));
 				if (!itemCur) {
 					report.discarded++;
-					report.discardedEvents.push({id: qiItem.id, type: qiItem.type, code: 'STALE_EVENT_DISCARDED', writes: 0, duplicateRules: 0});
+					report.discardedEvents.push({id: qiItem && qiItem.id, type: qiItem && qiItem.type, code: 'STALE_EVENT_DISCARDED', writes: 0, duplicateRules: 0});
 				} else if (s.enabled === false || s.userClosed === true) {
 					report.cancelled++;
-				} else if ((qiItem.needsWan6 === true || qiItem.type === 'wan6_apply') && !wan6Ready) {
+				} else if ((qiItem.needsWan6 === true || qiItem.type === 'wan6_apply' || qiItem.type === 'wan6_wait') && !wan6Ready) {
 					keep.push(mergeObj(qiItem, {status: 'waiting'}));
 					report.deferred++;
 				} else if (numVal(qiItem.nextAtSec, 0) > nowSec) {

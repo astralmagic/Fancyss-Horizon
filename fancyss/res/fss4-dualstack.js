@@ -3003,7 +3003,7 @@
 		var initPolicy6 = opts.policy6 || (String(safeInitKv.ss_basic_proxy_ipv6_priority || '') === 'override' ? 'override' : 'fallback');
 		var initResolver = opts.resolver === 'smart' ? 'smart' : (String(safeInitKv.ss_basic_dns_plan || '1') === '2' ? 'smart' : 'china');
 		var initNodeV4Only = opts.nodeV4Only !== undefined ? Boolean(opts.nodeV4Only) : String(safeInitKv.ss_basic_node_ipv4_only || '0') === '1';
-		var initHotReload = opts.hotReloadEnabled !== undefined ? Boolean(opts.hotReloadEnabled) : String(safeInitKv.ss_basic_shunt_hot_reload || '1') !== '0';
+		var initHotReload = opts.hotReloadEnabled !== undefined ? Boolean(opts.hotReloadEnabled) : String(safeInitKv.ss_basic_shunt_hot_reload) === '1';
 
 		var initFallback = isObj(opts.fallback) ? deepClone(opts.fallback) : (function() {
 			var raw = trim(safeInitKv.ss_basic_shunt_default_node || '');
@@ -5494,9 +5494,10 @@
 		function renderRuntimePlanBox(wrap, plan) {
 			var box = mkEl(doc, 'div', 'fss4-ds-card');
 			box.setAttribute('data-fss4-ds-section', 'runtime-plan');
+			box.appendChild(mkEl(doc, 'div', 'fss4-ds-meta', '保存仅更新草稿。预览并确认应用后，按任务号查验加载结果。'));
 			box.appendChild(mkEl(doc, 'h4', 'fss4-ds-subtitle', '#124 最小运行变更清单（热更新 vs 完整重启）'));
 			var modeText = plan.reloadMode === 'full_restart' ? '需要完整重启插件 (full_restart)'
-				: (plan.reloadMode === 'hot_reload' ? '支持热重载 (hot_reload)' : '无运行态对象变更 (none)');
+				: (plan.reloadMode === 'hot_reload' ? '可尝试热重载 (hot_reload)' : '无运行态对象变更 (none)');
 			box.appendChild(mkEl(doc, 'div', plan.fullRestartRequired ? 'fss4-ds-warn' : 'fss4-ds-meta',
 				'预计动作：' + modeText +
 				' · DNS 联动重载：' + (plan.dnsReloadRequired ? '是' : '否') +
@@ -5846,6 +5847,9 @@
 						manager.setEditorIpv6({ipv6_mode: 'reject'});
 						notifyChange();
 					}, {'data-fss4-ds-action': 'fix-l3-v6-reject'}));
+					col6.appendChild(mkBtn(doc, '前往 #config 补配 IPv6 地址', 'fss4-ds-btn', function() {
+						if (onNavigate) onNavigate('#config', {source: 'dual', 'return': 'rules'});
+					}, {'data-fss4-ds-action': 'goto-config-l3-v6'}));
 				}
 				if (Array.isArray(ed.ipv6.warnings)) {
 					for (var w6i = 0; w6i < ed.ipv6.warnings.length; w6i++) {
@@ -5939,6 +5943,9 @@
 								manager.fixL3Ipv6BlockToReject(tgt);
 								notifyChange();
 							}, {'data-fss4-ds-action': 'fix-l3-d4-reject', 'data-fss4-ds-remediation': bIss.remediationAction}));
+							alertRow.appendChild(mkBtn(doc, '前往 #config 补配 IPv6 地址', 'fss4-ds-btn', function() {
+								if (onNavigate) onNavigate('#config', {source: 'dual', 'return': 'dual'});
+							}, {'data-fss4-ds-action': 'goto-config-l3-v6'}));
 						}
 						preBlk.appendChild(alertRow);
 					}(vm.precheck.blockingIssues[bi]));

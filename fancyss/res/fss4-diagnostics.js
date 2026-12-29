@@ -7,20 +7,23 @@
         if (!Routes.checkTraceRequestData(req)) return {error:'INVALID_REQUEST'};
         var r = Routes.computeRoutesTraceModel(req, table);
         if (r.__fault) return {error:r.__fault.code};
-        var status = Routes.traceStatus(r), loaded = table.view === 'loaded' && req.epoch.loadedRevision !== null;
+        // A request for the loaded view can still compile to a prediction.
+        var status = Routes.traceStatus(r), requested = table.view === 'loaded';
+        var loaded = requested && r.evidence === 'loaded' && req.epoch.loadedRevision <= req.epoch.savedRevision &&
+            Routes.loadedOk(table,{view:table.view,epoch:req.epoch});
         var path = r.entered ? r.path : [];
         return {status:status, reason:r.reason, label:Routes.traceResultLabel(r),
             acl:r.aclId, rule:r.entered ? r.ruleId : null, path:path, source:r.source,
-            action:r.action, family:r.family, loaded:loaded, revision:loaded ? req.epoch.loadedRevision : req.epoch.savedRevision,
+            action:r.action, family:r.family, loaded:loaded, revision:requested ? req.epoch.loadedRevision : req.epoch.savedRevision,
             prediction:true, canProbe:loaded && status === 'matched' && ['proxy','direct'].indexOf(r.action) >= 0,
             repair:!r.entered ? 'acl' : r.action === 'blocked' ? 'roles' : r.source === 'system' ? 'failover' : 'rules'};
     }
     function key(req, route) {
-        return Routes.canon([req,route.acl,route.rule,route.action,route.path,route.source]);
+        return Routes.canon([req,route]);
     }
     function inspect(req, table, observations, now, maxAge) {
         var r = trace(req,table);
-        var view = {route:r, installed:'unknown', request:'not_started', client:'unknown', writes:0};
+        var view = {route:r, installed:'unknown', request:'not_started', client:'unknown', clientVerified:false, writes:0};
         if (r.error || !r.loaded) return view;
         ['installed','request','client'].forEach(function(name) {
             var s = observations && observations[name];
@@ -34,18 +37,35 @@
         view.clientVerified = view.client === 'ok';
         return view;
     }
-    function aggregate(rows) {
+    // Resolve both families against one snapshot. Do not infer either leg
+    // from the other, or reinterpret an IP literal as a domain.
+    function inspectBoth(req,table,observations,now,maxAge) {
+        if (!Routes.checkTraceRequestData(req) || !table || req.device.address !== null ||
+            !req.device.domain || /^[0-9.]+$/.test(req.device.domain) || req.device.domain.indexOf(':') !== -1) return null;
+        return ['4','6'].map(function(family) {
+            var dev = {};
+            Object.keys(req.device).forEach(function(k) { dev[k] = req.device[k]; });
+            dev.family = family;
+            var query = {tableId:req.tableId,epoch:req.epoch,device:dev};
+            var view = inspect(query,table,observations && observations[family],now,maxAge);
+            return {family:family,route:view.route,installed:view.installed,request:view.request,client:view.client};
+        });
+    }
+    function aggregate(rows, epoch) {
         var byTag = Object.create(null), count = 0, up = 0, down = 0;
-        (rows || []).forEach(function(row) {
-            if (!row || !row.tag) return;
+        // Never mix counters from a different run or an unbound sample.
+        (Array.isArray(rows) ? rows : []).forEach(function(row) {
+            if (!row || typeof row.tag !== 'string' || !row.tag.trim() || !Routes.isUint(row.at) ||
+                Routes.canon(row.epoch) !== Routes.canon(epoch)) return;
             if (!byTag[row.tag]) count++;
             var prev = byTag[row.tag];
             if (!prev || row.at > prev.at) byTag[row.tag] = row;
+            else if (row.at === prev.at && (row.up !== prev.up || row.down !== prev.down)) byTag[row.tag] = {at:row.at};
         });
         Object.keys(byTag).forEach(function(tag) {
             var r = byTag[tag];
-            up = up !== null && Routes.isUint(r.up) ? up + r.up : null;
-            down = down !== null && Routes.isUint(r.down) ? down + r.down : null;
+            up = up !== null && Routes.isUint(r.up) && Routes.isUint(up + r.up) ? up + r.up : null;
+            down = down !== null && Routes.isUint(r.down) && Routes.isUint(down + r.down) ? down + r.down : null;
         });
         return {targets:count, upload:count ? up : null, download:count ? down : null};
     }
@@ -70,10 +90,11 @@
             expire(now);
             if (!active || !reply || active.id !== reply.id || now < active.from) return false;
             var r = trace(req,table), expected = active.binding, from = active.from;
-            active = null;
-            if (!r.canProbe || expected !== key(req,r) || !reply.query || !reply.route ||
+            if (!r.canProbe || expected !== key(req,r)) { active = null; return false; }
+            if (!reply.query || !reply.route ||
                 key(reply.query,reply.route) !== expected || reply.kind !== 'request' ||
                 !Routes.isUint(reply.at) || reply.at < from || reply.at > now) return false;
+            active = null;
             last = {id:reply.id,at:reply.at,samePath:reply.samePath === true,
                 result:['ok','failed','timeout','empty'].indexOf(reply.result) < 0 ? 'unknown' : reply.result};
             return true;
@@ -153,7 +174,9 @@
             if (!req || !res || !timing || typeof req.url !== 'string' || req.url.length > 8192 ||
                 typeof row.serverIPAddress !== 'string' || typeof row.startedDateTime !== 'string' ||
                 !/(Z|[+-]\d\d:\d\d)$/.test(row.startedDateTime) || row._fromCache || row._fromServiceWorker ||
-                res._fromCache || res._fetchedViaServiceWorker || res._transferSize === 0 ||
+                row._fromDiskCache || row._fromMemoryCache || res._fromCache || res._fromDiskCache ||
+                res._fromMemoryCache || res._fromServiceWorker || res._fetchedViaServiceWorker ||
+                (res._transferSize !== undefined && (!Routes.isUint(res._transferSize) || !res._transferSize)) ||
                 !Routes.isUint(res.status) || res.status < 200 || res.status > 599 ||
                 (res.status >= 300 && res.status < 400) || res.redirectURL ||
                 ![row.time,timing.send,timing.wait,timing.receive].every(function(n) {
@@ -166,7 +189,7 @@
                 ip = row.serverIPAddress;
                 if (ip.indexOf(':') !== -1) {
                     if (target.family !== '6' || !/^[0-9a-f:.]+$/i.test(ip)) return;
-                    new URL('https://[' + ip + ']/');
+                    if (/^\[::ffff:/i.test(new URL('https://[' + ip + ']/').hostname)) return;
                 } else if (target.family !== '4' || !/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip) ||
                     new URL('https://' + ip).hostname !== ip) return;
             } catch (ignore) { return; }
@@ -229,5 +252,5 @@
             hardwareNote: '实机抓包验证 RTT_TCP 与 RTT_TLS 差值需在物理路由器执行'
         };
     }
-    return {terminalSummary:terminalSummary,browserControl:browserControl,routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, aggregate:aggregate, session:session, egressProfile:egressProfile};
+    return {terminalSummary:terminalSummary,browserControl:browserControl,routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, inspectBoth:inspectBoth, aggregate:aggregate, session:session, egressProfile:egressProfile};
 }));

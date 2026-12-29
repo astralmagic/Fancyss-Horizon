@@ -71,13 +71,34 @@ fss4_rt_traffic() (
 	printf '%s\n' "$raw" | "$jq_bin" -ces --slurpfile config "$config" '
 		def uint: type=="number" and .>=0 and floor==. and .<=9007199254740991;
 		select(length==1 and ($config|length)==1) | .[0] |
-		select(.ok==1 and .enabled==1 and (.stats|type)=="object") |
+		# Native xapi-tool returns summary + stats without wrapper flags.
+		# Never use its grand total: it includes unrelated/direct tags.
+		select((.stats|type)=="object" and
+			(if has("ok") or has("enabled") then .ok==1 and .enabled==1 else .summary.traffic_ready==1 end) and
+			(if (.summary|type)=="object" and (.summary|has("traffic_ready")) then .summary.traffic_ready==1 else true end)) |
 		.stats as $stats |
-		[$config[0].routing.rules[].outboundTag | select(test("^proxy[0-9]+(_d[0-9]+)?$"))] |
-		unique | map($stats[.]) |
+		[$config[0].routing.rules[].outboundTag | select(test("^proxy([0-9]+(_d[0-9]+)?)?\\z"))] |
+		group_by(.) as $groups | [$groups[] | $stats[.[0]]] |
 		select(length>0 and all((.uplink|uint) and (.downlink|uint))) |
-		{targets:length,upload:(map(.uplink)|add),download:(map(.downlink)|add)} |
+		{targets:length,shared:([$groups[]|select(length>1)]|length),
+			upload:(map(.uplink)|add),download:(map(.downlink)|add)} |
 		select((.upload|uint) and (.download|uint))'
+)
+
+# Read only the verified owner's metrics, not the first process named xray.
+fss4_rt_metrics() (
+	root="$(fss4_rt_root)" || exit 1
+	dir="$1"; start="$2"
+	hz="$(getconf CLK_TCK 2>/dev/null)" || {
+		case "$(uname -m)" in armv*|aarch64) hz=100 ;; *) exit 1 ;; esac
+	}
+	awk -v start="$start" -v hz="$hz" '
+		NR==1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ { up=$1; clock=1 }
+		$1=="VmRSS:" && $2 ~ /^[0-9]+$/ && $3=="kB" { rss=$2; count++ }
+		END {
+			if (!clock || count!=1 || hz !~ /^[1-9][0-9]*$/ || start !~ /^[0-9]+$/ || up<start/hz) exit 1
+			printf "{\"uptime\":%.0f,\"rssKiB\":%.0f}", int(up-start/hz), rss
+		}' "$root/proc/uptime" "$dir/status"
 )
 
 fss4_rt_samples() (
@@ -97,7 +118,7 @@ fss4_rt_samples() (
 
 fss4_runtime_read() (
 	jq_bin="$1"
-	owner=null; traffic=null; samples=null
+	owner=null; traffic=null; samples=null; metrics=null
 	detail='{"order":"unknown","rules":null,"outbounds":null}'
 	if before="$(fss4_rt_owner)" && [ -n "$before" ]; then
 		root="$(fss4_rt_root)" || exit 1
@@ -113,15 +134,18 @@ fss4_runtime_read() (
 			fi
 		fi
 		samples="$(fss4_rt_samples "$jq_bin" "${2:-}")" || samples=null
+		# Only internal, whitespace-free values from fss4_rt_owner.
+		set -- $before
+		if [ "$#" = 4 ]; then metrics="$(fss4_rt_metrics "$1" "$2")" || metrics=null; fi
 		if after="$(fss4_rt_owner)" && [ "$before" = "$after" ]; then
 			owner=true
 			detail="$readback"
 		else
-			traffic=null; samples=null
+			traffic=null; samples=null; metrics=null
 		fi
 	fi
 	"$jq_bin" -cn --argjson owner "$owner" --argjson detail "$detail" --argjson now "$(date +%s)" \
-		--argjson traffic "$traffic" --argjson samples "$samples" '
+		--argjson metrics "$metrics" --argjson traffic "$traffic" --argjson samples "$samples" '
 		$detail + {schema:1,kind:"xray-observation",sampledAt:$now,listenerOwner:$owner,
-			traffic:$traffic,samples:$samples,writes:0}'
+			metrics:$metrics,traffic:$traffic,samples:$samples,writes:0}'
 ) 2>/dev/null

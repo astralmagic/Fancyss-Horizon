@@ -763,21 +763,23 @@ function testHygieneAndAspImmutability() {
     const navSrc = stripComments(fs.readFileSync(path.join(RES, 'fss4-nav.js'), 'utf8'));
     assert.ok(!/\b(?:localStorage|sessionStorage)\b/.test(navSrc), 'fss4-nav.js must not use web storage');
 
-    // Verify zero added ES6/innerHTML/storage regressions in working-tree diff of fancyss/res/
-    const diffRes = spawnSync('git', ['diff', '--', 'fancyss/res/'], {cwd: ROOT, encoding: 'utf8'});
-    assert.equal(diffRes.status, 0);
-    const addedLines = diffRes.stdout.split(/\r?\n/).filter(l => l.startsWith('+') && !l.startsWith('+++'));
-    for (const line of addedLines) {
-        assert.ok(!/\.innerHTML\b/.test(line), `Added line uses .innerHTML: ${line}`);
-        assert.ok(!/\b(?:localStorage|sessionStorage)\b/.test(line), `Added line uses web storage: ${line}`);
+    // #93 static ASP immutability check: L3 tunnel controls must stay in fss4-node-editor.js, not Module_shadowsocks.asp
+    const aspSrc = fs.readFileSync(path.join(ROOT, 'fancyss/webs/Module_shadowsocks.asp'), 'utf8');
+    for (const forbiddenAspId of ['ss_basic_l3_proto', 'ss_node_table_l3_proto', 'ss_basic_wg_secret_key', 'ss_basic_masque_warp_privkey']) {
+        assert.ok(!aspSrc.includes(forbiddenAspId), `Module_shadowsocks.asp must not add static L3 control ${forbiddenAspId}`);
     }
 
-    // #93 static ASP immutability check: Module_shadowsocks.asp must be untouched in working tree
-    const diffAsp = spawnSync('git', ['diff', '--', 'fancyss/webs/Module_shadowsocks.asp'], {
-        cwd: ROOT, encoding: 'utf8',
-    });
-    assert.equal(diffAsp.status, 0);
-    assert.equal(diffAsp.stdout.trim(), '', 'Module_shadowsocks.asp must remain untouched on next/4.0 (#93 baseline)');
+    // When running inside a git checkout with git installed, also check unstaged res/ diffs for hygiene regressions
+    if (fs.existsSync(path.join(ROOT, '.git'))) {
+        const diffRes = spawnSync('git', ['diff', '--', 'fancyss/res/'], {cwd: ROOT, encoding: 'utf8'});
+        if (!diffRes.error && diffRes.status === 0) {
+            const addedLines = diffRes.stdout.split(/\r?\n/).filter(l => l.startsWith('+') && !l.startsWith('+++'));
+            for (const line of addedLines) {
+                assert.ok(!/\.innerHTML\b/.test(line), `Added line uses .innerHTML: ${line}`);
+                assert.ok(!/\b(?:localStorage|sessionStorage)\b/.test(line), `Added line uses web storage: ${line}`);
+            }
+        }
+    }
 }
 
 function testCodeReviewRegressions() {
@@ -1155,6 +1157,80 @@ function testCodeReviewRegressions() {
         nodes: [{locator: 1, type: 10, name: 'WG-Dual'}],
     });
     assert.equal(dnsStore.getViewModel().china.aaaa.ipv6Context.rejectFwFallback, false, 'DnsConfig must treat type=10 as Xray core');
+
+    // Post-M4 integration checks: CronCore type=10 hot-switch eligibility, Wblist/Backup L3 secret redaction, Diagnostics inspectBoth + egressProfile
+    const Wblist = require(path.join(ROOT, 'fancyss/res/fss4-wblist'));
+    const Backup = require(path.join(ROOT, 'fancyss/res/fss4-backup'));
+    const cronCenter = CronCore.createCronCoreCenter({
+        kv: {ss_basic_mode: '2', ss_basic_type: '10', ss_basic_xray_node_hot_switch: '1'},
+    });
+    const hotItem = cronCenter.getCoreViewModel().performance.items.find(item => item.field === 'ss_basic_xray_node_hot_switch');
+    assert.ok(hotItem && hotItem.runtimeConditionNote.indexOf('不适用') === -1, 'CronCore must recognize type=10 for Xray node hot-switch');
+    const wbRedacted = Wblist.redactText('wg://secretkey123@198.51.100.1:51820 wg_secret_key=topsecretval fmpass=fmsecret1 {"l3_finalmask_json":"fmjsonsecret"} masque://u:p@198.51.100.2:443');
+    assert.ok(wbRedacted.indexOf('secretkey123') === -1 && wbRedacted.indexOf('topsecretval') === -1 && wbRedacted.indexOf('fmsecret1') === -1 && wbRedacted.indexOf('fmjsonsecret') === -1 && wbRedacted.indexOf('u:p@') === -1, 'Wblist.redactText must scrub L3 URIs, fmpass, and finalmask');
+    const ShuntExec = require(path.join(ROOT, 'fancyss/res/fss4-shunt-exec'));
+    const seRedacted = ShuntExec.redactText('masque://warp@198.51.100.2:443?privkey=pksecret123 fmpass=fmsecret2 {"l3_finalmask_json":"fmjson2"}');
+    assert.ok(seRedacted.indexOf('pksecret123') === -1 && seRedacted.indexOf('fmsecret2') === -1 && seRedacted.indexOf('fmjson2') === -1, 'ShuntExec.redactText must scrub masque://, privkey, fmpass, and finalmask');
+    assert.equal(Backup.validateStageDataOut({l3_finalmask_json: 'x'}), false, 'Backup must reject stage output carrying l3_finalmask_json');
+    assert.equal(Backup.validateStageDataOut({wg_secret_key: 'x'}), false, 'Backup must reject stage output carrying wg_secret_key');
+    assert.equal(typeof Diagnostics.inspectBoth, 'function', 'Diagnostics must preserve inspectBoth alongside egressProfile');
+    assert.equal(typeof Diagnostics.egressProfile, 'function', 'Diagnostics must export egressProfile');
+    assert.equal(typeof Routes.loadedOk, 'function', 'Routes must preserve loadedOk alongside egressProfile');
+    assert.equal(typeof Routes.egressProfile, 'function', 'Routes must export egressProfile');
+
+    // Spec review fixes: Nodes computeNextFailoverCandidate & switchPlan D4 enforcement on IPv4-only L3 under IPv6 follow
+    const kvFoL3 = {
+        fss_data_schema: '2',
+        fss_node_order: '1,2',
+        fss_node_current: '1',
+        ss_basic_enable: '1',
+        ss_basic_status: '1',
+        ss_basic_mode: '2',
+        ss_basic_proxy_ipv6: '1',
+        ss_basic_proxy_ipv6_outbound: 'follow',
+        fss_node_1: b64(JSON.stringify({_id: '1', _identity: 'n1', type: '4', name: 'VLESS-1', server: 'v1.example.invalid', port: '443'})),
+        fss_node_2: b64(JSON.stringify({_id: '2', _identity: 'n2', type: '10', name: 'WG-V4', l3_proto: 'wireguard', server: '198.51.100.1', port: '51820', wg_secret_key: WG_PRIV, wg_public_key: WG_PUB, wg_local_addr: '10.0.0.2/32'})),
+    };
+    const parsedFoL3 = Nodes.parseLibraryNodes(kvFoL3, {edition: 'full'});
+    const byUidFo = {};
+    parsedFoL3.nodes.forEach(n => { byUidFo[n.uid] = n; });
+    const foFollow = Nodes.computeNextFailoverCandidate(parsedFoL3.nodes.map(n => n.uid), {
+        nodesByUid: byUidFo, kv: kvFoL3, edition: 'full', systemUid: parsedFoL3.nodes[0].uid, strategy: 'next', shuntMode: false,
+    });
+    assert.equal(foFollow.candidateUid, null, 'computeNextFailoverCandidate must reject IPv4-only L3 node under IPv6 follow');
+    const foFollowFb = Nodes.computeNextFailoverCandidate(parsedFoL3.nodes.map(n => n.uid), {
+        nodesByUid: byUidFo, kv: kvFoL3, edition: 'full', systemUid: parsedFoL3.nodes[0].uid, strategy: 'next', shuntMode: false, forceFallback: true,
+    });
+    assert.equal(foFollowFb.candidateUid, null, 'Fallback failover candidate check must also reject IPv4-only L3 under IPv6 follow');
+    const kvFoReject = Object.assign({}, kvFoL3, {ss_basic_proxy_ipv6_outbound: 'reject'});
+    const foReject = Nodes.computeNextFailoverCandidate(parsedFoL3.nodes.map(n => n.uid), {
+        nodesByUid: byUidFo, kv: kvFoReject, edition: 'full', systemUid: parsedFoL3.nodes[0].uid, strategy: 'next', shuntMode: false,
+    });
+    assert.equal(foReject.candidateUid, parsedFoL3.nodes[1].uid, 'IPv4-only L3 failover candidate allowed when IPv6 outbound is reject');
+    const libMgrD4 = Nodes.createNodeLibraryStore({kv: kvFoL3, loadedKv: kvFoL3, edition: 'full'});
+    const swAct = libMgrD4.openRoleAction('setSystem', parsedFoL3.nodes[1].uid);
+    assert.equal(swAct.ok, true);
+    assert.equal(swAct.editor.preview.switchPlan.route, 'blocked');
+    assert.equal(swAct.editor.preview.switchPlan.reason, 'L3_NO_V6_LOCAL_ADDR');
+
+    // Custom type=4 IPv4-only WG JSON node rejected by Fss4Health via Nodes.computeNextFailoverCandidate
+    const kvFoCustom = {
+        fss_data_schema: '2',
+        fss_node_order: '1,2',
+        fss_node_current: '1',
+        ss_basic_mode: '2',
+        ss_basic_proxy_ipv6: '1',
+        ss_basic_proxy_ipv6_outbound: 'follow',
+        fss_node_1: b64(JSON.stringify({_id: '1', _identity: 'n1', type: '4', name: 'VLESS-1', server: 'v1.example.invalid', port: '443'})),
+        fss_node_2: b64(JSON.stringify({_id: '2', _identity: 'cwg2', type: '4', name: 'CWG-V4', xray_use_json: '1', xray_json: JSON.stringify({outbounds: [{protocol: 'wireguard', settings: {address: ['10.0.0.5/32']}}]})})),
+    };
+    const parsedFoC = Nodes.parseLibraryNodes(kvFoCustom, {edition: 'full'});
+    const byUidFoC = {};
+    parsedFoC.nodes.forEach(n => { byUidFoC[n.uid] = n; });
+    const foCustomFollow = Nodes.computeNextFailoverCandidate(parsedFoC.nodes.map(n => n.uid), {
+        nodesByUid: byUidFoC, kv: kvFoCustom, edition: 'full', systemUid: parsedFoC.nodes[0].uid, strategy: 'next', shuntMode: false,
+    });
+    assert.equal(foCustomFollow.candidateUid, null, 'computeNextFailoverCandidate must reject custom type=4 IPv4-only WG JSON under IPv6 follow via Fss4Health');
 }
 
 function main() {
