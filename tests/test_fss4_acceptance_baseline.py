@@ -454,6 +454,7 @@ function auditStagedPackage(stageDir, arch, edition) {
     ctrl.start();
 
     const stranded = [];
+    const locations = {};
     const overlayIds = new Set([
         'add_fancyss_node', 'latency_test_settings', 'ss_switch_table', 'fss4-apply-dock',
         'detail_status', 'ssf_status_div', 'ssc_status_div', 'dns_status_div', 'qrcode_show'
@@ -462,9 +463,12 @@ function auditStagedPackage(stageDir, arch, edition) {
         if (id.startsWith('show_btn')) continue;
         let cur = doc.getElementById(id), ok = false;
         while (cur) {
-            if (cur.getAttribute && cur.getAttribute('data-fss4-page')) { ok = true; break; }
+            if (cur.getAttribute && cur.getAttribute('data-fss4-page')) {
+                locations[id] = cur.getAttribute('data-fss4-page');
+                ok = true; break;
+            }
             const cid = cur.id || (cur.getAttribute && cur.getAttribute('id'));
-            if (cid && overlayIds.has(cid)) { ok = true; break; }
+            if (cid && overlayIds.has(cid)) { locations[id] = cid; ok = true; break; }
             cur = cur.parentNode;
         }
         if (!ok) stranded.push(id);
@@ -482,6 +486,7 @@ function auditStagedPackage(stageDir, arch, edition) {
         arch,
         edition,
         allControls,
+        locations,
         nonButtons,
         totalControls: allControls.length,
         nonButtonControls: nonButtons.length,
@@ -509,9 +514,13 @@ try {
         const exact = hits.find(r => r.fieldId === fid);
         liteRestrictedCheck[fid] = exact ? { availability: exact.availability, focusId: exact.focusId } : null;
     }
+    const editor = process.argv[2] === 'inventory'
+        ? require(path.join(root, 'fancyss', 'res', 'fss4-node-editor.js')) : null;
     const pkgSummary = {};
     for (const [k, v] of Object.entries(perPkg)) {
         pkgSummary[k] = {
+            ...(editor ? {locations: v.locations, fields: v.nonButtons,
+                synonyms: editor.getSynonymFieldMap(v.edition).map(f => [f.basicId, f.tableId])} : {}),
             totalControls: v.totalControls,
             hasNodeHotSwitch: v.nonButtons.includes("ss_basic_xray_node_hot_switch"),
             nonButtonControls: v.nonButtonControls,
@@ -801,6 +810,7 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
                 '  [ -f "$f" ] && cat "$f"\n'
                 '  exit 0\n'
                 'fi\n'
+                'echo denied >> "$MOCK_QDIR/denied"\n'
                 'exit 2\n',
                 encoding="utf-8",
             )
