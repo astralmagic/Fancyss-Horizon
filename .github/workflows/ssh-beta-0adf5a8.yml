@@ -1,273 +1,151 @@
-name: HND Full SSH beta compatibility build
+name: HND Full SSH beta dev.38
 on:
   push:
     branches: ['beta/ssh-hnd-full-0adf5a8']
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: ssh-beta-0adf5a8
+  cancel-in-progress: false
+
+env:
+  REV: 'e65d016c92bbfafd6f077d9417b8781e6770381c'
+  TAG: 'beta-4.0.0-dev.38-hnd-full-e65d016'
+  ZIP_SHA: '64d0b3b43ae47ccaa81b3206b689f18e09ef72768d058255a4b6333e37e7d232'
+  PKG_SHA: '644c636dc4cf1644345b4c6fbc49e332b5eb27519c32f73cc43dee96705589ef'
+  SCRIPT_SHA: '0739578b5a90f8995b77e3130e205ca4a9867d316b3df35d904b51e1fd6e45d5'
 
 jobs:
-  build:
+  verify:
     if: github.repository == 'astralmagic/Fancyss-Horizon' && github.ref == 'refs/heads/beta/ssh-hnd-full-0adf5a8'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 26
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          submodules: recursive
           persist-credentials: false
-      - name: Install test tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y busybox curl file jq nodejs dnsdist dnsutils qemu-user
-      - name: Check constrained firmware and owner verification
-        run: |
-          set -euo pipefail
-          for f in fancyss/scripts/ss_fss4_{dig,status_read,update_read}.sh; do
-            sh -n "$f"
-            busybox ash -n "$f"
-            if grep -E 'id -u|command -v' "$f"; then exit 1; fi
-          done
-          FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_ax86u_shell_compat.py -v
-          for suite in tests/fss4_b32_*.js; do node "$suite"; done
-          for shell in 'sh' 'busybox ash'; do
-            $shell -c '. ./fancyss/scripts/ss_fss4_dig.sh; fss4_dig_log_cursor "$1"' _ "$GITHUB_WORKSPACE/fancyss/ss/version"
-            if $shell -c '. ./fancyss/scripts/ss_fss4_dig.sh; stat() { echo 999999; }; fss4_dig_log_cursor "$1"' _ "$GITHUB_WORKSPACE/fancyss/ss/version"; then exit 1; fi
-          done
-      - name: Build HND packages
-        run: bash build.sh
-
-      - name: Verify Phase 1 packaged fss4 assets in all four packages
-        run: |
-          python3 - <<'PY'
-          import tarfile
-          from pathlib import Path
-
-          keep = {
-              "shadowsocks/res/fss4-nav.js",
-              "shadowsocks/res/fss4-nav.css",
-              "shadowsocks/res/fss4-change.js",
-              "shadowsocks/res/fss4-txn.js",
-              "shadowsocks/res/fss4-roles.js",
-              "shadowsocks/res/fss4-drafts.js",
-              "shadowsocks/res/fss4-refs.js",
-              "shadowsocks/res/fss4-acl.js",
-              "shadowsocks/res/fss4-routes.js",
-              "shadowsocks/res/fss4-reference.js",
-              "shadowsocks/res/fss4-maintenance.js",
-              "shadowsocks/res/fss4-transport.js",
-              "shadowsocks/res/fss4-latency.js",
-              "shadowsocks/res/fss4-network.js",
-              "shadowsocks/res/fss4-health.js",
-              "shadowsocks/res/fss4-nodes.js",
-              "shadowsocks/res/fss4-shunt-rules.js",
-              "shadowsocks/res/fss4-node-editor.js",
-              "shadowsocks/res/fss4-acl-editor.js",
-              "shadowsocks/res/fss4-subscribe.js",
-              "shadowsocks/res/fss4-dualstack.js",
-              "shadowsocks/res/fss4-wblist.js",
-              "shadowsocks/res/fss4-dns-config.js",
-              "shadowsocks/res/fss4-imports.js",
-              "shadowsocks/res/fss4-cron-core.js",
-              "shadowsocks/res/fss4-dns-exec.js",
-              "shadowsocks/res/fss4-backup.js",
-              "shadowsocks/res/fss4-backup-ui.js",
-              "shadowsocks/res/fss4-shunt-exec.js",
-              "shadowsocks/res/fss4-failover.js",
-              "shadowsocks/res/fss4-overview.js",
-              "shadowsocks/res/fss4-diagnostics.js",
-              "shadowsocks/res/fss4-logs.js",
-              "shadowsocks/res/fss4-stage3.js",
-              "shadowsocks/scripts/ss_fss4_common.sh",
-              "shadowsocks/scripts/ss_fss4_snapshot.sh",
-              "shadowsocks/scripts/ss_fss4_refs.sh",
-              "shadowsocks/scripts/ss_fss4_acl.sh",
-              "shadowsocks/scripts/ss_fss4_routes.sh",
-              "shadowsocks/scripts/ss_fss4_roles.sh",
-              "shadowsocks/scripts/ss_fss4_ref_lifecycle.sh",
-              "shadowsocks/scripts/ss_xray_hot_switch.sh",
-              "shadowsocks/scripts/ss_shunt_hot_reload.sh",
-              "shadowsocks/scripts/ss_fss4_bridge.sh",
-              "shadowsocks/scripts/ss_fss4_update_read.sh",
-              "shadowsocks/scripts/ss_fss4_runtime.sh",
-              "shadowsocks/scripts/ss_fss4_status_read.sh",
-              "shadowsocks/scripts/ss_fss4_control.sh",
-              "shadowsocks/scripts/ss_fss4_dig.sh",
-          }
-          forbidden = {
-              "shadowsocks/scripts/ss_fss4_change.sh",
-              "shadowsocks/scripts/ss_fss4_txn.sh",
-              "shadowsocks/scripts/ss_fss4_exec.sh",
-              "shadowsocks/scripts/ss_fss4_shunt.sh",
-              "shadowsocks/scripts/ss_fss4_dns.sh",
-              "shadowsocks/scripts/ss_fss4_update.sh",
-              "shadowsocks/scripts/ss_fss4_backup.sh",
-              "shadowsocks/scripts/ss_fss4_health.sh",
-          }
-          for plat in ("hnd", "hnd_v8"):
-              for kind in ("full", "lite"):
-                  pkg = Path(f"packages/fancyss_{plat}_{kind}.tar.gz")
-                  with tarfile.open(pkg, "r:gz") as tf:
-                      names = set(tf.getnames())
-                      assert not (keep - names), (pkg, sorted(keep - names))
-                      assert not (forbidden & names), (pkg, sorted(forbidden & names))
-                      asp = tf.extractfile("shadowsocks/webs/Module_shadowsocks.asp").read().decode("utf-8-sig")
-                      for tag in ("/res/fss4-nav.css", "/res/fss4-nav.js", "/res/fss4-change.js", "/res/fss4-txn.js", "/res/fss4-roles.js", "/res/fss4-drafts.js", "/res/fss4-refs.js", "/res/fss4-acl.js", "/res/fss4-routes.js", "/res/fss4-reference.js", "/res/fss4-maintenance.js", "/res/fss4-transport.js", "/res/fss4-latency.js", "/res/fss4-network.js", "/res/fss4-health.js", "/res/fss4-nodes.js", "/res/fss4-shunt-rules.js", "/res/fss4-node-editor.js", "/res/fss4-acl-editor.js", "/res/fss4-subscribe.js", "/res/fss4-dualstack.js", "/res/fss4-wblist.js", "/res/fss4-dns-config.js", "/res/fss4-imports.js", "/res/fss4-cron-core.js", "/res/fss4-dns-exec.js", "/res/fss4-backup.js", "/res/fss4-backup-ui.js", "/res/fss4-shunt-exec.js", "/res/fss4-failover.js", "/res/fss4-overview.js", "/res/fss4-diagnostics.js", "/res/fss4-logs.js", "/res/fss4-stage3.js"):
-                          assert tag in asp, (pkg, tag)
-          print("Phase 1 packaged fss4 assets verified in all four packages")
-          PY
-
-      - name: Exercise the installer preflight on all four extracted packages
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /ssh-beta/
+            /tests/ssh_beta_hnd_full.py
+      - name: Retrieve original candidate after checking both source gates
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 tests/test_xray_install.py -v
-          for platform in hnd hnd_v8; do
-            for kind in full lite; do
-              tmp="$(mktemp -d)"
-              tar -xzf "packages/fancyss_${platform}_${kind}.tar.gz" -C "$tmp"
-              pkg="$tmp/shadowsocks"
-              cmp fancyss/install.sh "$pkg/install.sh"
-              awk '/^install_check_payload\(\)/{p=1} p{print} p&&/^}/{exit}' "$pkg/install.sh" > "$tmp/check.sh"
-              echo 'install_check_payload "$1"' >> "$tmp/check.sh"
-              check_pkg() {
-                PKG_ARCH="$1" PKG_TYPE="$kind" PKG_NAME=fancyss busybox ash "$tmp/check.sh" "$pkg"
-              }
-              check_pkg "$platform"
-              if check_pkg wrong; then exit 1; fi
-              mv "$pkg/res/fss4-drafts.js" "$tmp/drafts.js"
-              if check_pkg "$platform"; then exit 1; fi
-              mv "$tmp/drafts.js" "$pkg/res/fss4-drafts.js"
-              : > "$pkg/scripts/ss_fss4_bridge.sh"
-              if check_pkg "$platform"; then exit 1; fi
-            done
+          for run in 52506526417; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+              jq -e --arg rev "$REV" '.event=="push" and .head_branch=="beta/ssh-hnd-full-0adf5a8" and .head_sha==$rev and .conclusion=="success"' >/dev/null
           done
-
-      - name: Verify package manifest
-        run: |
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import os
-
-          def unique_object(pairs):
-              result = {}
-              for key, value in pairs:
-                  if key in result:
-                      raise ValueError(f"duplicate JSON key: {key}")
-                  result[key] = value
-              return result
-
-          with open("packages/version.json.js") as file:
-              manifest = json.load(file, object_pairs_hook=unique_object)
-          with open("fancyss/ss/version") as file:
-              expected_version = file.read().strip()
-          assert manifest["version"] == expected_version, (manifest["version"], expected_version)
-          assert expected_version
-          expected_keys = {
-              "name",
-              "version",
-              "md5_hnd_full",
-              "md5_hnd_lite",
-              "md5_hnd_v8_full",
-              "md5_hnd_v8_lite",
-          }
-          assert set(manifest.keys()) == expected_keys, (set(manifest.keys()), expected_keys)
-          expected_tarballs = set()
-          for platform in ("hnd", "hnd_v8"):
-              for package_type in ("full", "lite"):
-                  name = f"fancyss_{platform}_{package_type}"
-                  filename = f"{name}.tar.gz"
-                  expected_tarballs.add(filename)
-                  path = f"packages/{filename}"
-                  with open(path, "rb") as file:
-                      actual = hashlib.md5(file.read()).hexdigest()
-                  assert actual == manifest[f"md5_{platform}_{package_type}"], (name, actual)
-          actual_tarballs = {
-              f
-              for f in os.listdir("packages")
-              if f.endswith(".tar.gz") and not f.endswith("_debug.tar.gz")
-          }
-          assert actual_tarballs == expected_tarballs, (actual_tarballs, expected_tarballs)
-          PY
-
-      - name: Verify source tree clean after build
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52506526417/artifacts" |
+            jq -e --arg sum "$ZIP_SHA" '.artifacts[] | select(.id==18137513995 and .name=="fancyss-hnd-packages" and .expired==false and .digest==("sha256:"+$sum))' >/dev/null
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/18137513995/zip" -o "$RUNNER_TEMP/candidate.zip"
+      - name: Verify pinned bytes and prepare only HND Full
         run: |
           set -euo pipefail
-          dirty="$(git status --porcelain -- fancyss binaries rules_ng rules_ng2 scripts tool)"
-          if [ -n "$dirty" ]; then
-            echo "Build unexpectedly dirtied tracked source directories:" >&2
-            printf '%s\n' "$dirty" >&2
-            exit 1
+          echo "$ZIP_SHA  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/candidate.zip" fancyss_hnd_full.tar.gz > fancyss_hnd_full.tar.gz
+          cp ssh-beta/upgrade-hnd-full.sh .
+          printf '%s  %s\n' "$PKG_SHA" fancyss_hnd_full.tar.gz "$SCRIPT_SHA" upgrade-hnd-full.sh > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          grep -Fq "$SCRIPT_SHA" ssh-beta/README.md
+          grep -Fq "$PKG_SHA" ssh-beta/README.md
+      - name: Run offline mock device tests against the packaged installer
+        run: |
+          set -euo pipefail
+          if ! command -v busybox >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y busybox
           fi
+          sh -n upgrade-hnd-full.sh
+          busybox ash -n upgrade-hnd-full.sh
+          python3 tests/ssh_beta_hnd_full.py fancyss_hnd_full.tar.gz
 
-      - name: Verify packaged binaries
+      - name: Wait for the separate runtime regression on the same source
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          xray_version="$(tr -d '\r\n' < binaries/xray/latest_2.txt)"
-          naive_version="$(tr -d '\r\n' < binaries/naive/latest.txt)"
-          tuic_version="$(tr -d '\r\n' < binaries/tuic-client/latest.txt)"
-          smartdns_version="$(tr -d '\r\n' < binaries/smartdns/latest.txt)"
-          geotool_version="$(tr -d '\r\n' < tool/geotool/VERSION)"
-          xapi_tool_version="$(tr -d '\r\n' < tool/xapi-tool/VERSION)"
-          sub_tool_version="$(tr -d '\r\n' < tool/sub-tool/VERSION)"
-          node_tool_version="$(tr -d '\r\n' < tool/node-tool/VERSION)"
-          anytls_zig_version="$(tr -d '\r\n' < tool/anytls-zig/VERSION)"
-          ws_tool_version="$(tr -d '\r\n' < tool/ws-tool/VERSION)"
-          status_tool_version="$(tr -d '\r\n' < tool/status-tool/VERSION)"
-          webtest_tool_version="$(tr -d '\r\n' < tool/webtest-tool/VERSION)"
-          test -n "$xray_version"
-          test -n "$naive_version"
-          test -n "$tuic_version"
-          test -n "$smartdns_version"
-          for platform in hnd hnd_v8; do
-            if [ "$platform" = "hnd" ]; then
-              core_arch=armv7
-              zig_arch=armv7hf
-            else
-              core_arch=arm64
-              zig_arch=aarch64
+          for i in {1..40}; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/52506526383" > "$RUNNER_TEMP/runtime.json"
+            jq -e --arg rev "$REV" '.event=="push" and .head_branch=="beta/ssh-hnd-full-0adf5a8" and .head_sha==$rev' "$RUNNER_TEMP/runtime.json" >/dev/null
+            if jq -e '.status=="completed"' "$RUNNER_TEMP/runtime.json" >/dev/null; then
+              jq -e '.conclusion=="success"' "$RUNNER_TEMP/runtime.json" >/dev/null
+              exit 0
             fi
-            for package_type in full lite; do
-              package="packages/fancyss_${platform}_${package_type}.tar.gz"
-              tar -xOf "$package" shadowsocks/bin/xray | cmp - "binaries/xray/${xray_version}/xray_${core_arch}"
-              tar -xOf "$package" shadowsocks/bin/smartdns | cmp - "binaries/smartdns/${smartdns_version}/smartdns_${core_arch}"
-              dns_filter_arch='ELF 32-bit.*ARM'
-              if [ "$platform" = "hnd_v8" ]; then
-                dns_filter_arch='ELF 64-bit.*ARM aarch64'
-              fi
-              tar -xOf "$package" shadowsocks/bin/fss-dns-filter | file - | grep -E "$dns_filter_arch"
-              tar -xOf "$package" shadowsocks/bin/geotool | cmp - "binaries/geotool/geotool-v${geotool_version}-linux-${zig_arch}"
-              tar -xOf "$package" shadowsocks/bin/xapi-tool | cmp - "binaries/xapi-tool/xapi-tool-v${xapi_tool_version}-linux-${zig_arch}"
-              tar -xOf "$package" shadowsocks/bin/sub-tool | cmp - "binaries/sub-tool/sub-tool-v${sub_tool_version}-linux-${zig_arch}"
-              tar -xOf "$package" shadowsocks/bin/node-tool | cmp - "binaries/node-tool/node-tool-v${node_tool_version}-linux-${zig_arch}"
-              tar -xOf "$package" shadowsocks/bin/websocketd | cmp - "binaries/websocketd/websocketd-v${ws_tool_version}-linux-${zig_arch}"
-              tar -xOf "$package" shadowsocks/bin/status-tool | cmp - "binaries/status-tool/status-tool-v${status_tool_version}-linux-${zig_arch}"
-              tar -xOf "$package" shadowsocks/bin/statusctl | cmp - "binaries/status-tool/statusctl-v${status_tool_version}-linux-${zig_arch}"
-              tar -xOf "$package" shadowsocks/bin/webtest-tool | cmp - "binaries/webtest-tool/webtest-tool-v${webtest_tool_version}-linux-${zig_arch}"
-              tar -xOf "$package" shadowsocks/bin/webtestctl | cmp - "binaries/webtest-tool/webtestctl-v${webtest_tool_version}-linux-${zig_arch}"
-            done
-            tar -xOf "packages/fancyss_${platform}_full.tar.gz" shadowsocks/bin/naive | cmp - "binaries/naive/${naive_version}/naive_${core_arch}"
-            tar -xOf "packages/fancyss_${platform}_full.tar.gz" shadowsocks/bin/tuic-client | cmp - "binaries/tuic-client/${tuic_version}/tuic-client_${core_arch}"
-            tar -xOf "packages/fancyss_${platform}_full.tar.gz" shadowsocks/bin/anytls-zig | cmp - "binaries/anytls-zig/anytls-zig-v${anytls_zig_version}-linux-${zig_arch}"
-            for lite_excluded in naive tuic-client anytls-zig; do
-              if tar -tzf "packages/fancyss_${platform}_lite.tar.gz" | grep -q "shadowsocks/bin/${lite_excluded}$"; then
-                echo "unexpected ${lite_excluded} in ${platform} lite package" >&2
-                exit 1
-              fi
-            done
+            sleep 30
           done
+          exit 1
 
-
-      - name: Verify independent four-package inventory
-        run: |
-          python3 scripts/fss4_candidate.py packages > packages/m0-candidate.json
-          sha256sum packages/*.tar.gz
-      - uses: actions/upload-artifact@v4
+  prerelease:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          name: fancyss-hnd-packages
-          path: |
-            packages/fancyss_hnd*.tar.gz
-            packages/version.json.js
-            packages/m0-candidate.json
-          if-no-files-found: error
-          retention-days: 7
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /ssh-beta/
+            /tests/ssh_beta_hnd_full.py
+      - name: Retrieve original candidate after checking both source gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for run in 52506526417 52506526383; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+              jq -e --arg rev "$REV" '.event=="push" and .head_branch=="beta/ssh-hnd-full-0adf5a8" and .head_sha==$rev and .conclusion=="success"' >/dev/null
+          done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52506526417/artifacts" |
+            jq -e --arg sum "$ZIP_SHA" '.artifacts[] | select(.id==18137513995 and .name=="fancyss-hnd-packages" and .expired==false and .digest==("sha256:"+$sum))' >/dev/null
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/18137513995/zip" -o "$RUNNER_TEMP/candidate.zip"
+      - name: Verify pinned bytes and prepare only HND Full
+        run: |
+          set -euo pipefail
+          echo "$ZIP_SHA  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/candidate.zip" fancyss_hnd_full.tar.gz > fancyss_hnd_full.tar.gz
+          cp ssh-beta/upgrade-hnd-full.sh .
+          printf '%s  %s\n' "$PKG_SHA" fancyss_hnd_full.tar.gz "$SCRIPT_SHA" upgrade-hnd-full.sh > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          grep -Fq "$SCRIPT_SHA" ssh-beta/README.md
+          grep -Fq "$PKG_SHA" ssh-beta/README.md
+      - name: Publish matching source and SSH instructions as an independent prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.6.13
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/lts" --jq .object.sha)" = f967481e3b8ce77f3a6b2b5548dcd01213ec44c3
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq length)" = 0
+          gh api "repos/$GITHUB_REPOSITORY/compare/$REV...$GITHUB_SHA" |
+            jq -e '.status=="ahead" and (.files|length)==4 and all(.files[]; (.filename=="ssh-beta/upgrade-hnd-full.sh" or .filename=="ssh-beta/README.md" or .filename==".github/workflows/ssh-beta-0adf5a8.yml" or .filename=="tests/ssh_beta_hnd_full.py"))' >/dev/null
+          gh release create "$TAG" fancyss_hnd_full.tar.gz upgrade-hnd-full.sh SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title 'Fancyss Horizon 4.0.0-dev.38 · HND Full · SSH Beta' --notes-file ssh-beta/README.md
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
+            jq -e '.prerelease==true and .draft==false and (.assets|length)==3' >/dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.6.13
+      - name: Refer owners of the superseded SSH beta to the fixed build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          old="repos/$GITHUB_REPOSITORY/releases/502251619"
+          gh api "$old" > "$RUNNER_TEMP/old.json"
+          jq -e '.prerelease==true and .draft==false and .tag_name=="beta-4.0.0-dev.37-hnd-full-0adf5a8"' "$RUNNER_TEMP/old.json" >/dev/null
+          jq -j .body "$RUNNER_TEMP/old.json" > "$RUNNER_TEMP/old-body"
+          echo "d400361e2e91efc98cecad45b8f953ad9ec229d3e0f83f7ed5116c3f1eda1cde  $RUNNER_TEMP/old-body" | sha256sum -c -
+          echo "本次 SSH 预发布已由 [4.0.0-dev.38](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG) 替代。精简固件可能缺少 id 和 command，导致本版预检、状态及回执查询失败。请勿使用本页附件升级。LTS 仍为 3.6.13。" > "$RUNNER_TEMP/notice"
+          gh api -X PATCH "$old" -F body=@"$RUNNER_TEMP/notice" -f make_latest=false --silent
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.6.13

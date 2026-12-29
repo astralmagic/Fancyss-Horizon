@@ -1,26 +1,26 @@
 #!/bin/sh
-# Fancyss Horizon · opt-in HND Full beta · 0adf5a8
+# Fancyss Horizon · opt-in HND Full beta · e65d016
 # check / install [verified local archive] / status. No update feed changes.
 PATH=/koolshare/bin:/koolshare/scripts:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 unset FSS_INSTALL_KS_ROOT FSS_INSTALL_DATA_ROOT xri_data xri_bin ENV BASH_ENV
 umask 077
 old=3.6.13
-version=4.0.0-dev.37
-url=https://github.com/astralmagic/Fancyss-Horizon/releases/download/beta-4.0.0-dev.37-hnd-full-0adf5a8/fancyss_hnd_full.tar.gz
-archive_hash=8ac20e6af6301c4c6852e735b4771ce51565f67648b4c69a6f9646a7dbd610be
+version=4.0.0-dev.38
+url=https://github.com/astralmagic/Fancyss-Horizon/releases/download/beta-4.0.0-dev.38-hnd-full-e65d016/fancyss_hnd_full.tar.gz
+archive_hash=644c636dc4cf1644345b4c6fbc49e332b5eb27519c32f73cc43dee96705589ef
 installer_hash=edfecd0f3f8576c64bbf00c18794aed1e7bddd4a5457d751792ace2c7d159f70
 service_hash=f6f4bbc378e6d756814b26302438bd89ca296b5c52098fa9e4a5f76652593bc0
 receipt=/koolshare/configs/fancyss/install-v1/latest
 ks=/koolshare
 live=/tmp/shadowsocks
 lock=/tmp/fancyss_update.lock
-work=/tmp/fss4-0adf5a8.$$
+work=/tmp/fss4-e65d016.$$
 mode="${1:-check}"
 die() { printf '%s\n' "$*" >&2; exit 1; }
 hash_file() {
     local out
-    if command -v sha256sum >/dev/null 2>&1; then
+    if which sha256sum >/dev/null 2>&1; then
         out="$(sha256sum "$1")" || return 1
     elif out="$(busybox sha256sum "$1" 2>/dev/null)"; then
         :
@@ -80,10 +80,10 @@ case "$mode" in
     check|install) [ "$#" -le 2 ] || die '参数过多。' ;;
     *) die '用法：sh upgrade-hnd-full.sh check|install [本地包的绝对路径]，或 status。' ;;
 esac
-[ "$(id -u)" = 0 ] || die '需要路由器管理员 SSH 会话。'
+uid="$(awk '$1=="Uid:" && $3~/^[0-9]+$/{print $3; exit}' /proc/$$/status)" && [ "$uid" = 0 ] || die '需要路由器管理员 SSH 会话。'
 [ -r "$ks/scripts/base.sh" ] && [ -x "$ks/bin/httpdb" ] && [ -x /usr/bin/skipd ] ||
     die '软件中心环境不完整。'
-for cmd in dbus tar awk sed md5sum flock; do command -v "$cmd" >/dev/null || die "缺少命令 $cmd"; done
+for cmd in dbus tar awk grep sed md5sum flock; do which "$cmd" >/dev/null 2>&1 || die "缺少命令 $cmd"; done
 eligible
 enabled="$(dbus get ss_basic_enable)" || die '无法读取原启停值。'
 case "$enabled" in 0|1) ;; *) die '原启停值异常。';; esac
@@ -96,6 +96,7 @@ trap 'cleanup' EXIT
 trap 'exit 2' HUP INT TERM
 mkdir "$lock" || die '有其他升级任务，保留其锁。'
 held=1
+(flock -n 9) 9>"$work/flock.test" || die '固件不支持安装器所需的文件锁。'
 archive="$work/hnd-full.tgz"
 if [ "$#" = 2 ]; then
     case "$2" in /*) ;; *) die '请使用本地包绝对路径。';; esac
@@ -105,7 +106,7 @@ else
     download || die '下载失败。可用 SCP 传入已校验的同一安装包。'
 fi
 [ "$(hash_file "$archive")" = "$archive_hash" ] || die '安装包 SHA-256 不匹配，未解压。'
-tar -xzf "$archive" -C "$work" || die '解压失败。'
+(umask 022; tar -xzf "$archive" -C "$work") || die '解压失败。'
 rm -f "$archive"
 pkg="$work/shadowsocks"
 [ "$(hash_file "$pkg/install.sh")" = "$installer_hash" ] &&
