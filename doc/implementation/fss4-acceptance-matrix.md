@@ -67,20 +67,20 @@ Allowed status values are strictly `pass`, `fail`, `untested`, and `not_applicab
 - **Design/source pass != runtime or hardware pass**: `runtime_loaded: "pass"` requires non-empty non-TBD `runtimeEvidence` (`commit`, `device`, `firmware`, `loadedRevision`, `evidencePath`); `hardware: "pass"` requires non-empty non-TBD `hardwareEvidence` (`commit`, `packageDigest`, `device`, `firmware`, `evidencePath`).
 - **`releaseReady` stays `false` (`BLOCKED`)** until ALL 29 `#93` predecessors (P0 + P1), all 80 Phase 0 cases, all 9 scenarios, 7 decisions, 10 cross-page checks, 28 applicable lifecycle rows, confirmed 3.6.10 performance thresholds (`minRuns >= 5`), and authorized router hardware checks pass.
 
-### Snapshot Summary at `next/4.0 @ 0628ef5`
+### Snapshot Summary (`next/4.0` Route B Beta Candidate)
 
 | Scope | `source` | `packaged` | `runtime_loaded` | `hardware` |
 | --- | --- | --- | --- | --- |
 | Phase 0 (`#106`–`#109`, 4 issues / 80 cases) | 4 pass | 2 pass, 2 N/A | 4 untested | 4 untested |
 | Phase 1 (`#84`, `#81`, `#82`, `#89`, `#92`) | 5 pass | 5 pass | 5 untested | 5 untested |
 | Phase 2 (11 issues: `#86`–`#88`, `#90`, `#96`–`#102`) | 11 pass | 11 pass | 11 untested | 11 untested |
-| Phase 3 (9 issues: `#83`, `#85`, `#91`, `#103`–`#105`, `#124`–`#126`) | 4 pass / 5 untested | 4 pass / 5 untested | 9 untested | 9 untested |
-| Phase 4 (`#93` release gate; PR1 scaffold + cross-page CI pass) | 1 untested | 1 untested | 1 untested | 1 untested |
-| **Total (30 sub-issues)** | **24 pass / 6 untested** | **22 pass / 2 N/A / 6 untested** | **30 untested** | **30 untested** |
+| Phase 3 (9 issues: `#83`, `#85`, `#91`, `#103`–`#105`, `#124`–`#126`) | 9 pass | 9 pass | 9 untested | 9 untested |
+| Phase 4 (`#93` release gate; PR1 scaffold + M0–M4 offline CI pass) | 1 untested | 1 untested | 1 untested | 1 untested |
+| **Total (30 sub-issues)** | **29 pass / 1 untested** | **27 pass / 2 N/A / 1 untested** | **30 untested** | **30 untested** |
 
 S107-10 now passes the source replay in both schemas. The test registers only `profile:A` through the #107 router. Save changes only the watched weekday and queues nothing. Sync persists one restricted job, preserves the IPv6 draft (41) and does not advance loadedRevision. Unregistered scopes, cross-profile edits and stale previews fail closed. The fixture under `tests/fixtures` is excluded from packages. Device behavior remains untested. The same package exception applies to `S108-05..08` / `S108-20` because live DNS/shunt execution exercises unpackaged mock executors (`ss_fss4_dns.sh`/`ss_fss4_shunt.sh`).
 
-Release Gate Verdict: **`BLOCKED`** (`phase3_incomplete`, `real_router_hardware_untested`, `performance_thresholds_unconfirmed`).
+Release Gate Verdict: **`BLOCKED`** (`real_router_hardware_untested`, `performance_thresholds_unconfirmed`).
 
 ### Batch 3.1-R · 复审与实机复核
 
@@ -183,3 +183,12 @@ Fill in only after authorized real-device execution; redact all credentials, rea
 | Package | Scale Tier | Runs | First Paint ms (Med / Max vs 3.6.10) | Peak Memory KB (Med / Max vs 3.6.10) | Apply Interruption ms (Med / Max vs 3.6.10) | DNS Latency ms (Med / Max vs 3.6.10) | Package Digest | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `hnd_full` / `hnd_lite` / `hnd_v8_full` / `hnd_v8_lite` | `0` / `1` / `50` / `500` | `0/5` | `TBD` | `TBD` | `TBD` | `TBD` | `TBD` | `untested` |
+
+#### Route B Beta 离线收尾（PR `#225` / `#256` / `#257`）
+
+全部 29 项 `#93` 前置子任务已完成 `source`（`29/30`）与 `packaged`（`27/30` + `2 N/A`）离线验证并纳入四包 CI（`m4-candidate` + 336 导航 + 188 跨页 + M2/M3 逐包逐存储演练）：
+
+- **双原生 L3 隧道（PR `#225`）**：在保持 `Module_shadowsocks.asp` 静态控件零漂移（`323/301` 持久化基线、`90/79` 传统同义对 + `28` 对 L3 动态同义对）下接入 `type=10`（WireGuard + FinalMask 与 RFC 9484 MASQUE H2/H3/WARP）及单节点热切/D2/D3/D4 校验；实机 RTT 剪刀差抓包保持 `未测`。
+- **Stage 3.2/3.3 加固（PR `#256`）**：补齐 `fss4-diagnostics.js`/`fss4-logs.js`/`fss4-stage3.js` 的 ES5 `Promise`/`URL`/`Blob` 降级保护、全链路脱敏（含 L3 键与嵌套 `finalmask` 且保留 `ss_subprof_ids` 与 MAC）、L3 出口特征与 D2/D4 校验，以及 `#welcome` 四入口引导、`#update` 五段独立维护卡、`#diag` 出口分层和 `#fail` 两步受控保存入口。
+- **受控路由桥 Beta 闭环（PR `#257`）**：在维持 `change.preview`/`change.confirm` 仅开放 `dns.plan` 的前提下，新增受控 WS RPC `change.reconcile`（先校验全部任务文件与在线 DNS 三段验证再解除 `guard.json`）与 `failover.save`（Schema 1/2 严格隔离、`backupUid`/Lite/L3 D4 校验、0600 恢复点、DBus 回读、逆序补偿及补偿失败 Fail-Closed 保护），并在 `#main` 提供显式触发的 Beta 桥接与对账卡片。
+- **诚实门禁**：`runtime_loaded`（`0/30`）、`hardware`（`0/30`）与性能基准（`0/16` 矩阵格、`0/32` 成对实机对照模板）全部保持 `untested`，发布门禁继续为 **`BLOCKED`**，等待授权实机 Beta 验收与性能基线采集。
