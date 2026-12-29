@@ -2832,7 +2832,7 @@
 			var bridgeState = isObj(model.bridgePanel) ? model.bridgePanel : {};
 			var bp = isObj(bridgeState.probe) ? bridgeState.probe : null;
 			var br = isObj(bridgeState.reconcile) ? bridgeState.reconcile : null;
-			var guardNeedsReconcile = Boolean(bp && bp.ok === true && typeof bp.guardState === 'string' && bp.guardState !== 'unchanged');
+			var canReconcile = Boolean(bp && bp.ok === true);
 			var bc = card(wrap, '4.0 受控路由桥与保护态对账（Beta 实机）', 'fss4-maint-bridge');
 			line(bc, '交互约束', '仅在手动点击下方按钮时发起受控桥探测、启用本会话 DNS 事务桥或解除保护态；打开页面不自动请求，不泄露凭据。');
 			if (bridgeState.busy) {
@@ -2845,7 +2845,7 @@
 					var scopeText = (Array.isArray(bp.allowedScopes) && bp.allowedScopes.length) ? bp.allowedScopes.join(', ') : '无';
 					line(bc, '受控桥探测', '可用 · wsAvailable=' + (bp.wsAvailable ? 'true' : 'false') + (bp.legacyLockBusy ? ' · 旧锁占用' : ''));
 					line(bc, '保存版 / 已加载版', revText);
-					line(bc, '保护态 (guardState)', (bp.guardState || 'unknown') + (bp.guardState === 'unchanged' ? '（正常，无需解除）' : '（需人工核对并解除）'));
+					line(bc, '保护态 (guardState)', (bp.guardState || 'unknown') + (bp.guardState === 'unchanged' ? '（未见活跃保护文件；如存在未结束阻塞任务仍可执行对账核对）' : '（保护态已激活，需人工核对并解除）'));
 					line(bc, '允许写入范围 (allowedScopes)', redactText(scopeText, []));
 				} else {
 					line(bc, '受控桥探测', '探测失败：' + redactText(bp.code || 'TRANSPORT_UNAVAILABLE', []) + '（writes=0）', 'fss4-maint-line fss4-maint-bridge-error');
@@ -2861,7 +2861,8 @@
 					var clearedText = Array.isArray(br.clearedTasks)
 						? (br.clearedTasks.length ? (br.clearedTasks.length + ' 项（' + br.clearedTasks.join(', ') + '）') : '0 项')
 						: String(br.clearedTasks || 0);
-					line(bc, '对账结果 (Reconcile)', '已解除保护态 · requestId=' + redactText(br.requestId || '—', []) +
+					var recStatusTitle = br.hadGuard ? '已解除保护态' : '已完成对账核对';
+					line(bc, '对账结果 (Reconcile)', recStatusTitle + ' · requestId=' + redactText(br.requestId || '—', []) +
 						' · guardState=' + redactText(br.guardState || 'unchanged', []) +
 						' · 保存版 ' + (br.savedRevision === null || br.savedRevision === undefined ? '未知' : String(br.savedRevision)) +
 						' / 已加载版 ' + (br.loadedRevision === null || br.loadedRevision === undefined ? '未知' : String(br.loadedRevision)) +
@@ -2879,7 +2880,7 @@
 			bops.style.marginTop = '6px';
 			bops.appendChild(btn('探测受控桥状态', function() { actions.onProbeBridge && actions.onProbeBridge(); }, Boolean(bridgeState.busy), 'fss4-maint-btn fss4-maint-bridge-probe'));
 			bops.appendChild(btn('启用本会话 DNS 受控事务桥', function() { actions.onEnableRealDnsBridge && actions.onEnableRealDnsBridge(); }, Boolean(bridgeState.busy), 'fss4-maint-btn fss4-maint-bridge-enable-dns'));
-			bops.appendChild(btn('核对并解除保护态 (Reconcile)', function() { actions.onReconcileBridge && actions.onReconcileBridge(); }, Boolean(bridgeState.busy) || !guardNeedsReconcile, 'fss4-maint-btn fss4-maint-bridge-reconcile'));
+			bops.appendChild(btn('核对并解除保护态 (Reconcile)', function() { actions.onReconcileBridge && actions.onReconcileBridge(); }, Boolean(bridgeState.busy) || !canReconcile, 'fss4-maint-btn fss4-maint-bridge-reconcile'));
 			bc.appendChild(bops);
 
 			if (!model.taskList.length) {
@@ -3294,36 +3295,21 @@
 				});
 			},
 			onReconcileBridge: function() {
-				if (bridgePanel.probe && bridgePanel.probe.ok && bridgePanel.probe.guardState === 'unchanged') {
-					bridgePanel.reconcile = {
-						ok: true,
-						requestId: null,
-						reconciled: true,
-						guardState: 'unchanged',
-						savedRevision: bridgePanel.probe.savedRevision,
-						loadedRevision: bridgePanel.probe.loadedRevision,
-						runEpoch: null,
-						dnsPlan: null,
-						serviceEnabled: false,
-						clearedTasks: [],
-						writes: 0
-					};
-					render();
-					return Promise.resolve(deepClone(bridgePanel.reconcile));
-				}
 				var api = pickTransportApi();
+				var hadGuard = Boolean(bridgePanel.probe && bridgePanel.probe.ok && bridgePanel.probe.guardState && bridgePanel.probe.guardState !== 'unchanged');
 				if (!api || typeof api.reconcileGuard !== 'function') {
 					bridgePanel.reconcile = redactReconcileResult({ok: false, code: 'TRANSPORT_UNAVAILABLE'});
 					render();
 					return Promise.resolve(deepClone(bridgePanel.reconcile));
 				}
 				bridgePanel.busy = true;
-				bridgePanel.busyText = '正在执行实机 DNS 核对并解除保护态…';
+				bridgePanel.busyText = hadGuard ? '正在执行实机 DNS 核对并解除保护态…' : '正在核对实机 DNS 与未结束阻塞任务…';
 				render();
 				return Promise.resolve().then(function() {
 					return api.reconcileGuard(opts.transportOpts || {});
 				}).then(function(res) {
 					bridgePanel.reconcile = redactReconcileResult(res);
+					bridgePanel.reconcile.hadGuard = hadGuard;
 					if (bridgePanel.reconcile.ok && bridgePanel.probe) {
 						bridgePanel.probe.guardState = bridgePanel.reconcile.guardState;
 						if (bridgePanel.reconcile.savedRevision !== null) bridgePanel.probe.savedRevision = bridgePanel.reconcile.savedRevision;

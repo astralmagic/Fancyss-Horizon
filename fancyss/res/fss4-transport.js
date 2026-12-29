@@ -1019,6 +1019,12 @@
 				if (!own(FAILOVER_ALLOWED_KEYS, fk)) {
 					return Promise.resolve(makeClientErrorResult('SCOPE_DENIED', 'fields.' + fk, 'repair', 0, reqId, null));
 				}
+				if (payload.schema === 2 && (fk === 'ss_failover_s4_3' || fk === 'ss_failover_node_identity')) {
+					return Promise.resolve(makeClientErrorResult('SCOPE_DENIED', 'fields.' + fk, 'repair', 0, reqId, null));
+				}
+				if (payload.schema === 1 && (fk === 'fss_node_failover_backup' || fk === 'fss_node_failover_identity')) {
+					return Promise.resolve(makeClientErrorResult('SCOPE_DENIED', 'fields.' + fk, 'repair', 0, reqId, null));
+				}
 				if (typeof payload.fields[fk] !== 'string') {
 					return Promise.resolve(makeClientErrorResult('INVALID_INPUT', 'fields.' + fk, 'repair', 0, reqId, null));
 				}
@@ -1051,18 +1057,18 @@
 				};
 				return sendWsRpcSerialized(FAILOVER_SAVE_METHOD, env).then(function(reply) {
 					if (!isObj(reply) || reply.v !== 1 || reply.method !== FAILOVER_SAVE_METHOD) {
-						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'repair', 0, reqId, null);
+						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'query', null, reqId, null);
 					}
 					if (reply.kind === 'error') {
 						return faultToResult(reply, reqId);
 					}
 					if (reply.kind !== 'response' || !isObj(reply.data) || reply.data.requestId !== reqId ||
 						reply.data.readbackVerified !== true || !Array.isArray(reply.data.appliedKeys)) {
-						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'repair', 0, reqId, null);
+						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'query', null, reqId, null);
 					}
 					return mergeOkResponseData(reply.data);
 				}, function() {
-					return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, reqId, null);
+					return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'query', null, reqId, null);
 				});
 			}, function() {
 				return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, reqId, null);
@@ -1314,7 +1320,7 @@
 			return res;
 		}, function() {
 			t.close();
-			return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, null, null);
+			return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'query', null, null, null);
 		});
 	}
 
