@@ -353,6 +353,31 @@ jobs:
           print("Phase 1 packaged fss4 assets verified in all four packages")
           PY
 
+      - name: Exercise the installer preflight on all four extracted packages
+        run: |
+          set -euo pipefail
+          python3 tests/test_xray_install.py -v
+          for platform in hnd hnd_v8; do
+            for kind in full lite; do
+              tmp="$(mktemp -d)"
+              tar -xzf "packages/fancyss_${platform}_${kind}.tar.gz" -C "$tmp"
+              pkg="$tmp/shadowsocks"
+              cmp fancyss/install.sh "$pkg/install.sh"
+              awk '/^install_check_payload\(\)/{p=1} p{print} p&&/^}/{exit}' "$pkg/install.sh" > "$tmp/check.sh"
+              echo 'install_check_payload "$1"' >> "$tmp/check.sh"
+              check_pkg() {
+                PKG_ARCH="$1" PKG_TYPE="$kind" PKG_NAME=fancyss busybox ash "$tmp/check.sh" "$pkg"
+              }
+              check_pkg "$platform"
+              if check_pkg wrong; then exit 1; fi
+              mv "$pkg/res/fss4-drafts.js" "$tmp/drafts.js"
+              if check_pkg "$platform"; then exit 1; fi
+              mv "$tmp/drafts.js" "$pkg/res/fss4-drafts.js"
+              : > "$pkg/scripts/ss_fss4_bridge.sh"
+              if check_pkg "$platform"; then exit 1; fi
+            done
+          done
+
       - name: Verify package manifest
         run: |
           python3 - <<'PY'
