@@ -2,6 +2,7 @@
 import json
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -1167,6 +1168,12 @@ fi
             res = run_bash(script)
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(res.stdout.strip(), "UNLOCKED")
+
+    def test_complete_monitor_parses_on_target_shells(self):
+        # The scenario fixtures below execute selected functions only.
+        subprocess.run(["sh", "-n", str(STATUS_MAIN_SCRIPT)], check=True)
+        if shutil.which("busybox"):
+            subprocess.run(["busybox", "ash", "-n", str(STATUS_MAIN_SCRIPT)], check=True)
 
     def test_beta_monitor_only_notifies_for_legacy_actions(self):
         with tempfile.TemporaryDirectory() as tmp:
