@@ -2148,15 +2148,15 @@ echo ';; Query time: 7 msec'
             "fss_data_schema": "2",
             "fss_node_current": "1",
             "fss_node_1": encode_s2_node({"type": "4", "name": "SysNode", "_identity": "id-sys-1", "password": "SysSecretPassword11"}),
-            "fss_node_2": encode_s2_node({"type": "4", "name": "BackupNode", "_identity": "id-node-2", "password": node_secret}),
+            "fss_node_2": encode_s2_node({"type": "4", "name": "BackupNode", "_source": "subscribe", "_identity": "id-node-2", "password": node_secret}),
             "fss_node_3": encode_s2_node({"type": "7", "name": "LiteBlockedHy2"}),
             "fss_node_4": encode_s2_node({"type": "10", "l3_proto": "wireguard", "wg_local_addr": "10.0.0.2/32", "wg_secret_key": node_secret}),
-            "fss_node_5": encode_s2_node({"type": "10", "l3_proto": "wireguard", "wg_local_addr": "10.0.0.2/32,fd00::2/128", "wg_secret_key": node_secret}),
+            "fss_node_5": encode_s2_node({"_identity": "u-node-5", "type": "10", "l3_proto": "wireguard", "wg_local_addr": "10.0.0.2/32,fd00::2/128", "wg_secret_key": node_secret}),
             "fss_node_6": encode_s2_node({"type": "10", "l3_proto": "masque", "masque_mode": "warp", "masque_local_addr": "172.16.0.2/32"}),
             "fss_node_7": encode_s2_node({"type": "10", "l3_proto": "masque", "masque_mode": "standard", "masque_ip_stack": "v4only"}),
-            "fss_node_8": encode_s2_node({"type": "10", "l3_proto": "masque", "masque_mode": "standard", "masque_ip_stack": "dual"}),
+            "fss_node_8": encode_s2_node({"_identity": "u-node-8", "type": "10", "l3_proto": "masque", "masque_mode": "standard", "masque_ip_stack": "dual"}),
             "fss_node_9": encode_s2_node({"type": "4", "name": "CustomXrayWgV4", "xray_use_json": "1", "xray_json": base64.b64encode(wg_v4_custom.encode("utf-8")).decode("ascii")}),
-            "fss_node_10": encode_s2_node({"type": "4", "name": "CustomXrayWgDual", "xray_use_json": "1", "xray_json": base64.b64encode(wg_dual_custom.encode("utf-8")).decode("ascii")}),
+            "fss_node_10": encode_s2_node({"_identity": "u-node-10", "type": "4", "name": "CustomXrayWgDual", "xray_use_json": "1", "xray_json": base64.b64encode(wg_dual_custom.encode("utf-8")).decode("ascii")}),
             "fss_node_11": encode_s2_node({"type": "3", "name": "CustomV2MasqueWarpV4", "v2ray_use_json": "1", "v2ray_json": base64.b64encode(masque_warp_v4_custom.encode("utf-8")).decode("ascii")}),
             "fss_failover_node_identity": "legacy-stale-id",
             "ss_failover_enable": "0",
@@ -2296,6 +2296,23 @@ echo ';; Query time: 7 msec'
         self.assertEqual(r_id_mis["data"]["path"], "backupUid")
         self.assertEqual(r_id_mis["data"]["writes"], 0)
 
+        # A matching suffix from another subscription is not a matching UID.
+        for loc, uid in (("2", "other:id-node-2"), ("2", "id-node-2"), ("12", "local:loc12")):
+            current = sb.read_dbus()
+            current["fss_node_12"] = encode_s2_node({"type": "4", "name": "NoIdentity"})
+            sb.write_dbus(current)
+            result = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_SRC_" + uid, 2, {
+                "fss_node_failover_backup": loc, "fss_node_failover_identity": uid,
+            }, backup_uid=uid))
+            self.assertEqual(result["data"]["code"], "IDENTITY_MISMATCH", result)
+            self.assertEqual(sb.read_dbus(), current)
+        sb.write_dbus(dbus_before)
+        for loc, uid in (("2", "sub:id-node-2"), ("", None)):
+            partial = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_PART_" + loc, 2,
+                                {"fss_node_failover_backup": loc}, backup_uid=uid))
+            self.assertEqual(partial["data"]["code"], "INVALID_INPUT", partial)
+            self.assertEqual(sb.read_dbus(), dbus_before)
+
         # 4) Self-backup & missing node -> INVALID_BACKUP (writes: 0)
         r_self = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_FO_SELF", 2, {"fss_node_failover_backup": "1"}, backup_uid="id-sys-1"))
         self.assertEqual(r_self["kind"], "error")
@@ -2352,14 +2369,14 @@ echo ';; Query time: 7 msec'
         self.assertNotIn("ss_failover_s1", pre_comp)
         comp_fields = {
             "fss_node_failover_backup": "2",
-            "fss_node_failover_identity": "id-node-2",
+            "fss_node_failover_identity": "sub:id-node-2",
             "ss_basic_interval": "3",
             "ss_failover_enable": "0",
             "ss_failover_s1": "12",
         }
         r_wfail = sb.ws_rpc(
             "failover.save", tok,
-            make_failover_save_env("U_FO_WFAIL", 2, comp_fields, backup_uid="id-node-2"),
+            make_failover_save_env("U_FO_WFAIL", 2, comp_fields, backup_uid="sub:id-node-2"),
             extra_env={"FSS4_TEST_FAIL_DBUS_SET_KEY": "ss_failover_s1"},
         )
         self.assertEqual(r_wfail["kind"], "error", r_wfail)
@@ -2520,6 +2537,16 @@ echo ';; Query time: 7 msec'
         self.assertEqual(r_s1_idmis_fb["kind"], "error")
         self.assertEqual(r_s1_idmis_fb["data"]["code"], "IDENTITY_MISMATCH")
         # Identity-without-locator bypass rejected on Schema 1 -> INVALID_INPUT (writes: 0)
+        for loc, uid in (("2", "other:s1-id-2"), ("6", "local:loc6")):
+            no_id = sb1.read_dbus()
+            no_id["ssconf_basic_type_6"] = "4"
+            sb1.write_dbus(no_id)
+            rejected = sb1.ws_rpc("failover.save", tok1, make_failover_save_env("U_S1_SRC_" + loc, 1, {
+                "ss_failover_s4_3": loc, "fss_failover_node_identity": uid,
+            }, backup_uid=uid))
+            self.assertEqual(rejected["data"]["code"], "IDENTITY_MISMATCH", rejected)
+            self.assertEqual(sb1.read_dbus(), no_id)
+
         r_s1_orphan = sb1.ws_rpc("failover.save", tok1, make_failover_save_env("U_FO_S1_ORPHAN_ID", 1, {"fss_failover_node_identity": "forged-s1"}))
         self.assertEqual(r_s1_orphan["kind"], "error")
         self.assertEqual(r_s1_orphan["data"]["code"], "INVALID_INPUT")
