@@ -26,6 +26,16 @@ const http = require('node:http');
 const { spawnSync } = require('node:child_process');
 const { createJQueryLite } = require('./fss4_dom_harness.js');
 const { stagePackages } = require('./fss4_nav.js');
+const { createHash } = require('node:crypto');
+
+// Hash the staged files before the browser exercises them. M4 matches the actual tar members.
+function stagedDigests(dir) {
+    const names = ['webs/Module_shadowsocks.asp', 'res/ss-menu.js', 'res/dns_servers.json.js',
+        'res/shunt_manifest.json.js', ...fs.readdirSync(path.join(dir, 'res'))
+            .filter(name => /^fss4-.*\.(js|css)$/.test(name)).sort().map(name => 'res/' + name)];
+    return Object.fromEntries(names.map(name =>
+        [name, createHash('sha256').update(fs.readFileSync(path.join(dir, name))).digest('hex')]));
+}
 const { runCrossPage } = require('./fss4_cross_page.js');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -329,14 +339,16 @@ async function main() {
         executablePath: browserPath, headless: 'new',
         args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
     });
-    const report = { evidenceDir, packages: {}, generatedAt: new Date().toISOString(), screenshots: [] };
+    const report = { evidenceDir, packages: {}, generatedAt: new Date().toISOString(), screenshots: [],
+        source: { repository: process.env.GITHUB_REPOSITORY, ref: process.env.GITHUB_REF,
+            commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID } };
 
     try {
         const pkgFilter = process.env.FSS4_BROWSER_PACKAGES ? process.env.FSS4_BROWSER_PACKAGES.split(',') : null;
         for (const key of ['hnd_full', 'hnd_lite', 'hnd_v8_full', 'hnd_v8_lite']) {
             if (pkgFilter && pkgFilter.indexOf(key) === -1) continue;
             const [arch, typ] = key.split('_full') [0] === key ? [key.replace('_lite', ''), 'lite'] : [key.replace('_full', ''), 'full'];
-            const pkgReport = { key, checks: [], screenshots: [] };
+            const pkgReport = { key, assets: stagedDigests(staged.dirs[key]), checks: [], screenshots: [] };
             report.packages[key] = pkgReport;
             const page = await browser.newPage();
             await page.setViewport({ width: 1280, height: 1000 });
