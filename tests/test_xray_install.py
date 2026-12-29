@@ -1,4 +1,6 @@
 """Exercise the actual installer in private directories, without router privileges."""
+import base64
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -227,6 +229,60 @@ verify_update_install "$PLVER" "$payload_sum"
         ]
         indices = [installer.index(step) for step in steps]
         self.assertEqual(indices, sorted(indices))
+
+    def test_preflight_preserves_selection_and_rejects_incompatible_data(self):
+        func = shell_function("fancyss/install.sh", "install_check_nodes")
+        stub = """
+dbus() {
+    case "$1" in
+        get) sed -n "s/^$2=//p" "$fixture" ;;
+        list) sed -n "/^$2/p" "$fixture"; [ "$2" != "$fail_prefix" ] ;;
+        *) echo "unexpected write" >&2; exit 8 ;;
+    esac
+}
+install_check_nodes jq "$enabled"
+"""
+        def check(rows, ok, pkg="lite", enabled="1", fail_prefix=""):
+            fixture = self.root / "inventory"
+            fixture.write_text("".join(f"{k}={v}\n" for k, v in rows.items()))
+            shells = [["sh"]]
+            if shutil.which("busybox"):
+                shells.append(["busybox", "ash"])
+            for shell in shells:
+                cmd = 'fixture="$1"; PKG_TYPE="$2"; enabled="$3"; fail_prefix="$4"\n' + func + "\n" + stub
+                p = subprocess.run(shell + ["-c", cmd, "check", str(fixture), pkg, enabled, fail_prefix],
+                                   text=True, capture_output=True, timeout=10)
+                self.assertEqual(p.returncode == 0, ok, (shell, rows, p.stderr))
+                self.assertEqual(p.stdout + p.stderr, "")
+
+        check({}, True, enabled="0")
+        check({"fss_data_schema": "2"}, True, enabled="0")
+        check({"fss_data_schema": "3"}, False, enabled="0")
+        check({}, False)
+        legacy = {"ssconf_basic_node": "2", "ssconf_basic_type_2": "0", "ssconf_basic_name_2": "test"}
+        check(legacy, True)
+        check(legacy, False, fail_prefix="ssconf_basic_name_")
+        check(dict(legacy, ssconf_basic_node="4"), False, "full")
+        check(dict(legacy, ss_failover_s4_3="9"), False)
+        def node(t):
+            return base64.b64encode(json.dumps({"type": t, "name": "private-test"}).encode()).decode()
+        modern = {"fss_data_schema": "2", "fss_node_current": "2", "fss_node_order": "2,8",
+                  "fss_node_2": node("4"), "fss_node_8": node(10), "fss_node_failover_backup": "8"}
+        check(modern, True)
+        check(modern, False, fail_prefix="fss_node_")
+        check(dict(modern, fss_node_order="2,2"), False)
+        check(dict(modern, fss_node_current="99"), False, "full")
+        check(dict(modern, fss_node_8="broken"), False)
+        for t in ("6", "7", "9"):
+            for data in (dict(legacy, ssconf_basic_type_2=t), dict(modern, fss_node_8=node(t))):
+                check(data, False)
+                check(data, True, "full")
+        installer = shell_function("fancyss/install.sh", "install_now")
+        for call in ("full2lite", "lite2full", "check_empty_node", "fss_get_current_node_id"):
+            self.assertNotIn(call, installer)
+        self.assertLess(installer.index("install_check_payload"), installer.index("xri_stage "))
+        self.assertLess(installer.index("install_check_nodes"), installer.index("xri_stage "))
+        self.assertLess(installer.index("install_check_nodes"), installer.index("ssconfig.sh stop"))
 
 
 class InstallSpacePrecheckTests(unittest.TestCase):
