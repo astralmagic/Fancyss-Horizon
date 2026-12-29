@@ -1060,10 +1060,19 @@
 						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'query', null, reqId, null);
 					}
 					if (reply.kind === 'error') {
-						return faultToResult(reply, reqId);
+						var fault = faultToResult(reply, reqId);
+						if (!isObj(reply.data) || !own(reply.data,'writes') ||
+							(reply.data.requestId != null && reply.data.requestId !== reqId)) {
+							return makeClientErrorResult('INVALID_RESPONSE', 'response', 'query', null, reqId, null);
+						}
+						fault.requestId = reqId;
+						return fault;
 					}
 					if (reply.kind !== 'response' || !isObj(reply.data) || reply.data.requestId !== reqId ||
-						reply.data.readbackVerified !== true || !Array.isArray(reply.data.appliedKeys)) {
+						reply.data.schema !== schema || reply.data.backupUid !== backupUid ||
+						reply.data.readbackVerified !== true || !Array.isArray(reply.data.appliedKeys) ||
+						reply.data.writes !== fKeys.length ||
+						JSON.stringify(reply.data.appliedKeys.slice().sort()) !== JSON.stringify(fKeys.slice().sort())) {
 						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'query', null, reqId, null);
 					}
 					return mergeOkResponseData(reply.data);
@@ -1324,6 +1333,17 @@
 		});
 	}
 
+	function queryViaHttp(requestId, opts) {
+		var t = createRouterTransport(opts || {});
+		return t.queryViaHttp(requestId).then(function(reply) {
+			t.close();
+			return reply;
+		}, function() {
+			t.close();
+			return null;
+		});
+	}
+
 	return {
 		BRIDGE_METHOD: BRIDGE_METHOD,
 		PROBE_METHOD: PROBE_METHOD,
@@ -1345,6 +1365,7 @@
 		probeRouterTransport: probeRouterTransport,
 		reconcileGuard: reconcileGuard,
 		saveFailover: saveFailover,
+		queryViaHttp: queryViaHttp,
 		createRouterTransport: createRouterTransport
 	};
 }));

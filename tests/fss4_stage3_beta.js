@@ -858,6 +858,24 @@ async function testFailoverTwoStepSaveAndGuards() {
         await new Promise(r => setTimeout(r, 0));
         assert.ok(receipt.textContent.includes('状态未知（写入结果未确认），请按原任务号核对') && receipt.textContent.includes('FO-UNK-9'), receipt.textContent);
         assert.equal(receipt.textContent.includes('未写入配置'), false, 'writes: null must NEVER claim 未写入配置');
+        const queryBtn = root.querySelector('[data-failover-query="1"]');
+        assert.ok(!queryBtn.hidden && confirmBtn.disabled);
+        previewBtn.click();
+        assert.equal(confirmBtn.disabled, true, 'Do not mint another request after ambiguous delivery');
+        let queries = 0;
+        win.Fss4Transport.queryViaHttp = async function(id) {
+            queries++;
+            assert.equal(id, 'FO-UNK-9');
+            return {v:1,method:'change.query',kind:'response',data:{requestId:queries === 1 ? 'OTHER' : id,
+                state:'saved_only',components:{failover:'verified'},guardState:'unchanged'}};
+        };
+        queryBtn.click();
+        await new Promise(r => setTimeout(r, 0));
+        assert.ok(!queryBtn.hidden && confirmBtn.disabled, 'Foreign task cannot resolve an unknown save');
+        queryBtn.click();
+        await new Promise(r => setTimeout(r, 0));
+        assert.equal(queries, 2);
+        assert.ok(queryBtn.hidden && receipt.textContent.includes('原任务已保存'));
 
         // Verify error & rejected saveFailover receipts redact secrets and never fall back to legacy writes
         previewBtn.click();
@@ -1162,6 +1180,7 @@ async function testCrossPrFailoverStage3ToRealTransportBridge() {
     const httpCalls = [];
     const wsSent = [];
     let dropNextWs = false;
+    let mutateReply = null;
 
     const rt = Transport.createRouterTransport({
         httpPost: async function(url, body) {
@@ -1217,6 +1236,7 @@ async function testCrossPrFailoverStage3ToRealTransportBridge() {
                                         writes: Object.keys(d.fields).length
                                     }
                                 };
+                                if (mutateReply) mutateReply(reply);
                                 ws.onmessage({data: '__FSS4_RPC_BEGIN__' + JSON.stringify(reply) + '__FSS4_RPC_END__'});
                             }
                         });
@@ -1324,6 +1344,21 @@ async function testCrossPrFailoverStage3ToRealTransportBridge() {
     assert.equal(wsSent.length, 2, 'Second WS failover.save frame sent');
     assertCapturedFrame(wsSent[1]);
     assert.ok(statusText2.indexOf('状态未知') !== -1 && statusText2.indexOf('原任务号') !== -1, 'WS drop must surface unknown-state warning: ' + statusText2);
+    assert.ok(confirmBtn.disabled, 'Unknown outcome cannot be confirmed twice');
+    assert.ok(receiptEl.textContent.includes(JSON.parse(wsSent[1].payload).envelope.data.requestId));
+    dropNextWs = false;
+    for (const mutate of [
+        r => { r.data.schema = 1; }, r => { r.data.appliedKeys = ['ss_basic_interval']; },
+        r => { r.data.writes = 5; }, r => { r.data.backupUid = 'unrelated'; },
+        r => { r.kind = 'error'; r.data = {code:'BUSY',requestId:'OTHER',writes:0}; }
+    ]) {
+        mutateReply = mutate;
+        const result = await rt.saveFailover({schema:2,fields:{ss_failover_enable:'0'}});
+        assert.equal(result.ok, false);
+        assert.equal(result.code, 'INVALID_RESPONSE');
+        assert.equal(result.writes, null);
+        assert.ok(result.requestId && result.requestId !== 'OTHER');
+    }
     rt.close();
 }
 
