@@ -718,6 +718,7 @@ jobs:
               ;;
             phase3-batch1)
               for suite in tests/fss4_b32_*.js; do node "$suite"; done
+              node tests/fss4_stage3_beta.js
               node tests/fss4_cron_core.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_cron_core.js
               node tests/fss4_page_cron_core.js
