@@ -87,6 +87,9 @@ def check_browser(key, report, directory):
     require(report['key'] == key and len(checks) == len(names) == 84, 'navigation ' + key)
     require({'deep link #' + p + ' renders visible active page only' for p in PAGES} <= names,
             'page coverage ' + key)
+    require({'Xray legacy entry ' + field + ' reaches #config editor'
+             for field in ('ss_basic_xray_network_security', 'ss_node_table_xray_network_security')} <= names,
+            'Xray legacy entries ' + key)
     cases = report['crossPage']
     require(len(cases) == 47 and set(cases) == m1.index.OBSERVATIONS.keys(), 'cross-page ' + key)
     suffixes = ['wide_upgrade_modal', 'wide_overview', 'panel760_overview', 'wide_help_search',
