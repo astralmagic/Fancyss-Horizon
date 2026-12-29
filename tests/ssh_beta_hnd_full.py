@@ -105,7 +105,7 @@ printf '600-12 4.0.0-dev.37 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
         target = target.replace('sh "$live/install.sh"', '"%MOCK%/handoff"')
         # BusyBox ash can prefer its built-in applets to executables on PATH.
         # Keep the real UID/architecture/space checks, supplying only fixture inputs.
-        target = "".join(f'{cmd}() {{ "%MOCK%/{cmd}" "$@"; }}\\n' for cmd in ("id","uname","df")) + target
+        target = "".join(f'{cmd}() {{ "%MOCK%/{cmd}" "$@"; }}\n' for cmd in ("id","uname","df")) + target
         target = target.replace("%TEMP%", str(temp)).replace("%KS%", str(ks)).replace("%MOCK%", str(mock))
         test = root/"script.sh"
         test.write_text(target)
