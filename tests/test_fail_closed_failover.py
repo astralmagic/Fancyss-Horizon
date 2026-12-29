@@ -2,6 +2,7 @@
 import json
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -1110,7 +1111,11 @@ class SafeFailoverPolicyTests(unittest.TestCase):
             "failover_next_node",
             "failover_exec_recovery",
             "failover_action",
+            "failover_notify",
             "failover_check_1",
+            "failover_check_2",
+            "failover_check_3",
+            "heath_check",
         )
         return f"""
 LOGFILE_F='{root}/ssf_status.txt'
@@ -1164,6 +1169,39 @@ fi
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(res.stdout.strip(), "UNLOCKED")
 
+    def test_complete_monitor_parses_on_target_shells(self):
+        # The scenario fixtures below execute selected functions only.
+        subprocess.run(["sh", "-n", str(STATUS_MAIN_SCRIPT)], check=True)
+        if shutil.which("busybox"):
+            subprocess.run(["busybox", "ash", "-n", str(STATUS_MAIN_SCRIPT)], check=True)
+
+    def test_beta_monitor_only_notifies_for_legacy_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for mode in ("0", "1", "2"):
+                for condition in (1, 2, 3):
+                    with self.subTest(action=mode, condition=condition):
+                        sample = "204 OK ⏱ 2001 ms" if condition == 3 else "timeout"
+                        (root / "ssf_status.txt").write_text(("16:00:00 " + sample + "\n") * 20)
+                        script = self._status_harness(root) + f"""
+ss_failover_enable=1
+ss_failover_s4_1={mode}
+ss_failover_s4_2=1
+ss_failover_c1={int(condition == 1)}
+ss_failover_c2={int(condition == 2)}
+ss_failover_c3={int(condition == 3)}
+COUNT=5
+failover_action() {{ echo UNAUTHORIZED; }}
+heath_check
+echo DONE
+"""
+                        res = run_bash(script)
+                        self.assertEqual(res.returncode, 0, res.stderr)
+                        self.assertIn("仅提醒", res.stdout)
+                        for bad in ("UNAUTHORIZED", "DBUS:", "RUN:", "SET_NODE:", "SET_BACKUP:"):
+                            self.assertNotIn(bad, res.stdout)
+
+
     def test_separator_blocks_immediate_retrigger_in_real_failover_check_1(self):
         # Issue #9 probe: real failover_check_1 must see separator written by failover_mark_separator.
         with tempfile.TemporaryDirectory() as tmp:
@@ -1172,7 +1210,7 @@ fi
             log_f.write_text("16:00:01 timeout\n16:00:02 timeout\n16:00:03 timeout\n")
             harness = self._status_harness(root)
             script = harness + """
-failover_action() { echo "RETRIGGERED_FORBIDDEN"; }
+failover_notify() { echo "RETRIGGERED_FORBIDDEN"; }
 failover_mark_separator "restart"
 failover_check_1
 echo "DONE"

@@ -18,7 +18,6 @@ FAILOVER_MAX_STREAK="${FAILOVER_MAX_STREAK:-3}"
 FAILOVER_RECOVERY_RESET="${FAILOVER_RECOVERY_RESET:-10}"
 #LOGTIME1=📅$(TZ=UTC-8 date -R "+%m-%d/%H:%M:%S")
 LOGTIME1=⌚$(TZ=UTC-8 date -R "+%H:%M:%S")
-CURRENT=$(fss_get_current_node_id)
 CHK_INTER=$(dbus get ss_basic_interval)
 COUNT=1
 LAST_CACHE=""
@@ -142,7 +141,13 @@ status_daemon_state_snapshot() {
 
 write_status_logs_from_cache() {
 	local cache_payload="$1"
-	local current_name="$(get_node_name_by_id "$(fss_get_current_node_id)")"
+	# A status read must not repair or fall back to a different current node.
+	local current_name="系统代理" current_id=""
+	case "$(dbus get fss_data_schema)" in
+		2) current_id="$(dbus get fss_node_current)" ;;
+		1|"") current_id="$(dbus get ssconf_basic_node)" ;;
+	esac
+	case "${current_id}" in ""|*[!0-9]*) ;; *) current_name="系统代理 #${current_id}" ;; esac
 	local foreign_line="$(status_cache_foreign_line "${cache_payload}")"
 	local china_line="$(status_cache_china_line "${cache_payload}")"
 	local foreign_ms="$(extract_status_ms "${foreign_line}")"
@@ -366,6 +371,8 @@ failover_exec_recovery() {
 	run start-stop-daemon -S -q -b -x /koolshare/ss/ssconfig.sh -- restart
 }
 
+# Legacy recovery primitive, kept for compatibility regression only.
+# The Beta monitor dispatches to failover_notify, never to this executor.
 failover_action(){
 	FLAG=$1
 	PING=$2
@@ -433,6 +440,14 @@ failover_action(){
 	fi	
 }
 
+# The old switch/stop preference is not a grant. Preserve it for review.
+# The packaged monitor has no authorized automatic handoff in 4.0 Beta.
+failover_notify(){
+	[ "${FSS4_NOTIFIED:-0}" = 1 ] && return 0
+	FSS4_NOTIFIED=1
+	LOGM "$LOGTIME1 fancyss：检测到系统代理异常（条件 $1），4.0 Beta 仅提醒，请手动核对。"
+}
+
 failover_check_1(){
 	local LINES=$(($ss_failover_s1 + 3))
 	local START_MARK=$(cat "$LOGFILE_F" | sed '/fancyss/d' | tail -n "$LINES" | grep "===")
@@ -441,9 +456,11 @@ failover_check_1(){
 		return
 	fi
 	
-	local OK_MARK=$(cat "$LOGFILE_F" | sed '/fancyss/d' | tail -n "$ss_failover_s1" | grep -Ec "200 OK|204 OK")
+	local sample="$(sed '/fancyss/d; /^[[:space:]]*$/d' "$LOGFILE_F" | tail -n "$ss_failover_s1")"
+	[ "$(printf '%s\n' "$sample" | grep -c .)" -eq "$ss_failover_s1" ] || return 0
+	local OK_MARK="$(printf '%s\n' "$sample" | grep -Ec '200 OK|204 OK')"
 	if [ "$OK_MARK" == "0" ];then
-		failover_action 1
+		failover_notify 1
 	fi
 }
 
@@ -455,9 +472,11 @@ failover_check_2(){
 		return
 	fi
 
-	local OK_MARK=$(cat "$LOGFILE_F" | sed '/fancyss/d' | tail -n "$ss_failover_s2_1" | grep -Evc "200 OK|204 OK")
+	local sample="$(sed '/fancyss/d; /^[[:space:]]*$/d' "$LOGFILE_F" | tail -n "$ss_failover_s2_1")"
+	[ "$(printf '%s\n' "$sample" | grep -c .)" -eq "$ss_failover_s2_1" ] || return 0
+	local OK_MARK="$(printf '%s\n' "$sample" | grep -Evc '200 OK|204 OK')"
 	if [ "$OK_MARK" -gt "$ss_failover_s2_2" ];then
-		failover_action 2
+		failover_notify 2
 	fi
 }
 
@@ -469,10 +488,12 @@ failover_check_3(){
 		return
 	fi
 
-	local OK_MARK=$(cat "$LOGFILE_F" | sed '/fancyss/d' | tail -n "$ss_failover_s3_1" | grep -E "200 OK|204 OK" | grep -oe "⏱ [0-9].* ms" | sed 's/⏱ //g'| sed 's/ ms//g' | awk '{sum+=$1} END {print sum/NR}' | awk '{printf "%.0f\n",$1}')
+	local sample="$(sed '/fancyss/d; /^[[:space:]]*$/d' "$LOGFILE_F" | tail -n "$ss_failover_s3_1")"
+	[ "$(printf '%s\n' "$sample" | grep -c .)" -eq "$ss_failover_s3_1" ] || return 0
+	local OK_MARK="$(printf '%s\n' "$sample" | grep -E '200 OK|204 OK' | grep -Eo '⏱ [0-9]+ ms' | awk '{sum+=$2} END {if (NR) printf "%.0f\n",sum/NR}')"
 	#echo "$LOGTIME1 fancyss：前15次状态平均延迟：$OK_MARK ！"
-	if [ "$OK_MARK" -gt "$ss_failover_s3_2" ];then
-		failover_action 3 "$OK_MARK"
+	if [ -n "$OK_MARK" ] && [ "$OK_MARK" -gt "$ss_failover_s3_2" ];then
+		failover_notify 3
 	fi
 }
 
@@ -484,7 +505,7 @@ heath_check(){
 	[ "${COUNT}" -eq "2" ] && echo "${LOGTIME1} fancyss：跳过刚提交后的2个状态，从此处开始的状态用于故障检测"
 	[ "${COUNT}" -le "2" ] && return
 
-	failover_record_probe_health
+	local FSS4_NOTIFIED=0
 
 	[ "${ss_failover_c1}" == "1" ] && failover_check_1
 	[ "${ss_failover_c2}" == "1" ] && failover_check_2
@@ -517,14 +538,12 @@ main(){
 
 		if [ "$(ps|grep ssconfig.sh|grep -v grep)" ];then
 			# wait until ssconfig.sh finished running
-			echo ${LOGTIME1} ssconfig.sh running "[$(get_node_name_by_id "$(fss_get_current_node_id)")]" >> $LOGFILE_F
-			#continue
+			echo "$LOGTIME1 fancyss：服务正在调整，跳过本轮检测。" >> "$LOGFILE_F"
 		else
-			refresh_status_cache_files >/dev/null 2>&1
+			if refresh_status_cache_files >/dev/null 2>&1; then
+				heath_check >> "${LOGFILE_F}"
+			fi
 		fi
-
-		# do health check after result obtain
-		heath_check >> ${LOGFILE_F}
 
 		# conter
 		let COUNT++
