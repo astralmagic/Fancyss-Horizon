@@ -143,7 +143,7 @@
 		if (!isObj(obj)) return false;
 		var keys = Object.keys(obj);
 		for (var k = 0; k < keys.length; k++) {
-			if (/^(password|passwd|secret|token|uuid|server|url|host|grantId)$/i.test(keys[k])) return true;
+			if (/^(password|passwd|secret|secretKey|preSharedKey|privateKey|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|finalmask|token|uuid|server|url|host|grantId)$/i.test(keys[k])) return true;
 			if (hasForbiddenKeyDeep(obj[keys[k]])) return true;
 		}
 		return false;

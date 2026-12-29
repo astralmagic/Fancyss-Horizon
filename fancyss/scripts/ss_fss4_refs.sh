@@ -41,8 +41,8 @@ fi
 
 FSS4_REFS_PURE_JQ='
 def BINDINGS: ["fixed","follow","legacy","direct","reject","none","inherit"];
-def FULL_TYPES: [0,1,3,4,5,6,7,8,9];
-def LITE_TYPES: [0,1,3,4,5,8];
+def FULL_TYPES: [0,1,3,4,5,6,7,8,9,10];
+def LITE_TYPES: [0,1,3,4,5,8,10];
 def LOSS_REASONS: ["CAPABILITY_LOSS","ACTIVE_UNSUPPORTED"];
 def REPAIR_ACTIONS: ["retain","replace","local","pause"];
 
@@ -60,7 +60,7 @@ def norm_loc($v):
 	else null end;
 def sens_key_text($s):
 	(nstr($s) | ascii_downcase | [scan("[a-z0-9]+")]) as $parts
-	| any($parts[]; . as $p | ((["password","passwd","pass","passphrase","secret","token","uuid","apikey","privatekey","privkey"] | index($p)) != null or ($p | test("password$|passwd$|passphrase$|secret$|uuid$|token$|apikey$"))));
+	| any($parts[]; . as $p | ((["password","passwd","pass","passphrase","secret","token","uuid","apikey","privatekey","privkey","psk","preshared","fmpass","finalmask"] | index($p)) != null or ($p | test("password$|passwd$|passphrase$|secret$|uuid$|token$|apikey$|privkey$|preshared$"))));
 def issue_sensitive($code; $pathRaw):
 	(sens_key_text($pathRaw)) or ($code | tostring | test("PASSWORD|PASSWD|TOKEN|UUID|SECRET|CREDENTIAL"));
 def sanitize_prim($v):
@@ -83,6 +83,49 @@ def is_use_json($v):
 		 or ($v.useJson == true or $v.useJson == "1" or $v.useJson == 1))
 	else false end;
 
+def l3_addr_list_has_v6($raw):
+	any((nstr($raw) | split(",") | map(split(";")) | flatten | map(split(" ")) | flatten)[];
+		(sub("/[0-9]+$"; "") | gsub("^\\s+|\\s+$"; "")) as $s
+		| ($s | contains(":")) and ($s | test("^[0-9A-Fa-f:.]+$")));
+
+def l3_meta_for_node($n; $extras):
+	(if ($n | type) == "object" then $n else {} end) as $node
+	| (if ($node.locator != null) then ($extras[($node.locator | tostring)] // {}) else {} end) as $ex
+	| (norm_type($node.type // null)) as $tn
+	| (nstr($ex.customL3Proto // $node.customL3Proto // "") | ascii_downcase) as $customProto
+	| (($tn == 10) or ($customProto == "wireguard") or ($customProto == "masque")) as $isL3
+	| if ($isL3 | not) then
+		{isL3:false, proto:null, masqueMode:null, masqueAlpn:null, requiresUdpFront:false, v6Ready:true, mtu:null, hasFinalMask:false}
+	  else
+		((if $tn == 10 then (nstr($ex.l3Proto // $node.l3_proto // $node.l3Proto // "") | ascii_downcase | if . == "" then "wireguard" else . end) else $customProto end)
+		 | if . == "masque" then "masque" else "wireguard" end) as $proto
+		| (if $proto == "masque" then (nstr($ex.masqueMode // $node.masque_mode // $node.masqueMode // "") | ascii_downcase | if . == "" then "standard" else . end) else null end) as $mMode
+		| (if $proto == "masque" then (nstr($ex.masqueAlpn // $node.masque_alpn // $node.masqueAlpn // "") | ascii_downcase | if . == "" then "h3" else . end) else null end) as $mAlpn
+		| ($proto == "wireguard" or ($proto == "masque" and $mAlpn != "h2")) as $reqUdp
+		| (if ($ex | has("l3V6Ready")) and (($ex.l3V6Ready | type) == "boolean") then $ex.l3V6Ready
+		   elif ($node | has("l3V6Ready")) and (($node.l3V6Ready | type) == "boolean") then $node.l3V6Ready
+		   elif $tn == 10 then
+			(if $proto == "masque" then
+				(if $mMode == "warp" then
+					(nstr($ex.masqueLocalAddr // $node.masque_local_addr // $node.masqueLocalAddr // "")) as $mAddr
+					| if $mAddr != "" then l3_addr_list_has_v6($mAddr) else false end
+				 else
+					((nstr($ex.masqueIpStack // $node.masque_ip_stack // $node.masqueIpStack // "") | ascii_downcase) != "v4only")
+				 end)
+			 else
+				(nstr($ex.wgLocalAddr // $node.wg_local_addr // $node.wgLocalAddr // "")) as $wAddr
+				| if $wAddr != "" then l3_addr_list_has_v6($wAddr) else false end
+			 end)
+		   else true end) as $v6Ready
+		| (nstr($ex.wgMtu // $node.wg_mtu // $node.wgMtu // "")) as $mtuRaw
+		| (if ($mtuRaw | test("^[0-9]+$")) then ($mtuRaw | tonumber) else null end) as $mtu
+		| (nstr($ex.wgFmMode // $node.wg_fm_mode // $node.wgFmMode // "") | ascii_downcase) as $fmMode
+		| (($ex.l3HasFm == true) or ($node.l3HasFm == true)
+		   or ($proto == "wireguard" and $fmMode != "" and $fmMode != "0")
+		   or (nstr($node.l3_finalmask_json // $node.l3FinalmaskJson // "") != "")) as $hasFm
+		| {isL3:true, proto:$proto, masqueMode:$mMode, masqueAlpn:$mAlpn, requiresUdpFront:$reqUdp, v6Ready:$v6Ready, mtu:$mtu, hasFinalMask:$hasFm}
+	  end;
+
 def cap_for_type($t; $obfs0; $ed; $au; $useJson0):
 	($obfs0 // "" | tostring) as $obfs
 	| (norm_type($t)) as $tn
@@ -93,7 +136,7 @@ def cap_for_type($t; $obfs0; $ed; $au; $useJson0):
 	| (is_use_json($useJson0)) as $customJson
 	| if ($inFull and $inPkg and $tn != null) then
 		{save:true, run:true,
-		 shunt:(($tn == 0 and $ssOk) or (([3,4,5,8] | index($tn)) != null)),
+		 shunt:(($tn == 0 and $ssOk) or (([3,4,5,8,10] | index($tn)) != null)),
 		 front:(($tn == 0 and $ssOk) or (([3,4,5,8] | index($tn)) != null)),
 		 udp:(if $tn == 6 then false elif $tn == 9 then ($au == "1") else true end),
 		 share:($customJson | not)}
@@ -104,11 +147,12 @@ def cap_for_type($t; $obfs0; $ed; $au):
 	cap_for_type($t; $obfs0; $ed; $au; false);
 
 def capability_matrix($ed; $au):
-	reduce [0,1,3,4,5,6,7,8,9][] as $t ({}; .[($t | tostring)] = cap_for_type($t; "0"; $ed; $au));
+	reduce [0,1,3,4,5,6,7,8,9,10][] as $t ({}; .[($t | tostring)] = cap_for_type($t; "0"; $ed; $au));
 
 def node_cap($n; $extras; $ed; $au):
 	($extras[($n.locator | tostring)] // {}) as $ex
-	| cap_for_type(($n.type // null); ($ex.ssObfs // ""); $ed; $au; (is_use_json($n) or is_use_json($ex)));
+	| cap_for_type(($n.type // null); ($ex.ssObfs // ""); $ed; $au; (is_use_json($n) or is_use_json($ex)))
+	| if (l3_meta_for_node($n; $extras).isL3) then (.front = false) else . end;
 
 def repair_options($op; $active):
 	if $op == "profile.remove" then ["retain","local","pause"]
@@ -283,6 +327,8 @@ def walk_loop($g; $seq; $cur; $expIdent):
 			{code:"IDENTITY_MISMATCH", seq:$seq, cycle:[]}
 		  elif ($cn.state != null and $cn.state != "ready") then
 			{code:"FRONT_PENDING", seq:$seq, cycle:[]}
+		  elif (l3_meta_for_node($cn; $g.extras).isL3) then
+			{code:"L3_FRONT_DISALLOWED", seq:$seq, cycle:[]}
 		  else
 			($seq + [$cur]) as $s2
 			| if ($s2 | length) > 8 then {code:"CHAIN_DEPTH", seq:($s2[:8]), cycle:[]}
@@ -991,6 +1037,53 @@ FSS4_REFS_KV_META_JQ='
 def posloc($s): if ($s | type) == "string" and ($s | test("^[1-9][0-9]{0,8}$")) then ($s | tonumber) else null end;
 def sstr($v): if $v == null then "" elif ($v | type) == "string" then $v else ($v | tostring) end;
 def nes2($v): if $v == null then null elif ($v | type) == "string" then (if ($v | length) > 0 then $v else null end) else ($v | tostring) end;
+def l3_kv_v6_ready($raw):
+	any((sstr($raw) | split(",") | map(split(";")) | flatten | map(split(" ")) | flatten | map(split("\t")) | flatten)[];
+		(sub("/[0-9]+$"; "") | gsub("^\\s+|\\s+$"; "")) as $s
+		| ($s | contains(":")) and ($s | test("^[0-9A-Fa-f:.]+$")));
+def l3_custom_json_meta($useJson; $rawJson):
+	if ($useJson | not) or ($rawJson == "") then {}
+	else
+		((try ($rawJson | fromjson) catch (try ($rawJson | @base64d | fromjson) catch null))) as $j
+		| (if ($j | type) == "object" then
+			(if ($j.outbound | type) == "object" then $j.outbound
+			 elif ($j.outbounds | type) == "array" and (($j.outbounds | length) > 0) then $j.outbounds[0]
+			 else null end)
+		   else null end) as $ob
+		| (if ($ob | type) == "object" then (sstr($ob.protocol) | ascii_downcase) else "" end) as $p
+		| if $p == "wireguard" then
+			{customL3Proto:"wireguard", l3Proto:"wireguard",
+			 l3V6Ready:(if (($ob.settings.address | type) == "array") then l3_kv_v6_ready(($ob.settings.address | map(tostring) | join(","))) else false end)}
+		  elif $p == "masque" then
+			(($ob.streamSettings.tlsSettings.alpn // []) | if type == "array" and length > 0 then (.[0] | tostring | ascii_downcase) else "h3" end) as $alpn
+			| ($ob.streamSettings.masqueSettings.warp // null) as $warp
+			| {customL3Proto:"masque", l3Proto:"masque", masqueAlpn:$alpn,
+			   masqueMode:(if ($warp | type) == "object" then "warp" else "standard" end),
+			   l3V6Ready:(if ($warp | type) == "object" then (if (($warp.address | type) == "array") then l3_kv_v6_ready(($warp.address | map(tostring) | join(","))) else false end) else true end)}
+		  else {} end
+	end;
+def l3_doc_meta($doc):
+	(sstr($doc.type)) as $t
+	| if ($t == "10") then
+		(sstr($doc.l3_proto) | ascii_downcase | if . == "masque" then "masque" else "wireguard" end) as $lp
+		| (sstr($doc.masque_mode) | ascii_downcase | if . == "warp" then "warp" else "standard" end) as $mm
+		| (sstr($doc.masque_alpn) | ascii_downcase | if . == "h2" then "h2" else "h3" end) as $ma
+		| (sstr($doc.masque_ip_stack) | ascii_downcase | if . == "v4only" then "v4only" elif . == "v6only" then "v6only" else "dual" end) as $ms
+		| (if $lp == "masque" then
+			(if $mm == "warp" then l3_kv_v6_ready($doc.masque_local_addr) else ($ms != "v4only") end)
+		   else l3_kv_v6_ready($doc.wg_local_addr) end) as $v6
+		| {l3Proto:$lp, masqueMode:$mm, masqueAlpn:$ma, masqueIpStack:$ms, l3V6Ready:$v6,
+		   wgMtu:sstr($doc.wg_mtu), wgFmMode:sstr($doc.wg_fm_mode),
+		   l3HasFm:((sstr($doc.l3_finalmask_json) != "") or ($lp == "wireguard" and sstr($doc.wg_fm_mode) != "" and sstr($doc.wg_fm_mode) != "0"))}
+	elif ($t == "4") then
+		((sstr($doc.xray_use_json) == "1") or ($doc.xray_use_json == true)) as $xuj
+		| if $xuj then l3_custom_json_meta(true; sstr($doc.xray_json)) else {} end
+	elif ($t == "3") then
+		((sstr($doc.v2ray_use_json) == "1") or ($doc.v2ray_use_json == true)) as $vuj
+		| if $vuj then l3_custom_json_meta(true; sstr($doc.v2ray_json)) else {} end
+	else
+		{}
+	end;
 . as $kv
 | (if ($kv.fss_data_schema // "") == "2" then 2 else 1 end) as $schema
 | (if $schema == 2 then
@@ -1001,11 +1094,18 @@ def nes2($v): if $v == null then null elif ($v | type) == "string" then (if ($v 
 | (reduce $locs[] as $l ({}; ($l | tostring) as $ls
 	| if $schema == 2 then
 		((try (($kv["fss_node_" + $ls] // "") | @base64d | fromjson) catch {}) | if type == "object" then . else {} end) as $doc
-		| .[$ls] = {ssObfs:sstr($doc.ss_obfs), dialerRaw:sstr($doc._dialer_proxy), dialerIdent:sstr($doc._dialer_proxy_identity),
-			useJson:((sstr($doc.v2ray_use_json) == "1") or ($doc.v2ray_use_json == true) or (sstr($doc.xray_use_json) == "1") or ($doc.xray_use_json == true) or (sstr($doc.use_json) == "1") or ($doc.use_json == true))}
+		| .[$ls] = ({ssObfs:sstr($doc.ss_obfs), dialerRaw:sstr($doc._dialer_proxy), dialerIdent:sstr($doc._dialer_proxy_identity),
+			useJson:((sstr($doc.v2ray_use_json) == "1") or ($doc.v2ray_use_json == true) or (sstr($doc.xray_use_json) == "1") or ($doc.xray_use_json == true) or (sstr($doc.use_json) == "1") or ($doc.use_json == true))} + l3_doc_meta($doc))
 	  else
-		.[$ls] = {ssObfs:sstr($kv["ssconf_basic_ss_obfs_" + $ls]), dialerRaw:sstr($kv["ssconf_basic__dialer_proxy_" + $ls]), dialerIdent:sstr($kv["ssconf_basic__dialer_proxy_identity_" + $ls]),
-			useJson:((sstr($kv["ssconf_basic_v2ray_use_json_" + $ls]) == "1") or (sstr($kv["ssconf_basic_xray_use_json_" + $ls]) == "1") or (sstr($kv["ssconf_basic_use_json_" + $ls]) == "1"))}
+		({type:$kv["ssconf_basic_type_" + $ls], l3_proto:$kv["ssconf_basic_l3_proto_" + $ls],
+		  masque_mode:$kv["ssconf_basic_masque_mode_" + $ls], masque_alpn:$kv["ssconf_basic_masque_alpn_" + $ls],
+		  masque_ip_stack:$kv["ssconf_basic_masque_ip_stack_" + $ls], masque_local_addr:$kv["ssconf_basic_masque_local_addr_" + $ls],
+		  wg_local_addr:$kv["ssconf_basic_wg_local_addr_" + $ls], wg_mtu:$kv["ssconf_basic_wg_mtu_" + $ls],
+		  wg_fm_mode:$kv["ssconf_basic_wg_fm_mode_" + $ls], l3_finalmask_json:$kv["ssconf_basic_l3_finalmask_json_" + $ls],
+		  v2ray_use_json:$kv["ssconf_basic_v2ray_use_json_" + $ls], v2ray_json:$kv["ssconf_basic_v2ray_json_" + $ls],
+		  xray_use_json:$kv["ssconf_basic_xray_use_json_" + $ls], xray_json:$kv["ssconf_basic_xray_json_" + $ls]}) as $s1doc
+		| .[$ls] = ({ssObfs:sstr($kv["ssconf_basic_ss_obfs_" + $ls]), dialerRaw:sstr($kv["ssconf_basic__dialer_proxy_" + $ls]), dialerIdent:sstr($kv["ssconf_basic__dialer_proxy_identity_" + $ls]),
+			useJson:((sstr($kv["ssconf_basic_v2ray_use_json_" + $ls]) == "1") or (sstr($kv["ssconf_basic_xray_use_json_" + $ls]) == "1") or (sstr($kv["ssconf_basic_use_json_" + $ls]) == "1"))} + l3_doc_meta($s1doc))
 	  end)) as $extras
 | (sstr($kv.ss_basic_shunt_default_dialer_node)) as $defFrontRaw
 | ({"def|fallback|both": {raw:$defFrontRaw, loc:posloc($defFrontRaw), ident:sstr($kv.ss_basic_shunt_default_dialer_node_identity)}}) as $frontBase

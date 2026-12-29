@@ -131,7 +131,20 @@ hot_bypass_new_outbound_server() {
 	local resolved_ip=""
 
 	[ -s "${outbound_file}" ] || return 0
-	addr="$(run jq -r '[.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // empty' "${outbound_file}" 2>/dev/null)"
+	addr="$(run jq -r '
+		def endpoint_host($raw):
+			if (($raw | type) != "string") or $raw == "" then ""
+			elif ($raw | startswith("[")) then
+				(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::[0-9]+)?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; "")))
+			elif ($raw | test("^[^:]+:[0-9]+$")) then ($raw | sub(":[0-9]+$"; ""))
+			else $raw end;
+		[
+			.settings.vnext[]?.address,
+			.settings.servers[]?.address,
+			.settings.address,
+			(.settings.peers[]?.endpoint // empty | endpoint_host(.))
+		] | map(select(type == "string" and length > 0)) | .[0] // empty
+	' "${outbound_file}" 2>/dev/null)"
 	[ -n "${addr}" ] || return 0
 	case "${addr}" in
 	127.*|::1|localhost)
@@ -751,6 +764,12 @@ hot_reload_apply() {
 		hot_log "当前或待应用的配置使用独立 IPv6 入口（tproxy-in-v6）。跳过热更新，完整重启以同步双栈路由和 DNS 策略。"
 		return 10
 	fi
+	if type fss_shunt_validate_l3_ipv6_preflight >/dev/null 2>&1; then
+		if ! fss_shunt_validate_l3_ipv6_preflight; then
+			hot_log "❌D4 IPv6 隧道地址预检阻断 (${FSS_L3_IPV6_ERROR_CODE:-L3_NO_V6_LOCAL_ADDR})：${FSS_L3_IPV6_ERROR_REASON}"
+			return 1
+		fi
+	fi
 	hot_log "开始生成目标规则状态。"
 	hot_build_next_state || {
 		hot_log "生成目标规则状态失败。"
@@ -1089,6 +1108,12 @@ hot_switch_default_node() {
 	if hot_node_needs_helper "${target_node_id}"; then
 		hot_log "目标节点依赖外部 helper，回退重载。"
 		return 1
+	fi
+	if type fss_shunt_validate_l3_ipv6_preflight >/dev/null 2>&1; then
+		if ! fss_shunt_validate_l3_ipv6_preflight "${target_node_id}"; then
+			hot_log "❌D4 IPv6 隧道地址预检阻断 (${FSS_L3_IPV6_ERROR_CODE:-L3_NO_V6_LOCAL_ADDR})：${FSS_L3_IPV6_ERROR_REASON}"
+			return 1
+		fi
 	fi
 	default_spec="$(fss_shunt_get_effective_default_spec "${target_node_id}")" || return 1
 	case "${default_spec}" in

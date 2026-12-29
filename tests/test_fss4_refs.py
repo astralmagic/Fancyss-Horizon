@@ -1544,11 +1544,12 @@ class Fss4RefsTests(unittest.TestCase):
         lite_j = self.run_js("CUSTOM:R.capabilityMatrix(input.ed, input.au)", {"ed": "lite", "au": "1"})
         self.assertEqual(lite_q, lite_j)
 
-        full_types = [int(k) for k, v in full_q.items() if v["save"] and v["run"]]
+        full_types = sorted(int(k) for k, v in full_q.items() if v["save"] and v["run"])
         lite_types = sorted(int(k) for k, v in lite_q.items() if v["save"] and v["run"])
-        multi = [int(k) for k, v in full_q.items() if v["shunt"] and v["front"] and int(k) != 0]
-        self.assertEqual(full_types, [0, 1, 3, 4, 5, 6, 7, 8, 9])
-        self.assertEqual(lite_types, [0, 1, 3, 4, 5, 8])
+        multi = sorted(int(k) for k, v in full_q.items() if v["shunt"] and v["front"] and int(k) != 0)
+        self.assertEqual(full_types, [0, 1, 3, 4, 5, 6, 7, 8, 9, 10])
+        self.assertEqual(lite_types, [0, 1, 3, 4, 5, 8, 10])
+        self.assertEqual((full_q["10"]["shunt"], full_q["10"]["front"]), (True, False))
         full_au0 = self.run_pure("capability_matrix(.ed; .au)", {"ed": "full", "au": "0"})
         full_au1 = self.run_pure("capability_matrix(.ed; .au)", {"ed": "full", "au": "1"})
         self.assertEqual(full_au0["9"]["udp"], False)
@@ -1557,7 +1558,7 @@ class Fss4RefsTests(unittest.TestCase):
             "full": len(full_types), "lite": len(lite_types), "multi": multi,
             "udp6": full_q["6"]["udp"], "udp9": full_au0["9"]["udp"],
         }
-        self.assertEqual(summary, {"full": 9, "lite": 6, "multi": [3, 4, 5, 8], "udp6": False, "udp9": False})
+        self.assertEqual(summary, {"full": 10, "lite": 7, "multi": [3, 4, 5, 8], "udp6": False, "udp9": False})
 
         # SS obfs matrix parity for shunt and front capabilities.
         obfs_list = ["", "0", "http", "tls", "unknown-x"]

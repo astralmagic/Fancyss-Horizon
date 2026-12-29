@@ -360,6 +360,39 @@
 | `ssconf_basic_hy2_tfo_<seq>` | `hy2_tfo` | △ | TFO 开关；新结构布尔值规范化为 `0/1` |
 | `ssconf_basic_hy2_cg_<seq>` | `hy2_cg` | ✔ | 拥塞控制类型，如 `bbr/brutal` |
 
+### 11.6 L3 隧道（WireGuard / MASQUE，`type=10`）
+
+| 旧键模式 | 新键 | 变更 | 作用 / 备注 |
+| --- | --- | --- | --- |
+| `ssconf_basic_l3_proto_<seq>` | `l3_proto` | ✔ | L3 载体类型：`wireguard` / `masque` |
+| `ssconf_basic_l3_domain_strategy_<seq>` | `l3_domain_strategy` | ✔ | `streamSettings.sockopt.domainStrategy`（默认 `ForceIP`） |
+| `ssconf_basic_l3_remote_dns_<seq>` | `l3_remote_dns` | ✔ | 逗号分隔 `settings.remoteDNS[]` IP 列表 |
+| `ssconf_basic_l3_finalmask_json_<seq>` | `l3_finalmask_json` | △ | 自定义 `streamSettings.finalmask` JSON；旧结构值为 base64(JSON 文本)，新结构存原文 |
+| `ssconf_basic_wg_secret_key_<seq>` | `wg_secret_key` | △ | WireGuard 私钥；旧结构单值为 base64，新结构存原文 |
+| `ssconf_basic_wg_public_key_<seq>` | `wg_public_key` | ✔ | WireGuard 对端公钥 |
+| `ssconf_basic_wg_preshared_key_<seq>` | `wg_preshared_key` | △ | WireGuard PSK；旧结构单值为 base64，新结构存原文 |
+| `ssconf_basic_wg_local_addr_<seq>` | `wg_local_addr` | ✔ | WireGuard 本端隧道地址（逗号分隔 IPv4/IPv6 CIDR） |
+| `ssconf_basic_wg_reserved_<seq>` | `wg_reserved` | ✔ | WireGuard Reserved 3 字节（`a,b,c`） |
+| `ssconf_basic_wg_mtu_<seq>` | `wg_mtu` | ✔ | WireGuard MTU（默认 `1280`） |
+| `ssconf_basic_wg_keepalive_<seq>` | `wg_keepalive` | ✔ | WireGuard KeepAlive 秒数（默认 `25`） |
+| `ssconf_basic_wg_no_kernel_tun_<seq>` | `wg_no_kernel_tun` | △ | 强制用户态 gVisor 栈；新结构布尔值规范化为 `0/1`（默认 `1`） |
+| `ssconf_basic_wg_fm_mode_<seq>` | `wg_fm_mode` | ✔ | 直连 FinalMask 预设（`0`/`salamander`/`noise`/`custom`） |
+| `ssconf_basic_wg_fm_pass_<seq>` | `wg_fm_pass` | △ | FinalMask Salamander 密码；旧结构单值为 base64，新结构存原文 |
+| `ssconf_basic_masque_mode_<seq>` | `masque_mode` | ✔ | MASQUE 模式（`standard` / `warp`） |
+| `ssconf_basic_masque_alpn_<seq>` | `masque_alpn` | ✔ | MASQUE ALPN（`h3` QUIC/UDP 或 `h2` TCP+TLS） |
+| `ssconf_basic_masque_sni_<seq>` | `masque_sni` | ✔ | MASQUE TLS SNI |
+| `ssconf_basic_masque_fingerprint_<seq>` | `masque_fingerprint` | ✔ | MASQUE uTLS 指纹（默认 `chrome`） |
+| `ssconf_basic_masque_pcs_<seq>` | `masque_pcs` | ✔ | MASQUE `pinnedPeerCertSha256` |
+| `ssconf_basic_masque_vcn_<seq>` | `masque_vcn` | ✔ | MASQUE `verifyPeerCertByName` |
+| `ssconf_basic_masque_host_<seq>` | `masque_host` | ✔ | MASQUE `masqueSettings.host` |
+| `ssconf_basic_masque_path_<seq>` | `masque_path` | ✔ | MASQUE `masqueSettings.path` |
+| `ssconf_basic_masque_user_<seq>` | `masque_user` | ✔ | MASQUE 标准模式用户名（禁含 `:`） |
+| `ssconf_basic_masque_pass_<seq>` | `masque_pass` | △ | MASQUE 标准模式密码；旧结构单值为 base64，新结构存原文 |
+| `ssconf_basic_masque_warp_privkey_<seq>` | `masque_warp_privkey` | △ | MASQUE WARP P-256 私钥；旧结构单值为 base64，新结构存原文 |
+| `ssconf_basic_masque_warp_pubkey_<seq>` | `masque_warp_pubkey` | ✔ | MASQUE WARP 端点 SPKI 公钥 |
+| `ssconf_basic_masque_local_addr_<seq>` | `masque_local_addr` | ✔ | MASQUE WARP 本端隧道地址（至多 1 个 v4 + 1 个 v6） |
+| `ssconf_basic_masque_ip_stack_<seq>` | `masque_ip_stack` | ✔ | MASQUE 标准模式地址族声明（`dual`/`v4only`/`v6only`） |
+
 ---
 
 ## 12. 保留 / 兼容 / 废弃字段
@@ -386,6 +419,12 @@
 - `v2ray_json`
 - `xray_json`
 - `tuic_json`
+- `l3_finalmask_json`
+- `wg_secret_key`
+- `wg_preshared_key`
+- `wg_fm_pass`
+- `masque_pass`
+- `masque_warp_privkey`
 
 ### 13.2 布尔字段
 
@@ -405,6 +444,8 @@
 - `trojan_tfo`
 - `hy2_ai`
 - `hy2_tfo`
+
+> 注：`wg_no_kernel_tun` 为 L3 专用开关字段，通过按类型默认表（`NODE_EMPTY_DEFAULT_FIELDS_BY_TYPE["10"]`）默认取 `"1"`，不列入默认 `"0"` 的布尔列表。
 
 ### 13.3 运行态字段
 

@@ -12,12 +12,14 @@
 (function(root, factory) {
 	if (typeof module === 'object' && module.exports) {
 		var routesMod = null;
+		var refsMod = null;
 		try { routesMod = require('./fss4-routes.js'); } catch (e1) {}
-		module.exports = factory(root, routesMod);
+		try { refsMod = require('./fss4-refs.js'); } catch (e2) {}
+		module.exports = factory(root, routesMod, refsMod);
 	} else {
-		root.Fss4ShuntRules = factory(root, root.Fss4Routes || null);
+		root.Fss4ShuntRules = factory(root, root.Fss4Routes || null, root.Fss4Refs || null);
 	}
-}(typeof globalThis !== 'undefined' ? globalThis : this, function(root, DefaultRoutes) {
+}(typeof globalThis !== 'undefined' ? globalThis : this, function(root, DefaultRoutes, DefaultRefs) {
 	'use strict';
 
 	var MAX_STORED_RULES = 16;
@@ -78,10 +80,10 @@
 		ss_acl_match: 1
 	};
 	var SAFE_ACL_ROW_RE = /^ss_acl_(match|ip|mac|name|mode|port|udp|quic)_\d+$/;
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|^ssconf_basic_(password|server|v2ray_uuid|xray_uuid|trojan_uuid|naive_pass|hy2_pass|hy2_obfs_pass|anytls_pass|v2ray_json|xray_json|tuic_json)_|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|subscribe|sub[_-]?url|credential)/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|^ssconf_basic_(password|server|v2ray_uuid|xray_uuid|trojan_uuid|naive_pass|hy2_pass|hy2_obfs_pass|anytls_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|v2ray_json|xray_json|tuic_json)_|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|privkey|preshared|pre[_-]?shared[_-]?key|fm_pass|fmpass|masque_pass|finalmask|shortid|subscribe|sub[_-]?url|credential)/i;
 	var AUTH_BEARER_RE = /(Authorization\s*:\s*Bearer\s+)[^\s"',;]+/gi;
 	var CRED_URI_RE = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+(@)/gi;
-	var SENSITIVE_PARAM_RE = /(\b(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)[^\s&"',;]+/gi;
+	var SENSITIVE_PARAM_RE = /(\b(?:password|passwd|secret|secretKey|token|api[_-]?key|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|preSharedKey|privkey|fmpass|fm_pass|psk)\s*[=:]\s*)[^\s&"',;]+/gi;
 	var B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 	var hasOwn = Object.prototype.hasOwnProperty;
 	var mountSeq = 0;
@@ -1923,7 +1925,28 @@
 		if (state.wan6Ready !== undefined) snap.wan6Ready = state.wan6Ready;
 		if (state.dnsRecords) snap.dnsRecords = deepClone(state.dnsRecords);
 		if (state.cacheAAAA) snap.cacheAAAA = deepClone(state.cacheAAAA);
-		if (state.extras) snap.extras = deepClone(state.extras);
+		var mergedExtras = isObj(state.extras) ? deepClone(state.extras) : {};
+		var RefsApi = opts.refsApi || state.refsApi || DefaultRefs || (root && root.Fss4Refs) || null;
+		for (var exi = 0; exi < nodes.length; exi++) {
+			var exn = nodes[exi];
+			if (!isObj(exn)) continue;
+			var exLoc = exn.locator !== undefined && exn.locator !== null ? exn.locator : (exn._id !== undefined ? exn._id : exn.id);
+			if (exLoc === undefined || exLoc === null || !/^[0-9]+$/.test(String(exLoc))) continue;
+			var exKey = String(exLoc);
+			var lm = (RefsApi && typeof RefsApi.l3MetaForNode === 'function') ? RefsApi.l3MetaForNode(exn, mergedExtras) : null;
+			if (lm && lm.isL3) {
+				var curEx = isObj(mergedExtras[exKey]) ? mergedExtras[exKey] : {};
+				curEx.l3Proto = lm.proto;
+				if (lm.masqueMode) curEx.masqueMode = lm.masqueMode;
+				if (lm.masqueAlpn) curEx.masqueAlpn = lm.masqueAlpn;
+				curEx.l3V6Ready = lm.v6Ready;
+				if (lm.mtu !== null && lm.mtu !== undefined) curEx.wgMtu = lm.mtu;
+				if (lm.hasFinalMask) curEx.l3HasFm = true;
+				if (exn.customL3Proto) curEx.customL3Proto = exn.customL3Proto;
+				mergedExtras[exKey] = curEx;
+			}
+		}
+		if (Object.keys(mergedExtras).length > 0) snap.extras = mergedExtras;
 		if (state.loadedEvidence) snap.loadedEvidence = deepClone(state.loadedEvidence);
 
 		var compileData = {

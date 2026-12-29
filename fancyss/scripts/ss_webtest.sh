@@ -144,6 +144,7 @@ wt_try_node_tool_webtest_cache() {
 
 	[ -f "${ids_file}" ] || return 1
 	fss_ids_have_xhttp_h3 "${ids_file}" && return 1
+	fss_ids_have_l3_tunnel "${ids_file}" && return 1
 	node_tool="$(wt_pick_node_tool 2>/dev/null)" || return 1
 	"${node_tool}" warm-cache --webtest --effective --ids-file "${ids_file}" >/dev/null 2>&1 || return 1
 	wt_cache_log "ℹ️通过node-tool构建/复用webtest节点配置缓存。"
@@ -159,7 +160,7 @@ wt_try_node_tool_webtest_cache_all() {
 		rm -f "${h3_ids_file}" >/dev/null 2>&1
 		return 1
 	}
-	if fss_ids_have_xhttp_h3 "${h3_ids_file}"; then
+	if fss_ids_have_xhttp_h3 "${h3_ids_file}" || fss_ids_have_l3_tunnel "${h3_ids_file}"; then
 		rm -f "${h3_ids_file}" >/dev/null 2>&1
 		return 1
 	fi
@@ -174,6 +175,7 @@ wt_try_node_tool_webtest_cache_all() {
 wt_try_node_tool_webtest_groups() {
 	local node_tool=""
 
+	fss_any_l3_tunnel_nodes && return 1
 	node_tool="$(wt_pick_node_tool 2>/dev/null)" || return 1
 	"${node_tool}" webtest-groups --effective --output-dir "${TMP2}" >/dev/null 2>&1 || return 1
 	wt_cache_log "ℹ️通过node-tool生成webtest分组清单。"
@@ -188,7 +190,7 @@ wt_prune_xray_group_non_xray_like() {
 	[ -f "${TMP2}/nodes_index.txt" ] || return 0
 	awk -F '|' '
 		NR == FNR {
-			if ($2 == "00" || $2 == "03" || $2 == "04" || $2 == "05" || $2 == "08") {
+			if ($2 == "00" || $2 == "03" || $2 == "04" || $2 == "05" || $2 == "08" || $2 == "10") {
 				keep[$1] = 1
 			}
 			next
@@ -2238,7 +2240,7 @@ wt_webtest_cache_write_materialize_index() {
 
 wt_group_type_is_xray_like() {
 	case "$1" in
-	00_01|00_02|00_04|00_05|03|04|05|08)
+	00_01|00_02|00_04|00_05|03|04|05|08|10)
 		return 0
 		;;
 	esac
@@ -2247,7 +2249,7 @@ wt_group_type_is_xray_like() {
 
 wt_group_preview_count() {
 	case "$1" in
-	00_01|00_02|00_04|00_05|03|04|05|08)
+	00_01|00_02|00_04|00_05|03|04|05|08|10)
 		if wt_pick_webtest_tool >/dev/null 2>&1; then
 			printf '%s\n' 9999
 		else
@@ -2730,6 +2732,9 @@ wt_webtest_cache_build_node() {
 		;;
 	9)
 		wt_gen_anytls_outbound "${node_id}" "${cache_mark}"
+		;;
+	10)
+		wt_gen_l3_outbound "${node_id}" "${cache_mark}"
 		;;
 	*)
 		WT_OUTBOUND_OBJECT_ONLY=""
@@ -3327,7 +3332,7 @@ sort_nodes(){
 			return obfs_enable ? "00_02" : "00_01"
 		}
 		function is_xray_like(tag) {
-			return (tag == "00_01" || tag == "00_02" || tag == "00_04" || tag == "00_05" || tag == "03" || tag == "04" || tag == "05" || tag == "08")
+			return (tag == "00_01" || tag == "00_02" || tag == "00_04" || tag == "00_05" || tag == "03" || tag == "04" || tag == "05" || tag == "08" || tag == "10")
 		}
 		$1 != "" && $2 != "" {
 			tag = resolve_tag($2, $3, $4)
@@ -3398,7 +3403,7 @@ test_nodes(){
 		local node_type=${node_type%%.*}
 
 		case $node_type in
-		00_01|00_02|00_04|00_05|03|04|05|08)
+		00_01|00_02|00_04|00_05|03|04|05|08|10)
 			if [ "${xray_group_done}" != "1" -a -s "${XRAY_GROUP_FILE}" ];then
 				test_xray_group ${XRAY_GROUP_NAME} xg
 				xray_group_done=1
@@ -4075,7 +4080,7 @@ single_test_node(){
 	echo "${test_node}" > ${TMP2}/${single_file}
 	local node_type=$(wt_node_get type ${test_node})
 	case ${node_type} in
-	0|3|4|5|8)
+	0|3|4|5|8|10)
 		test_xray_group ${single_file} xg
 		;;
 	1)

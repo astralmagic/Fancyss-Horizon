@@ -102,7 +102,7 @@
 	var ROLLBACK_STATES = ['not_required', 'verified', 'restored', 'unavailable', 'failed', 'not_attempted'];
 	var NEXT_ACTIONS = ['none', 'apply', 'query', 'reconcile', 'preview', 'repair'];
 
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|^ssconf_basic_(password|v2ray_uuid|xray_uuid|trojan_uuid|naive_pass|hy2_pass|hy2_obfs_pass|anytls_pass|v2ray_json|xray_json|tuic_json)_|password|passwd|secret|token|cookie|authorization|uuid|public[_-]?key|private[_-]?key|shortid|subscription|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|rss_protocol_param|protocol_param|obfs_param|credential|api[_-]?key|grantId|inputHandle)/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|^ssconf_basic_(password|v2ray_uuid|xray_uuid|trojan_uuid|naive_pass|hy2_pass|hy2_obfs_pass|anytls_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|v2ray_json|xray_json|tuic_json)_|password|passwd|secret|token|cookie|authorization|uuid|public[_-]?key|private[_-]?key|privkey|preshared|pre[_-]?shared[_-]?key|fm_pass|fmpass|finalmask|shortid|subscription|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|rss_protocol_param|protocol_param|obfs_param|credential|api[_-]?key|grantId|inputHandle)/i;
 	var DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 	var IPV4_SHAPE_RE = /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/;
 	var UPSTREAM_ADDR_RE = /^[A-Za-z0-9.:%_-]+$/;
@@ -439,7 +439,7 @@
 	function redactText(input, extraSecrets) {
 		var s = strVal(input, '');
 		if (!s) return '';
-		s = s.replace(/\b(?:ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|anytls|naive\+https|naive\+quic|socks5|socks5h):\/\/[^\s"'<>}\]]+/gi, '[REDACTED_URI]');
+		s = s.replace(/\b(?:ss|ssr|vmess|vless|trojan|hy2|hysteria2|tuic|anytls|naive\+https|naive\+quic|wg|wireguard|masque|socks5|socks5h):\/\/[^\s"'<>}\]]+/gi, '[REDACTED_URI]');
 		s = s.replace(/https?:\/\/[^@\s"'<>]+@[^\s"'<>}\]]+/gi, '[REDACTED_URL]');
 		s = s.replace(/https?:\/\/[^\s"'<>}\]]*(?:subscribe|sub(?![a-z])|token|auth|secret|key|pass|uuid)[^\s"'<>}\]]*/gi, '[REDACTED_URL]');
 		s = s.replace(/\b([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\/\s@"'<>}\]]+@/g, '$1[REDACTED]@');

@@ -272,21 +272,22 @@
 		'6': 'NaïveProxy',
 		'7': 'TUIC',
 		'8': 'Hysteria2 (HY2)',
-		'9': 'AnyTLS'
+		'9': 'AnyTLS',
+		'10': 'L3 隧道'
 	};
 
 	var NODE_DEFINING_SCHEMA1_FIELDS = [
 		'type', 'name', 'server', 'hy2_server', 'naive_server', 'anytls_server', '_identity', 'identity'
 	];
 
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_json_\d+$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|api[_-]?key|subscribe[_-]?url|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|trojan_uuid|xray_uuid|v2ray_uuid|input[_-]?handle|grant[_-]?id|credential|(^|[_.-])(pass|auth|private|rss|link|links|rawUrl|raw_url|url|pbk|sid|pwd|pw)($|[_.-]))/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_json_\d+$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|uuid|publickey|privatekey|privkey|preshared|pre[_-]?shared[_-]?key|shortid|api[_-]?key|subscribe[_-]?url|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|finalmask|trojan_uuid|xray_uuid|v2ray_uuid|input[_-]?handle|grant[_-]?id|credential|(^|[_.-])(pass|auth|private|privkey|secret|psk|fm_pass|fmpass|rss|link|links|rawUrl|raw_url|url|pbk|sid|pwd|pw)($|[_.-]))/i;
 	var AUTH_HEADER_RE = /\b(Authorization\s*[:=]\s*)(?:Bearer|Basic|Token|Digest)\s+[^\s"',;]+/gi;
 	var BEARER_BARE_RE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
-	var CRED_URL_RE = /\b((?:https?|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|naive\+https):\/\/)([^@\s/]+)@/gi;
-	var FULL_URI_RE = /\b(?:https?|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|naive\+https):\/\/[^\s"'<>]+/gi;
+	var CRED_URL_RE = /\b((?:https?|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|naive\+https|naive\+quic|wg|wireguard|masque):\/\/)([^@\s/]+)@/gi;
+	var FULL_URI_RE = /\b(?:https?|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|naive\+https|naive\+quic|wg|wireguard|masque):\/\/[^\s"'<>]+/gi;
 	var MASKED_HTTP_URI_RE = /^https?:\/\/[^/\s:?#@]+(?::\d+)?\/\[redacted\]$/i;
-	var QUERY_SECRET_RE = /([?&](?:token|access_token|auth|key|api_key|apikey|pass|password|passwd|secret|sig|signature|uuid|pwd|sub)=)([^&#\s"'<>]+)/gi;
-	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|hy2_pass|hy2_obfs_pass|naive_pass|anytls_pass|secret|token|uuid|xray_uuid|v2ray_uuid|trojan_uuid|authorization|auth|cookie|publickey|shortid|private_key|api_key|pbk|sid|pwd|pw|rawUrl|raw_url)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,&;\s}"']+)/gi;
+	var QUERY_SECRET_RE = /([?&](?:token|access_token|auth|key|api_key|apikey|pass|password|passwd|secret|sig|signature|uuid|pwd|sub|psk|presharedkey|privkey|privatekey|secretkey|fmpass|fm_pass)=)([^&#\s"'<>]+)/gi;
+	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|hy2_pass|hy2_obfs_pass|naive_pass|anytls_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|secretKey|preSharedKey|privkey|fmpass|fm_pass|secret|token|uuid|xray_uuid|v2ray_uuid|trojan_uuid|authorization|auth|cookie|publickey|shortid|private_key|api_key|pbk|sid|psk|pwd|pw|rawUrl|raw_url)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,&;\s}"']+)/gi;
 	var UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 	var DEFAULT_EPOCH = {
@@ -760,7 +761,35 @@
 			xray_xhttp_mode: strVal(n.xray_xhttp_mode, ''),
 			xray_xhttp_extra: strVal(n.xray_xhttp_extra, ''),
 			xray_xhttp_downlink: strVal(n.xray_xhttp_downlink, ''),
-			ss_obfs: strVal(n.ss_obfs || n.ssObfs, '')
+			ss_obfs: strVal(n.ss_obfs || n.ssObfs, ''),
+			l3_proto: strVal(n.l3_proto, ''),
+			l3_domain_strategy: strVal(n.l3_domain_strategy, ''),
+			l3_remote_dns: strVal(n.l3_remote_dns, ''),
+			l3_finalmask_json: strVal(n.l3_finalmask_json, ''),
+			wg_secret_key: strVal(n.wg_secret_key, ''),
+			wg_public_key: strVal(n.wg_public_key, ''),
+			wg_preshared_key: strVal(n.wg_preshared_key, ''),
+			wg_local_addr: strVal(n.wg_local_addr, ''),
+			wg_reserved: strVal(n.wg_reserved, ''),
+			wg_mtu: strVal(n.wg_mtu, ''),
+			wg_keepalive: strVal(n.wg_keepalive, ''),
+			wg_no_kernel_tun: strVal(n.wg_no_kernel_tun, ''),
+			wg_fm_mode: strVal(n.wg_fm_mode, ''),
+			wg_fm_pass: strVal(n.wg_fm_pass, ''),
+			masque_mode: strVal(n.masque_mode, ''),
+			masque_alpn: strVal(n.masque_alpn, ''),
+			masque_sni: strVal(n.masque_sni, ''),
+			masque_fingerprint: strVal(n.masque_fingerprint, ''),
+			masque_pcs: strVal(n.masque_pcs, ''),
+			masque_vcn: strVal(n.masque_vcn, ''),
+			masque_host: strVal(n.masque_host, ''),
+			masque_path: strVal(n.masque_path, ''),
+			masque_user: strVal(n.masque_user, ''),
+			masque_pass: strVal(n.masque_pass, ''),
+			masque_warp_privkey: strVal(n.masque_warp_privkey, ''),
+			masque_warp_pubkey: strVal(n.masque_warp_pubkey, ''),
+			masque_local_addr: strVal(n.masque_local_addr, ''),
+			masque_ip_stack: strVal(n.masque_ip_stack, '')
 		};
 		return 'conn:' + shortDigest(base);
 	}
@@ -776,7 +805,14 @@
 			strVal(n.trojan_uuid, ''),
 			strVal(n.naive_user, ''),
 			strVal(n.naive_pass, ''),
-			strVal(n.anytls_pass, '')
+			strVal(n.anytls_pass, ''),
+			strVal(n.wg_secret_key, ''),
+			strVal(n.wg_preshared_key, ''),
+			strVal(n.wg_fm_pass, ''),
+			strVal(n.masque_user, ''),
+			strVal(n.masque_pass, ''),
+			strVal(n.masque_warp_privkey, ''),
+			strVal(n.l3_finalmask_json, '')
 		];
 		var joined = creds.join('|');
 		var hasSpecial = false;
@@ -1890,7 +1926,18 @@
 			{key: 'xray_xhttp_mode', label: 'XHTTP 模式', category: 'xhttp'},
 			{key: 'xray_xhttp_downlink', label: 'XHTTP 下行', category: 'xhttp'},
 			{key: 'xray_xhttp_extra', label: 'XHTTP 扩展参数', category: 'xhttp'},
-			{key: 'allow_insecure', label: '允许不安全', category: 'tls'}
+			{key: 'allow_insecure', label: '允许不安全', category: 'tls'},
+			{key: 'l3_proto', label: 'L3 载体协议', category: 'l3'},
+			{key: 'wg_local_addr', label: 'WG 本地地址', category: 'l3'},
+			{key: 'wg_mtu', label: 'WG MTU', category: 'l3'},
+			{key: 'wg_fm_mode', label: 'WG FinalMask 模式', category: 'l3'},
+			{key: 'masque_mode', label: 'MASQUE 模式', category: 'l3'},
+			{key: 'masque_alpn', label: 'MASQUE ALPN', category: 'l3'},
+			{key: 'masque_ip_stack', label: 'MASQUE 协议栈', category: 'l3'},
+			{key: 'masque_local_addr', label: 'MASQUE 本地地址', category: 'l3'},
+			{key: 'masque_sni', label: 'MASQUE SNI', category: 'l3'},
+			{key: 'l3_domain_strategy', label: 'L3 域名策略', category: 'l3'},
+			{key: 'l3_remote_dns', label: 'L3 远端 DNS', category: 'l3'}
 		];
 		for (var i = 0; i < checkFields.length; i++) {
 			var cf = checkFields[i];

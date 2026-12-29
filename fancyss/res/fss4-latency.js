@@ -97,7 +97,8 @@
 		'6': {name: 'NaïveProxy', slug: 'naive', fullOnly: true, shunt: false, front: false},
 		'7': {name: 'TUIC', slug: 'tuic', fullOnly: true, shunt: false, front: false},
 		'8': {name: 'Hysteria2 (HY2)', slug: 'hy2', fullOnly: false, shunt: true, front: true},
-		'9': {name: 'AnyTLS', slug: 'anytls', fullOnly: true, shunt: false, front: false}
+		'9': {name: 'AnyTLS', slug: 'anytls', fullOnly: true, shunt: false, front: false},
+		'10': {name: 'L3 隧道 (WG / MASQUE)', slug: 'l3', fullOnly: false, shunt: true, front: false}
 	};
 
 	var OUTCOME_STATES = [
@@ -124,12 +125,12 @@
 	var TRANSIENT_STATES = ['queued', 'testing'];
 
 	/* Aligned with fss4-maintenance.js SENSITIVE_KEY_RE covering Schema 1/2 nodes, profiles, JSONs, and credentials. */
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_json_\d+$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|trojan_uuid|input[_-]?handle|grant[_-]?id|credential|(?:api|private|public|auth|secret|access|client|server|session|wg|wireguard|reality|tls|ss_basic_.*|ssconf_.*)[_-]?key|(^|[_.-])(pass|auth|private|rss|link|links)($|[_.-]))/i;
-	var KV_EXTRA_SENSITIVE_RE = /(^|[_.-])(key|pbk|sid|pwd|pw)($|[_.-])/i;
-	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|secret|token|uuid|authorization|auth|cookie|grantId|grant_id|inputHandle|input_handle|subscription|subscribe|sub_url|publickey|shortid|private_key|api_key)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,&;\s}"']+)/gi;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ssconf_basic_.*_json_\d+$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|passphrase|secret|token|cookie|authorization|uuid|publickey|privatekey|privkey|preshared|pre[_-]?shared[_-]?key|fm_pass|fmpass|finalmask|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|trojan_uuid|input[_-]?handle|grant[_-]?id|credential|(?:api|private|public|auth|secret|access|client|server|session|wg|wireguard|masque|reality|tls|ss_basic_.*|ssconf_.*)[_-]?key|(^|[_.-])(pass|auth|private|privkey|psk|rss|link|links)($|[_.-]))/i;
+	var KV_EXTRA_SENSITIVE_RE = /(^|[_.-])(key|pbk|sid|psk|pwd|pw)($|[_.-])/i;
+	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|secret|token|uuid|authorization|auth|cookie|grantId|grant_id|inputHandle|input_handle|subscription|subscribe|sub_url|publickey|shortid|private_key|privkey|psk|preshared|fmpass|fm_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|api_key)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,&;\s}"']+)/gi;
 	var UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-	var CRED_URL_RE = /\b((?:https?|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|naive\+https):\/\/)([^@\s/]+)@/gi;
-	var QUERY_SECRET_RE = /([?&](?:token|access_token|auth|key|api_key|apikey|pass|password|passwd|secret|sig|signature|uuid|pwd)=)([^&#\s]+)/gi;
+	var CRED_URL_RE = /\b((?:https?|vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|anytls|naive\+https|wg|wireguard|masque):\/\/)([^@\s/]+)@/gi;
+	var QUERY_SECRET_RE = /([?&](?:token|access_token|auth|key|api_key|apikey|pass|password|passwd|secret|sig|signature|uuid|pwd|psk|fmpass|privkey|private_key)=)([^&#\s]+)/gi;
 
 	var hasOwn = Object.prototype.hasOwnProperty;
 	var mountCounter = 0;

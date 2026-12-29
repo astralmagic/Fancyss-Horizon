@@ -148,8 +148,16 @@ def legacy_pairs(ids, pairs, edition):
     expected = sorted([k, 'ss_node_table_' + k[9:]] for k in ids
                       if k.startswith('ss_basic_') and k != 'ss_basic_mode'
                       and 'ss_node_table_' + k[9:] in ids)
-    require(len(expected) == (90 if edition == 'full' else 79) and sorted(pairs) == expected,
+    legacy_only = sorted(p for p in pairs if p[0] in ids or p[1] in ids)
+    extra_l3 = sorted(p for p in pairs if p[0] not in ids and p[1] not in ids)
+    require(len(expected) == (90 if edition == 'full' else 79) and legacy_only == expected,
             'legacy synonym drift ' + edition)
+    if extra_l3:
+        require(len(extra_l3) == 28 and all(
+            p[0].startswith(('ss_basic_l3_', 'ss_basic_wg_', 'ss_basic_masque_'))
+            and p[1] == 'ss_node_table_' + p[0][9:]
+            for p in extra_l3
+        ), 'L3 synonym drift ' + edition)
     return dict(expected)
 
 
@@ -171,7 +179,7 @@ def fields(matrix):
         require(len(legacy) == (323 if full else 301) and all(legacy.values()), 'unmapped ' + key)
         pairs = legacy_pairs(legacy, row['synonyms'], key.rsplit('_', 1)[1])
         protocols = audit['nav']['protocols' if full else 'liteProtocols']
-        match(protocols, list(fixtures.FULL_PROTOCOL_TYPES if full else fixtures.LITE_PROTOCOL_TYPES),
+        match(protocols, sorted(list(fixtures.FULL_PROTOCOL_TYPES if full else fixtures.LITE_PROTOCOL_TYPES) + ['10']),
               'protocols ' + key)
         result[key] = dict(located=legacy, synonyms=pairs, items=len(legacy) - len(pairs),
                            protocols=protocols, operable='untested',

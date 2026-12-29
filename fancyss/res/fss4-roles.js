@@ -19,8 +19,8 @@
 	var SINGLE_MODES = ['1', '2', '3', '5'];
 	var PLAN_MODES = ['1', '2', '3', '5', '7'];
 	var ENTRY_MODES = ['2', '5'];
-	var LITE_TYPES = [0, 1, 3, 4, 5, 8];
-	var FULL_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9];
+	var LITE_TYPES = [0, 1, 3, 4, 5, 8, 10];
+	var FULL_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10];
 	var INSTALL_STAGES = ['capture', 'verify', 'stage', 'compare', 'publish'];
 	var TRANSPORT_CAPABILITIES = ['authenticated', 'sameOrigin', 'opaqueHandle', 'queryableResponse', 'prewriteIsolated'];
 	var FAULT_KEYS = ['code', 'path', 'retry', 'writes', 'requestId', 'expected', 'observed'];
@@ -788,7 +788,7 @@
 	function safePrim(v) {
 		if (v === null || v === undefined || typeof v === 'number' || typeof v === 'boolean') return v === undefined ? null : v;
 		if (typeof v === 'string') {
-			if (v.indexOf('://') !== -1 || /[\x00-\x1f]/.test(v) || /password|passwd|_pass|passphrase|secret|token|uuid|publickey|shortid|online_links|base64_links|_json|subscribe_profile_payload/.test(v.toLowerCase())) return null;
+			if (v.indexOf('://') !== -1 || /[\x00-\x1f]/.test(v) || /password|passwd|_pass|passphrase|secret|preshared|privkey|privatekey|finalmask|fmpass|fm_pass|token|uuid|publickey|shortid|online_links|base64_links|_json|subscribe_profile_payload/.test(v.toLowerCase())) return null;
 			return v.slice(0, 64);
 		}
 		return null;
