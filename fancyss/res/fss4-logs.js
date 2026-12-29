@@ -3,6 +3,53 @@
     else root.Fss4Logs = factory();
 }(this, function() {
     'use strict';
+    function makeThenable(executor) {
+        if (typeof Promise === 'function') return new Promise(executor);
+        var state = 0, val, queue = [];
+        function flush() {
+            while (queue.length) {
+                var item = queue.shift();
+                var fn = state === 1 ? item.ok : item.err;
+                if (typeof fn !== 'function') {
+                    if (state === 1) item.resolve(val);
+                    else item.reject(val);
+                    continue;
+                }
+                try { item.resolve(fn(val)); } catch (e) { item.reject(e); }
+            }
+        }
+        function settle(nextState, v) {
+            if (state !== 0) return;
+            if (nextState === 1 && v && (typeof v === 'object' || typeof v === 'function') && typeof v.then === 'function') {
+                var called = false;
+                try {
+                    v.then(function(y) { if (!called) { called = true; settle(1, y); } },
+                        function(r) { if (!called) { called = true; settle(2, r); } });
+                } catch (e) { if (!called) { called = true; settle(2, e); } }
+                return;
+            }
+            state = nextState;
+            val = v;
+            flush();
+        }
+        function resolve(v) { settle(1, v); }
+        function reject(r) { settle(2, r); }
+        try { executor(resolve, reject); } catch (e) { reject(e); }
+        var api = {
+            then: function(onOk, onErr) {
+                return makeThenable(function(res, rej) {
+                    queue.push({ok: onOk, err: onErr, resolve: res, reject: rej});
+                    if (state !== 0) flush();
+                });
+            },
+            'catch': function(onErr) { return api.then(undefined, onErr); }
+        };
+        return api;
+    }
+    function resolved(val) {
+        if (typeof Promise === 'function') return Promise.resolve(val);
+        return makeThenable(function(resolve) { resolve(val); });
+    }
     var groups = ['cdn','apple-cn','google-cn','gfwlist','chnlist'];
     var downloads = {plugin:null, subscription:null, foreign:6, domestic:7, dig:10, resolver:11};
     function uint(v) { return typeof v === 'number' && v >= 0 && v <= 9007199254740991 && Math.floor(v) === v; }
@@ -163,9 +210,9 @@
                 resolverGroup = group;
             }
             var token = poll(), path = token && fileFor(token.source,group);
-            if (!token) return Promise.resolve(false);
+            if (!token) return resolved(false);
             pending = null;
-            if (!path || typeof fetchFile !== 'function') return Promise.resolve(finish(null));
+            if (!path || typeof fetchFile !== 'function') return resolved(finish(null));
             function finish(rows) {
                 var s = state[selected];
                 if (!s || token.id !== seq || token.source !== selected || s.paused) return false;
@@ -177,7 +224,7 @@
                 s.status = rows.length ? 'history' : 'empty';
                 return true;
             }
-            return Promise.resolve().then(function() {
+            return resolved().then(function() {
                 if (token.id !== seq) return null;
                 return fetchFile(path,{method:'GET',credentials:'same-origin',mode:'same-origin',redirect:'error',cache:'no-store'});
             }).then(function(r) {
