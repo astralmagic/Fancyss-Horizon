@@ -525,7 +525,7 @@ async function main() {
                 await page.evaluate(k => { document.querySelector('#fss4-help-results a[data-fss4-help-key="' + k + '"]').click(); }, item.key);
                 await new Promise(r => setTimeout(r, 80));
                 const xi = await page.evaluate(() => ({ page: Fss4Nav.getDiagnostics().activePageId, hash: location.hash, focus: document.activeElement.id }));
-                check('Xray legacy entry reaches #config editor', xi.page === 'node-editor' && xi.hash === '#config', xi);
+                check('Xray legacy entry ' + item.code + ' reaches #config editor', xi.page === 'node-editor' && xi.hash === '#config', xi);
                 xrayFocusIds.push(xi.focus);
             }
             check('both Xray legacy entries land on identical focused editor anchor', xrayFocusIds[0] === xrayFocusIds[1] && xrayFocusIds[0].length > 0, xrayFocusIds);
@@ -1030,6 +1030,7 @@ async function main() {
 
             assert.equal(pkgReport.checks.length, 84, key + ' must keep exactly 84 named evidence checks');
             await page.close();
+            assert.equal(new Set(pkgReport.checks.map(c => c.name)).size, 84, key + ' duplicate navigation labels');
             pkgReport.crossPage = await runCrossPage(browser, staged.dirs[key], arch, typ);
             assert.equal(pkgReport.crossPage.length, 47, key + ' must pass all cross-page scenarios');
             console.log('BROWSER OK', key, pkgReport.checks.length, 'checks', pkgReport.crossPage.length, 'cross-page scenarios');

@@ -32,12 +32,16 @@ class Candidate(unittest.TestCase):
 
     def test_browser_incomplete(self):
         checks = [{'name': 'deep link #' + p + ' renders visible active page only', 'pass': True}
-                  for p in gate.PAGES] + [{'name': str(i), 'pass': True} for i in range(51)]
+                  for p in gate.PAGES] + [{'name': str(i), 'pass': True} for i in range(49)]
+        checks.extend({'name': 'Xray legacy entry ' + field + ' reaches #config editor', 'pass': True}
+                      for field in ('ss_basic_xray_network_security', 'ss_node_table_xray_network_security'))
         cases = list(gate.m1.index.OBSERVATIONS)
         report = dict(key='hnd_full', checks=checks, crossPage=cases, screenshots=[])
         for name, bad in [('navigation', dict(report, checks=checks[:-1] + checks[:1])),
                           ('navigation', dict(report, checks=checks[:-1] + [dict(checks[-1], **{'pass': 1})])),
                           ('page coverage', dict(report, checks=checks[1:] + [{'name': 'extra', 'pass': True}])),
+                          ('Xray legacy entries', dict(report, checks=checks[:-1] + [{'name': 'extra', 'pass': True}])),
+                          ('navigation', dict(report, checks=checks[:-1] + checks[-2:-1])),
                           ('cross-page', dict(report, crossPage=cases[1:] + cases[-1:])),
                           ('screenshots', report)]:
             with self.assertRaisesRegex(ValueError, name):
