@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fancyss Horizon · opt-in HND Full beta · e65d016
-# check / install [verified local archive] / status. No update feed changes.
-PATH=/koolshare/bin:/koolshare/scripts:/usr/sbin:/usr/bin:/sbin:/bin
+# Launcher v2: check / install / resume-check / resume [local archive] / status.
+PATH=/koolshare/bin:/koolshare/scripts:/bin:/usr/bin:/sbin:/usr/sbin
 export PATH
 unset FSS_INSTALL_KS_ROOT FSS_INSTALL_DATA_ROOT xri_data xri_bin ENV BASH_ENV
 umask 077
@@ -20,7 +20,7 @@ mode="${1:-check}"
 die() { printf '%s\n' "$*" >&2; exit 1; }
 hash_file() {
     local out
-    if which sha256sum >/dev/null 2>&1; then
+    if [ "$native_sum" = 1 ]; then
         out="$(sha256sum "$1")" || return 1
     elif out="$(busybox sha256sum "$1" 2>/dev/null)"; then
         :
@@ -51,11 +51,48 @@ package_type() {
     [ "$(sed -n 's/^var PKG_ARCH="\([^"]*\)".*/\1/p' "$web")" = hnd ] &&
     [ "$(sed -n 's/^var PKG_TYPE="\([^"]*\)".*/\1/p' "$web")" = full ]
 }
+# Never dispatch sh from /usr/sbin: on some Merlin targets it is memaccess.
+check_shell() {
+    [ -x /bin/sh ] && [ "$(which sh 2>/dev/null)" = /bin/sh ] ||
+        die '系统解释器路径异常，停止安装。'
+}
+# A failed v1 launch can leave a complete, unconsumed archive in /tmp.
+# Treat that directory strictly as data. Never source or execute its files.
+check_leftover() (
+    [ -d "$live" ] && [ ! -L "$live" ] && cd "$live" || exit 1
+    find . -print > "$work/seen" && LC_ALL=C sort "$work/seen" > "$work/seen.list" || exit 1
+    cd "$pkg" || exit 1
+    find . -print > "$work/expected" && LC_ALL=C sort "$work/expected" > "$work/expected.list" || exit 1
+    list_sum="$(hash_file "$work/expected.list")" && [ -n "$list_sum" ] &&
+        [ "$(hash_file "$work/seen.list")" = "$list_sum" ] || exit 1
+    # Walk only paths from the newly verified package, parents first.
+    count=0
+    while IFS= read -r rel; do
+        [ ! -L "$live/$rel" ] || exit 1
+        if [ -d "$rel" ]; then
+            [ -d "$live/$rel" ] || exit 1
+        else
+            [ -f "$rel" ] && [ -f "$live/$rel" ] || exit 1
+            a="$(hash_file "$rel")" && [ -n "$a" ] &&
+                b="$(hash_file "$live/$rel")" && [ "$a" = "$b" ] || exit 1
+            count=$((count + 1))
+        fi
+    done < "$work/expected.list"
+    [ "$count" -gt 0 ] || exit 1
+    printf '原暂存目录与官方包的路径、类型及 %s 个文件内容一致。\n' "$count"
+)
 eligible() {
+    check_shell
     registered "$old" && package_type "$ks" || die '仅适用于登记一致的 3.6.13 HND Full。'
     case "$(uname -m)" in armv7l|aarch64) ;; *) die '处理器架构不匹配。';; esac
     case "$(uname -r)" in 4.1.*|4.19.*) ;; *) die '当前内核不在 HND 安装器的支持范围。';; esac
-    for p in "$live" /tmp/fancyss_xray_install.lock /tmp/fancyss_self_update_installing /tmp/fancyss_pending_websocketd_restart; do
+    if [ "$resume" = 1 ]; then
+        [ -d "$live" ] && [ ! -L "$live" ] && [ ! -e "$receipt" ] && [ ! -L "$receipt" ] ||
+            die '仅可接手未启动且没有安装回执的原暂存目录。请先核对 status。'
+    else
+        [ ! -e "$live" ] && [ ! -L "$live" ] || die "已有暂存目录 $live，先查 status，勿重复安装。"
+    fi
+    for p in /tmp/fancyss_xray_install.lock /tmp/fancyss_self_update_installing /tmp/fancyss_pending_websocketd_restart; do
         [ ! -e "$p" ] && [ ! -L "$p" ] || die "检测到已有任务或残留 $p，请核对后再试。"
     done
     if [ -e "$receipt" ] || [ -L "$receipt" ]; then
@@ -77,14 +114,18 @@ cleanup() {
 }
 case "$mode" in
     status) show_status; exit 0 ;;
-    check|install) [ "$#" -le 2 ] || die '参数过多。' ;;
-    *) die '用法：sh upgrade-hnd-full.sh check|install [本地包的绝对路径]，或 status。' ;;
+    check|install) resume=0 ;;
+    resume-check|resume) resume=1 ;;
+    *) die '用法：/bin/sh upgrade-hnd-full-v2.sh check|install|resume-check|resume [本地包的绝对路径]，或 status。' ;;
 esac
+[ "$#" -le 2 ] || die '参数过多。'
 uid="$(awk '$1=="Uid:" && $3~/^[0-9]+$/{print $3; exit}' /proc/$$/status)" && [ "$uid" = 0 ] || die '需要路由器管理员 SSH 会话。'
 [ -r "$ks/scripts/base.sh" ] && [ -x "$ks/bin/httpdb" ] && [ -x /usr/bin/skipd ] ||
     die '软件中心环境不完整。'
 for cmd in dbus tar awk grep sed md5sum flock; do which "$cmd" >/dev/null 2>&1 || die "缺少命令 $cmd"; done
 eligible
+native_sum=0
+which sha256sum >/dev/null 2>&1 && native_sum=1
 enabled="$(dbus get ss_basic_enable)" || die '无法读取原启停值。'
 case "$enabled" in 0|1) ;; *) die '原启停值异常。';; esac
 before="$(awk 'NR==1{print $1}' "$receipt" 2>/dev/null)"
@@ -127,15 +168,24 @@ awk '/^(md5_file|install_check_payload|install_check_nodes|install_fs_avail_kb|i
     install_check_nodes "$pkg/bin/jq" "$enabled" || die '节点清单、顺序、主备引用或存储格式检查失败。'
     precheck_install_space readonly "$pkg" || exit 1
 ) || die '预检未通过，尚未执行安装。'
+if [ "$resume" = 1 ]; then
+    check_leftover || die '原暂存目录不完整、内容有变化或无法核对，已保留现场，未执行安装。'
+fi
 echo "预检通过：$old → $version HND Full，原启用值 $enabled。"
-[ "$mode" = install ] || { echo '仅预检，未运行安装脚本。'; exit 0; }
+[ "$mode" = install ] || [ "$mode" = resume ] || { echo '仅预检，未运行安装脚本。'; exit 0; }
 eligible
 now="$(dbus get ss_basic_enable)" && [ "$now" = "$enabled" ] || die '启停状态已变，请重新检查。'
+if [ "$resume" = 1 ]; then
+    saved=/tmp/fss4-previous-e65d016.$$
+    mkdir "$saved" && mv "$live" "$saved/shadowsocks" ||
+        die '无法隔离原暂存目录，停止安装。'
+    echo "原暂存目录保留在 $saved/shadowsocks。仅启动重新校验的新副本。"
+fi
 mkdir "$live" || die '安装目录已被占用。'
 mv "$pkg"/.valid "$pkg"/* "$live"/ || die '暂存交接失败，保留现场，请勿重试。'
 [ "$(hash_file "$live/install.sh")" = "$installer_hash" ] || die '交接后文件异常，请保留现场。'
 echo '开始安装，请保持供电与 SSH 连接。'
-(umask 022; cd /tmp && sh "$live/install.sh")
+(umask 022; cd /tmp && /bin/sh "$live/install.sh")
 rc=$?
 show_status
 [ "$rc" = 0 ] || die "安装器返回 $rc，保留现场，请先查原任务，勿重复安装。"

@@ -89,7 +89,46 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 exit 1""")
+        # Reproduce the router's two names without touching a device.
+        sbin = mock/"usr-sbin"
+        sbin.mkdir()
+        executable(sbin/"memaccess", 'touch "$TESTROOT/wrong-sh"; exit 95')
+        (sbin/"sh").symlink_to("memaccess")
+        assert shutil.which("sh", path=f"{sbin}:/usr/bin:/sbin:/bin") == str(sbin/"sh")
+        if case == "shadow":
+            (ks/"bin/sh").symlink_to(sbin/"memaccess")
+        executable(mock/"child", 'touch "$TESTROOT/child-ran"')
+        live = temp/"shadowsocks"
+        recovering = case.startswith("resume")
+        if recovering and case!="resume_missing":
+            if case=="resume_link":
+                (root/"other").mkdir()
+                live.symlink_to(root/"other")
+            else:
+                with tarfile.open(archive, "r:gz") as prior:
+                    prior.extractall(temp, filter="data")
+                if case=="resume_changed":
+                    (live/"scripts/ss_node_common.sh").write_text("changed")
+                if case=="resume_extra":
+                    (live/".unknown").write_text("private")
+                if case=="resume_symlink":
+                    shutil.copy(live/"bin/xray",root/"copy")
+                    (live/"bin/xray").unlink()
+                    (live/"bin/xray").symlink_to(root/"copy")
+                if case=="resume_partial":
+                    (live/"bin/xray").unlink()
+                if case=="resume_receipt":
+                    known = ks/"configs/fancyss/install-v1/latest"
+                    known.parent.mkdir(parents=True)
+                    known.write_text("600-12 4.0.0-dev.38 1 hash:boot returned verified restart_returned unchanged\n")
+                if case=="resume_busy":
+                    (temp/"fancyss_update.lock").mkdir()
+                if case=="resume":
+                    (live/"install.sh").chmod(0o600)
         executable(mock/"handoff", """
+[ "$0" = "$TESTROOT/tmp/shadowsocks/install.sh" ] || exit 91
+[ "$(which sh)" = /bin/sh ] || exit 92
+sh "$TESTROOT/mock/child" || exit 93
 echo yes >> "$TESTROOT/calls"
 [ "$SCENARIO" != fail ] || exit 7
 [ "$SCENARIO" != lost ] || exit 0
@@ -124,8 +163,13 @@ printf '600-12 4.0.0-dev.38 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
         target = target.replace("/usr/bin/skipd", "%MOCK%/skipd")
         target = target.replace("PATH=%KS%/bin:", "PATH=%MOCK%:%KS%/bin:")
         target = target.replace('install_check_nodes "$pkg/bin/jq"', "install_check_nodes /usr/bin/jq")
-        assert target.count('sh "$live/install.sh"') == 1
-        target = target.replace('sh "$live/install.sh"', '"%MOCK%/handoff"')
+        target = target.replace(":/usr/sbin:", ":%MOCK%/usr-sbin:/usr/sbin:")
+        # Keep the exact interpreter invocation, replacing only the final payload
+        # in our private fixture after verification; never run the real installer.
+        assert target.count('/bin/sh "$live/install.sh"') == 1
+        marker = "echo '开始安装，请保持供电与 SSH 连接。'"
+        assert target.count(marker)==1
+        target = target.replace(marker, 'cp "%MOCK%/handoff" "$live/install.sh" || exit 97\n' + marker)
         # BusyBox ash can prefer its built-in applets to executables on PATH.
         # Keep the real UID/architecture/space checks, supplying only fixture inputs.
         target = "".join(f'{cmd}() {{ "%MOCK%/{cmd}" "$@"; }}\n' for cmd in ("uname","df")) + target
@@ -138,18 +182,34 @@ printf '600-12 4.0.0-dev.38 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
                    SOURCE=str(local), SCENARIO=case, CURRENT="77" if case=="node" else "2",
                    TMP_FREE="2100" if case=="space" else "97000")
         args = ["install", str(local)]
+        if recovering: args=["resume-check" if case=="resume_check" else "resume", str(local)]
+        if case=="resume": args=["resume"]
         if case in ("check", "offline"): args = []
         if case=="status": args = ["status"]
         if case=="apply": args = ["install"]
         r = subprocess.run([*shell, str(test), *args], env=env, cwd=root, text=True, capture_output=True, timeout=60)
         msg = (shell, case, r.returncode, r.stdout[-550:], r.stderr[-250:])
-        assert (r.returncode == 0) == (case in ("check", "apply", "disabled", "status", "schema2")), msg
+        assert (r.returncode == 0) == (case in ("check", "apply", "disabled", "status", "schema2", "resume_check", "resume")), msg
         assert not (root/"wrote").exists(), msg
-        assert (temp/"fancyss_update.lock").exists() == (case=="busy"), msg
+        assert (temp/"fancyss_update.lock").exists() == (case in ("busy","resume_busy")), msg
         assert not list(temp.glob("fss4-e65d016.*")), msg
-        assert (root/"download").exists() == (case in ("check", "offline", "apply")), msg
+        assert (root/"download").exists() == (case in ("check", "offline", "apply", "resume")), msg
         calls = (root/"calls").read_text().splitlines() if (root/"calls").exists() else []
-        assert calls == (["yes"] if case in ("apply", "disabled", "lost", "fail", "stale", "schema2", "wrong_receipt") else []), msg
+        assert calls == (["yes"] if case in ("apply", "disabled", "lost", "fail", "stale", "schema2", "wrong_receipt", "resume") else []), msg
+        assert not (root/"wrong-sh").exists(), msg
+        assert (root/"child-ran").exists() == bool(calls), msg
+        saved = list(temp.glob("fss4-previous-e65d016.*"))
+        assert len(saved)==(1 if case=="resume" else 0), msg
+        if case=="resume":
+            prev = saved[0]/"shadowsocks/install.sh"
+            assert (prev.stat().st_mode & 0o777)==0o600, msg
+            assert hashlib.sha256(prev.read_bytes()).hexdigest() in src, msg
+        if recovering and case not in ("resume","resume_missing"):
+            assert live.exists(), msg
+        if case=="resume_changed": assert (live/"scripts/ss_node_common.sh").read_text()=="changed", msg
+        if case=="resume_symlink": assert (live/"bin/xray").is_symlink(), msg
+        if case=="resume_check": assert "原暂存目录与官方包" in r.stdout and "仅预检" in r.stdout, msg
+        if case=="shadow": assert "系统解释器路径异常" in r.stderr, msg
         if case=="no_flock": assert "文件锁" in r.stderr, msg
         if case in ("unprivileged","invalid_uid","no_uid"): assert "管理员 SSH" in r.stderr, msg
         if case=="dirty": assert (temp/"shadowsocks/keep").read_text()=="user"
@@ -159,5 +219,7 @@ printf '600-12 4.0.0-dev.38 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
 
 for shell in [["sh"], ["busybox","ash"]]:
     for scenario in ["check","status","wrong_type","wrong_arch","old","space","busy","dirty","corrupt",
-                     "offline","node","fail","lost","stale","apply","disabled","schema2","bad_order","wrong_receipt","unprivileged","invalid_uid","no_uid","no_flock"]:
+                     "offline","node","fail","lost","stale","apply","disabled","schema2","bad_order","wrong_receipt","unprivileged","invalid_uid","no_uid","no_flock",
+                     "shadow","resume_missing","resume_link","resume_busy","resume_receipt","resume_extra",
+                     "resume_partial","resume_changed","resume_symlink","resume_check","resume"]:
         exercise(shell, scenario)

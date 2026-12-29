@@ -1,4 +1,4 @@
-name: HND Full SSH beta dev.38
+name: HND Full SSH beta dev.38 launcher v2
 on:
   push:
     branches: ['beta/ssh-hnd-full-0adf5a8']
@@ -12,17 +12,19 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  REV: 'e65d016c92bbfafd6f077d9417b8781e6770381c'
   TAG: 'beta-4.0.0-dev.38-hnd-full-e65d016'
-  ZIP_SHA: '64d0b3b43ae47ccaa81b3206b689f18e09ef72768d058255a4b6333e37e7d232'
+  RELEASE_ID: '502273512'
+  LAUNCHER: 'upgrade-hnd-full-v2.sh'
   PKG_SHA: '644c636dc4cf1644345b4c6fbc49e332b5eb27519c32f73cc43dee96705589ef'
-  SCRIPT_SHA: '0739578b5a90f8995b77e3130e205ca4a9867d316b3df35d904b51e1fd6e45d5'
+  SCRIPT_SHA: 'c9eb1382304c457307ddc1216ea85d7bef281317c8ce25873cb676cddf6515b2'
+  SUM_SHA: 'a1e01938ea656cd7cc467574daec99854008d469a37491779cee872674fe7a3e'
+  README_SHA: '2d48fd06269b8c82a80b3a78d7f40206868c5759379eda6640fe3ba6c48cc7b8'
 
 jobs:
   verify:
     if: github.repository == 'astralmagic/Fancyss-Horizon' && github.ref == 'refs/heads/beta/ssh-hnd-full-0adf5a8'
     runs-on: ubuntu-24.04
-    timeout-minutes: 26
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -31,63 +33,38 @@ jobs:
           sparse-checkout: |
             /ssh-beta/
             /tests/ssh_beta_hnd_full.py
-      - name: Retrieve original candidate after checking both source gates
+      - name: Prepare the pinned launcher and checksums
+        run: |
+          set -euo pipefail
+          cp ssh-beta/upgrade-hnd-full.sh "$LAUNCHER"
+          printf '%s  %s\n' "$PKG_SHA" fancyss_hnd_full.tar.gz "$SCRIPT_SHA" "$LAUNCHER" > SHA256SUMS-v2
+          echo "$SCRIPT_SHA  $LAUNCHER" | sha256sum -c -
+          echo "$SUM_SHA  SHA256SUMS-v2" | sha256sum -c -
+          echo "$README_SHA  ssh-beta/README.md" | sha256sum -c -
+      - name: Download existing dev.38 archive without rebuilding
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for run in 52506526417; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
-              jq -e --arg rev "$REV" '.event=="push" and .head_branch=="beta/ssh-hnd-full-0adf5a8" and .head_sha==$rev and .conclusion=="success"' >/dev/null
-          done
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52506526417/artifacts" |
-            jq -e --arg sum "$ZIP_SHA" '.artifacts[] | select(.id==18137513995 and .name=="fancyss-hnd-packages" and .expired==false and .digest==("sha256:"+$sum))' >/dev/null
-          curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/18137513995/zip" -o "$RUNNER_TEMP/candidate.zip"
-      - name: Verify pinned bytes and prepare only HND Full
-        run: |
-          set -euo pipefail
-          echo "$ZIP_SHA  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
-          unzip -p "$RUNNER_TEMP/candidate.zip" fancyss_hnd_full.tar.gz > fancyss_hnd_full.tar.gz
-          cp ssh-beta/upgrade-hnd-full.sh .
-          printf '%s  %s\n' "$PKG_SHA" fancyss_hnd_full.tar.gz "$SCRIPT_SHA" upgrade-hnd-full.sh > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          grep -Fq "$SCRIPT_SHA" ssh-beta/README.md
-          grep -Fq "$PKG_SHA" ssh-beta/README.md
-      - name: Run offline mock device tests against the packaged installer
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern fancyss_hnd_full.tar.gz
+          sha256sum -c SHA256SUMS-v2
+      - name: Test shadowed shell, interrupted handoff and normal installs
         run: |
           set -euo pipefail
           if ! command -v busybox >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y busybox
           fi
-          sh -n upgrade-hnd-full.sh
-          busybox ash -n upgrade-hnd-full.sh
+          sh -n "$LAUNCHER"
+          busybox ash -n "$LAUNCHER"
           python3 tests/ssh_beta_hnd_full.py fancyss_hnd_full.tar.gz
 
-      - name: Wait for the separate runtime regression on the same source
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for i in {1..40}; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/52506526383" > "$RUNNER_TEMP/runtime.json"
-            jq -e --arg rev "$REV" '.event=="push" and .head_branch=="beta/ssh-hnd-full-0adf5a8" and .head_sha==$rev' "$RUNNER_TEMP/runtime.json" >/dev/null
-            if jq -e '.status=="completed"' "$RUNNER_TEMP/runtime.json" >/dev/null; then
-              jq -e '.conclusion=="success"' "$RUNNER_TEMP/runtime.json" >/dev/null
-              exit 0
-            fi
-            sleep 30
-          done
-          exit 1
-
-  prerelease:
+  update-beta-launcher:
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 6
     permissions:
       contents: write
-      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -96,56 +73,43 @@ jobs:
           sparse-checkout: |
             /ssh-beta/
             /tests/ssh_beta_hnd_full.py
-      - name: Retrieve original candidate after checking both source gates
+      - name: Prepare the pinned launcher and checksums
+        run: |
+          set -euo pipefail
+          cp ssh-beta/upgrade-hnd-full.sh "$LAUNCHER"
+          printf '%s  %s\n' "$PKG_SHA" fancyss_hnd_full.tar.gz "$SCRIPT_SHA" "$LAUNCHER" > SHA256SUMS-v2
+          echo "$SCRIPT_SHA  $LAUNCHER" | sha256sum -c -
+          echo "$SUM_SHA  SHA256SUMS-v2" | sha256sum -c -
+          echo "$README_SHA  ssh-beta/README.md" | sha256sum -c -
+      - name: Attach v2 only to the existing dev.38 prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for run in 52506526417 52506526383; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
-              jq -e --arg rev "$REV" '.event=="push" and .head_branch=="beta/ssh-hnd-full-0adf5a8" and .head_sha==$rev and .conclusion=="success"' >/dev/null
+          repo="repos/$GITHUB_REPOSITORY"
+          endpoint="$repo/releases/$RELEASE_ID"
+          state="$RUNNER_TEMP/state.json"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = v3.6.13
+          test "$(gh api "$repo/git/ref/tags/$TAG" --jq .object.sha)" = '88c9277ffa283ad873680c2fd2694972ca69638c'
+          gh api "$endpoint" > "$state"
+          jq -e --arg tag "$TAG" --arg pkg "$PKG_SHA" '
+            .prerelease==true and .draft==false and .tag_name==$tag and
+            any(.assets[]; .id==964631681 and .name=="fancyss_hnd_full.tar.gz" and .digest==("sha256:"+$pkg)) and
+            any(.assets[]; .id==964631682 and .digest=="sha256:0739578b5a90f8995b77e3130e205ca4a9867d316b3df35d904b51e1fd6e45d5") and
+            any(.assets[]; .id==964631683 and .digest=="sha256:e06e932efb01a78dd5e5fe7960ed1092dfa44cb292e729b68629118e1e2653fd")' "$state" >/dev/null
+          jq -j .body "$state" > "$RUNNER_TEMP/prior.md"
+          read -r body_sha _ < <(sha256sum "$RUNNER_TEMP/prior.md")
+          [[ "$body_sha" = 'ac99cac1278bba6965b68bdf084103f71d7ce996066db3313d2b48fb9c9f9e63' || "$body_sha" = "$README_SHA" ]]
+          for asset in "$LAUNCHER" SHA256SUMS-v2; do
+            if ! jq -e --arg name "$asset" 'any(.assets[]; .name==$name)' "$state" >/dev/null; then
+              gh release upload "$TAG" "$asset" --repo "$GITHUB_REPOSITORY"
+            fi
           done
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52506526417/artifacts" |
-            jq -e --arg sum "$ZIP_SHA" '.artifacts[] | select(.id==18137513995 and .name=="fancyss-hnd-packages" and .expired==false and .digest==("sha256:"+$sum))' >/dev/null
-          curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/18137513995/zip" -o "$RUNNER_TEMP/candidate.zip"
-      - name: Verify pinned bytes and prepare only HND Full
-        run: |
-          set -euo pipefail
-          echo "$ZIP_SHA  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
-          unzip -p "$RUNNER_TEMP/candidate.zip" fancyss_hnd_full.tar.gz > fancyss_hnd_full.tar.gz
-          cp ssh-beta/upgrade-hnd-full.sh .
-          printf '%s  %s\n' "$PKG_SHA" fancyss_hnd_full.tar.gz "$SCRIPT_SHA" upgrade-hnd-full.sh > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          grep -Fq "$SCRIPT_SHA" ssh-beta/README.md
-          grep -Fq "$PKG_SHA" ssh-beta/README.md
-      - name: Publish matching source and SSH instructions as an independent prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.6.13
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/lts" --jq .object.sha)" = f967481e3b8ce77f3a6b2b5548dcd01213ec44c3
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq length)" = 0
-          gh api "repos/$GITHUB_REPOSITORY/compare/$REV...$GITHUB_SHA" |
-            jq -e '.status=="ahead" and (.files|length)==4 and all(.files[]; (.filename=="ssh-beta/upgrade-hnd-full.sh" or .filename=="ssh-beta/README.md" or .filename==".github/workflows/ssh-beta-0adf5a8.yml" or .filename=="tests/ssh_beta_hnd_full.py"))' >/dev/null
-          gh release create "$TAG" fancyss_hnd_full.tar.gz upgrade-hnd-full.sh SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title 'Fancyss Horizon 4.0.0-dev.38 · HND Full · SSH Beta' --notes-file ssh-beta/README.md
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
-            jq -e '.prerelease==true and .draft==false and (.assets|length)==3' >/dev/null
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$GITHUB_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.6.13
-      - name: Refer owners of the superseded SSH beta to the fixed build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          old="repos/$GITHUB_REPOSITORY/releases/502251619"
-          gh api "$old" > "$RUNNER_TEMP/old.json"
-          jq -e '.prerelease==true and .draft==false and .tag_name=="beta-4.0.0-dev.37-hnd-full-0adf5a8"' "$RUNNER_TEMP/old.json" >/dev/null
-          jq -j .body "$RUNNER_TEMP/old.json" > "$RUNNER_TEMP/old-body"
-          echo "d400361e2e91efc98cecad45b8f953ad9ec229d3e0f83f7ed5116c3f1eda1cde  $RUNNER_TEMP/old-body" | sha256sum -c -
-          echo "本次 SSH 预发布已由 [4.0.0-dev.38](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG) 替代。精简固件可能缺少 id 和 command，导致本版预检、状态及回执查询失败。请勿使用本页附件升级。LTS 仍为 3.6.13。" > "$RUNNER_TEMP/notice"
-          gh api -X PATCH "$old" -F body=@"$RUNNER_TEMP/notice" -f make_latest=false --silent
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.6.13
+          gh api "$endpoint" | jq -e --arg s "$SCRIPT_SHA" --arg m "$SUM_SHA" --arg name "$LAUNCHER" '
+            any(.assets[]; .name==$name and .digest==("sha256:"+$s)) and
+            any(.assets[]; .name=="SHA256SUMS-v2" and .digest==("sha256:"+$m))' >/dev/null
+          gh api -X PATCH "$endpoint" -F body=@ssh-beta/README.md -f make_latest=false --silent
+          # Retain v1 for audit, preventing old bootstrap URLs from launching it again.
+          gh api -X PATCH "$repo/releases/assets/964631682" -f name=withdrawn-launcher-v1.txt -f label="Withdrawn v1 - do not run" --silent
+          gh api -X PATCH "$repo/releases/assets/964631683" -f name=withdrawn-SHA256SUMS-v1.txt -f label="Withdrawn v1 checksums" --silent
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = v3.6.13
