@@ -11,26 +11,28 @@
         not_started:'未发起',limited:'不能验证此路径',import:'请先添加节点',single:'单节点',shunt:'分流',notify:'只提醒',
         off:'关闭',auto:'自动处理',ok:'通过',success:'成功',registration:'登记',start:'开始',protected:'保护',rollback:'回退',timeout:'超时',empty:'无记录',refused:'拒绝',paused:'已暂停',live:'实时',history:'历史',
         saved_only:'仅保存',loaded:'已加载',old_running:'保持旧版运行'};
-    var SECRET_KEY_PAT = '(?:password|passwd|secret|secretKey|preSharedKey|privateKey|privkey|psk|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|finalmask|fmpass|fm_pass|token|uuid|naive_pass|hy2_pass|anytls_pass)';
+    var SECRET_CORE = '(?:password|passwd|passphrase|secret|secretKey|preSharedKey|privateKey|privkey|psk|api[_-]?key|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|finalmask|fmpass|fm_pass|hy2_obfs_pass|hy2_pass|naive_pass|anytls_pass|xray_uuid|v2ray_uuid|trojan_uuid|token|uuid|cookie|authorization|credential)';
+    var SECRET_KEY_PAT = '(?:(?:[A-Za-z0-9_.-]*_)?' + SECRET_CORE + '(?:_\\d+)?|ss_subprof_(?!ids\\b)[A-Za-z0-9_]+|fss_node_\\d+|ss_online_links|ss_base64_links)';
     var RE_PEM_FULL = /-----BEGIN [A-Z0-9 _-]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 _-]*PRIVATE KEY-----/gi;
     var RE_PEM_HEAD = /-----BEGIN [A-Z0-9 _-]*PRIVATE KEY-----[^\r\n]*/gi;
-    var RE_PROXY_URI = /\b(?:ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|anytls|naive\+https|naive\+quic|socks5?|wg|wireguard|masque):\/\/[^\s"'<>)\]]+/gi;
-    var RE_CRED_HTTP = /\bhttps?:\/\/[^\s/@"'<>]+:[^\s/@"'<>]+@[^\s"'<>)\]]*/gi;
-    var RE_QUERY_SECRET = /([?&](?:token|key|pass|password|secret|uuid|privkey|psk|fmpass|finalmask)=)[^&#\s"'<>)\]]+/gi;
+    var RE_PROXY_URI = /\b(?:ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|anytls|naive\+https|naive\+quic|socks5?|wg|wireguard|masque):\/\/[^\s"'<>)\]}]+/gi;
+    var RE_HTTP_URI = /\bhttps?:\/\/[^\s"'<>}\]]+/gi;
+    var RE_QUERY_SECRET = /([?&](?:token|key|pass|password|secret|uuid|privkey|psk|fmpass|finalmask)=)[^&#\s"'<>)\]}]+/gi;
     var RE_AUTH_HEADER = /\bAuthorization\s*:\s*(?:(?:Bearer|Basic|Token)\s+)?[^\s"',;)\]}]+/gi;
-    var RE_BEARER_TOKEN = /\b(Bearer|Token)\s+(?!\[REDACTED\])[A-Za-z0-9._~+\/=-]{4,}/gi;
-    var RE_JSON_FM_OBJ = /(["'])(l3_finalmask_json|finalmask)\1\s*:\s*\{[^}]*\}/gi;
-    var RE_KV_FM_OBJ = /\b(l3_finalmask_json|finalmask)(\s*[:=]\s*)\{[^}]*\}/gi;
+    var RE_BEARER_BASIC = /\b(Bearer|Basic)\s+(?!\[REDACTED\])[A-Za-z0-9._~+\/=-]{8,}/gi;
+    var RE_STANDALONE_TOKEN = /\b(Token)\s+(?!\[REDACTED\])(?=[A-Za-z0-9._~+\/=-]*[0-9._~+\/=-])[A-Za-z0-9._~+\/=-]{12,}/gi;
+    var RE_FM_OBJ_START = /(?:(["'])((?:[A-Za-z0-9_.-]*_)?(?:l3_finalmask_json|finalmask)(?:_\d+)?)\1\s*:\s*|(?:^|[^A-Za-z0-9_.-])((?:[A-Za-z0-9_.-]*_)?(?:l3_finalmask_json|finalmask)(?:_\d+)?)\s*[:=]\s*)\{/gi;
     var RE_JSON_SECRET = new RegExp('(["\'])(' + SECRET_KEY_PAT + ')\\1\\s*:\\s*(["\'])(?:\\\\.|(?!\\3)[^\\\\])*\\3', 'gi');
-    var RE_KV_QUOTED = new RegExp('\\b(' + SECRET_KEY_PAT + ')(\\s*[:=]\\s*)(["\'])(?:\\\\.|(?!\\3)[^\\\\])*\\3', 'gi');
-    var RE_KV_PLAIN = new RegExp('\\b(' + SECRET_KEY_PAT + ')(\\s*[:=]\\s*)(?!\\[REDACTED\\])[^\\s,;&"\')\\]\\}]+', 'gi');
-    var IPV6_CORE = '(?:(?:[0-9a-f]{1,4}:){1,7}:(?:(?:[0-9a-f]{1,4}:)*(?:[0-9a-f]{1,4}|(?:\\d{1,3}\\.){3}\\d{1,3}))?|::(?:(?:[0-9a-f]{1,4}:)*(?:[0-9a-f]{1,4}|(?:\\d{1,3}\\.){3}\\d{1,3}))|(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4})';
-    var RE_IPV6 = new RegExp('(^|[^A-Za-z0-9_:])(?:\\[' + IPV6_CORE + '\\]|' + IPV6_CORE + ')(?=$|[^A-Za-z0-9_:])', 'gi');
+    var RE_KV_QUOTED = new RegExp('(^|[^A-Za-z0-9_.-])(' + SECRET_KEY_PAT + ')(\\s*[:=]\\s*)(["\'])(?:\\\\.|(?!\\4)[^\\\\])*\\4', 'gi');
+    var RE_KV_PLAIN = new RegExp('(^|[^A-Za-z0-9_.-])(' + SECRET_KEY_PAT + ')(\\s*[:=]\\s*)(?!\\[REDACTED\\])[^\\s,;&"\')\\]\\}]+', 'gi');
+    var IPV6_CORE = '(?:(?:[0-9a-f]{1,4}:){1,7}:(?:(?:[0-9a-f]{1,4}:)*(?:[0-9a-f]{1,4}|(?:\\d{1,3}\\.){3}\\d{1,3}))?|::(?:(?:[0-9a-f]{1,4}:)*(?:[0-9a-f]{1,4}|(?:\\d{1,3}\\.){3}\\d{1,3}))|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){6}(?:\\d{1,3}\\.){3}\\d{1,3})';
+    var RE_IPV6_BRACKET = new RegExp('\\[' + IPV6_CORE + '\\]', 'gi');
+    var RE_IPV6_BARE = new RegExp('(^|[^A-Za-z0-9_:])' + IPV6_CORE + '(?=$|[^A-Za-z0-9_:])', 'gi');
     var RE_IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 
     function makeThenable(executor) {
         if (typeof Promise === 'function') return new Promise(executor);
-        var state = 0, val, queue = [];
+        var state = 0, adopted = false, val, queue = [], api;
         function flush() {
             while (queue.length) {
                 var item = queue.shift();
@@ -45,6 +47,7 @@
         }
         function settle(nextState, v) {
             if (state !== 0) return;
+            if (nextState === 1 && v === api) { settle(2, new Error('self')); return; }
             if (nextState === 1 && v && (typeof v === 'object' || typeof v === 'function') && typeof v.then === 'function') {
                 var called = false;
                 try {
@@ -57,10 +60,9 @@
             val = v;
             flush();
         }
-        function resolve(v) { settle(1, v); }
-        function reject(r) { settle(2, r); }
-        try { executor(resolve, reject); } catch (e) { reject(e); }
-        var api = {
+        function resolve(v) { if (adopted) return; adopted = true; settle(1, v); }
+        function reject(r) { if (adopted) return; adopted = true; settle(2, r); }
+        api = {
             then: function(onOk, onErr) {
                 return makeThenable(function(res, rej) {
                     queue.push({ok: onOk, err: onErr, resolve: res, reject: rej});
@@ -69,6 +71,7 @@
             },
             'catch': function(onErr) { return api.then(undefined, onErr); }
         };
+        try { executor(resolve, reject); } catch (e) { reject(e); }
         return api;
     }
     function resolved(val) {
@@ -89,6 +92,33 @@
         }
         return false;
     }
+    function redactFinalmaskObjects(s) {
+        if (!s || s.indexOf('{') < 0) return s;
+        RE_FM_OBJ_START.lastIndex = 0;
+        var out = '', pos = 0, m;
+        while ((m = RE_FM_OBJ_START.exec(s)) !== null) {
+            var braceIdx = RE_FM_OBJ_START.lastIndex - 1;
+            var depth = 1, i = braceIdx + 1, inStr = null, esc = false;
+            while (i < s.length && depth > 0) {
+                var ch = s.charAt(i);
+                if (inStr) {
+                    if (esc) { esc = false; }
+                    else if (ch === '\\') { esc = true; }
+                    else if (ch === inStr) { inStr = null; }
+                } else {
+                    if (ch === '"' || ch === "'") inStr = ch;
+                    else if (ch === '{') depth++;
+                    else if (ch === '}') depth--;
+                }
+                i++;
+            }
+            var endIdx = depth === 0 ? i : s.length;
+            out += s.slice(pos, braceIdx) + (m[1] ? '"[REDACTED]"' : '[REDACTED]');
+            pos = endIdx;
+            RE_FM_OBJ_START.lastIndex = pos;
+        }
+        return pos === 0 ? s : out + s.slice(pos);
+    }
     function redactText(input) {
         if (input === null || input === undefined) return '';
         var s = String(input);
@@ -96,16 +126,17 @@
         s = s.replace(RE_PEM_FULL, '[REDACTED_KEY]');
         s = s.replace(RE_PEM_HEAD, '[REDACTED_KEY]');
         s = s.replace(RE_PROXY_URI, '[REDACTED_URI]');
-        s = s.replace(RE_CRED_HTTP, '[REDACTED_URI]');
+        s = s.replace(RE_HTTP_URI, '[REDACTED_URI]');
         s = s.replace(RE_QUERY_SECRET, '$1[REDACTED]');
         s = s.replace(RE_AUTH_HEADER, 'Authorization: [REDACTED]');
-        s = s.replace(RE_BEARER_TOKEN, '$1 [REDACTED]');
-        s = s.replace(RE_JSON_FM_OBJ, '$1$2$1:"[REDACTED]"');
-        s = s.replace(RE_KV_FM_OBJ, '$1$2[REDACTED]');
+        s = s.replace(RE_BEARER_BASIC, '$1 [REDACTED]');
+        s = s.replace(RE_STANDALONE_TOKEN, '$1 [REDACTED]');
+        s = redactFinalmaskObjects(s);
         s = s.replace(RE_JSON_SECRET, '$1$2$1:$3[REDACTED]$3');
-        s = s.replace(RE_KV_QUOTED, '$1$2$3[REDACTED]$3');
-        s = s.replace(RE_KV_PLAIN, '$1$2[REDACTED]');
-        s = s.replace(RE_IPV6, '$1[REDACTED_IP]');
+        s = s.replace(RE_KV_QUOTED, '$1$2$3$4[REDACTED]$4');
+        s = s.replace(RE_KV_PLAIN, '$1$2$3[REDACTED]');
+        s = s.replace(RE_IPV6_BRACKET, '[REDACTED_IP]');
+        s = s.replace(RE_IPV6_BARE, '$1[REDACTED_IP]');
         s = s.replace(RE_IPV4, '[REDACTED_IP]');
         return s;
     }
@@ -230,9 +261,31 @@
         var s = String(raw).replace(/^\s+|\s+$/g, '');
         if (s === '') return null;
         if (key === 'ss_failover_enable' || key === 'ss_failover_c1' || key === 'ss_failover_c2' || key === 'ss_failover_c3') {
-            return (s === '1' || s === 'true') ? '1' : '0';
+            if (s === '0' || s === 'false') return '0';
+            if (s === '1' || s === 'true') return '1';
+            return null;
         }
-        return /^[0-9]{1,5}$/.test(s) ? s : null;
+        if (!/^[0-9]+$/.test(s)) return null;
+        var n = parseInt(s, 10);
+        if (key === 'ss_failover_s1' || key === 'ss_failover_s2_1' || key === 'ss_failover_s2_2' || key === 'ss_failover_s3_1') {
+            return (n >= 1 && n <= 60) ? String(n) : null;
+        }
+        if (key === 'ss_failover_s3_2') {
+            return (n >= 100 && n <= 10000) ? String(n) : null;
+        }
+        if (key === 'ss_failover_s4_1') {
+            return ['0','1','2'].indexOf(s) >= 0 ? s : null;
+        }
+        if (key === 'ss_failover_s4_2') {
+            return ['1','2','3'].indexOf(s) >= 0 ? s : null;
+        }
+        if (key === 'ss_failover_s5') {
+            return ['1000','2000','3000','4000'].indexOf(s) >= 0 ? s : null;
+        }
+        if (key === 'ss_basic_interval') {
+            return ['1','2','3','4','5'].indexOf(s) >= 0 ? s : null;
+        }
+        return null;
     }
     function render(root, page, data) {
         if (stop) { stop(); stop = null; }
@@ -507,6 +560,11 @@
                             receiptNote.textContent = '受控通道未返回有效回执，请先核对已保存状态';
                             return;
                         }
+                        var appliedCount = Array.isArray(res.appliedKeys) ? res.appliedKeys.length :
+                            (typeof res.appliedKeys === 'number' && isFinite(res.appliedKeys) ? res.appliedKeys : null);
+                        var readbackText = res.readbackVerified === true ? '回读已核对' :
+                            (res.readbackVerified === false ? '回读未通过' : '');
+                        var writesText = (typeof res.writes === 'number' && isFinite(res.writes)) ? ('写入 ' + res.writes + ' 项') : '';
                         if (res.ok === true) {
                             pendingSave = null;
                             confirmBtn.disabled = true;
@@ -515,7 +573,17 @@
                                 (res.requestId ? ' · 任务 ' + redactText(res.requestId) : '') +
                                 (res.savedRevision !== undefined && res.savedRevision !== null ? ' · 保存版 ' + redactText(res.savedRevision) : '') +
                                 (res.state ? ' · 状态 ' + show(res.state) : '') +
+                                (appliedCount !== null ? ' · 生效字段 ' + appliedCount + ' 项' : '') +
+                                (writesText ? ' · ' + writesText : '') +
+                                (readbackText ? ' · ' + readbackText : '') +
                                 (res.backupUid ? ' · 备用 ' + redactText(res.backupUid) : '') +
+                                (res.message ? ' · ' + redactText(res.message) : '');
+                            return;
+                        }
+                        if (res.writes === null) {
+                            receiptNote.textContent = '状态未知（写入结果未确认），请按原任务号核对' +
+                                (res.requestId ? ' · 任务 ' + redactText(res.requestId) : '') +
+                                (res.code ? ' · ' + redactText(res.code) : '') +
                                 (res.message ? ' · ' + redactText(res.message) : '');
                             return;
                         }
@@ -524,6 +592,10 @@
                             return;
                         }
                         receiptNote.textContent = '保存未完成 · ' + redactText(res.code || 'ERROR') +
+                            (res.requestId ? ' · 任务 ' + redactText(res.requestId) : '') +
+                            (appliedCount !== null ? ' · 生效字段 ' + appliedCount + ' 项' : '') +
+                            (writesText ? ' · ' + writesText : '') +
+                            (readbackText ? ' · ' + readbackText : '') +
                             (res.message ? ' · ' + redactText(res.message) : '') + ' · 未写入配置';
                     }).catch(function(err) {
                         if (!connected(box) || id !== confirmSerial) return;
@@ -581,18 +653,22 @@
             if (!port.value) port.value = '443';
             var family = select('地址族',[['4','IPv4'],['6','IPv6']],'family','4');
             var proto = select('协议',[['tcp','TCP'],['udp','UDP']],'protocol','tcp');
+            var hasCustomDiag = Boolean(q && (q.table || Array.isArray(q.nodes)));
             function findLandingProfile(pathArr) {
                 if (!Array.isArray(pathArr) || !pathArr.length || typeof D.egressProfile !== 'function') return null;
                 var landingKey = String(pathArr[pathArr.length - 1]);
                 var sources = [];
-                if (q && Array.isArray(q.nodes)) {
-                    sources.push({nodes:q.nodes, extras:q.extras || (diagCtx && diagCtx.view && diagCtx.view.extras) || {}});
-                }
-                if (diagCtx && diagCtx.view && Array.isArray(diagCtx.view.nodes)) {
-                    sources.push({nodes:diagCtx.view.nodes, extras:diagCtx.view.extras || {}});
-                }
-                if (x && Array.isArray(x.nodes)) {
-                    sources.push({nodes:x.nodes, extras:(x.view && x.view.extras) || {}});
+                if (hasCustomDiag) {
+                    if (Array.isArray(q.nodes)) {
+                        sources.push({nodes:q.nodes, extras:q.extras || {}});
+                    }
+                } else {
+                    if (diagCtx && diagCtx.view && Array.isArray(diagCtx.view.nodes)) {
+                        sources.push({nodes:diagCtx.view.nodes, extras:diagCtx.view.extras || {}});
+                    }
+                    if (x && Array.isArray(x.nodes)) {
+                        sources.push({nodes:x.nodes, extras:(x.view && x.view.extras) || {}});
+                    }
                 }
                 for (var si = 0; si < sources.length; si++) {
                     var list = sources[si].nodes;
