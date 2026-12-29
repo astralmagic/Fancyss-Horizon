@@ -772,6 +772,35 @@ jobs:
       - name: Run real simple-obfs and Shadowsocks UDP transport tests
         run: python3 tests/test_ss_http_obfs_and_udp.py -v
 
+  m4-candidate:
+    needs: [build, fss4-tests, ss-obfs-protocol]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 10
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fancyss-hnd-packages
+          path: ${{ runner.temp }}/m4/packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: fss4-nav-browser-evidence
+          path: ${{ runner.temp }}/m4/browser
+      - name: Bind M4 offline checks to this build and the staged browser assets
+        run: |
+          set -euo pipefail
+          python3 tests/test_fss4_m4_candidate.py -v
+          python3 tests/fss4_m4_candidate.py "$RUNNER_TEMP/m4" > "$RUNNER_TEMP/m4-candidate.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fss4-m4-candidate
+          path: ${{ runner.temp }}/m4-candidate.json
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     # Never publish an integration build, including manual dispatch on a tag.
     if: startsWith(github.ref, 'refs/tags/')
