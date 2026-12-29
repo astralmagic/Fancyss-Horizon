@@ -104,6 +104,9 @@ if (args[0] === 'get') {
         if (i > 0) st[kv.slice(0, i)] = kv.slice(i + 1);
     }
     fs.writeFileSync(${JSON.stringify(dbusState)}, JSON.stringify(st));
+} else if (args[0] === 'remove') {
+    for (const k of args.slice(1)) delete st[k];
+    fs.writeFileSync(${JSON.stringify(dbusState)}, JSON.stringify(st));
 } else if (args[0] === 'list') {
     const p = args[1] || '';
     for (const k of Object.keys(st).sort()) if (!p || k.startsWith(p)) process.stdout.write(k + '=' + st[k] + '\\n');
@@ -176,6 +179,7 @@ console.log('110.242.68.66');
     const httpCalls = [];
     const wsCalls = [];
     let dropConfirmReplyOnce = Boolean(opts.dropConfirmReplyOnce);
+    let dropFailoverReplyOnce = Boolean(opts.dropFailoverReplyOnce);
 
     function httpPost(url, body) {
         assert.equal(url, '/_api/', 'HTTP transport must target /_api/');
@@ -218,6 +222,12 @@ console.log('110.242.68.66');
                 setImmediate(() => { if (ws.onclose) ws.onclose(); });
                 return;
             }
+            if (header === 'fss4_rpc failover.save' && dropFailoverReplyOnce) {
+                dropFailoverReplyOnce = false;
+                ws.readyState = 3;
+                setImmediate(() => { if (ws.onclose) ws.onclose(); });
+                return;
+            }
             setImmediate(() => {
                 if (ws.onmessage) ws.onmessage({data: r.stdout});
             });
@@ -227,8 +237,10 @@ console.log('110.242.68.66');
     }
 
     return {
-        dir, txn, env, httpPost, wsFactory, httpCalls, wsCalls,
+        dir, txn, env, httpPost, wsFactory, httpCalls, wsCalls, dnsState,
         readDbus: () => JSON.parse(fs.readFileSync(dbusState, 'utf8')),
+        writeDbus: data => fs.writeFileSync(dbusState, JSON.stringify(data)),
+        writeDnsState: data => fs.writeFileSync(dnsState, JSON.stringify(data)),
         dbusSets: () => fs.readFileSync(dbusLog, 'utf8').split('\n').filter(l => l.startsWith('set ')),
         reloads: () => fs.readFileSync(reloadLog, 'utf8').split('\n').filter(Boolean),
     };
@@ -588,6 +600,246 @@ async function runTests() {
         await new Promise(r => setTimeout(r, 50));
         assert.equal(bootSb.fss4_draft_is_active(), true, 'auto-boot with flag must activate real DNS bridge');
         console.log('PASS Module_shadowsocks.asp default-OFF + opt-in + sync + modal label + auto-boot');
+    }
+
+    // 6. Fss4Transport.reconcileGuard & Fss4Transport.saveFailover (instance + top-level exports, zero HTTP fields pre-write)!
+    {
+        assert.equal(typeof Transport.reconcileGuard, 'function', 'Fss4Transport.reconcileGuard must be exported');
+        assert.equal(typeof Transport.saveFailover, 'function', 'Fss4Transport.saveFailover must be exported');
+
+        const s2Node = doc => Buffer.from(JSON.stringify(doc), 'utf8').toString('base64');
+        const envFo = makeRouterEnv('reconcile_and_failover', {
+            kv: {
+                fss_data_schema: '2',
+                fss_node_current: '1',
+                fss_node_1: s2Node({type: '4', name: 'Sys1'}),
+                fss_node_2: s2Node({type: '4', name: 'Bk2', password: 'SecretNodePass99'}),
+                fss_node_3: s2Node({type: '10', l3_proto: 'wireguard', wg_local_addr: '10.0.0.2/32'}),
+                ss_basic_proxy_ipv6: '1',
+                ss_basic_proxy_ipv6_outbound: 'follow',
+                fss_failover_node_identity: 'stale-id',
+            },
+        });
+        const transport = Transport.createRouterTransport({httpPost: envFo.httpPost, wsFactory: envFo.wsFactory});
+        assert.equal(typeof transport.reconcileGuard, 'function');
+        assert.equal(typeof transport.saveFailover, 'function');
+
+        // 6a. Top-level saveFailover success (auto-generated requestId, exact ASP values, zero HTTP fields pre-write!).
+        const foOk = await Transport.saveFailover({
+            schema: 2,
+            backupUid: 'u-node-2',
+            fields: {
+                ss_failover_enable: '1',
+                ss_failover_s3_2: '500',
+                ss_failover_s4_1: '0',
+                ss_basic_interval: '3',
+                fss_node_failover_backup: '2',
+                fss_node_failover_identity: 'u-node-2',
+                fss_failover_node_identity: '',
+            },
+        }, {httpPost: envFo.httpPost, wsFactory: envFo.wsFactory});
+        assert.equal(foOk.ok, true, JSON.stringify(foOk));
+        assert.equal(foOk.schema, 2);
+        assert.equal(foOk.backupUid, 'u-node-2');
+        assert.equal(foOk.readbackVerified, true);
+        assert.equal(foOk.writes, 7);
+        assert.deepEqual(foOk.appliedKeys, [
+            'fss_failover_node_identity', 'fss_node_failover_backup', 'fss_node_failover_identity',
+            'ss_basic_interval', 'ss_failover_enable', 'ss_failover_s3_2', 'ss_failover_s4_1',
+        ]);
+        assert.equal(envFo.readDbus().fss_node_failover_backup, '2');
+        assert.equal('fss_failover_node_identity' in envFo.readDbus(), false, 'empty cleanup key must be removed via dbus remove');
+        assert.ok(envFo.httpCalls.every(c => c.fields === ''), 'HTTP /_api/ must NEVER carry fields');
+
+        // 6b. Fault cases on saveFailover (client + bridge): SCOPE_DENIED (including cross-schema), INVALID_INPUT, INVALID_BACKUP, L3_NO_V6_LOCAL_ADDR!
+        const foDenied = await transport.saveFailover({schema: 2, backupUid: null, fields: {ss_basic_dns_plan: '2'}});
+        assert.equal(foDenied.ok, false);
+        assert.equal(foDenied.code, 'SCOPE_DENIED');
+        assert.equal(foDenied.writes, 0);
+
+        const foCross = await transport.saveFailover({schema: 2, backupUid: 'u-node-2', fields: {ss_failover_s4_3: '2'}});
+        assert.equal(foCross.ok, false);
+        assert.equal(foCross.code, 'SCOPE_DENIED');
+        assert.equal(foCross.writes, 0);
+
+        const foEmpty = await transport.saveFailover({schema: 2, backupUid: null, fields: {}});
+        assert.equal(foEmpty.ok, false);
+        assert.equal(foEmpty.code, 'INVALID_INPUT');
+        assert.equal(foEmpty.writes, 0);
+
+        const foSelf = await transport.saveFailover({
+            schema: 2, backupUid: 'u-node-1', requestId: 'FO_SELF_1',
+            fields: {fss_node_failover_backup: '1', fss_node_failover_identity: 'u-node-1'},
+        });
+        assert.equal(foSelf.ok, false);
+        assert.equal(foSelf.code, 'INVALID_BACKUP');
+        assert.equal(foSelf.writes, 0);
+
+        const foD4 = await transport.saveFailover({
+            schema: 2, backupUid: 'u-node-3', requestId: 'FO_D4_1',
+            fields: {fss_node_failover_backup: '3', fss_node_failover_identity: 'u-node-3'},
+        });
+        assert.equal(foD4.ok, false);
+        assert.equal(foD4.code, 'L3_NO_V6_LOCAL_ADDR');
+        assert.equal(foD4.writes, 0);
+
+        // 6b2. Post-send WS drop during saveFailover MUST return writes: null (unknown, NOT 0!) and allow change.query readback!
+        const envDrop = makeRouterEnv('failover_ws_drop', {
+            dropFailoverReplyOnce: true,
+            kv: {fss_data_schema: '2', ss_failover_enable: '0'},
+        });
+        const foDropped = await Transport.saveFailover({
+            schema: 2, backupUid: null, requestId: 'FO_DROP_1',
+            fields: {ss_failover_enable: '1'},
+        }, {httpPost: envDrop.httpPost, wsFactory: envDrop.wsFactory});
+        assert.equal(foDropped.ok, false);
+        assert.equal(foDropped.code, 'TRANSPORT_UNAVAILABLE');
+        assert.equal(foDropped.retry, 'query');
+        assert.strictEqual(foDropped.writes, null, 'post-send WS drop must report writes: null (unknown), never 0');
+        const tDropQ = Transport.createRouterTransport({httpPost: envDrop.httpPost, wsFactory: envDrop.wsFactory});
+        const qDrop = await tDropQ.queryViaHttp('FO_DROP_1');
+        assert.equal(qDrop.kind, 'response', JSON.stringify(qDrop));
+        assert.equal(qDrop.data.requestId, 'FO_DROP_1');
+        assert.equal(qDrop.data.state, 'saved_only');
+        assert.deepEqual(qDrop.data.components, {failover: 'verified'});
+        tDropQ.close();
+
+        // 6c. Guard active -> saveFailover returns CONFLICT, reconcileGuard with broken DNS fails closed, then healthy DNS succeeds!
+        fs.mkdirSync(envFo.txn, {recursive: true, mode: 0o700});
+        const guardPath = path.join(envFo.txn, 'guard.json');
+        fs.writeFileSync(guardPath, JSON.stringify({schema: 1, state: 'active', requestId: 'U_BLK', reason: 'DNS_UDP_FAILED'}), {mode: 0o600});
+
+        const foGuarded = await transport.saveFailover({schema: 2, backupUid: null, fields: {ss_failover_enable: '0'}});
+        assert.equal(foGuarded.ok, false);
+        assert.equal(foGuarded.code, 'CONFLICT');
+        assert.equal(foGuarded.path, 'guard');
+        assert.equal(foGuarded.retry, 'reconcile');
+        assert.equal(foGuarded.writes, 0);
+
+        envFo.writeDnsState({plan: '1', daemon: 'chinadns-ng', port: 7913, udp_ok: false, tcp_ok: true, query_ok: true});
+        const recFail = await transport.reconcileGuard({requestId: 'REC_FAIL_1', reason: 'beta_reconcile'});
+        assert.equal(recFail.ok, false, JSON.stringify(recFail));
+        assert.equal(recFail.code, 'RECONCILE_VERIFICATION_FAILED');
+        assert.equal(recFail.path, 'udp');
+        assert.equal(recFail.writes, 0);
+        assert.ok(fs.existsSync(guardPath), 'guard.json must stay intact on failed verify');
+
+        envFo.writeDnsState({plan: '1', daemon: 'chinadns-ng', port: 7913, udp_ok: true, tcp_ok: true, query_ok: true});
+        const recOk = await Transport.reconcileGuard({
+            requestId: 'REC_OK_1',
+            reason: 'beta_reconcile',
+            httpPost: envFo.httpPost,
+            wsFactory: envFo.wsFactory,
+        });
+        assert.equal(recOk.ok, true, JSON.stringify(recOk));
+        assert.equal(recOk.requestId, 'REC_OK_1');
+        assert.equal(recOk.reconciled, true);
+        assert.equal(recOk.guardState, 'unchanged');
+        assert.equal(recOk.loadedRevision, recOk.savedRevision);
+        assert.equal(recOk.writes, 0);
+        assert.ok(!fs.existsSync(guardPath), 'guard.json must be removed on healthy reconcile');
+
+        // 6d. TRANSPORT_UNAVAILABLE when WS is down!
+        envFo.env.FSS4_WS_AVAILABLE = '0';
+        const foDown = await Transport.saveFailover({schema: 2, backupUid: null, fields: {ss_failover_enable: '0'}}, {
+            httpPost: envFo.httpPost, wsFactory: envFo.wsFactory,
+        });
+        assert.equal(foDown.ok, false);
+        assert.equal(foDown.code, 'TRANSPORT_UNAVAILABLE');
+        assert.equal(foDown.writes, 0);
+
+        const recDown = await Transport.reconcileGuard({httpPost: envFo.httpPost, wsFactory: envFo.wsFactory});
+        assert.equal(recDown.ok, false);
+        assert.equal(recDown.code, 'TRANSPORT_UNAVAILABLE');
+        assert.equal(recDown.writes, 0);
+
+        assert.ok(envFo.httpCalls.every(c => c.fields === ''), 'all HTTP calls kept fields === ""');
+        transport.close();
+        console.log('PASS Fss4Transport.reconcileGuard & Fss4Transport.saveFailover');
+    }
+
+    // 7. Fss4Maintenance #main Beta controlled bridge & guard reconcile card (zero auto-network on mount)!
+    {
+        const envCard = makeRouterEnv('maint_bridge_card');
+        fs.mkdirSync(envCard.txn, {recursive: true, mode: 0o700});
+        const gPath = path.join(envCard.txn, 'guard.json');
+        fs.writeFileSync(gPath, JSON.stringify({schema: 1, state: 'active', requestId: 'U_CARD_G', reason: 'DNS_UDP_FAILED'}), {mode: 0o600});
+
+        class MiniEl {
+            constructor(doc, tag) {
+                this.ownerDocument = doc; this.tagName = String(tag).toLowerCase();
+                this.childNodes = []; this.parentNode = null; this.style = {}; this.attributes = {};
+                this.className = ''; this._text = ''; this._listeners = {}; this.disabled = false; this.type = '';
+            }
+            get firstChild() { return this.childNodes[0] || null; }
+            set textContent(v) { this._text = String(v); this.childNodes = []; }
+            get textContent() { return this.childNodes.length ? this.childNodes.map(c => c.textContent).join('') + this._text : this._text; }
+            appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+            removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) this.childNodes.splice(i, 1); c.parentNode = null; return c; }
+            setAttribute(k, v) { this.attributes[k] = String(v); }
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }
+            addEventListener(t, fn) { (this._listeners[t] || (this._listeners[t] = [])).push(fn); }
+            click() { if (!this.disabled) for (const fn of (this._listeners.click || []).slice()) fn({type: 'click', target: this}); }
+        }
+        const doc = {createElement: tag => new MiniEl(doc, tag)};
+        const rootEl = doc.createElement('div');
+        const findBtn = label => {
+            let found = null;
+            const walk = n => { if (!found && n.tagName === 'button' && n.textContent.includes(label)) found = n; for (const c of n.childNodes) walk(c); };
+            walk(rootEl);
+            return found;
+        };
+
+        let enableClicks = 0;
+        const handle = Maintenance.mountMaintenance(rootEl, {
+            document: doc,
+            route: 'main',
+            transport: Transport,
+            transportOpts: {httpPost: envCard.httpPost, wsFactory: envCard.wsFactory},
+            enableRealDnsBridge: async () => {
+                enableClicks += 1;
+                return {ok: true, code: null, writes: 0};
+            },
+        });
+        handle.render();
+        assert.equal(envCard.httpCalls.length, 0, 'mounting maintenance card must make zero auto-network calls');
+        assert.ok(rootEl.textContent.includes('4.0 受控路由桥与保护态对账（Beta 实机）'));
+        assert.equal(findBtn('核对并解除保护态 (Reconcile)').disabled, true, 'reconcile button stays disabled before probe');
+
+        // Explicit probe click -> shows active guard & enables Reconcile button (without leaking sessionToken)!
+        await handle.actions.onProbeBridge();
+        assert.equal(envCard.httpCalls.length, 1);
+        assert.ok(rootEl.textContent.includes('active'));
+        assert.ok(rootEl.textContent.includes('dns.plan'));
+        assert.ok(!/S[0-9a-f]{64}/.test(rootEl.textContent), 'rendered card must never leak sessionToken');
+        assert.equal(findBtn('核对并解除保护态 (Reconcile)').disabled, false, 'reconcile button enabled when guardState !== unchanged');
+
+        // Explicit enable DNS bridge click!
+        await handle.actions.onEnableRealDnsBridge();
+        assert.equal(enableClicks, 1);
+        assert.ok(rootEl.textContent.includes('已在本会话启用 DNS 受控事务桥'));
+
+        // Explicit reconcile click -> clears guard.json and updates rendered card to unchanged!
+        await handle.actions.onReconcileBridge();
+        assert.ok(!fs.existsSync(gPath));
+        assert.ok(rootEl.textContent.includes('已解除保护态'));
+        // Even when guardState === 'unchanged', reconcile button remains available once probed
+        // so operators can clear unguarded blocking tasks (e.g. crashed loading tasks)!
+        assert.equal(findBtn('核对并解除保护态 (Reconcile)').disabled, false, 'reconcile button stays enabled once probed even when guardState === unchanged');
+
+        // Place an unguarded crashed loading task while guardState === 'unchanged' and clear it via the button!
+        const blkTaskPath = path.join(envCard.txn, 'tasks', 'unguarded_blk.json');
+        fs.writeFileSync(blkTaskPath, JSON.stringify({
+            schema: 1, requestId: 'U_UNGUARDED_BLK', operatorId: 'router-admin',
+            stage: 'loading', terminal: false, runStarted: true, receipt: {state: 'loading'},
+        }), {mode: 0o600});
+        await handle.actions.onReconcileBridge();
+        assert.ok(rootEl.textContent.includes('已完成对账核对'));
+        assert.ok(rootEl.textContent.includes('U_UNGUARDED_BLK'));
+        const archivedBlk = JSON.parse(fs.readFileSync(blkTaskPath, 'utf8'));
+        assert.equal(archivedBlk.terminal, true);
+        assert.equal(archivedBlk.stage, 'reconciled');
+        console.log('PASS Fss4Maintenance #main Beta bridge & guard reconcile card');
     }
 
     console.log('ALL fss4_transport.js tests passed!');
