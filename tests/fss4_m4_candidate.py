@@ -132,6 +132,24 @@ def check_assets(path, assets):
     return seen
 
 
+# Canonical sorted legacy ID lists from 4bb0f04 (see the M4 guide).
+LEGACY = {
+    'full': '02e3f7b8c8c9e3ac410c1cdf5bbbb1d18368542c9002d48b6533d823f6a2f1b4',
+    'lite': '8f49f3eb48d28752d60ac5b9130dd2256aa3357c27e935da9a1c52a0d3fbbb39',
+}
+
+
+def legacy_pairs(ids, pairs, edition):
+    require(digest(sorted(ids)) == LEGACY[edition], '3.6.10 ID drift ' + edition)
+    # The plan mode and per-node mode have different owners, even with the same suffix.
+    expected = sorted([k, 'ss_node_table_' + k[9:]] for k in ids
+                      if k.startswith('ss_basic_') and k != 'ss_basic_mode'
+                      and 'ss_node_table_' + k[9:] in ids)
+    require(len(expected) == (90 if edition == 'full' else 79) and sorted(pairs) == expected,
+            'legacy synonym drift ' + edition)
+    return dict(expected)
+
+
 def fields(matrix):
     raw = subprocess.check_output(['node', '-e', baseline.NODE_ASP_LIVE_AUDIT_SCRIPT,
                                    str(ROOT), 'inventory'], cwd=ROOT, timeout=90)
@@ -148,10 +166,12 @@ def fields(matrix):
                 len(ids) == len(row['fields']) == (331 if full else 309), 'ASP fields ' + key)
         legacy = {name: row['locations'][name] for name in sorted(ids - omit)}
         require(len(legacy) == (323 if full else 301) and all(legacy.values()), 'unmapped ' + key)
+        pairs = legacy_pairs(legacy, row['synonyms'], key.rsplit('_', 1)[1])
         protocols = audit['nav']['protocols' if full else 'liteProtocols']
         match(protocols, list(fixtures.FULL_PROTOCOL_TYPES if full else fixtures.LITE_PROTOCOL_TYPES),
               'protocols ' + key)
-        result[key] = dict(located=legacy, protocols=protocols, operable='untested',
+        result[key] = dict(located=legacy, synonyms=pairs, items=len(legacy) - len(pairs),
+                           protocols=protocols, operable='untested',
                            submitted='untested', recovery='untested')
     for edition in ('full', 'lite'):
         match(result['hnd_' + edition], result['hnd_v8_' + edition], 'field drift ' + edition)

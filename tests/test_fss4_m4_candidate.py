@@ -43,6 +43,17 @@ class Candidate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, name):
                 gate.check_browser('hnd_full', bad, Path('.'))
 
+    def test_legacy_identity_and_mode(self):
+        ids = {'ss_basic_mode', 'ss_node_table_mode'}
+        pairs = [['ss_basic_f%d' % n, 'ss_node_table_f%d' % n] for n in range(90)]
+        ids.update(k for pair in pairs for k in pair)
+        with patch.dict(gate.LEGACY, full=gate.digest(sorted(ids))):
+            self.assertEqual(len(gate.legacy_pairs(ids, pairs, 'full')), 90)
+            with self.assertRaisesRegex(ValueError, 'ID drift'):
+                gate.legacy_pairs((ids - {'ss_basic_mode'}) | {'unexpected'}, pairs, 'full')
+            with self.assertRaisesRegex(ValueError, 'synonym drift'):
+                gate.legacy_pairs(ids, pairs[1:] + [['ss_basic_mode', 'ss_node_table_mode']], 'full')
+
     def test_pair(self):
         rows = [dict(schema=schema, op=op, saved=13, loaded=12 + n, runEpoch=7 + n,
                      confirmedOnce=True, stale='CONFLICT', staleWrites=0, httpQueries=2,

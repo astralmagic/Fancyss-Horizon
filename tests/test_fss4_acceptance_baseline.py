@@ -514,10 +514,13 @@ try {
         const exact = hits.find(r => r.fieldId === fid);
         liteRestrictedCheck[fid] = exact ? { availability: exact.availability, focusId: exact.focusId } : null;
     }
+    const editor = process.argv[2] === 'inventory'
+        ? require(path.join(root, 'fancyss', 'res', 'fss4-node-editor.js')) : null;
     const pkgSummary = {};
     for (const [k, v] of Object.entries(perPkg)) {
         pkgSummary[k] = {
-            ...(process.argv[2] === 'inventory' ? {locations: v.locations, fields: v.nonButtons} : {}),
+            ...(editor ? {locations: v.locations, fields: v.nonButtons,
+                synonyms: editor.getSynonymFieldMap(v.edition).map(f => [f.basicId, f.tableId])} : {}),
             totalControls: v.totalControls,
             hasNodeHotSwitch: v.nonButtons.includes("ss_basic_xray_node_hot_switch"),
             nonButtonControls: v.nonButtonControls,
