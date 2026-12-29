@@ -433,6 +433,8 @@
 					(d.phase === 'prepared' || d.phase === 'files_verified'),
 				filesNow:d.current && d.filesNow === 'verified' ? 'verified' : 'unknown',
 				registrationNow:d.current && d.registrationNow === 'verified' ? 'verified' : 'unknown',
+				enableNow:d.current && ['enabled','disabled'].indexOf(d.enableNow) >= 0 ? d.enableNow : 'unknown',
+				xrayNow:d.current && d.xrayNow === 'listening' ? 'listening' : 'unknown',
 				websocketNow:d.current && d.websocketNow === 'listening' ? 'listening' : 'unknown',
 				nextAction:'reconcile', writes:0};
 		}).catch(function() { return null; });

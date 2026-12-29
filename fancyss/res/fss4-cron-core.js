@@ -47,7 +47,8 @@
 	var PERF_FIELDS = [
 		'ss_basic_mcore',
 		'ss_basic_tfo',
-		'ss_basic_shunt_hot_reload'
+		'ss_basic_shunt_hot_reload',
+		'ss_basic_xray_node_hot_switch'
 	];
 
 	var STARTUP_SKIP_FIELDS = [
@@ -154,6 +155,15 @@
 			platformLimit: '写入内核 tcp_fastopen=3 并下发到 SS/V2Ray/Xray 进程；与单节点/Hysteria2 协议自身 TFO 设置完全分开；arm 2.6 内核不适用。',
 			restartScope: 'full_restart',
 			effectTiming: '下次启动或完整重启后生效',
+			defaultValue: '0'
+		},
+		ss_basic_xray_node_hot_switch: {
+			field: 'ss_basic_xray_node_hot_switch',
+			label: 'Xray 节点无重启热切',
+			protocols: '非分流模式的 Xray 同核心节点，包含通过预检的前置链',
+			platformLimit: '需本机 API、有效前置链与一致的 DNS、防火墙和监听配置。热切失败时须重新核对可用的回退范围。',
+			restartScope: 'full_restart',
+			effectTiming: '明确应用并重启后生效，缺省关闭。分流规则另用 Xray 热重载开关。',
 			defaultValue: '0'
 		},
 		ss_basic_shunt_hot_reload: {
@@ -300,7 +310,7 @@
 		'ss_reboot_check', 'ss_basic_week', 'ss_basic_day', 'ss_basic_inter_min',
 		'ss_basic_inter_hour', 'ss_basic_inter_day', 'ss_basic_inter_pre', 'ss_basic_custom',
 		'ss_basic_time_hour', 'ss_basic_time_min', 'ss_basic_mcore', 'ss_basic_tfo',
-		'ss_basic_shunt_hot_reload', 'ss_basic_nonetcheck', 'ss_basic_nochnipcheck',
+		'ss_basic_shunt_hot_reload', 'ss_basic_xray_node_hot_switch', 'ss_basic_nonetcheck', 'ss_basic_nochnipcheck',
 		'ss_basic_nofrnipcheck', 'ss_basic_noruncheck', 'ss_basic_fw_batch_restore',
 		'ss_basic_fp_reuse_dnsmasq', 'ss_basic_fp_reuse_chnroute', 'ss_basic_fp_reuse_xray',
 		'ss_basic_fp_reuse_airport_dns', 'ss_basic_status_mode', 'ss_basic_hy2_tfo_switch',
@@ -1588,6 +1598,7 @@
 			ss_basic_mcore: '0',
 			ss_basic_tfo: '0',
 			ss_basic_shunt_hot_reload: '0',
+			ss_basic_xray_node_hot_switch: '0',
 			ss_basic_nonetcheck: '1',
 			ss_basic_nochnipcheck: '0',
 			ss_basic_nofrnipcheck: '0',
@@ -1980,7 +1991,7 @@
 			var missing = [];
 			for (var i = 0; i < CORE_PREF_FIELDS.length; i++) {
 				var k = CORE_PREF_FIELDS[i];
-				if (lifecycle === 'fresh_install' || lifecycle === 'post_clear') {
+				if (lifecycle === 'fresh_install' || (lifecycle === 'post_clear' && k !== 'ss_basic_xray_node_hot_switch')) {
 					out[k] = defaults[k];
 				} else if (own(kv, k) && kv[k] !== undefined && kv[k] !== null && String(kv[k]) !== '') {
 					out[k] = String(kv[k]) === '1' ? '1' : '0';
@@ -2330,6 +2341,16 @@
 			return readback;
 		}
 
+		function taskOutcome(value, id) {
+			if (!isObj(value) || (own(value, 'requestId') && value.requestId !== id)) return 'pending';
+			if (value.state === 'in_progress') return 'in_progress';
+			if (value.state === 'failed') return 'failed';
+			if (own(value, 'state') && value.state !== 'succeeded') return 'pending';
+			if (value.ok === false || value.saved === false) return 'failed';
+			if (own(value, 'ok') && value.ok !== true) return 'pending';
+			return value.ok === true || value.state === 'succeeded' ? 'succeeded' : 'pending';
+		}
+
 		function saveSchedule(opts) {
 			opts = isObj(opts) ? opts : {};
 			var reqId = trimStr(opts.requestId || '');
@@ -2382,7 +2403,19 @@
 			}
 			var snapshotCron = deepClone(draftCron);
 
-			if (opts.simulateDisconnect === true) {
+			var outcome = opts.simulateDisconnect === true ? 'pending' : 'succeeded';
+			var execRes;
+			if (scheduleExecutor && outcome !== 'pending') {
+				try {
+					execRes = scheduleExecutor({
+						requestId: reqId, scope: 'cron.reboot',
+						cronKv: deepClone(prev.nextCronKv), expression: prev.cronExpression,
+						cruLine: prev.cruLine, jobCount: prev.jobCount
+					});
+				} catch (err) { execRes = null; }
+				outcome = taskOutcome(execRes, reqId);
+			}
+			if (outcome === 'pending') {
 				var discResp = {
 					ok: true,
 					saved: false,
@@ -2406,15 +2439,7 @@
 			}
 
 			if (scheduleExecutor) {
-				var execRes = scheduleExecutor({
-					requestId: reqId,
-					scope: 'cron.reboot',
-					cronKv: deepClone(prev.nextCronKv),
-					expression: prev.cronExpression,
-					cruLine: prev.cruLine,
-					jobCount: prev.jobCount
-				});
-				if (execRes && execRes.state === 'in_progress') {
+				if (outcome === 'in_progress') {
 					var progResp = {
 						ok: true,
 						saved: false,
@@ -2435,7 +2460,7 @@
 					activeScheduleSaveId = reqId;
 					return redactTree(progResp, extraSecrets);
 				}
-				if (execRes && execRes.ok === false) {
+				if (outcome === 'failed') {
 					var errMsg = redactText(nstr(execRes.message || '保存定时重启计划失败，原有任务保持不变。'), extraSecrets);
 					lastCronNotice = {kind: 'error', message: errMsg};
 					var failResp = {
@@ -2501,10 +2526,11 @@
 				return redactTree({ok: false, found: false, code: 'TASK_NOT_FOUND', requestId: reqId}, extraSecrets);
 			}
 			var rec = scheduleTasksById[reqId];
-			if (isObj(remoteOutcome) && (rec.state === 'in_progress' || rec.state === 'disconnected_pending_query')) {
-				if (remoteOutcome.state === 'in_progress') {
-					rec.state = 'in_progress';
-				} else if (remoteOutcome.ok === false || remoteOutcome.state === 'failed') {
+			var outcome = taskOutcome(remoteOutcome, reqId);
+			if (outcome !== 'pending' && (rec.state === 'in_progress' || rec.state === 'disconnected_pending_query')) {
+				if (outcome === 'in_progress') {
+					rec.response.state = rec.state = 'in_progress';
+				} else if (outcome === 'failed') {
 					rec.state = 'failed';
 					activeScheduleSaveId = null;
 					var failMsg = redactText(nstr(remoteOutcome.message || '保存计划失败，原有计划保持不变。'), extraSecrets);
@@ -2571,22 +2597,11 @@
 			return 'rb_' + String(planMeta.savedRevision) + '_' + String(rebootReqSeq);
 		}
 
-		function buildDefaultReadback(ok, failureReason) {
+		function buildRebootReadback(ok, failureReason, raw, task) {
 			return {
-				verified: ok === true,
-				executedSavedRevision: planMeta.savedRevision,
-				uncommittedDraftsApplied: false,
-				processStatus: {
-					running: ok === true,
-					core: planMeta.mode === '7' ? 'xray' : (PROTOCOL_LABELS[planMeta.protocolType] || 'proxy'),
-					checkedAtMs: nowProvider()
-				},
-				actualPath: {
-					mode: planMeta.mode,
-					activeOutbound: planMeta.activeOutbound,
-					dnsPlan: planMeta.dnsPlan,
-					fullRestart: true
-				},
+				verified: false,
+				executedSavedRevision: own(raw, 'executedSavedRevision') ? raw.executedSavedRevision : task.savedRevision,
+				uncommittedDraftsApplied: own(raw, 'uncommittedDraftsApplied') ? raw.uncommittedDraftsApplied : false,
 				failureReason: ok === true ? null : redactText(nstr(failureReason || '重启后运行态核验未通过'), extraSecrets),
 				recoveryLink: {
 					label: '查看记录与回退 / 日志排查（#main）',
@@ -2596,13 +2611,44 @@
 			};
 		}
 
-		function mergeRebootReadback(task, ok, rawReadback, failureReason) {
-			var rb = isObj(rawReadback)
-				? mergeObj(buildDefaultReadback(ok, failureReason), rawReadback)
-				: buildDefaultReadback(ok, failureReason);
-			rb.executedSavedRevision = task.savedRevision;
-			rb.uncommittedDraftsApplied = false;
-			return rb;
+		function settleReboot(task, result, outcome) {
+			if (outcome === 'pending' || outcome === 'in_progress') {
+				task.disconnected = outcome === 'pending';
+				task.state = task.disconnected ? 'disconnected_pending_query' : 'in_progress';
+				task.readback = null;
+				activeRebootId = task.requestId;
+				if (task.disconnected) lastCronNotice = {
+					kind: 'warn', message: '重启结果未确认，请使用原任务号 ' + task.requestId + ' 查询，切勿重复重启。'
+				};
+				return;
+			}
+			var raw = isObj(result.readback) ? result.readback : {};
+			var proc = isObj(raw.processStatus) ? raw.processStatus : {};
+			var path = isObj(raw.actualPath) ? raw.actualPath : {};
+			var conflict = (own(raw, 'executedSavedRevision') && raw.executedSavedRevision !== task.savedRevision) ||
+				(own(raw, 'uncommittedDraftsApplied') && raw.uncommittedDraftsApplied !== false) ||
+				proc.running === false || path.fullRestart === false ||
+				(own(path, 'mode') && path.mode !== planMeta.mode) ||
+				(own(path, 'dnsPlan') && path.dnsPlan !== planMeta.dnsPlan) ||
+				(own(path, 'activeOutbound') && path.activeOutbound !== planMeta.activeOutbound);
+			var ok = outcome === 'succeeded' && !conflict;
+			var rb = buildRebootReadback(ok, result.failureReason || raw.failureReason, raw, task);
+			rb.verified = ok && raw.verified !== false && proc.running === true && typeof proc.core === 'string' && !!trimStr(proc.core) && (path.mode !== '7' || proc.core === 'xray') &&
+				path.fullRestart === true && path.mode === planMeta.mode && path.activeOutbound === planMeta.activeOutbound &&
+				path.dnsPlan === planMeta.dnsPlan && raw.executedSavedRevision === task.savedRevision &&
+				raw.uncommittedDraftsApplied === false;
+			rb.processStatus = deepClone(proc);
+			rb.actualPath = deepClone(path);
+			task.readback = rb;
+			task.disconnected = false;
+			task.state = ok ? 'succeeded' : 'failed';
+			task.completedAtMs = nowProvider();
+			if (activeRebootId === task.requestId) activeRebootId = null;
+			lastCronNotice = {
+				kind: rb.verified ? 'info' : (ok ? 'warn' : 'error'),
+				message: rb.verified ? '立即重启已完成，进程与路径回读正常。' :
+					(ok ? '已收到重启回执，运行态尚未核实。' : '立即重启失败：' + rb.failureReason)
+			};
 		}
 
 		function findActiveInFlightReboot() {
@@ -2716,54 +2762,16 @@
 			rebootExecutionCount += 1;
 			accounting.rebootExecutions += 1;
 
-			if (opts.simulateDisconnect === true) {
-				task.state = 'disconnected_pending_query';
-				task.disconnected = true;
-				task.readback = null;
-				activeRebootId = task.requestId;
-				lastCronNotice = {
-					kind: 'warn',
-					message: '立即重启期间连接中断，请使用原任务号 ' + task.requestId + ' 查询状态，切勿重复发起重启。'
-				};
-				return deepClone(task);
+			var result = null;
+			if (opts.simulateDisconnect !== true) {
+				try {
+					result = rebootExecutor ? rebootExecutor({
+						requestId: task.requestId, savedRevision: task.savedRevision,
+						uncommittedDraftsIncluded: false
+					}) : {ok: true};
+				} catch (err) { result = null; }
 			}
-
-			var execOut = null;
-			if (rebootExecutor) {
-				execOut = rebootExecutor({
-					requestId: task.requestId,
-					savedRevision: task.savedRevision,
-					uncommittedDraftsIncluded: false
-				});
-			}
-
-			if (execOut && execOut.state === 'in_progress') {
-				task.state = 'in_progress';
-				task.readback = null;
-				activeRebootId = task.requestId;
-				return deepClone(task);
-			}
-
-			var ok = !execOut || execOut.ok !== false;
-			if (execOut && execOut.state === 'unknown') {
-				task.state = 'unknown';
-				task.readback = mergeRebootReadback(task, false, execOut.readback, execOut.failureReason || '断线或运行态不可核验，需人工对账');
-				task.readback.verified = false;
-				activeRebootId = null;
-				lastCronNotice = {kind: 'warn', message: '重启任务 ' + task.requestId + ' 结果未知，请前往记录与回退对账。'};
-				return deepClone(task);
-			}
-
-			task.state = ok ? 'succeeded' : 'failed';
-			task.completedAtMs = nowProvider();
-			task.readback = mergeRebootReadback(task, ok, execOut ? execOut.readback : null, execOut ? execOut.failureReason : null);
-			activeRebootId = null;
-			lastCronNotice = {
-				kind: ok ? 'info' : 'error',
-				message: ok
-					? '立即重启已完成（任务 ' + task.requestId + '，使用已保存版本 R' + String(task.savedRevision) + '），进程与路径回读正常。'
-					: '立即重启失败（任务 ' + task.requestId + '）：' + nstr(task.readback.failureReason)
-			};
+			settleReboot(task, result, taskOutcome(result, task.requestId));
 			return deepClone(task);
 		}
 
@@ -2892,22 +2900,10 @@
 				return redactTree({ok: false, found: false, code: 'TASK_NOT_FOUND', requestId: reqId}, extraSecrets);
 			}
 			var task = rebootTasksById[reqId];
-			if (isObj(remoteOutcome) && (task.state === 'disconnected_pending_query' || task.state === 'in_progress')) {
-				task.disconnected = false;
-				if (remoteOutcome.state === 'unknown') {
-					task.state = 'unknown';
-					task.readback = mergeRebootReadback(task, false, remoteOutcome.readback, remoteOutcome.failureReason || '断线重连查单状态未知，需人工对账');
-					task.readback.verified = false;
-					activeRebootId = null;
-				} else if (remoteOutcome.state === 'in_progress') {
-					task.state = 'in_progress';
-				} else {
-					var ok = remoteOutcome.ok !== false && remoteOutcome.state !== 'failed';
-					task.state = ok ? 'succeeded' : 'failed';
-					task.completedAtMs = nowProvider();
-					task.readback = mergeRebootReadback(task, ok, remoteOutcome.readback, remoteOutcome.failureReason);
-					activeRebootId = null;
-				}
+			var outcome = taskOutcome(remoteOutcome, reqId);
+			if (outcome !== 'pending' && (task.state === 'disconnected_pending_query' || task.state === 'in_progress' ||
+				(task.state === 'succeeded' && rebootTaskOrder[0] === reqId && !task.readback.verified && outcome === 'succeeded' && isObj(remoteOutcome.readback)))) {
+				settleReboot(task, remoteOutcome, outcome);
 			}
 			return redactTree({
 				ok: true,
@@ -3196,6 +3192,11 @@
 			var mcoreActive = planMeta.mode !== '7' && planMeta.protocolType === '1' && arch !== 'arm';
 			var tfoActive = (planMeta.mode === '7' || planMeta.protocolType === '0' || planMeta.protocolType === '3' || planMeta.protocolType === '4') && arch !== 'arm';
 
+			var nodeHot = PERF_META.ss_basic_xray_node_hot_switch;
+			var nodeHotReason = planMeta.mode === '7' ? '当前处于分流模式，仅保留此偏好。'
+				: (!inArr(['0', '3', '4', '5', '8', '10'], planMeta.protocolType) ? '当前节点不适用 Xray 节点热切。'
+				: (draftCore[nodeHot.field] !== '1' ? '未启用。切换时按运行条件评估轻量重载或完整重启。'
+				: '已选择此偏好。切换前仍需核实本机 API、节点和前置链，保存偏好不会切换节点。'));
 			var perfItems = [
 				{
 					field: 'ss_basic_mcore',
@@ -3236,6 +3237,14 @@
 					effectTiming: PERF_META.ss_basic_shunt_hot_reload.effectTiming,
 					restartScope: 'save_only',
 					hotReloadState: hotReload
+				},
+				{
+					field: nodeHot.field, label: nodeHot.label,
+					checked: draftCore[nodeHot.field] === '1',
+					savedValue: savedCore[nodeHot.field],
+					protocols: nodeHot.protocols, platformLimit: nodeHot.platformLimit,
+					effectTiming: nodeHot.effectTiming, restartScope: nodeHot.restartScope,
+					runtimeConditionNote: nodeHotReason
 				}
 			];
 
@@ -3610,9 +3619,10 @@
 				var rBox = mkEl(doc, 'div', 'fss4-cc-row');
 				rBox.setAttribute('data-fss4-cc-reboot-readback', '1');
 				rBox.appendChild(mkEl(doc, 'div', 'fss4-cc-line',
-					'最近重启任务：' + t.requestId + ' · 状态：' + t.state + ' · 执行版本：R' + String(t.savedRevision)));
+					'最近重启任务：' + t.requestId + ' · 状态：' + t.state + ' · 请求版本：R' + String(t.savedRevision)));
 				if (t.readback) {
 					rBox.appendChild(mkEl(doc, 'div', 'fss4-cc-line',
+						!t.readback.verified ? '运行态未核实，请核对进程、版本与实际路径。' :
 						'进程回读：' + (t.readback.processStatus.running ? '运行正常' : '未就绪') +
 						'（' + t.readback.processStatus.core + '） · 实际路径：模式 ' + t.readback.actualPath.mode + ' / 出口 ' + t.readback.actualPath.activeOutbound));
 					if (t.readback.failureReason) {

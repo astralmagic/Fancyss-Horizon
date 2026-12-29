@@ -15,7 +15,7 @@
 //     FSS_BROWSER="$(command -v google-chrome || command -v chromium)" \
 //     FSS4_BROWSER_STRICT=1 FSS4_NAV_EVIDENCE_DIR="$RUNNER_TEMP/fss4-nav-evidence" node tests/fss4_nav_browser.js
 //   Strict mode (FSS4_BROWSER_STRICT=1) fails instead of skipping when browser/puppeteer-core are unavailable,
-//   and writes browser-evidence.json with 84 navigation checks and 42 cross-page scenarios per package.
+//   and writes browser-evidence.json with 84 navigation checks and 47 cross-page scenarios per package.
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -26,6 +26,16 @@ const http = require('node:http');
 const { spawnSync } = require('node:child_process');
 const { createJQueryLite } = require('./fss4_dom_harness.js');
 const { stagePackages } = require('./fss4_nav.js');
+const { createHash } = require('node:crypto');
+
+// Hash the staged files before the browser exercises them. M4 matches the actual tar members.
+function stagedDigests(dir) {
+    const names = ['webs/Module_shadowsocks.asp', 'res/ss-menu.js', 'res/dns_servers.json.js',
+        'res/shunt_manifest.json.js', ...fs.readdirSync(path.join(dir, 'res'))
+            .filter(name => /^fss4-.*\.(js|css)$/.test(name)).sort().map(name => 'res/' + name)];
+    return Object.fromEntries(names.map(name =>
+        [name, createHash('sha256').update(fs.readFileSync(path.join(dir, name))).digest('hex')]));
+}
 const { runCrossPage } = require('./fss4_cross_page.js');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -329,14 +339,16 @@ async function main() {
         executablePath: browserPath, headless: 'new',
         args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
     });
-    const report = { evidenceDir, packages: {}, generatedAt: new Date().toISOString(), screenshots: [] };
+    const report = { evidenceDir, packages: {}, generatedAt: new Date().toISOString(), screenshots: [],
+        source: { repository: process.env.GITHUB_REPOSITORY, ref: process.env.GITHUB_REF,
+            commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID } };
 
     try {
         const pkgFilter = process.env.FSS4_BROWSER_PACKAGES ? process.env.FSS4_BROWSER_PACKAGES.split(',') : null;
         for (const key of ['hnd_full', 'hnd_lite', 'hnd_v8_full', 'hnd_v8_lite']) {
             if (pkgFilter && pkgFilter.indexOf(key) === -1) continue;
             const [arch, typ] = key.split('_full') [0] === key ? [key.replace('_lite', ''), 'lite'] : [key.replace('_full', ''), 'full'];
-            const pkgReport = { key, checks: [], screenshots: [] };
+            const pkgReport = { key, assets: stagedDigests(staged.dirs[key]), checks: [], screenshots: [] };
             report.packages[key] = pkgReport;
             const page = await browser.newPage();
             await page.setViewport({ width: 1280, height: 1000 });
@@ -513,7 +525,7 @@ async function main() {
                 await page.evaluate(k => { document.querySelector('#fss4-help-results a[data-fss4-help-key="' + k + '"]').click(); }, item.key);
                 await new Promise(r => setTimeout(r, 80));
                 const xi = await page.evaluate(() => ({ page: Fss4Nav.getDiagnostics().activePageId, hash: location.hash, focus: document.activeElement.id }));
-                check('Xray legacy entry reaches #config editor', xi.page === 'node-editor' && xi.hash === '#config', xi);
+                check('Xray legacy entry ' + item.code + ' reaches #config editor', xi.page === 'node-editor' && xi.hash === '#config', xi);
                 xrayFocusIds.push(xi.focus);
             }
             check('both Xray legacy entries land on identical focused editor anchor', xrayFocusIds[0] === xrayFocusIds[1] && xrayFocusIds[0].length > 0, xrayFocusIds);
@@ -1018,8 +1030,9 @@ async function main() {
 
             assert.equal(pkgReport.checks.length, 84, key + ' must keep exactly 84 named evidence checks');
             await page.close();
+            assert.equal(new Set(pkgReport.checks.map(c => c.name)).size, 84, key + ' duplicate navigation labels');
             pkgReport.crossPage = await runCrossPage(browser, staged.dirs[key], arch, typ);
-            assert.equal(pkgReport.crossPage.length, 42, key + ' must pass all cross-page scenarios');
+            assert.equal(pkgReport.crossPage.length, 47, key + ' must pass all cross-page scenarios');
             console.log('BROWSER OK', key, pkgReport.checks.length, 'checks', pkgReport.crossPage.length, 'cross-page scenarios');
         }
         if (!pkgFilter) assert.equal(Object.keys(report.packages).length, 4, 'all four packages must produce browser evidence');

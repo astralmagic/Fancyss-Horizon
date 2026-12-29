@@ -114,20 +114,46 @@ class Worker(unittest.TestCase):
             (root / f"proc/{pid}/exe").symlink_to("/jffs/.koolshare/bin/status-tool")
             put(f"proc/{pid}/cmdline", "status-tool\0" + mode +
                 "\0--state-file\0/tmp/upload/ss_status_daemon.json\0--foreign-proxy\0socks5://127.0.0.1:23456\0")
-        file = put("tmp/upload/ss_status_daemon.json", '{"results":[]}')
-        def capture():
+        now = int(time.time())
+        file = put("tmp/upload/ss_status_daemon.json", json.dumps(dict(results=[], updated_at_ms=now*1000)))
+        boot = int(time.time()) - 100
+        kernel = put("proc/stat", f"btime {boot}\n")
+        def capture(core=1):
             return subprocess.run(["busybox", "ash", "-c", """
 . "$1/ss_fss4_runtime.sh" && . "$1/ss_fss4_status_read.sh"
-fss4_rt_owner() { echo proc; }
+fss4_rt_owner() { echo "proc $CORE 11 22"; }
 fss4_status_capture "$PWD/private"
 """, "capture", str(HEALTH_SH.parent)], cwd=root,
-                env=dict(os.environ, FSS4_TEST_MODE="1", FSS4_TEST_ROOT=str(root)),
+                env=dict(os.environ, CORE=str(core), FSS4_TEST_MODE="1", FSS4_TEST_ROOT=str(root)),
                 text=True, capture_output=True, timeout=10)
         self.assertNotEqual(capture().returncode, 0)
         (root / "var/run/status-tool.pid").unlink()
         good = capture()
         self.assertTrue(good.stdout.startswith("serve "), good)
         self.assertEqual(file.read_bytes(), (root / "private").read_bytes())
+        hz = os.sysconf("SC_CLK_TCK")
+        stamp = now - boot
+        valid = file.read_text()
+        for invalid in [None, (now-10)*1000, (now+60)*1000, "bad"]:
+            file.write_text(json.dumps(dict(results=[], updated_at_ms=invalid)))
+            self.assertNotEqual(capture().returncode, 0)
+        file.write_text(valid)
+        self.assertNotEqual(capture(hz * stamp).returncode, 0)
+        self.assertNotEqual(capture(hz * (stamp - 1)).returncode, 0)
+        self.assertEqual(capture(hz * (stamp - 2)).returncode, 0)
+        stat = root / "proc/88/stat"
+        old = stat.read_text()
+        stat.write_text("88 (status-tool) " + "1 " * 19 + str(hz * stamp))
+        self.assertNotEqual(capture().returncode, 0)
+        stat.write_text(old)
+        kernel.write_text("cpu 0 0\n")
+        self.assertNotEqual(capture().returncode, 0)
+        kernel.write_text(f"btime {boot}\n")
+        args = root / "proc/88/cmdline"
+        old = args.read_text()
+        args.write_text(old + "--state-file=elsewhere\0")
+        self.assertNotEqual(capture().returncode, 0)
+        args.write_text(old)
         os.utime(file, (1, time.time()-20))
         self.assertNotEqual(capture().returncode, 0)
         file.touch()

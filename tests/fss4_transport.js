@@ -75,6 +75,7 @@ function makeRouterEnv(name, opts = {}) {
         ss_basic_enable: opts.serviceEnabled === false ? '0' : '1',
         ss_basic_status: opts.serviceStatus === false ? '0' : '1',
         ss_basic_dns_serverx: '0',
+        ...opts.kv,
     }));
     fs.writeFileSync(dbusLog, '');
     fs.writeFileSync(reloadLog, '');
@@ -592,7 +593,8 @@ async function runTests() {
     console.log('ALL fss4_transport.js tests passed!');
 }
 
-runTests().catch(err => {
+module.exports = {makeRouterEnv};
+if (require.main === module) runTests().catch(err => {
     console.error(err);
     process.exit(1);
 });

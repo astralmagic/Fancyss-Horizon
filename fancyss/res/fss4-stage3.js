@@ -6,7 +6,7 @@
     var pages = ['plan-overview','first-setup','run-detail','shunt-status','failover','check-settings','diag-path','dns-test','history-logs','versions-rules'];
     var labels = {matched:'一致',different:'不一致',nxdomain:'域名不存在',tls:'TLS 失败',http:'非 204 响应',proxy:'代理失败',dns:'解析失败',
         verified:'已核对',prepared:'准备完成',files_failed:'文件失败',files_verified:'文件已核对',returned:'安装返回',
-        restart_returned:'重启返回',pending:'待核对',unchanged:'未变更',repair:'待修复',disabled:'已停用',listening:'已监听',
+        restart_returned:'重启返回',pending:'待核对',unchanged:'未变更',repair:'待修复',enabled:'已开启',disabled:'已停用',listening:'已监听',
         yes:'是',no:'否',unknown:'未知',running:'运行中',stopped:'已停止',failed:'失败',expired:'已过期',
         not_started:'未发起',limited:'不能验证此路径',import:'请先添加节点',single:'单节点',shunt:'分流',notify:'只提醒',
         off:'关闭',auto:'自动处理',ok:'通过',success:'成功',registration:'登记',start:'开始',protected:'保护',rollback:'回退',timeout:'超时',empty:'无记录',refused:'拒绝',paused:'已暂停',live:'实时',history:'历史'};
@@ -113,7 +113,7 @@
         function sampleTime(sec) { return new Date(sec*1000).toLocaleString(); }
         function readAction(label,request,describe,unavailable,fields) {
             var note = output(), serial = 0;
-            function clear() { serial++; note.textContent = ''; }
+            function clear() { serial++; note.textContent = ''; btn.disabled = false; }
             (fields || []).forEach(function(field) {
                 field.addEventListener('input',clear);
                 field.addEventListener('change',clear);
@@ -130,7 +130,7 @@
                     note.textContent = r && describe(r) || unavailable;
                 }).catch(function() {
                     if (box.isConnected && id === serial) note.textContent = unavailable;
-                }).then(function() { btn.disabled = false; });
+                }).then(function() { if (id === serial) btn.disabled = false; });
             });
             return btn;
         }
@@ -154,11 +154,16 @@
                 var next = r.interrupted ? ' · 安装阶段中断，请先核对文件与登记，勿重复安装' :
                     r.registration === 'repair' ? ' · 请先修复版本登记' :
                     r.service === 'failed' ? ' · 服务启动失败，请核对原版本恢复点' : '';
+                var changed = (r.enableNow === 'enabled' && r.originalEnabled === false) ||
+                    (r.enableNow === 'disabled' && r.originalEnabled === true);
+                var warning = changed ? ' · 当前开关与原启停不一致，请核对变更记录' :
+                    r.enableNow === 'disabled' && r.xrayNow === 'listening' ? ' · 开关已停用，仍检测到核心监听' : '';
                 return boot + next + ' · 版本 ' + r.version + ' · 原服务' + (r.originalEnabled ? '开启' : '停用') +
                     ' · 阶段 ' + show(r.phase) + ' · 登记 ' + show(r.registration) +
                     ' · 服务交接 ' + show(r.service) + ' · 通信交接 ' + show(r.communication) +
                     (r.current ? ' ｜ 当前文件 ' + show(r.filesNow) + ' · 当前登记 ' + show(r.registrationNow) +
-                        ' · 803 端口 ' + show(r.websocketNow) + ' · 通信可用性待验证' : ' ｜ 历史记录，不代表当前状态');
+                        ' · 当前开关 ' + show(r.enableNow) + ' · Xray 双端口 ' + show(r.xrayNow) + warning +
+                        ' · 803 端口 ' + show(r.websocketNow) + ' · 通信可用性待验证，未核实业务路径' : ' ｜ 历史记录，不代表当前状态');
             },'请核对原任务号或安装记录，勿重复安装',[task]);
         } else if (page === 'plan-overview' || page === 'run-detail' || page === 'shunt-status') {
             title('已加载方案与运行证据');
@@ -188,9 +193,14 @@
                 return v && 'Xray 双端口归属 ' + (v.owner ? '已核对' : '未知') +
                     ' · 路由标签与出站顺序 ' + show(v.order) + ' · 规则 ' + show(v.rules) +
                     ' · 去重出站 ' + show(v.outbounds) + ' · ' + sampleTime(v.sampledAt) +
-                    (v.traffic ? ' ｜ 代理出站 ' + v.traffic.targets + ' 个 · 累计上传 ' + v.traffic.upload +
+                    (v.metrics ? ' ｜ Xray 运行 ' + v.metrics.uptime + ' 秒 · 驻留内存 ' + v.metrics.rssKiB + ' KiB' :
+                        ' ｜ 核心资源未知') +
+                    (v.traffic ? ' ｜ 代理出站 ' + v.traffic.targets + ' 个' +
+                        (v.traffic.shared === undefined ? '' : ' · 多条规则共享 ' + v.traffic.shared + ' 个') +
+                        ' · 累计上传 ' + v.traffic.upload +
                         ' B · 下载 ' + v.traffic.download + ' B' : ' ｜ 代理流量未知') +
                     (v.samples ? ' ｜ 系统检测 ' + v.samples.source + ' · ' + sampleTime(v.samples.at) +
+                        ' · 核对时距采样 ' + (v.sampledAt - v.samples.at) + ' 秒' +
                         ' · 国内 ' + show(v.samples.china) + ' · 国外 IPv4 ' + show(v.samples.foreign4) +
                         ' · 国外 IPv6 ' + show(v.samples.foreign6) : ' ｜ 系统检测未知') +
                     ' · 未验证匹配条件和终端访问';
@@ -211,8 +221,16 @@
                 item('上传 / 下载字节',show(ov.upload) + ' / ' + show(ov.download)); item('定制合集',ov.bundles);
             }
         } else if (page === 'first-setup') {
-            var c = O.choices(x.nodes);
+            var imports = w.Fss4ImportsPage, center = imports && imports.getCenter && imports.getCenter(), first = null;
+            if (center && Array.isArray(x.nodes) && !x.nodes.length && x.kv && x.kv.ss_basic_enable === '0') {
+                var vm = center.getViewModel();
+                if (vm.edition === w.PKG_TYPE && vm.storageSchema === x.schema) {
+                    first = O.savedImport(vm,center.getSavedNodes(),w.Fss4Network.capabilityForProtocol);
+                }
+            }
+            var c = O.choices(first ? first.nodes : x.nodes);
             title('首次配置 · 不改变当前启停');
+            if (first) item('本页导入预演','仅保存，未启用。设备状态尚未核验');
             item('稳定身份已核对的可用节点',c.run.length); item('推荐方案',c.mode);
             item('出口',c.requiresSelection ? '请分别确认系统和未命中出口' : c.system || '待选择');
             item('操作顺序','解析 → 确认并仅保存 → 核对影响 → 单独启用');
@@ -269,7 +287,7 @@
             var probe = D.createProbe(q.probe,function() { return box.isConnected ? selection(false) : null; });
             var generation = 0;
             stop = function() {
-                generation++; probe.cancel(); test.disabled = false;
+                generation++; probe.cancel(); test.disabled = false; result.textContent = '';
                 browser.cancel(); activeBrowser.disabled = false; compared.textContent = '';
             };
             box.addEventListener('input',stop);
@@ -284,7 +302,34 @@
                     (r.status === 'not_entered' ? ' · 未进入' : ' · ' + (r.rule || '无规则') + ' · ' + r.path.join(' → ')) +
                     ' ｜ 已加载路由 ' + show(v.installed) + ' ｜ 主动请求 ' + show(v.request) + ' ｜ 终端 ' + show(v.client);
             });
+            action('对照 IPv4 和 IPv6 路径',function() {
+                stop();
+                var x = selection(true), samples = {}, observations = q.observations;
+                if (observations) samples[family.value] = observations;
+                var both = x && D.inspectBoth(x.query,x.table,q.byFamily || samples,Date.now(),q.maxAgeMs || 60000);
+                if (!both) { result.textContent = '请核对设备、目标域名和端口，未发起检测'; return; }
+                var actionNames = {proxy:'代理',direct:'直连',blocked:'已阻止',reject:'拒绝',none:'无动作'};
+                var sourceNames = {fallback:'未命中兜底',ext_policy:'专用入口',next_acl:'下一条设备规则',matched:'已匹配',blocked:'受保护'};
+                var repair = {acl:'设备入口',roles:'节点引用',failover:'故障转移',rules:'分流规则'};
+                both.forEach(function(v) {
+                    var r = v.route, line = 'IPv' + v.family + ' · ';
+                    if (r.error) line += '路径不可用 · ' + r.error;
+                    else {
+                        line += (r.loaded ? '加载版 ' : x.table.view === 'loaded' ? '加载未核验 · ' : '保存版 ') + show(r.revision) + ' 预测 · ' + r.reason;
+                        if (r.status === 'not_entered') line += ' · 未进入';
+                        else if (r.status === 'pending') line += ' · 等待 WAN IPv6 就绪';
+                        else line += ' · ' + (sourceNames[r.label] || r.rule || '来源未知') +
+                            (r.rule && r.label === 'matched' ? ' ' + r.rule : '') + ' · ' + (actionNames[r.action] || '未知') +
+                            (r.path.length ? ' · ' + r.path.join(' → ') : '');
+                        line += ' · 可核对' + repair[r.repair] + ' ｜ 已加载路由 ' + show(v.installed) +
+                            ' · 主动请求 ' + show(v.request) + ' · 终端 ' + show(v.client);
+                    }
+                    element(result,'span',line);
+                    element(result,'br');
+                });
+            });
             var test = action('检测所选路径',function() {
+                stop();
                 var current = ++generation;
                 test.disabled = true;
                 result.textContent = '正在核对所选路径';
@@ -352,6 +397,7 @@
                 var v = L.sample(raw,group.value,type.value,host.value);
                 var trace = {cache:'本机缓存命中',loopback:'转发到本机解析器',external:'转发到外部解析器'};
                 return v && v.target + ' · ' + v.type + ' · ' + show(v.result) + ' · 记录数 ' + v.count +
+                    (v.aliases === null ? '' : ' · CNAME ' + v.aliases + ' 跳') +
                     ' · ' + show(v.elapsedMs) + ' ms · 方案 ' + v.plan + ' · 加载版 ' + v.revision +
                     ' · ' + (trace[v.upstream] || '上游未知') + ' · ' + sampleTime(v.sampledAt) + ' · 不含草稿，未验证业务访问';
             }

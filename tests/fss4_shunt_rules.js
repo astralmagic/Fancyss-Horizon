@@ -644,8 +644,8 @@ function testAll40BuiltInPresetsAssetAccountingAndRepair() {
 	assert.match(byId['ai'].assetInfo.fileDigests['site:ai'], /^[0-9a-f]{64}$/, 'per-file SHA-256 digest recorded for site:ai');
 	assert.match(byId['chnlist'].assetInfo.fileDigests['ip:private'], /^[0-9a-f]{64}$/, 'per-file SHA-256 digest recorded for ip:private');
 	assert.deepEqual([byId['google-cn'].manifestCounts.site, byId['google-cn'].manifestCounts.ip], [104, 0]);
-	assert.deepEqual([byId['chnlist'].manifestCounts.site, byId['chnlist'].manifestCounts.ip], [107927, 7779]);
-	assert.deepEqual([byId['gfw'].manifestCounts.site, byId['gfw'].manifestCounts.ip], [6635, 0]);
+	assert.deepEqual([byId['chnlist'].manifestCounts.site, byId['chnlist'].manifestCounts.ip], [107865, 7783]);
+	assert.deepEqual([byId['gfw'].manifestCounts.site, byId['gfw'].manifestCounts.ip], [6666, 0]);
 	assert.deepEqual([byId['ai'].manifestCounts.site, byId['ai'].canonicalCounts.site], [241, 243]);
 	assert.deepEqual([byId['claude'].manifestCounts.site, byId['claude'].canonicalCounts.site], [42, 44]);
 	for (const id of ['ai', 'claude', 'chnlist', 'gfw']) {
@@ -1077,4 +1077,12 @@ testAll40BuiltInPresetsAssetAccountingAndRepair();
 testRealAiClaudeOverlapBrowserFallbackAndRefresh();
 testCustomPresetDraftLifecycleAndRealDrafts82Isolation();
 testStage0S108CasesAndShellParity();
+for (const value of ['', '0', '1']) {
+	const mgr = SR.createShuntRulesManager({mode:'7', kv:{ss_basic_shunt_hot_reload:value}});
+	const view = mgr.getViewModel('rules');
+	assert.match(view.applyNotice, /草稿/);
+	assert.match(view.applyNotice, value === '1' ? /按条件热重载/ : /需完整重启/);
+	assert.equal(view.writes, 0);
+}
+
 console.log('tests/fss4_shunt_rules.js: all checks passed');

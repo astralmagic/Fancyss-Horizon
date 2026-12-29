@@ -966,6 +966,8 @@ test "$(awk -F '|' '{{print $1}}' "$DIR/materialized.txt")" = 2
         }))
 
         # Case 1 (P1 repro): old config is single-hop, node #1 now chains 1 -> 2 -> must NOT reuse; must rebuild with dialerProxy & bypass both IPs
+        # Disable hot switching in all three cases so a missing API listener
+        # cannot mask a broken chain check on the legacy fixtures.
         cfg.write_text(single_hop_cfg)
         nodes_chained = {
             "1": {"type": "4", "name": "Exit", "server": "203.0.113.10", "port": "443", "_dialer_proxy": "2"},
@@ -981,6 +983,7 @@ test "$(awk -F '|' '{{print $1}}' "$DIR/materialized.txt")" = 2
 WEB_ACTION=""
 WAN_ACTION="1"
 ssconf_basic_node=1
+ss_basic_xray_node_hot_switch=0
 ss_basic_xray_use_json=0
 ss_basic_server="203.0.113.10"
 ss_basic_port="443"
@@ -1028,14 +1031,16 @@ esac
         self.run_shell(nodes_plain, [(SSCONFIG_PATH, ["can_reuse_wan_xray_config"])], f"""
 WAN_ACTION="1"
 ssconf_basic_node=1
+ss_basic_xray_node_hot_switch=0
 if can_reuse_wan_xray_config "{cfg}" 1; then exit 1; fi
 """)
 
-        # Case 3: node #1 is plain single-hop AND old config is plain single-hop -> reuse allowed
+        # Case 3: node #1 is plain single-hop AND old config is plain single-hop (with hot-switch off) -> reuse allowed
         cfg.write_text(single_hop_cfg)
         self.run_shell(nodes_plain, [(SSCONFIG_PATH, ["can_reuse_wan_xray_config"])], f"""
 WAN_ACTION="1"
 ssconf_basic_node=1
+ss_basic_xray_node_hot_switch=0
 can_reuse_wan_xray_config "{cfg}" 1
 """)
 

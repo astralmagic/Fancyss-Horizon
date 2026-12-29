@@ -289,6 +289,11 @@ function runStandaloneDomAndHistoryChecks() {
 	assert.ok(coreMain.textContent.includes('skipped_by_user'));
 
 	/* Toggle ss_basic_tfo & ss_basic_mcore on #core, switch #core -> #cron -> #core, verify protocol & TFO preferences stay intact! */
+	const nodeHotCb = findAll(coreMain, el => el.getAttribute('data-fss4-cc-field') === 'ss_basic_xray_node_hot_switch')[0];
+	assert.ok(nodeHotCb);
+	assert.equal(nodeHotCb.checked, false);
+	nodeHotCb.checked = true;
+	nodeHotCb.dispatch('change');
 	const tfoCb = findAll(coreMain, el => el.getAttribute('data-fss4-cc-field') === 'ss_basic_tfo')[0];
 	const mcoreCb = findAll(coreMain, el => el.getAttribute('data-fss4-cc-field') === 'ss_basic_mcore')[0];
 	tfoCb.checked = true;
@@ -298,6 +303,8 @@ function runStandaloneDomAndHistoryChecks() {
 	sandbox.Fss4CronCorePage.show('cron');
 	sandbox.Fss4CronCorePage.show('core');
 	const coreVmAfterSwitch = sandbox.Fss4CronCorePage.getCenter().getCoreViewModel();
+	assert.equal(coreVmAfterSwitch.draft.ss_basic_xray_node_hot_switch, '1');
+	assert.equal(coreVmAfterSwitch.saved.ss_basic_xray_node_hot_switch, '0');
 	assert.equal(coreVmAfterSwitch.draft.ss_basic_tfo, '1', '#cron <-> #core switch must preserve ss_basic_tfo');
 	assert.equal(coreVmAfterSwitch.draft.ss_basic_mcore, '1', '#cron <-> #core switch must preserve ss_basic_mcore');
 	assert.equal(coreVmAfterSwitch.draft.ss_basic_nonetcheck, '1', '#cron <-> #core switch must preserve startup skip');
@@ -307,7 +314,7 @@ function runStandaloneDomAndHistoryChecks() {
 	const staticIds = new Set([
 		'ss_reboot_check', 'ss_basic_week', 'ss_basic_day', 'ss_basic_inter_min', 'ss_basic_inter_hour',
 		'ss_basic_inter_day', 'ss_basic_inter_pre', 'ss_basic_custom', 'ss_basic_time_hour', 'ss_basic_time_min',
-		'ss_basic_mcore', 'ss_basic_tfo', 'ss_basic_shunt_hot_reload',
+		'ss_basic_mcore', 'ss_basic_tfo', 'ss_basic_shunt_hot_reload', 'ss_basic_xray_node_hot_switch',
 		'ss_basic_nonetcheck', 'ss_basic_nochnipcheck', 'ss_basic_nofrnipcheck', 'ss_basic_noruncheck'
 	]);
 	for (const el of findAll(ccRoot, e => Boolean(e.getAttribute('id')))) {

@@ -2481,7 +2481,9 @@
 			function complete(ack) {
 				settingsPending = false;
 				if (destroyed || generation !== targetGeneration) return {ok: false, code: 'SETTINGS_RELOAD_REQUIRED'};
-				if (ack === false || (ack && ack.ok === false)) {
+				var accepted = ack === true || (isObj(ack) && ack.ok === true &&
+					(ack.state === undefined || ack.state === 'succeeded') && ack.saved !== false);
+				if (!accepted) {
 					lastNotice = '测速设置保存失败，原计划不变。';
 					notifyState();
 					return {ok: false, code: 'SETTINGS_SAVE_FAILED'};
@@ -2500,8 +2502,10 @@
 					acknowledgement = false;
 				}
 				if (acknowledgement && typeof acknowledgement.then === 'function') {
-					return acknowledgement.then(complete, function() { return complete(false); });
+					return Promise.resolve(acknowledgement).then(complete, function() { return complete(false); });
 				}
+				// A synchronous recording hook can return the new array length.
+				if (typeof acknowledgement === 'number' && acknowledgement > 0 && Math.floor(acknowledgement) === acknowledgement && isFinite(acknowledgement)) return complete(true);
 				return complete(acknowledgement);
 			}
 			return complete(true);

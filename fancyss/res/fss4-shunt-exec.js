@@ -77,7 +77,8 @@
 		'fss_node_current_identity',
 		'fss_node_failover_identity',
 		'ssconf_basic_node',
-		'ss_failover_s4_3'
+		'ss_failover_s4_3',
+		'fss_failover_node_identity'
 	];
 	var RECEIPT_STATES = ['accepted', 'saved', 'loading', 'loaded', 'saved_only', 'old_running', 'failed', 'protected', 'unknown'];
 	var COMPONENT_STATES = ['pending', 'unchanged', 'verified', 'restored', 'failed', 'unknown', 'skipped'];
@@ -99,15 +100,15 @@
 
 	var ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 	var IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_(json|pass)$|^ssconf_basic_(password|server|v2ray_uuid|xray_uuid|trojan_uuid|naive_pass|naive_user|hy2_pass|hy2_obfs_pass|anytls_pass|rss_protocol_param|v2ray_json|xray_json|tuic_json|naive_json)_|(?:v2ray|xray|tuic|naive|ss)_json|^_server$|^server$|^address$|^host$|^url$|^rawUrl$|^raw_url$|^grantId$|^grant_id$|^psk$|pre[_-]?shared[_-]?key|preshared[_-]?key|preSharedKey|naive_user|rss_protocol_param|password|passwd|passphrase|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|subscribe|subscription|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|credential|api[_-]?key|(^|[_.-])(pass|auth|private|rss|link|links|pwd|pw|psk)($|[_.-]))/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_(?!ids$)|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_(json|pass)$|^ssconf_basic_(password|server|v2ray_uuid|xray_uuid|trojan_uuid|naive_pass|naive_user|hy2_pass|hy2_obfs_pass|anytls_pass|rss_protocol_param|v2ray_json|xray_json|tuic_json|naive_json|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json)_|(?:v2ray|xray|tuic|naive|ss|l3_finalmask)_json|^_server$|^server$|^address$|^host$|^url$|^rawUrl$|^raw_url$|^grantId$|^grant_id$|^psk$|pre[_-]?shared[_-]?key|preshared[_-]?key|preSharedKey|privkey|fmpass|fm_pass|finalmask|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|naive_user|rss_protocol_param|password|passwd|passphrase|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|subscribe|subscription|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|credential|api[_-]?key|(^|[_.-])(pass|auth|private|rss|link|links|pwd|pw|psk)($|[_.-]))/i;
 	var PEM_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
-	var PROXY_URI_RE = /\b(?:ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|naive\+https|naive\+quic|naive|anytls|socks5h?|socks|wireguard|wg):\/\/[^\s"'<>\x60)]+/gi;
+	var PROXY_URI_RE = /\b(?:ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic|naive\+https|naive\+quic|naive|anytls|socks5h?|socks|wireguard|wg|masque):\/\/[^\s"'<>\x60)]+/gi;
 	var CRED_URI_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s@]+(@)/g;
 	var RAW_HTTP_URL_RE = /\bhttps?:\/\/[^\s"'<>\x60)]+/gi;
 	var AUTH_HEADER_RE = /(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+|\b(?:Bearer|Basic|Token)\s+)[^\s"',;]{4,}/gi;
 	var UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
-	var JSON_SENSITIVE_FIELD_RE = /("(?:[^"]*(?:password|passwd|passphrase|secret|token|uuid|api_?key|private_?key|public_?key|short_?id|pre[_-]?shared[_-]?key|preshared[_-]?key|preSharedKey|naive_user|rss_protocol_param|naive_pass|hy2_pass|hy2_obfs_pass|anytls_pass|v2ray_json|xray_json|tuic_json|naive_json|authorization|subscription|sub_?url|subscribe_?url)|grantId|grant_id|psk|url|rawUrl|raw_url|server|address|fss_node_\d+|ss_subprof_(?!ids")[^"]*|ss_online_links|ss_base64_links)"\s*:\s*)"(?:\\.|[^"\\])*"/gi;
-	var SENSITIVE_PARAM_RE = /(\b(?:[a-z0-9_]*?(?:password|passwd|passphrase|secret|token|uuid|api[_-]?key|private[_-]?key|shortid|pre[_-]?shared[_-]?key|preshared[_-]?key|preSharedKey|naive_user|rss_protocol_param|hy2_obfs_pass|hy2_pass|naive_pass|anytls_pass|v2ray_json|xray_json|tuic_json|naive_json|subscription|sub[_-]?url)|grantId|grant_id|psk|rawUrl|raw_url)\s*[=:]\s*)[^\s&"',;}\]]+/gi;
+	var JSON_SENSITIVE_FIELD_RE = /("(?:[^"]*(?:password|passwd|passphrase|secret|token|uuid|api_?key|private_?key|public_?key|privkey|short_?id|pre[_-]?shared[_-]?key|preshared[_-]?key|preSharedKey|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|finalmask|fmpass|fm_pass|naive_user|rss_protocol_param|naive_pass|hy2_pass|hy2_obfs_pass|anytls_pass|v2ray_json|xray_json|tuic_json|naive_json|authorization|subscription|sub_?url|subscribe_?url)|grantId|grant_id|psk|url|rawUrl|raw_url|server|address|fss_node_\d+|ss_subprof_(?!ids")[^"]*|ss_online_links|ss_base64_links)"\s*:\s*)"(?:\\.|[^"\\])*"/gi;
+	var SENSITIVE_PARAM_RE = /(\b(?:[a-z0-9_]*?(?:password|passwd|passphrase|secret|token|uuid|api[_-]?key|private[_-]?key|privkey|shortid|pre[_-]?shared[_-]?key|preshared[_-]?key|preSharedKey|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|finalmask|fmpass|fm_pass|naive_user|rss_protocol_param|hy2_obfs_pass|hy2_pass|naive_pass|anytls_pass|v2ray_json|xray_json|tuic_json|naive_json|subscription|sub[_-]?url)|grantId|grant_id|psk|rawUrl|raw_url)\s*[=:]\s*)[^\s&"',;}\]]+/gi;
 	var B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 	var hasOwn = Object.prototype.hasOwnProperty;
 
@@ -1684,7 +1685,7 @@
 		var runner = hasItem(RUNNERS, runnerRaw) ? runnerRaw : 'hot';
 		var isFailoverRunner = runner === 'failover';
 
-		/* Fix #7: Enforce failover 6-key scope isolation & grant/chain gate! */
+		/* Fix #7: Enforce failover key scope isolation & grant/chain gate! */
 		var candKv = deepClone(baseKv);
 		for (i = 0; i < changes.length; i++) {
 			var ch = changes[i];
@@ -1694,6 +1695,9 @@
 				return {err: errorPlan('SCOPE_DENIED', 'changes.' + cf, {field: cf, reason: 'dns.plan key denied in shunt.apply scope'}, secrets)};
 			}
 			if (hasItem(FAILOVER_WRITE_KEYS, cf)) {
+				if (cf === 'fss_failover_node_identity' && !changes.some(function(c) {
+					return c && c.field === 'ss_failover_s4_3';
+				})) return {err: errorPlan('SCOPE_DENIED', 'changes.' + cf, {field:cf}, secrets)};
 				if (!isFailoverRunner) {
 					return {err: errorPlan('SCOPE_DENIED', 'changes.' + cf, {field: cf, reason: 'failover-owned keys require failover runner'}, secrets)};
 				}
@@ -3710,6 +3714,9 @@
 			{field: 'ssconf_basic_node', before: curSysLoc, after: candLoc},
 			{field: 'ss_failover_s4_3', before: curBakLoc, after: nextBakLoc}
 		];
+		if (schema === 1 && nextBakUid && nextBakUid !== curBakUid) {
+			changes.push({field:'fss_failover_node_identity', before:curBakUid, after:nextBakUid});
+		}
 
 		var epoch = isObj(inp.epoch) ? deepClone(inp.epoch) : {
 			bootId: 'B1', wanEpoch: 4, runEpoch: 7, savedRevision: 12, loadedRevision: 12,

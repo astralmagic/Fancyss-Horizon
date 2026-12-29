@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 10
         with:
           submodules: recursive
 
@@ -35,8 +36,10 @@ jobs:
           sh -n build.sh
           sh -n scripts/update_geodata_assets.sh
           sh -n fancyss/scripts/ss_base.sh
+          sh -n fancyss/scripts/ss_conf.sh
           sh -n fancyss/scripts/ss_config.sh
           sh -n fancyss/scripts/ss_shunt_hot_reload.sh
+          sh -n fancyss/scripts/ss_xray_hot_switch.sh
           sh -n fancyss/scripts/ss_run_logged.sh
           sh -n fancyss/scripts/ss_node_common.sh
           sh -n fancyss/scripts/ss_node_subscribe.sh
@@ -81,6 +84,7 @@ jobs:
           sh -n fancyss/ss/ssconfig.sh
           sh -n fancyss/install.sh
           sh -n fancyss/uninstall.sh
+          node --check fancyss/res/ss-menu.js
           bash -n binaries/zig-linux-compat.sh
           bash -n binaries/tuic-client/get_latest.sh
           bash -n binaries/smartdns/get_smartdns.sh
@@ -95,6 +99,12 @@ jobs:
           FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_wan_ipv6_recovery.py -v TestLoggedStart TestIPv6RuntimeTransitions
           python3 tests/test_fail_closed_failover.py -v
           python3 tests/test_partial_reload.py -v
+          PYTHONPATH=tests python3 tests/test_fast_node_switch.py -v
+          PYTHONPATH=tests python3 tests/test_chain_proxy.py -v ChainProxyRegressionTests.test_wan_action_rebuilds_when_chain_changed_and_only_reuses_plain_single_hop
+          PYTHONPATH=tests python3 tests/test_xray_node_hot_switch.py -v
+          PYTHONPATH=tests python3 tests/test_hot_switch_ui_ux.py -v
+          node tests/proxy_form_save.js
+          node tests/node_edit_save.js
           python3 tests/test_webrtc_block.py -v
           python3 tests/test_game_partitions.py -v
           python3 tests/test_longrun_tuning.py -v
@@ -110,6 +120,8 @@ jobs:
           python3 tests/test_acl_three_match_modes.py -v
           python3 tests/test_dualstack_game_dns_hijack.py -v
           python3 tests/test_shunt_probe.py -v
+          python3 tests/test_l3_tunnel.py -v
+          python3 tests/test_m0_internal.py -v
 
       - name: Check lazy node environment derivation
         run: |
@@ -179,7 +191,9 @@ jobs:
               assert "gist.githubusercontent.com/hq450" not in text, path
           update = Path("fancyss/scripts/ss_update.sh").read_text()
           assert '"$(versioncmp ${ss_basic_version_local} ${fancyss_version_online})" == "1"' in update
-          assert 'astralmagic/Fancyss-Horizon/lts/packages' in update
+          page = Path("fancyss/webs/Module_shadowsocks.asp").read_text()
+          assert 'astralmagic/Fancyss-Horizon/lts/packages' not in update + page
+          assert 'main_url=""' in update and '[ -n "$main_url" ] || {' in update
           xray = Path("fancyss/scripts/ss_xray.sh").read_text()
           newer_branch = xray.split('elif [ "${COMP}" == "-1" ]', 1)[1].split("else", 1)[0]
           assert "update_now" not in newer_branch
@@ -307,6 +321,8 @@ jobs:
               "shadowsocks/scripts/ss_fss4_routes.sh",
               "shadowsocks/scripts/ss_fss4_roles.sh",
               "shadowsocks/scripts/ss_fss4_ref_lifecycle.sh",
+              "shadowsocks/scripts/ss_xray_hot_switch.sh",
+              "shadowsocks/scripts/ss_shunt_hot_reload.sh",
               "shadowsocks/scripts/ss_fss4_bridge.sh",
               "shadowsocks/scripts/ss_fss4_update_read.sh",
               "shadowsocks/scripts/ss_fss4_runtime.sh",
@@ -452,6 +468,15 @@ jobs:
             done
           done
 
+      - name: Rehearse 4.0 checks without publishing
+        run: |
+          python3 tests/test_m0_candidate.py -v
+          python3 scripts/fss4_candidate.py packages > packages/m0-candidate.json
+          python3 tests/test_fss4_m1_intake.py -v
+          python3 tests/fss4_m1_intake.py packages --prepare
+          python3 tests/fss4_m2_rehearsal.py packages > packages/m2-rehearsal.json
+          python3 tests/fss4_m3_rehearsal.py packages > packages/m3-rehearsal.json
+
       - name: Upload HND packages
         uses: actions/upload-artifact@v4
         with:
@@ -462,6 +487,11 @@ jobs:
             packages/fancyss_hnd_v8_full.tar.gz
             packages/fancyss_hnd_v8_lite.tar.gz
             packages/version.json.js
+            packages/m0-candidate.json
+            packages/m1-intake.json
+            packages/m1-comparison.json
+            packages/m2-rehearsal.json
+            packages/m3-rehearsal.json
           retention-days: 7
 
   fss4-tests:
@@ -487,6 +517,7 @@ jobs:
           - phase3-batch1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 10
 
       - name: Install fss4 test dependencies
         run: |
@@ -532,6 +563,9 @@ jobs:
               python3 tests/test_fss4_dns.py -v
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
+              node tests/fss4_l3_tunnel.js
+              FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_l3_tunnel.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_l3_tunnel.js
               ;;
             change-txn-drafts)
               python3 tests/test_fss4_change_preview.py -v
@@ -604,6 +638,7 @@ jobs:
                 FSS4_BROWSER_STRICT=1 \
                 FSS4_NAV_EVIDENCE_DIR="$RUNNER_TEMP/fss4-nav-evidence" \
                 node tests/fss4_nav_browser.js
+              python3 tests/fss4_m0_index.py --json > "$RUNNER_TEMP/fss4-nav-evidence/requirements.json"
               ;;
             roles)
               python3 tests/test_fss4_roles.py -v
@@ -645,6 +680,7 @@ jobs:
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_LATENCY_JS_BUSYBOX=1 node tests/fss4_latency.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_LATENCY_JS_BUSYBOX=1 node tests/fss4_latency.js
               node tests/fss4_page_latency.js
+              node tests/fss4_latency_async.js
               node tests/fss4_network.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_NETWORK_JS_BUSYBOX=1 node tests/fss4_network.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_NETWORK_JS_BUSYBOX=1 node tests/fss4_network.js
@@ -660,6 +696,11 @@ jobs:
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_ACL_EDITOR_JS_BUSYBOX=1 node tests/fss4_acl_editor.js
               node tests/fss4_page_acl_editor.js
               node tests/fss4_subscribe.js
+              node tests/fss4_m2_sources.js
+              sh -n tests/fixtures/fss4_profile.sh
+              python3 tests/test_fss4_profile.py -v
+              FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_profile.py -v
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_profile.py -v
               node tests/fss4_page_subscribe.js
               node tests/fss4_dualstack.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DUALSTACK_JS_BUSYBOX=1 node tests/fss4_dualstack.js
@@ -673,6 +714,7 @@ jobs:
               node tests/fss4_page_dns_config.js
               node tests/fss4_imports.js
               node tests/fss4_page_imports.js
+              node tests/fss4_m2_file_import.js
               ;;
             phase3-batch1)
               for suite in tests/fss4_b32_*.js; do node "$suite"; done
@@ -680,6 +722,7 @@ jobs:
               FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_cron_core.js
               node tests/fss4_page_cron_core.js
               node tests/fss4_dns_exec.js
+              node tests/fss4_dns_node_answers.js
               FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DNS_EXEC_JS_BUSYBOX=1 node tests/fss4_dns_exec.js
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox FSS4_DNS_EXEC_JS_BUSYBOX=1 node tests/fss4_dns_exec.js
               node tests/fss4_backup_ui.js
@@ -696,6 +739,16 @@ jobs:
               ;;
           esac
 
+      - name: Rehearse both R12 stores and collect offline templates
+        if: matrix.suite == 'nav-frontend'
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/fss4-nav-evidence/r12"
+          python3 tests/test_fss4_m0_rehearsal.py --kit "$kit"
+          FSS_PUPPETEER_CORE="$RUNNER_TEMP/fss4-nav-e2e/node_modules/puppeteer-core" \
+            FSS_BROWSER="$(command -v google-chrome || command -v google-chrome-stable)" \
+            node tests/fss4_m1_browser_pair.js "$kit"
+
       - name: Upload fss4 navigation browser evidence
         if: ${{ !cancelled() && matrix.suite == 'nav-frontend' }}
         uses: actions/upload-artifact@v4
@@ -711,6 +764,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 10
         with:
           submodules: recursive
 
@@ -722,32 +776,42 @@ jobs:
       - name: Run real simple-obfs and Shadowsocks UDP transport tests
         run: python3 tests/test_ss_http_obfs_and_udp.py -v
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/')
+  m4-candidate:
     needs: [build, fss4-tests, ss-obfs-protocol]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 15
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 10
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: fancyss-hnd-packages
-          path: packages
-
-      - name: Publish HND packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          path: ${{ runner.temp }}/m4/packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: fss4-nav-browser-evidence
+          path: ${{ runner.temp }}/m4/browser
+      - name: Bind M4 offline checks to this build and the staged browser assets
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF#refs/tags/}"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --title "Fancyss Horizon $tag" --generate-notes
-          fi
-          gh release upload "$tag" \
-            packages/fancyss_hnd_full.tar.gz \
-            packages/fancyss_hnd_lite.tar.gz \
-            packages/fancyss_hnd_v8_full.tar.gz \
-            packages/fancyss_hnd_v8_lite.tar.gz \
-            packages/version.json.js \
-            --clobber
+          python3 tests/test_fss4_m4_candidate.py -v
+          python3 tests/fss4_m4_candidate.py "$RUNNER_TEMP/m4" > "$RUNNER_TEMP/m4-candidate.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fss4-m4-candidate
+          path: ${{ runner.temp }}/m4-candidate.json
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    # Never publish an integration build, including manual dispatch on a tag.
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Reject tag on the 4.0 development workflow
+        run: |
+          echo "::error::4.0 development builds cannot be published. See issue 93."
+          exit 1

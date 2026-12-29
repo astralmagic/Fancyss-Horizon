@@ -3431,7 +3431,7 @@
 			fileExt: '',
 			byteSize: 0,
 			detectedType: '',
-			parseStage: 'idle', /* 'idle' | 'parsed' | 'parse_failed' | 'rejected' */
+			parseStage: 'idle', /* 'idle' | 'reading' | 'parsed' | 'parse_failed' | 'rejected' */
 			rawContent: '',
 			inputGeneration: 0,
 			inputDigest: sha256Hex(''),
@@ -3679,6 +3679,25 @@
 		}
 
 		/* ---------------- Source 2: Local File (Picker & Drag-and-Drop Unified Pipeline) ---------------- */
+
+		function beginFileRead(file, via) {
+			var generation = ++fileState.inputGeneration;
+			fileState.pendingPlan = null;
+			fileState.lastParse = null;
+			fileState.rawContent = fileState.inputDigest = '';
+			fileState.fileName = trimStr(file.name);
+			fileState.fileExt = fileState.detectedType = '';
+			fileState.byteSize = file.size;
+			fileState.parseStage = 'reading';
+			fileState.via = via;
+			lastError = null;
+			notify();
+			return function(content) {
+				if (fileState.inputGeneration !== generation || fileState.parseStage !== 'reading') return;
+				if (content === null) return cancelImport('file');
+				return ingestFile({name: file.name, size: file.size, content: content}, {via: via});
+			};
+		}
 
 		function ingestFile(fileSpec, ingestOpts) {
 			ingestOpts = isObj(ingestOpts) ? ingestOpts : {};
@@ -4776,6 +4795,7 @@
 			isDirty: function() {
 				return Boolean(
 					trimStr(uriState.rawText) ||
+					fileState.parseStage === 'reading' ||
 					fileState.pendingPlan ||
 					uriState.pendingPlan ||
 					sslinksState.loginState === 'logging_in' ||
@@ -4792,6 +4812,7 @@
 			setReturnOrigin: setReturnOrigin,
 			setUriInput: setUriInput,
 			parseUriInput: parseUriInput,
+			beginFileRead: beginFileRead,
 			ingestFile: ingestFile,
 			confirmImport: confirmImport,
 			cancelImport: cancelImport,
@@ -4969,9 +4990,8 @@
 
 	function readBrowserFile(fileObj, via, center, readGuard) {
 		if (!fileObj) return;
-		var guard = isObj(readGuard) ? readGuard : {seq: 0};
-		guard.seq += 1;
-		var mySeq = guard.seq;
+		var guard = isObj(readGuard) ? readGuard : {};
+		guard.complete = null;
 		/* Support both fake/plain test objects with .content AND real browser File/Blob objects */
 		if (typeof fileObj.content === 'string') {
 			center.ingestFile({name: fileObj.name, size: fileObj.size, content: fileObj.content}, {via: via});
@@ -4986,19 +5006,21 @@
 			center.ingestFile({name: fileObj.name, size: 0, content: ''}, {via: via});
 			return;
 		}
-		var ReaderCtor = (typeof FileReader === 'function') ? FileReader : (root && typeof root.FileReader === 'function' ? root.FileReader : null);
-		if (ReaderCtor) {
-			var reader = new ReaderCtor();
-			reader.onload = function() {
-				if (mySeq !== guard.seq) return;
-				center.ingestFile({name: fileObj.name, size: fileObj.size, content: String(reader.result || '')}, {via: via});
-			};
-			reader.onerror = function() {
-				if (mySeq !== guard.seq) return;
-				center.ingestFile({name: fileObj.name, size: fileObj.size, content: ''}, {via: via});
-			};
-			reader.readAsText(fileObj);
+		var ReaderCtor = guard.Reader || (typeof FileReader === 'function' ? FileReader : (root && root.FileReader));
+		var complete = center.beginFileRead(fileObj, via);
+		guard.complete = complete;
+		function finish(content) {
+			if (guard.complete !== complete) return;
+			guard.complete = null;
+			complete(content);
 		}
+		if (typeof ReaderCtor !== 'function') return finish('');
+		try {
+			var reader = new ReaderCtor();
+			reader.onload = function() { finish(String(reader.result || '')); };
+			reader.onerror = reader.onabort = function() { finish(''); };
+			reader.readAsText(fileObj);
+		} catch (err) { finish(''); }
 	}
 
 	function mountImports(target, opts) {
@@ -5012,7 +5034,7 @@
 		var prefix = 'fss4-imp-m' + String(mountSeq);
 		var mounted = true;
 		var visible = false;
-		var fileReadGuard = {seq: 0};
+		var fileReadGuard = {Reader: opts.FileReader, complete: null};
 		var lastUriFocusReq = 0;
 		var lastFileFocusReq = 0;
 
@@ -5153,10 +5175,15 @@
 					metaEl.textContent = '文件：' + (vm.file.fileName || '未命名') +
 						' · 大小：' + formatBytes(vm.file.byteSize) + '（' + String(vm.file.byteSize) + ' B）' +
 						' · 类型：' + (vm.file.detectedType || vm.file.fileExt || '未知') +
-						' · 阶段：' + vm.file.parseStage +
+						' · 阶段：' + (vm.file.parseStage === 'reading' ? '正在读取' : vm.file.parseStage) +
 						' · 通道：' + (vm.file.via || 'picker') +
 						' · 摘要：' + nstr(vm.file.inputDigest).slice(0, 16) + '…';
 					fileCard.appendChild(metaEl);
+				}
+				if (vm.file.parseStage === 'reading') {
+					fileCard.appendChild(mkBtn(doc, '取消读取', 'fss4-imp-btn', function() {
+						center.cancelImport('file');
+					}, {'data-fss4-imp-cancel-read': '1'}));
 				}
 				wrap.appendChild(fileCard);
 
@@ -5381,7 +5408,8 @@
 			unmount: function() {
 				mounted = false;
 				visible = false;
-				fileReadGuard.seq += 1;
+				if (fileReadGuard.complete) fileReadGuard.complete(null);
+				fileReadGuard.complete = null;
 				center.clearSsLinksEphemeralPassword();
 				unsub();
 				clearChildren(host);

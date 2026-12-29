@@ -1643,6 +1643,34 @@ class Fss4ShuntTests(unittest.TestCase):
         sc.assert_clean_fs(self)
         sc2.assert_clean_fs(self)
 
+    def test_schema1_failover_backup_identity_swaps_and_rolls_back(self):
+        for fault in (None, "table2"):
+            kv = make_kv(1)
+            kv["fss_failover_node_identity"] = "A:u8"
+            sc = self.prep(store=make_store(1, kv=kv), schema=1)
+            before = sc.read_store()["kv"]
+            changes = [
+                {"field": "shunt.runner", "before": "hot", "after": "failover"},
+                {"field": "ssconf_basic_node", "before": "2", "after": "8"},
+                {"field": "ss_failover_s4_3", "before": "8", "after": "2"},
+                {"field": "fss_failover_node_identity", "before": "A:u8", "after": "A:u2"},
+            ]
+            self.assert_fault(sc.preview(changes=changes[-1:]), "SCOPE_DENIED")
+            self.assert_fault(sc.preview(changes=[changes[0], changes[-1]],
+                                         data_over={"grantId": "SwapFixture"}), "SCOPE_DENIED")
+            pv = sc.preview(changes=changes, data_over={"grantId": "SwapFixture"})
+            self.assertEqual(pv["out"]["kind"], "response", pv)
+            receipt = sc.confirm(pv["out"]["data"], "U-SWAP", fault=fault)["out"]["data"]
+            self.assertEqual(receipt["state"], "old_running" if fault else "loaded")
+            after = sc.read_store()["kv"]
+            if fault:
+                self.assertEqual(after, before)
+            else:
+                for ch in changes[1:]:
+                    self.assertEqual(after[ch["field"]], ch["after"])
+                self.assertNotIn("fss_node_failover_identity", after)
+            sc.assert_clean_fs(self)
+
     def test_schema1_storage_apply_and_readonly_cli_diff(self):
         kv1 = make_kv(1)
         st1 = make_store(1, kv=kv1)

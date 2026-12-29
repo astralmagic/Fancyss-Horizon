@@ -318,6 +318,20 @@ fss_next_ts_ms() {
 	}'
 }
 
+# A default-only switch must not acknowledge other pending rule edits.
+# Manual saves already carry the new timestamp. Direct switches and failover
+# also supply the previous timestamp to check before advancing the baseline.
+fss_shunt_sync_applied_rule_ts() {
+	local file="${HOT_APPLIED_RULE_TS_FILE:-${HOT_STATE_DIR:-/tmp/fancyss_shunt_hot_reload}/applied_rule_ts}"
+	local saved=""
+	[ -f "${file}" ] && [ -n "$1" ] || return 0
+	if [ "$#" -gt 1 ]; then
+		IFS= read -r saved < "${file}" || return 1
+		[ "${saved}" = "$2" ] || return 0
+	fi
+	printf '%s\n' "$1" > "${file}"
+}
+
 fss_touch_node_catalog_ts() {
 	local old_ts now_ts
 

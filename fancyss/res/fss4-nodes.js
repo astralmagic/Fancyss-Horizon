@@ -1794,6 +1794,7 @@
 		var dp = parseDialerToken(startNode.dialerProxyRaw);
 		var expIdent = nes(startNode.dialerProxyIdentity);
 		var hops = 1;
+		var needsUdp = Boolean(startNode.l3Badge && startNode.l3Badge.requiresUdpFront);
 		while (!dp.stop) {
 			if (dp.invalid) return {ok: false, reason: 'LINK_INVALID', code: 'INVALID_FRONT_TARGET'};
 			if (visited.indexOf(dp.locator) !== -1) return {ok: false, reason: 'CHAIN_CYCLE', code: 'CHAIN_CYCLE'};
@@ -1806,6 +1807,9 @@
 				return {ok: false, reason: 'INCOMPATIBLE', code: 'L3_FRONT_DISALLOWED'};
 			}
 			if (!fn.capabilities.front) return {ok: false, reason: 'INCOMPATIBLE', code: 'FRONT_INCOMPATIBLE'};
+			if (needsUdp && fn.capabilities && fn.capabilities.udp === false) {
+				return {ok: false, reason: 'INCOMPATIBLE', code: 'FRONT_UDP_UNSUPPORTED'};
+			}
 			hops += 1;
 			if (hops > 8) return {ok: false, reason: 'LINK_INVALID', code: 'CHAIN_DEPTH'};
 			visited.push(dp.locator);
@@ -1870,11 +1874,24 @@
 				state: n.identityState === 'valid' ? 'ready' : 'invalid'
 			});
 			if (n.locator !== null) {
-				viewExtras[String(n.locator)] = {
+				var xMeta = {
 					ssObfs: nstr(n._doc && n._doc.ss_obfs),
 					dialerRaw: n.dialerProxyRaw || '',
 					dialerIdent: n.dialerProxyIdentity || ''
 				};
+				if (n.l3Badge && n.l3Badge.isL3) {
+					var badgeProto = n.l3Badge.l3Proto || 'wireguard';
+					if (n.type === 10) {
+						xMeta.l3Proto = badgeProto;
+						if (badgeProto === 'masque') {
+							xMeta.masqueAlpn = n.l3Badge.requiresUdpFront === false ? 'h2' : 'h3';
+						}
+					} else {
+						xMeta.customL3Proto = badgeProto;
+					}
+					xMeta.l3V6Ready = n.l3Badge.v6Ready === true;
+				}
+				viewExtras[String(n.locator)] = xMeta;
 			}
 			var lat = n.latency || {};
 			var candMeta = {
@@ -1919,7 +1936,18 @@
 				shunt: shuntMode,
 				policy: {strategy: strategy, backup: backupUid, testPeriodSec: periodSec},
 				periodSec: periodSec,
-				view: {nodes: viewNodes, extras: viewExtras, edition: edition, anytlsUdp: opts.anytlsUdp || '0', kvFlags: {mode: shuntMode ? '7' : String(kv.ss_basic_mode || '2')}}
+				view: {
+					nodes: viewNodes,
+					extras: viewExtras,
+					edition: edition,
+					anytlsUdp: opts.anytlsUdp || '0',
+					kv: {
+						ss_basic_mode: shuntMode ? '7' : String(kv.ss_basic_mode || '2'),
+						ss_basic_proxy_ipv6: nstr(kv.ss_basic_proxy_ipv6),
+						ss_basic_proxy_ipv6_outbound: nstr(kv.ss_basic_proxy_ipv6_outbound)
+					},
+					kvFlags: {mode: shuntMode ? '7' : String(kv.ss_basic_mode || '2')}
+				}
 			};
 			if (epoch) hInput.epoch = epoch;
 			if (nowMs !== null) hInput.nowMs = nowMs;
@@ -1944,6 +1972,10 @@
 			if (!n) return {ok: false, reason: 'MISSING'};
 			if (n.identityState !== 'valid') return {ok: false, reason: 'LINK_INVALID'};
 			if (shuntMode ? !n.shuntCompatible : !n.compatible) return {ok: false, reason: 'INCOMPATIBLE'};
+			var v6FollowOn = nstr(kv.ss_basic_proxy_ipv6) === '1' && (nstr(kv.ss_basic_proxy_ipv6_outbound) || 'follow') === 'follow';
+			if (v6FollowOn && n.l3Badge && n.l3Badge.isL3 && n.l3Badge.v6Ready === false) {
+				return {ok: false, reason: 'INCOMPATIBLE'};
+			}
 			var fc = validateNodeFrontChain(n, nodesByLoc, edition);
 			if (!fc.ok) return {ok: false, reason: fc.reason};
 			return {ok: true, reason: 'OK'};
@@ -3203,6 +3235,73 @@
 
 		// ---- Explicit Role Action Lifecycle (Local Editor Snapshot -> Preview -> Cancel/Confirm) ----
 
+		// A prediction only. The runtime must repeat the chain, DNS, listener and
+		// firewall checks under the transaction lock. Never run the 3.x save path.
+		function switchPlan(snap, target, action, params) {
+			var single = action === 'singleNodeSwitch';
+			var system = action === 'setSystem' || single;
+			var currentMode = nstr(savedKv.ss_basic_mode);
+			var mode = single ? params.singleMode : nstr(snap.pendingKv.ss_basic_mode);
+			var current = snap.systemUid && snap.nodesByUid[snap.systemUid];
+			var isolatedV6 = nstr(savedKv.ss_basic_proxy_ipv6) === '1' &&
+				nstr(savedKv.ss_basic_proxy_ipv6_outbound) === 'node';
+			function result(route, reason, note) {
+				return {route: route, reason: reason, note: note, evidence: 'predicted',
+					requiresConfirmation: true, loadedVerified: false, writes: 0};
+			}
+			if (!system && mode !== '7') {
+				return result('draft', 'INACTIVE_SHUNT', '仅调整分流草稿，不切换当前单节点。');
+			}
+			if (nstr(savedKv.ss_basic_enable) !== '1') {
+				return result('draft', 'DISABLED', '当前未启用。保存草稿不会启动服务。');
+			}
+			if (currentMode !== mode || (mode !== '7' && !includes(SINGLE_MODES, mode))) {
+				return result('full', 'MODE_CHANGED', '模式变更或未确认，需预览完整重启。');
+			}
+			var chain = system && validateNodeFrontChain(target, snap.nodesByLoc, edition);
+			if (chain && !chain.ok) {
+				return result('blocked', chain.code || 'INVALID_FRONT', '节点前置链未通过检查，请先修复引用。');
+			}
+			var v6FollowActive = nstr(savedKv.ss_basic_proxy_ipv6) === '1' &&
+				(nstr(savedKv.ss_basic_proxy_ipv6_outbound) || 'follow') === 'follow';
+			if (system && v6FollowActive && target.l3Badge && target.l3Badge.isL3 && target.l3Badge.v6Ready === false) {
+				return result('blocked', 'L3_NO_V6_LOCAL_ADDR', '目标 L3 隧道节点未配置 IPv6 地址，无法承接 IPv6 跟随流量；请补配 IPv6 地址或先调整 IPv6 出口。');
+			}
+			if (mode === '7') {
+				if (system) {
+					return result('shunt', 'ROLE_SCOPE', '仅系统和明确跟随项参与切换，保留固定兜底、固定分支、直连与拒绝。逐项核对后决定加载方式。');
+				}
+				if (nstr(savedKv.ss_basic_shunt_hot_reload) !== '1' || isolatedV6 || params.family === '6') {
+					return result('full', 'SHUNT_REBUILD', '热重载未启用或涉及独立 IPv6，需预览完整重启。');
+				}
+				return result('shunt', 'VERIFY_ROUTES', '按已加载路由核对目标差异，保留未改动的顺序。仅切兜底不确认其他待应用规则。');
+			}
+			if (nstr(savedKv.ss_basic_status) !== '1' || !current || current.identityState !== 'valid' ||
+				!loadedKnown || !loadedKv || !epoch || !loadedEvidence || loadedEvidence.verified !== true ||
+				!isUint(epoch.loadedRevision) || epoch.loadedRevision !== epoch.savedRevision ||
+				epoch.loadedRevision !== loadedEvidence.loadedRevision || !nes(epoch.bootId) ||
+				!isUint(epoch.wanEpoch) || !isUint(epoch.runEpoch) || epoch.bootId !== loadedEvidence.bootId ||
+				epoch.wanEpoch !== loadedEvidence.wanEpoch || epoch.runEpoch !== loadedEvidence.runEpoch ||
+				!Roles || typeof Roles.storageDigestOf !== 'function' ||
+				loadedEvidence.kvDigest !== Roles.storageDigestOf(loadedKv) ||
+				loadedEvidence.kvDigest !== Roles.storageDigestOf(savedKv) ||
+				state.pendingDraftIntents.length || (draftSession && typeof draftSession.getDraftCount === 'function' && draftSession.getDraftCount())) {
+				return result('review', 'RECHECK_RUNTIME', '运行版本尚未核实或还有其他草稿。应用前需重新确认切换范围与回退方式。');
+			}
+			if (current.uid === target.uid) return result('noop', 'SAME_IDENTITY', '系统节点未变化。');
+			if (!current.capabilities.shunt || !target.capabilities.shunt || isUseJsonDoc(target._doc) || isUseJsonDoc(current._doc)) {
+				return result('full', 'CHECK_CORE', '节点使用独立核心、特殊传输或自定义配置，不能预设热切。请核对完整重启范围。');
+			}
+			if (nstr(savedKv.ss_basic_xray_node_hot_switch) !== '1') {
+				return isolatedV6
+					? result('full', 'IPV6_REBUILD', '独立 IPv6 出口不能轻量重载，需预览完整重启。')
+					: result('light', 'HOT_DISABLED', '节点热切已关闭。先核实轻量重载条件，不满足时需确认完整重启。');
+			}
+			return result('hot', 'VERIFY_RUNTIME', isolatedV6
+				? '可尝试热切并保留独立 IPv6，失败时跳过轻量重载，需确认完整重启。'
+				: '先核对前置、DNS 与防火墙。可尝试热切，失败时按确认范围轻量重载或完整重启。');
+		}
+
 		function openRoleAction(actionId, uid, params) {
 			params = isObj(params) ? params : {};
 			var snap = buildSnapshot();
@@ -3352,6 +3451,12 @@
 				};
 			}
 
+			preview.switchPlan = switchPlan(snap, node, actionId, draftParams);
+			if (preview.switchPlan.route === 'blocked') {
+				blocked = true;
+				blockReason = preview.switchPlan.note;
+				delegatedTo = '#89';
+			}
 			state.selectedUid = node.uid;
 			state.detailOpen = true;
 			state.roleEditor = {
@@ -4100,6 +4205,9 @@
 					edBox.appendChild(mkEl(doc, 'div', 'fss4-nodes-warn', '[已拦截 · ' + nstr(ed.delegatedTo || '#88') + '] ' + nstr(ed.blockReason)));
 				} else {
 					edBox.appendChild(mkEl(doc, 'div', 'fss4-nodes-line', '范围：' + ed.preview.scope + '（确认后仅生成草稿预览，不直接写入配置）'));
+				}
+				if (!ed.blocked && ed.preview.switchPlan) {
+					edBox.appendChild(mkEl(doc, 'div', 'fss4-nodes-line', '预计操作 · ' + ed.preview.switchPlan.note));
 				}
 				var edBtns = mkEl(doc, 'div', 'fss4-nodes-row-actions');
 				var cfmBtn = mkEl(doc, 'button', 'fss4-nodes-btn', '确认加入草稿预览');

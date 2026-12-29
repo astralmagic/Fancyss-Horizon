@@ -788,7 +788,7 @@
 	function safePrim(v) {
 		if (v === null || v === undefined || typeof v === 'number' || typeof v === 'boolean') return v === undefined ? null : v;
 		if (typeof v === 'string') {
-			if (v.indexOf('://') !== -1 || /[\x00-\x1f]/.test(v) || /password|passwd|_pass|passphrase|secret|token|uuid|publickey|shortid|online_links|base64_links|_json|subscribe_profile_payload/.test(v.toLowerCase())) return null;
+			if (v.indexOf('://') !== -1 || /[\x00-\x1f]/.test(v) || /password|passwd|_pass|passphrase|secret|preshared|privkey|privatekey|finalmask|fmpass|fm_pass|token|uuid|publickey|shortid|online_links|base64_links|_json|subscribe_profile_payload/.test(v.toLowerCase())) return null;
 			return v.slice(0, 64);
 		}
 		return null;
