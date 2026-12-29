@@ -104,6 +104,9 @@ if (args[0] === 'get') {
         if (i > 0) st[kv.slice(0, i)] = kv.slice(i + 1);
     }
     fs.writeFileSync(${JSON.stringify(dbusState)}, JSON.stringify(st));
+} else if (args[0] === 'remove') {
+    for (const k of args.slice(1)) delete st[k];
+    fs.writeFileSync(${JSON.stringify(dbusState)}, JSON.stringify(st));
 } else if (args[0] === 'list') {
     const p = args[1] || '';
     for (const k of Object.keys(st).sort()) if (!p || k.startsWith(p)) process.stdout.write(k + '=' + st[k] + '\\n');
@@ -176,6 +179,7 @@ console.log('110.242.68.66');
     const httpCalls = [];
     const wsCalls = [];
     let dropConfirmReplyOnce = Boolean(opts.dropConfirmReplyOnce);
+    let dropFailoverReplyOnce = Boolean(opts.dropFailoverReplyOnce);
 
     function httpPost(url, body) {
         assert.equal(url, '/_api/', 'HTTP transport must target /_api/');
@@ -214,6 +218,12 @@ console.log('110.242.68.66');
             if (header === 'fss4_rpc change.confirm' && dropConfirmReplyOnce) {
                 // Server executed confirm, then WS drops BEFORE browser receives reply!
                 dropConfirmReplyOnce = false;
+                ws.readyState = 3;
+                setImmediate(() => { if (ws.onclose) ws.onclose(); });
+                return;
+            }
+            if (header === 'fss4_rpc failover.save' && dropFailoverReplyOnce) {
+                dropFailoverReplyOnce = false;
                 ws.readyState = 3;
                 setImmediate(() => { if (ws.onclose) ws.onclose(); });
                 return;
@@ -614,13 +624,15 @@ async function runTests() {
         assert.equal(typeof transport.reconcileGuard, 'function');
         assert.equal(typeof transport.saveFailover, 'function');
 
-        // 6a. Top-level saveFailover success (auto-generated requestId, zero HTTP fields pre-write!).
+        // 6a. Top-level saveFailover success (auto-generated requestId, exact ASP values, zero HTTP fields pre-write!).
         const foOk = await Transport.saveFailover({
             schema: 2,
             backupUid: 'u-node-2',
             fields: {
                 ss_failover_enable: '1',
-                ss_basic_interval: '30',
+                ss_failover_s3_2: '500',
+                ss_failover_s4_1: '0',
+                ss_basic_interval: '3',
                 fss_node_failover_backup: '2',
                 fss_node_failover_identity: 'u-node-2',
                 fss_failover_node_identity: '',
@@ -630,20 +642,25 @@ async function runTests() {
         assert.equal(foOk.schema, 2);
         assert.equal(foOk.backupUid, 'u-node-2');
         assert.equal(foOk.readbackVerified, true);
-        assert.equal(foOk.writes, 5);
+        assert.equal(foOk.writes, 7);
         assert.deepEqual(foOk.appliedKeys, [
             'fss_failover_node_identity', 'fss_node_failover_backup', 'fss_node_failover_identity',
-            'ss_basic_interval', 'ss_failover_enable',
+            'ss_basic_interval', 'ss_failover_enable', 'ss_failover_s3_2', 'ss_failover_s4_1',
         ]);
         assert.equal(envFo.readDbus().fss_node_failover_backup, '2');
-        assert.equal(envFo.readDbus().fss_failover_node_identity, '');
+        assert.equal('fss_failover_node_identity' in envFo.readDbus(), false, 'empty cleanup key must be removed via dbus remove');
         assert.ok(envFo.httpCalls.every(c => c.fields === ''), 'HTTP /_api/ must NEVER carry fields');
 
-        // 6b. Fault cases on saveFailover (client + bridge): SCOPE_DENIED, INVALID_INPUT, INVALID_BACKUP, L3_NO_V6_LOCAL_ADDR!
+        // 6b. Fault cases on saveFailover (client + bridge): SCOPE_DENIED (including cross-schema), INVALID_INPUT, INVALID_BACKUP, L3_NO_V6_LOCAL_ADDR!
         const foDenied = await transport.saveFailover({schema: 2, backupUid: null, fields: {ss_basic_dns_plan: '2'}});
         assert.equal(foDenied.ok, false);
         assert.equal(foDenied.code, 'SCOPE_DENIED');
         assert.equal(foDenied.writes, 0);
+
+        const foCross = await transport.saveFailover({schema: 2, backupUid: 'u-node-2', fields: {ss_failover_s4_3: '2'}});
+        assert.equal(foCross.ok, false);
+        assert.equal(foCross.code, 'SCOPE_DENIED');
+        assert.equal(foCross.writes, 0);
 
         const foEmpty = await transport.saveFailover({schema: 2, backupUid: null, fields: {}});
         assert.equal(foEmpty.ok, false);
@@ -665,6 +682,27 @@ async function runTests() {
         assert.equal(foD4.ok, false);
         assert.equal(foD4.code, 'L3_NO_V6_LOCAL_ADDR');
         assert.equal(foD4.writes, 0);
+
+        // 6b2. Post-send WS drop during saveFailover MUST return writes: null (unknown, NOT 0!) and allow change.query readback!
+        const envDrop = makeRouterEnv('failover_ws_drop', {
+            dropFailoverReplyOnce: true,
+            kv: {fss_data_schema: '2', ss_failover_enable: '0'},
+        });
+        const foDropped = await Transport.saveFailover({
+            schema: 2, backupUid: null, requestId: 'FO_DROP_1',
+            fields: {ss_failover_enable: '1'},
+        }, {httpPost: envDrop.httpPost, wsFactory: envDrop.wsFactory});
+        assert.equal(foDropped.ok, false);
+        assert.equal(foDropped.code, 'TRANSPORT_UNAVAILABLE');
+        assert.equal(foDropped.retry, 'query');
+        assert.strictEqual(foDropped.writes, null, 'post-send WS drop must report writes: null (unknown), never 0');
+        const tDropQ = Transport.createRouterTransport({httpPost: envDrop.httpPost, wsFactory: envDrop.wsFactory});
+        const qDrop = await tDropQ.queryViaHttp('FO_DROP_1');
+        assert.equal(qDrop.kind, 'response', JSON.stringify(qDrop));
+        assert.equal(qDrop.data.requestId, 'FO_DROP_1');
+        assert.equal(qDrop.data.state, 'saved_only');
+        assert.deepEqual(qDrop.data.components, {failover: 'verified'});
+        tDropQ.close();
 
         // 6c. Guard active -> saveFailover returns CONFLICT, reconcileGuard with broken DNS fails closed, then healthy DNS succeeds!
         fs.mkdirSync(envFo.txn, {recursive: true, mode: 0o700});
@@ -785,7 +823,22 @@ async function runTests() {
         await handle.actions.onReconcileBridge();
         assert.ok(!fs.existsSync(gPath));
         assert.ok(rootEl.textContent.includes('已解除保护态'));
-        assert.equal(findBtn('核对并解除保护态 (Reconcile)').disabled, true, 'reconcile button disabled again once guardState === unchanged');
+        // Even when guardState === 'unchanged', reconcile button remains available once probed
+        // so operators can clear unguarded blocking tasks (e.g. crashed loading tasks)!
+        assert.equal(findBtn('核对并解除保护态 (Reconcile)').disabled, false, 'reconcile button stays enabled once probed even when guardState === unchanged');
+
+        // Place an unguarded crashed loading task while guardState === 'unchanged' and clear it via the button!
+        const blkTaskPath = path.join(envCard.txn, 'tasks', 'unguarded_blk.json');
+        fs.writeFileSync(blkTaskPath, JSON.stringify({
+            schema: 1, requestId: 'U_UNGUARDED_BLK', operatorId: 'router-admin',
+            stage: 'loading', terminal: false, runStarted: true, receipt: {state: 'loading'},
+        }), {mode: 0o600});
+        await handle.actions.onReconcileBridge();
+        assert.ok(rootEl.textContent.includes('已完成对账核对'));
+        assert.ok(rootEl.textContent.includes('U_UNGUARDED_BLK'));
+        const archivedBlk = JSON.parse(fs.readFileSync(blkTaskPath, 'utf8'));
+        assert.equal(archivedBlk.terminal, true);
+        assert.equal(archivedBlk.stage, 'reconciled');
         console.log('PASS Fss4Maintenance #main Beta bridge & guard reconcile card');
     }
 
