@@ -3,6 +3,7 @@
     'use strict';
     var O = w.Fss4Overview, F = w.Fss4Failover, D = w.Fss4Diagnostics, L = w.Fss4Logs;
     var stop = null, draft = {}, preview = null, book = null, limit = null;
+    var unresolvedSave = null, savingPolicy = false;
     var pages = ['plan-overview','first-setup','run-detail','shunt-status','failover','check-settings','diag-path','dns-test','history-logs','versions-rules'];
     var labels = {matched:'一致',different:'不一致',nxdomain:'域名不存在',tls:'TLS 失败',http:'非 204 响应',proxy:'代理失败',dns:'解析失败',
         verified:'已核对',prepared:'准备完成',files_failed:'文件失败',files_verified:'文件已核对',returned:'安装返回',
@@ -479,6 +480,7 @@
             item('安全边界','进入、切页与跳转入口均不写入配置，也不自动拉起服务');
         } else if (page === 'failover' || page === 'check-settings') {
             title('检测与恢复 · 已保存策略'); settings();
+            item('4.0 Beta','启用检测后仅提醒。保存策略不会授权自动关闭、重启或切换出口。');
             if (page === 'failover') {
                 var choices = [['','不指定备用']].concat((x.nodes || []).filter(function(n) {
                     return n.uid !== x.system && n.compatible;
@@ -494,9 +496,10 @@
                         confirmBtn.disabled = true;
                         confirmBtn.hidden = true;
                     }
-                    if (receiptNote) receiptNote.textContent = '';
+                    if (receiptNote && !unresolvedSave && !savingPolicy) receiptNote.textContent = '';
                 }
                 preview = function(fromLegacy) {
+                    if (savingPolicy || unresolvedSave) { showPending(); return; }
                     invalidatePreview();
                     var kv = {}, d = box.ownerDocument;
                     Object.keys(x.kv || {}).forEach(function(k) { kv[k] = x.kv[k]; });
@@ -538,7 +541,7 @@
                 };
                 action('预演故障处理',function() { preview(false); });
                 confirmBtn = action('确认保存故障转移策略',function() {
-                    if (!pendingSave) return;
+                    if (!pendingSave || savingPolicy || unresolvedSave) return;
                     var payload = {
                         schema:pendingSave.schema,
                         fields:copyFlat(pendingSave.fields),
@@ -549,14 +552,22 @@
                         receiptNote.textContent = '受控通道未就绪（TRANSPORT_UNAVAILABLE），未写入配置';
                         return;
                     }
+                    savingPolicy = true;
                     confirmBtn.disabled = true;
                     receiptNote.textContent = '正在通过受控通道保存故障转移策略';
                     resolved().then(function() {
                         if (!connected(box) || id !== confirmSerial) return null;
                         return w.Fss4Transport.saveFailover(payload);
                     }).then(function(res) {
+                        if (res && res.ok !== true && res.writes === null && res.requestId) {
+                            unresolvedSave = res.requestId;
+                            pendingSave = null;
+                            if (connected(box)) showPending();
+                            return;
+                        }
                         if (!connected(box) || id !== confirmSerial) return;
                         if (!res) {
+                            pendingSave = null;
                             receiptNote.textContent = '受控通道未返回有效回执，请先核对已保存状态';
                             return;
                         }
@@ -581,6 +592,7 @@
                             return;
                         }
                         if (res.writes === null) {
+                            pendingSave = null;
                             receiptNote.textContent = '状态未知（写入结果未确认），请按原任务号核对' +
                                 (res.requestId ? ' · 任务 ' + redactText(res.requestId) : '') +
                                 (res.code ? ' · ' + redactText(res.code) : '') +
@@ -598,6 +610,7 @@
                             (readbackText ? ' · ' + readbackText : '') +
                             (res.message ? ' · ' + redactText(res.message) : '') + ' · 未写入配置';
                     }).catch(function(err) {
+                        pendingSave = null;
                         if (!connected(box) || id !== confirmSerial) return;
                         if (err && err.code === 'TRANSPORT_UNAVAILABLE') {
                             receiptNote.textContent = '受控通道未就绪（TRANSPORT_UNAVAILABLE），未写入配置';
@@ -605,7 +618,8 @@
                             receiptNote.textContent = '受控通道保存失败，请先核对状态，未回退旧写入';
                         }
                     }).then(function() {
-                        if (id === confirmSerial && confirmBtn) confirmBtn.disabled = !pendingSave;
+                        savingPolicy = false;
+                        if (id === confirmSerial && confirmBtn) confirmBtn.disabled = !pendingSave || !!unresolvedSave;
                     });
                 });
                 confirmBtn.disabled = true;
@@ -613,6 +627,44 @@
                 confirmBtn.setAttribute('data-failover-confirm','1');
                 receiptNote = element(box,'p','','fss4-failover-receipt');
                 receiptNote.setAttribute('data-failover-receipt','1');
+                function showPending() {
+                    confirmBtn.disabled = true;
+                    confirmBtn.hidden = true;
+                    if (unresolvedSave) {
+                        queryBtn.hidden = false;
+                        receiptNote.textContent = '状态未知（写入结果未确认），请按原任务号核对 · 任务 ' + redactText(unresolvedSave);
+                    }
+                }
+                var queryBtn = action('查询原保存任务',function() {
+                    if (!unresolvedSave || queryBtn.disabled) return;
+                    var request = unresolvedSave;
+                    queryBtn.disabled = true;
+                    resolved().then(function() {
+                        return w.Fss4Transport && typeof w.Fss4Transport.queryViaHttp === 'function' ?
+                            w.Fss4Transport.queryViaHttp(request) : null;
+                    }).then(function(reply) {
+                        if (!connected(box) || request !== unresolvedSave) return;
+                        var r = reply && reply.v === 1 && reply.kind === 'response' &&
+                            reply.method === 'change.query' && reply.data;
+                        var component = r && r.components && r.components.failover;
+                        var saved = r && r.state === 'saved_only' && component === 'verified';
+                        var restored = r && r.state === 'failed' && r.rollback === 'restored' && component === 'restored';
+                        if (!r || r.requestId !== request || r.guardState !== 'unchanged' || (!saved && !restored)) {
+                            showPending();
+                            receiptNote.textContent += ' · 尚无可确认的终态，请在维护页核对保护与恢复状态';
+                            return;
+                        }
+                        unresolvedSave = null;
+                        queryBtn.hidden = true;
+                        receiptNote.textContent = (saved ? '原任务已保存，回读已核对' : '原任务失败，已恢复原值') +
+                            ' · 任务 ' + redactText(request) + ' · 请刷新配置后重新预演';
+                    }).catch(function() {
+                        if (connected(box)) showPending();
+                    }).then(function() { queryBtn.disabled = false; });
+                });
+                queryBtn.setAttribute('data-failover-query','1');
+                queryBtn.hidden = true;
+                if (unresolvedSave) showPending();
                 choice.addEventListener('input',invalidatePreview);
                 choice.addEventListener('change',invalidatePreview);
                 box.addEventListener('input',invalidatePreview);
