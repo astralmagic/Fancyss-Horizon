@@ -46,21 +46,20 @@
     "releaseReady": false,
     "verdict": "BLOCKED",
     "blockingReasons": [
-      "phase3_incomplete",
       "real_router_hardware_untested",
       "performance_thresholds_unconfirmed"
     ],
     "summaryCountsByLayer": {
       "source": {
-        "pass": 24,
+        "pass": 29,
         "fail": 0,
-        "untested": 6,
+        "untested": 1,
         "not_applicable": 0
       },
       "packaged": {
-        "pass": 22,
+        "pass": 27,
         "fail": 0,
-        "untested": 6,
+        "untested": 1,
         "not_applicable": 2
       },
       "runtime_loaded": {
@@ -614,13 +613,23 @@
         107
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
       "evidenceTests": [
-        "tests/fss4_update_preflight.js"
+        "tests/fss4_update_preflight.js",
+        "tests/fss4_update_handoff.js",
+        "tests/fss4_b32_update_read.js",
+        "tests/fss4_b32_install.js",
+        "tests/fss4_b32_install_query.js",
+        "tests/fss4_stage3_beta.js",
+        "tests/fss4_stage3_browser.js",
+        "tests/fss4_m3_rehearsal.py",
+        "tests/test_xray_install.py",
+        "tests/test_fss4_update.py",
+        "tests/check_fss4_update_durability.py"
       ],
       "partialEvidence": [
         "tests/fss4_b32_update_read.js",
@@ -633,7 +642,7 @@
         "tests/test_fss4_update.py",
         "tests/fss4_b32_live.js"
       ],
-      "notes": "Trusted read-only collection and five-segment query projection. Isolated installer registration and handoff checks. Full recovery remains simulated. Installer activation and device recovery not verified. Per-task receipts and reconstruction of a private recovery tree. Boot comparison and isolated recovery activation with replay checks. Read back current enable intent and both Xray listeners separately from the historical receipt."
+      "notes": "Source & 4-package offline hardening complete (#256 + M3 rehearsal): read-only collector, 5-segment independent update & channel-isolation summary, install receipt query, space ledger preflight, and isolated installer rollback checks verified; runtime_loaded and physical router hardware recovery remain untested."
     },
     {
       "issue": 105,
@@ -673,12 +682,22 @@
         125
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
+      "evidenceTests": [
+        "tests/fss4_b32_failover.js",
+        "tests/fss4_b32_worker.js",
+        "tests/fss4_stage3_beta.js",
+        "tests/fss4_stage3_browser.js",
+        "tests/fss4_m3_rehearsal.py",
+        "tests/fss4_transport.js",
+        "tests/test_fss4_worker.py",
+        "tests/test_fss4_health.py",
+        "tests/test_fss4_dns_real_transport.py"
+      ],
       "partialEvidence": [
         "tests/fss4_b32_failover.js",
         "tests/test_fss4_worker.py",
@@ -687,7 +706,7 @@
         "tests/test_fss4_health.py",
         "tests/fss4_b32_live.js"
       ],
-      "notes": "Both storage schemas, identity checks, shared settings and server-side worker with isolated state. No production policy persistence or automatic cutover verified. Snapshot binding and transaction dispatch use isolated fixtures. Producer identity and generation-bound reconciliation. Compare cycle start and file timestamps with both process generations."
+      "notes": "Source & 4-package offline hardening complete (#256 + #257 + M3 rehearsal): 3-state alert-only default policy, L3 D2/D4 candidate parity, Step-2 confirmed failover.save WS RPC with Schema 1/2 atomic key isolation, backupUid identity verification, 0600 recovery point, DBus readback, and Fail-Closed guard on compensation failure; runtime_loaded and hardware cutover remain untested."
     },
     {
       "issue": 85,
@@ -705,12 +724,19 @@
         125
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
+      "evidenceTests": [
+        "tests/fss4_b32_overview.js",
+        "tests/fss4_b32_runtime_read.js",
+        "tests/fss4_b32_observation.js",
+        "tests/fss4_stage3_beta.js",
+        "tests/fss4_stage3_browser.js",
+        "tests/fss4_m3_rehearsal.py"
+      ],
       "partialEvidence": [
         "tests/fss4_b32_overview.js",
         "tests/fss4_stage3_browser.js",
@@ -718,7 +744,7 @@
         "tests/fss4_b32_observation.js",
         "tests/fss4_b32_live.js"
       ],
-      "notes": "Component-only DNS readback and first-use confirmation model. No real import or activation verified. Dual listener ownership and ordered rule projection only. Cumulative traffic is deduplicated by current proxy outbound. Check native stats-query output, shared tags, uptime and resident memory."
+      "notes": "Source & 4-package offline hardening complete (#256 + M3 rehearsal): saved vs loaded overview separation, 4-cohort first-setup navigation & 3-step explicit activation guide, native Xray metrics/traffic deduplication, and component-only DNS readback; runtime_loaded and physical router checks remain untested."
     },
     {
       "issue": 91,
@@ -737,12 +763,21 @@
         125
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
+      "evidenceTests": [
+        "tests/fss4_b32_diagnostics.js",
+        "tests/fss4_b32_control.js",
+        "tests/fss4_b32_observation.js",
+        "tests/fss4_b32_terminal.js",
+        "tests/fss4_stage3_beta.js",
+        "tests/fss4_stage3_browser.js",
+        "tests/fss4_m3_rehearsal.py",
+        "tests/fss4_l3_tunnel.js"
+      ],
       "partialEvidence": [
         "tests/fss4_b32_diagnostics.js",
         "tests/fss4_stage3_browser.js",
@@ -750,7 +785,7 @@
         "tests/fss4_b32_observation.js",
         "tests/fss4_b32_terminal.js"
       ],
-      "notes": "Saved route prediction, keyed observations and cancellable probes using an offline provider. No on-device or end-client request verified. A router SOCKS control cannot attest a selected LAN path. Local HAR and a browser control cannot establish the LAN path. Resolve both families independently and reject cached or mapped HAR evidence."
+      "notes": "Source & 4-package offline hardening complete (#225 + #256 + M3 rehearsal): dual-family device trace, L3 vs L4 egressProfile display with isolated snapshot lookup, single-flight cancellable probe, isolated router/browser controls, and redacted HAR summary; runtime_loaded and hardware client path verification remain untested."
     },
     {
       "issue": 103,
@@ -764,12 +799,21 @@
         126
       ],
       "layers": {
-        "source": "untested",
-        "packaged": "untested",
+        "source": "pass",
+        "packaged": "pass",
         "runtime_loaded": "untested",
         "hardware": "untested"
       },
-      "evidenceTests": [],
+      "evidenceTests": [
+        "tests/fss4_b32_logs.js",
+        "tests/fss4_b32_dig_sample.js",
+        "tests/fss4_b32_observation.js",
+        "tests/fss4_b32_custom_dns.js",
+        "tests/fss4_stage3_beta.js",
+        "tests/fss4_stage3_browser.js",
+        "tests/fss4_m3_rehearsal.py",
+        "tests/test_fss4_dns_real_transport.py"
+      ],
       "partialEvidence": [
         "tests/fss4_b32_logs.js",
         "tests/fss4_stage3_browser.js",
@@ -778,7 +822,7 @@
         "tests/fss4_b32_custom_dns.js",
         "tests/test_fss4_dns_real_transport.py"
       ],
-      "notes": "DNS preflight, isolated replies, history and redacted export model. Same-origin history reads exercised offline. No commands or device logs verified. Local resolver preset checks use a test double. Session-only custom queries and first-hop evidence use isolated fixtures. Check answer ownership through bounded CNAME chains and isolate overlapping requests."
+      "notes": "Source & 4-package offline hardening complete (#256 + M3 rehearsal): preset & session-scoped custom DNS queries with CNAME owner isolation, per-source log pause/refresh/redacted export with ES5 Promise/URL/Blob fallbacks; runtime_loaded and real router log/dig verification remain untested."
     },
     {
       "issue": 93,
@@ -7331,7 +7375,9 @@
       "liteBasicTablePairs": 80,
       "liveDomVs3610Delta": {
         "deltaCount": 8,
-        "addedPersistedControls": ["ss_basic_xray_node_hot_switch"],
+        "addedPersistedControls": [
+          "ss_basic_xray_node_hot_switch"
+        ],
         "explanation": "Live ASP DOM has 331 (Full) / 309 (Lite) non-button controls vs 323 (Full) / 301 (Lite) persisted 3.6.10 form-setting IDs; both editions add an opt-in Xray node hot-switch preference plus 5 view-only status/log textareas, 1 file upload widget, and 1 modal UX checkbox.",
         "nonPersistedControls": [
           "continue_add_box",
