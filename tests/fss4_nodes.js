@@ -70,8 +70,8 @@ assert.ok(!/\b(push_data|push_data_ws|dummy_script|save_row|update_ss|select_nod
 
 // 2. Protocol capability parity (Full 9 vs Lite 6, shunt/front/single-node-only)
 {
-	assert.deepEqual(Nodes.FULL_TYPES, [0, 1, 3, 4, 5, 6, 7, 8, 9]);
-	assert.deepEqual(Nodes.LITE_TYPES, [0, 1, 3, 4, 5, 8]);
+	assert.deepEqual(Nodes.FULL_TYPES, [0, 1, 3, 4, 5, 6, 7, 8, 9, 10]);
+	assert.deepEqual(Nodes.LITE_TYPES, [0, 1, 3, 4, 5, 8, 10]);
 	for (const t of Nodes.FULL_TYPES) {
 		const cFull = Nodes.getProtocolCapability(t, 'full', {});
 		const refFull = Refs.capForType(t, '', 'full', '0', false);

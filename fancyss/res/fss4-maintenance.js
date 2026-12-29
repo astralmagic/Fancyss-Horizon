@@ -72,8 +72,8 @@
 		{key: 'shunt', label: '分流素材', category: 'shunt', independent: false}
 	];
 	/* Aligned with fss4-drafts.js SENSITIVE_RE plus Schema 2 node/subprof and maintenance credential keys. */
-	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|input[_-]?handle|grant[_-]?id|credential|(?:api|private|public|auth|secret|access|client|server|session|wg|wireguard|reality|tls|ss_basic_.*|ssconf_.*)[_-]?key|(^|[_.-])(pass|auth|private|rss|link|links|url|server)($|[_.-]))/i;
-	var KV_EXTRA_SENSITIVE_RE = /(^|[_.-])(key|pbk|sid|pwd|pw)($|[_.-])/i;
+	var SENSITIVE_KEY_RE = /(^fss_node_\d+$|^ss_subprof_|^ss_online_links$|^ss_base64_links$|^ss_basic_.*_json$|^ss_basic_.*_pass$|ss_subscribe_profile_payload|password|passwd|secret|token|cookie|authorization|uuid|publickey|privatekey|privkey|preshared|pre[_-]?shared[_-]?key|shortid|subscribe|sub[_-]?url|naive_pass|anytls_pass|hy2_pass|hy2_obfs_pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|finalmask|input[_-]?handle|grant[_-]?id|credential|(?:api|private|public|auth|secret|access|client|server|session|wg|wireguard|reality|tls|ss_basic_.*|ssconf_.*)[_-]?key|(^|[_.-])(pass|auth|private|privkey|psk|fm_pass|fmpass|rss|link|links|url|server)($|[_.-]))/i;
+	var KV_EXTRA_SENSITIVE_RE = /(^|[_.-])(key|pbk|sid|pwd|pw|psk|privkey)($|[_.-])/i;
 	var VIEW_STRUCTURAL_NON_SENSITIVE_KEYS = {
 		key: 1, resourceKey: 1, contentChangedKeys: 1, missingKeysDefaulted: 1, field: 1,
 		scopeOwner: 1, actionKind: 1, updateChannel: 1, updateLabel: 1, updatePolicy: 1,
@@ -88,7 +88,7 @@
 		batchMode: 1, field: 1, requestId: 1, snapshotId: 1, intentId: 1, nodeId: 1,
 		referenceTarget: 1, arch: 1, currentArch: 1, targetArch: 1, name: 1, id: 1
 	};
-	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|secret|token|uuid|authorization|auth|cookie|grantId|grant_id|inputHandle|input_handle|subscription|subscribe|sub_url|publickey|shortid|private_key|api_key|url|server|rss|link)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,;\s}"']+)/gi;
+	var INLINE_SECRET_RE = /(["']?(?:password|passwd|pass|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey|l3_finalmask_json|secretKey|preSharedKey|privkey|fmpass|fm_pass|psk|secret|token|uuid|authorization|auth|cookie|grantId|grant_id|inputHandle|input_handle|subscription|subscribe|sub_url|publickey|shortid|private_key|api_key|url|server|rss|link)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,;\s}"']+)/gi;
 	var DUAL_STACK_KEY_RE = /^(ss_basic_proxy_ipv6|ss_basic_node_ipv4_only|ss_basic_ipv6_.*|ss_basic_shunt_ipv6_.*|ss_basic_chng_ipv6_.*)$/;
 	var DEVICE_ACL_KEY_RE = /^(ss_acl_default_mode|ss_acl_default_ports?|ss_acl_match|ss_acl_(node|ip|mac|mode|port|match)_\d+)$/;
 	var ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;

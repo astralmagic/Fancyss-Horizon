@@ -178,8 +178,11 @@ function main() {
     assert.deepEqual(R.REPAIR_ACTIONS, ['retain', 'replace', 'local', 'pause']);
     const fullM = R.capabilityMatrix('full', '0');
     const liteM = R.capabilityMatrix('lite', '1');
-    assert.equal(Object.keys(fullM).filter(k => fullM[k].save && fullM[k].run).length, 9);
-    assert.equal(Object.keys(liteM).filter(k => liteM[k].save && liteM[k].run).length, 6);
+    assert.equal(Object.keys(fullM).filter(k => fullM[k].save && fullM[k].run).length, 10);
+    assert.equal(Object.keys(liteM).filter(k => liteM[k].save && liteM[k].run).length, 7);
+    assert.equal(fullM['10'].shunt, true);
+    assert.equal(fullM['10'].front, false);
+    assert.equal(liteM['10'].run, true);
     assert.equal(fullM['6'].udp, false);
     assert.equal(R.capabilityMatrix('full', '0')['9'].udp, false);
     assert.equal(R.capabilityMatrix('full', '1')['9'].udp, true);

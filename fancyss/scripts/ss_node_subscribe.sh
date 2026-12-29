@@ -24,7 +24,7 @@ SUB_PARSED_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/parsed"
 # 订阅缓存的 raw / parsed / meta 都放在持久化目录。
 # 每次调整 meta 结构或缓存判定语义时，递增 schema 即可触发重建。
 # Invalidate stale SS endpoints and unnormalized HY2 hop intervals.
-SUB_PARSED_CACHE_META_SCHEMA="11"
+SUB_PARSED_CACHE_META_SCHEMA="12"
 SUB_STORAGE_SCHEMA=""
 SUB_SCHEMA2_NATIVE_INITIALIZED=0
 NODES_SEQ=""
@@ -1709,9 +1709,18 @@ sub_try_parse_uri_lines_with_tool(){
 	[ -n "${effective_hy2_up}" ] && set -- "$@" --hy2-up "${effective_hy2_up}"
 	[ -n "${effective_hy2_dl}" ] && set -- "$@" --hy2-dl "${effective_hy2_dl}"
 	"${sub_tool}" "$@" >/dev/null 2>&1 || {
-		rm -f "${tmp_output}" "${filtered_output}" "${subtool_log_file}" "${diff_output_file}" "${diff_summary_file}" "${summary_output_file}" "${normalized_input}" >/dev/null 2>&1
-		return 1
+		if grep -Eq '^[[:space:]]*(wg|wireguard|masque)://|type[[:space:]]*:[[:space:]]*["'"'"']?(wireguard|masque)["'"'"']?' "${effective_input}" 2>/dev/null \
+			|| { tr -d '\r\n ' < "${effective_input}" 2>/dev/null | base64 -d 2>/dev/null | grep -Eq '^[[:space:]]*(wg|wireguard|masque)://'; }; then
+			: > "${tmp_output}"
+		else
+			rm -f "${tmp_output}" "${filtered_output}" "${subtool_log_file}" "${diff_output_file}" "${diff_summary_file}" "${summary_output_file}" "${normalized_input}" >/dev/null 2>&1
+			return 1
+		fi
 	}
+
+	if type sub_append_clash_l3_nodes >/dev/null 2>&1; then
+		sub_append_clash_l3_nodes "${effective_input}" "${tmp_output}" "${default_group}" "${source_tag}" "${tool_can_filter}" >/dev/null 2>&1 || true
+	fi
 
 	if [ "${tool_can_filter}" = "1" ];then
 		mv -f "${tmp_output}" "${output_file}"
@@ -1955,6 +1964,9 @@ sub_fancyss_type_prefix(){
 	9)
 		echo "🟨AnyTLS节点："
 		;;
+	10)
+		echo "🔷L3隧道节点："
+		;;
 	*)
 		echo "⚪节点："
 		;;
@@ -2089,7 +2101,7 @@ sub_log_fancyss_parse_summary_json(){
 sub_collect_protocol_counts_from_decoded_file(){
 	local file="$1"
 	local pkg_type="$2"
-	local raw=0 ss=0 ssr=0 vmess=0 vless=0 trojan=0 hy2=0 tuic=0 naive=0 anytls=0 total=0
+	local raw=0 ss=0 ssr=0 vmess=0 vless=0 trojan=0 hy2=0 tuic=0 naive=0 anytls=0 l3=0 total=0
 	[ -f "${file}" ] || {
 		echo "0 0 0 0 0 0 0 0 0 0 0"
 		return 1
@@ -2104,7 +2116,8 @@ sub_collect_protocol_counts_from_decoded_file(){
 	tuic=$(grep -Ec "^tuic://" "${file}" 2>/dev/null)
 	naive=$(grep -Ec "^naive\\+https://|^naive\\+quic://" "${file}" 2>/dev/null)
 	anytls=$(grep -Ec "^anytls://" "${file}" 2>/dev/null)
-	total=$((ss + ssr + vmess + vless + trojan + hy2))
+	l3=$(grep -Ec "^wg://|^wireguard://|^masque://" "${file}" 2>/dev/null)
+	total=$((ss + ssr + vmess + vless + trojan + hy2 + l3))
 	if [ "${pkg_type}" = "full" ];then
 		total=$((total + tuic + naive + anytls))
 	fi
@@ -2215,7 +2228,7 @@ sub_prepare_decoded_file(){
 		cp -f "${encoded_file}" "${decoded_file}"
 		return 0
 	fi
-	head_count=$(grep -Ec "^ss://|^ssr://|^vmess://|^vless://|^trojan://|^hysteria2://|^hy2://|^tuic://|^naive\\+https://|^naive\\+quic://|^anytls://" "${encoded_file}")
+	head_count=$(grep -Ec "^ss://|^ssr://|^vmess://|^vless://|^trojan://|^hysteria2://|^hy2://|^tuic://|^naive\\+https://|^naive\\+quic://|^anytls://|^wg://|^wireguard://|^masque://" "${encoded_file}")
 	if [ "${head_count}" -gt "0" ];then
 		echo_date "📄检测到明文的订阅格式，无需解码，继续！"
 		cp -f "${encoded_file}" "${decoded_file}"
@@ -2683,9 +2696,16 @@ sub_nodes_file_md5(){
 		| decode_b64_field("v2ray_json")
 		| decode_b64_field("xray_json")
 		| decode_b64_field("tuic_json")
+		| decode_b64_field("wg_secret_key")
+		| decode_b64_field("wg_preshared_key")
+		| decode_b64_field("wg_fm_pass")
+		| decode_b64_field("masque_pass")
+		| decode_b64_field("masque_warp_privkey")
+		| decode_b64_field("l3_finalmask_json")
 		| if has("v2ray_json") then .v2ray_json |= normalize_json_config else . end
 		| if has("xray_json") then .xray_json |= normalize_json_config else . end
 		| if has("tuic_json") then .tuic_json |= normalize_json_config else . end
+		| if has("l3_finalmask_json") then .l3_finalmask_json |= normalize_json_config else . end
 		| del(._id, ._schema, ._rev, ._source, ._updated_at, ._created_at, ._migrated_from, ._b64_mode, .server_ip, .latency, .ping)
 	' "${file}" 2>/dev/null | md5sum | awk '{print $1}'
 }
@@ -2720,9 +2740,16 @@ sub_nodes_file_sorted_md5(){
 		| decode_b64_field("v2ray_json")
 		| decode_b64_field("xray_json")
 		| decode_b64_field("tuic_json")
+		| decode_b64_field("wg_secret_key")
+		| decode_b64_field("wg_preshared_key")
+		| decode_b64_field("wg_fm_pass")
+		| decode_b64_field("masque_pass")
+		| decode_b64_field("masque_warp_privkey")
+		| decode_b64_field("l3_finalmask_json")
 		| if has("v2ray_json") then .v2ray_json |= normalize_json_config else . end
 		| if has("xray_json") then .xray_json |= normalize_json_config else . end
 		| if has("tuic_json") then .tuic_json |= normalize_json_config else . end
+		| if has("l3_finalmask_json") then .l3_finalmask_json |= normalize_json_config else . end
 		| del(._id, ._schema, ._rev, ._source, ._updated_at, ._created_at, ._migrated_from, ._b64_mode, .server_ip, .latency, .ping)
 	' "${file}" 2>/dev/null | sort | md5sum | awk '{print $1}'
 }
@@ -2822,9 +2849,16 @@ sub_prepare_canonical_identity_view_file(){
 		| decode_b64_field("v2ray_json")
 		| decode_b64_field("xray_json")
 		| decode_b64_field("tuic_json")
+		| decode_b64_field("wg_secret_key")
+		| decode_b64_field("wg_preshared_key")
+		| decode_b64_field("wg_fm_pass")
+		| decode_b64_field("masque_pass")
+		| decode_b64_field("masque_warp_privkey")
+		| decode_b64_field("l3_finalmask_json")
 		| if has("v2ray_json") then .v2ray_json |= normalize_json_config else . end
 		| if has("xray_json") then .xray_json |= normalize_json_config else . end
 		| if has("tuic_json") then .tuic_json |= normalize_json_config else . end
+		| if has("l3_finalmask_json") then .l3_finalmask_json |= normalize_json_config else . end
 		| del(
 			._airport_identity,
 			._source_scope,
@@ -4778,7 +4812,7 @@ EOF
 		fi
 
 		node_json="$(fss_v2_get_node_json_by_id "${node_id}" 2>/dev/null)" || continue
-		if [ -n "${match_id}" ] && fss_node_is_xray_chain_supported "${node_id}" && fss_node_is_xray_chain_supported "${match_id}"; then
+		if [ -n "${match_id}" ] && fss_node_can_use_dialer_proxy "${node_id}" && fss_node_can_be_dialer_proxy "${match_id}"; then
 			target_ident="$(fss_get_node_identity_by_id "${match_id}" 2>/dev/null)" || target_ident=""
 			target_name="$(fss_get_node_field_plain "${match_id}" "name" 2>/dev/null)" || target_name="${raw_target}"
 			updated_json="$(printf '%s' "${node_json}" | "${jq_bin}" -c \
@@ -5214,9 +5248,16 @@ sub_schema2_prepare(){
 				| decode_b64_field("v2ray_json")
 				| decode_b64_field("xray_json")
 				| decode_b64_field("tuic_json")
+				| decode_b64_field("wg_secret_key")
+				| decode_b64_field("wg_preshared_key")
+				| decode_b64_field("wg_fm_pass")
+				| decode_b64_field("masque_pass")
+				| decode_b64_field("masque_warp_privkey")
+				| decode_b64_field("l3_finalmask_json")
 				| if has("v2ray_json") then .v2ray_json |= normalize_json_config else . end
 				| if has("xray_json") then .xray_json |= normalize_json_config else . end
 				| if has("tuic_json") then .tuic_json |= normalize_json_config else . end
+				| if has("l3_finalmask_json") then .l3_finalmask_json |= normalize_json_config else . end
 				| del(._schema, ._rev, ._updated_at, ._migrated_from, ._b64_mode, .server_ip, .latency, .ping)
 				| if ((.type // "") == "4" and ((.xray_prot // "") == "")) then .xray_prot = "vless" else . end;
 		def compare_key($id; $src):
@@ -5377,7 +5418,7 @@ sub_write_nodes_schema2(){
 
 	SUB_NODE_TOOL_PLAN_FILE_CURRENT=""
 	node_tool="$(pick_node_tool 2>/dev/null)" || node_tool=""
-	if [ -n "${node_tool}" ];then
+	if [ -n "${node_tool}" ] && ! grep -Eq '"type"[[:space:]]*:[[:space:]]*"?10"?' "${input_file}" 2>/dev/null;then
 		plan_tmp="${input_file}.plan.$$"
 		normalized_tmp="${input_file}.normalized.$$"
 		if "${node_tool}" json2node --input "${input_file}" --mode replace --reuse-ids --normalized-output "${normalized_tmp}" --plan-output "${plan_tmp}" --plan-format shell >/dev/null 2>&1;then
@@ -5439,7 +5480,7 @@ sub_append_nodes_schema2(){
 	sub_validate_jsonl_file "${input_file}" || return 1
 	SUB_NODE_TOOL_PLAN_FILE_CURRENT=""
 	node_tool="$(pick_node_tool 2>/dev/null)" || node_tool=""
-	if [ -n "${node_tool}" ];then
+	if [ -n "${node_tool}" ] && ! grep -Eq '"type"[[:space:]]*:[[:space:]]*"?10"?' "${input_file}" 2>/dev/null;then
 		normalized_tmp="${input_file}.append_normalized.$$"
 		plan_tmp="${input_file}.append.plan.$$"
 		if [ "${reuse_ids}" = "1" ];then
@@ -6392,6 +6433,9 @@ get_type_name() {
 		9)
 			echo "AnyTLS"
 		;;
+		10)
+			echo "L3隧道"
+		;;
 	esac
 }
 
@@ -7296,6 +7340,9 @@ sub_log_unsupported_scheme_summary(){
 			supported["naive+https"] = 1
 			supported["naive+quic"] = 1
 			supported["anytls"] = 1
+			supported["wg"] = 1
+			supported["wireguard"] = 1
+			supported["masque"] = 1
 		}
 		NF >= 2 {
 			scheme = $1
@@ -8334,6 +8381,546 @@ add_hy2_node(){
 	fi
 }
 
+sub_l3_b64_encode(){
+	printf '%s' "$1" | base64 | tr -d '\r\n'
+}
+
+add_l3_wg_node(){
+	local decode_link="$1"
+	local action="$2"
+	local target_file="${3:-}"
+	local wg_main="" wg_authority="" wg_auth="" wg_hostport="" wg_remarks=""
+	local wg_server="" wg_port="" hostinfo=""
+	local wg_secret="" wg_pub="" wg_psk="" wg_addr="" wg_res="" wg_mtu="" wg_ka="" wg_ds="" wg_rdns="" wg_fm="" wg_fmpass=""
+	local wg_group="" wg_group_hash=""
+
+	wg_main="${decode_link%%#*}"
+	if [ "${wg_main#*\?}" != "${wg_main}" ];then
+		wg_authority="${wg_main%%\?*}"
+	else
+		wg_authority="${wg_main}"
+	fi
+	wg_authority="${wg_authority%/}"
+
+	if [ "${decode_link#*#}" != "${decode_link}" ];then
+		wg_remarks=$(printf '%s' "${decode_link#*#}" | sub_uri_percent_decode)
+	fi
+
+	if [ "${wg_authority##*@}" != "${wg_authority}" ];then
+		wg_auth="${wg_authority%@*}"
+		wg_hostport="${wg_authority##*@}"
+	else
+		wg_auth=""
+		wg_hostport="${wg_authority}"
+	fi
+
+	wg_secret=$(printf '%s' "${wg_auth}" | sub_uri_percent_decode)
+	[ -z "${wg_secret}" ] && wg_secret=$(sub_uri_query_value "${decode_link}" "secretkey" | sub_uri_percent_decode)
+	[ -z "${wg_secret}" ] && wg_secret=$(sub_uri_query_value "${decode_link}" "privatekey" | sub_uri_percent_decode)
+	wg_pub=$(sub_uri_query_value "${decode_link}" "publickey" | sub_uri_percent_decode)
+	[ -z "${wg_pub}" ] && wg_pub=$(sub_uri_query_value "${decode_link}" "publicKey" | sub_uri_percent_decode)
+	wg_psk=$(sub_uri_query_value "${decode_link}" "psk" | sub_uri_percent_decode)
+	[ -z "${wg_psk}" ] && wg_psk=$(sub_uri_query_value "${decode_link}" "presharedkey" | sub_uri_percent_decode)
+	wg_addr=$(sub_uri_query_value "${decode_link}" "address" | sub_uri_percent_decode)
+	[ -z "${wg_addr}" ] && wg_addr=$(sub_uri_query_value "${decode_link}" "localaddress" | sub_uri_percent_decode)
+	wg_res=$(sub_uri_query_value "${decode_link}" "reserved" | sub_uri_percent_decode)
+	wg_mtu=$(sub_uri_query_value "${decode_link}" "mtu" | sub_uri_percent_decode)
+	wg_ka=$(sub_uri_query_value "${decode_link}" "keepalive" | sub_uri_percent_decode)
+	wg_ds=$(sub_uri_query_value "${decode_link}" "ds" | sub_uri_percent_decode)
+	[ -z "${wg_ds}" ] && wg_ds=$(sub_uri_query_value "${decode_link}" "domainStrategy" | sub_uri_percent_decode)
+	wg_rdns=$(sub_uri_query_value "${decode_link}" "dns" | sub_uri_percent_decode)
+	[ -z "${wg_rdns}" ] && wg_rdns=$(sub_uri_query_value "${decode_link}" "remotedns" | sub_uri_percent_decode)
+	wg_fm=$(sub_uri_query_value "${decode_link}" "fm" | sub_uri_percent_decode)
+	[ -z "${wg_fm}" ] && wg_fm=$(sub_uri_query_value "${decode_link}" "fm_mode" | sub_uri_percent_decode)
+	wg_fmpass=$(sub_uri_query_value "${decode_link}" "fmpass" | sub_uri_percent_decode)
+	[ -z "${wg_fmpass}" ] && wg_fmpass=$(sub_uri_query_value "${decode_link}" "fm_pass" | sub_uri_percent_decode)
+
+	hostinfo=$(sub_uri_split_host_port "${wg_hostport}")
+	wg_server=$(printf '%s' "${hostinfo}" | awk -F'\t' '{print $1}')
+	wg_port=$(printf '%s' "${hostinfo}" | awk -F'\t' '{print $2}')
+	[ -z "${wg_port}" ] && wg_port="51820"
+	[ -z "${wg_mtu}" ] && wg_mtu="1280"
+	[ -z "${wg_ka}" ] && wg_ka="25"
+	[ -z "${wg_ds}" ] && wg_ds="ForceIP"
+	[ -z "${wg_fm}" ] && wg_fm="0"
+	[ -z "${wg_remarks}" ] && wg_remarks="${wg_server}"
+
+	if [ "${action}" = "1" ];then
+		wg_group="${DOMAIN_NAME}"
+		wg_group_hash="${wg_group}_${SUB_SOURCE_TAG}"
+	elif [ "${action}" = "3" ] && [ -n "${DOMAIN_NAME:-}" ] && [ -n "${SUB_SOURCE_TAG:-}" ]; then
+		wg_group="${DOMAIN_NAME}"
+		wg_group_hash="${wg_group}_${SUB_SOURCE_TAG}"
+	fi
+
+	if [ -z "${wg_server}" -o -z "${wg_port}" -o -z "${wg_secret}" -o -z "${wg_pub}" -o -z "${wg_addr}" ];then
+		echo_date "🔴WireGuard L3节点：缺少必要参数（server/port/secretkey/publickey/address），跳过！"
+		return 1
+	fi
+
+	if [ "${action}" = "1" ]; then
+		filter_nodes "wireguard" "${wg_remarks}" "${wg_server}" || return 1
+	fi
+
+	[ "${action}" != "3" ] && sub_log_node_success "🔷L3隧道(WG)节点：${wg_remarks}"
+
+	json_init
+	json_add_string group "${wg_group_hash}"
+	json_add_string mode "${SUB_MODE:-2}"
+	json_add_string name "${wg_remarks}"
+	json_add_string server "${wg_server}"
+	json_add_string port "${wg_port}"
+	json_add_string type "10"
+	json_add_string l3_proto "wireguard"
+	json_add_string l3_domain_strategy "${wg_ds}"
+	[ -n "${wg_rdns}" ] && json_add_string l3_remote_dns "${wg_rdns}"
+	json_add_string wg_secret_key "$(sub_l3_b64_encode "${wg_secret}")"
+	json_add_string wg_public_key "${wg_pub}"
+	[ -n "${wg_psk}" ] && json_add_string wg_preshared_key "$(sub_l3_b64_encode "${wg_psk}")"
+	json_add_string wg_local_addr "${wg_addr}"
+	[ -n "${wg_res}" ] && json_add_string wg_reserved "${wg_res}"
+	json_add_string wg_mtu "${wg_mtu}"
+	json_add_string wg_keepalive "${wg_ka}"
+	json_add_string wg_no_kernel_tun "1"
+	json_add_string wg_fm_mode "${wg_fm}"
+	[ -n "${wg_fmpass}" ] && json_add_string wg_fm_pass "$(sub_l3_b64_encode "${wg_fmpass}")"
+
+	if [ "${action}" = "1" ];then
+		json_write_object "${DIR}/online_${sub_count}_${SUB_SOURCE_TAG}.txt"
+	elif [ "${action}" = "2" ]; then
+		json_write_object "${DIR}/offline_node_new.txt"
+	elif [ "${action}" = "3" ] && [ -n "${target_file}" ]; then
+		json_write_object "${target_file}"
+	fi
+}
+
+add_l3_masque_node(){
+	local decode_link="$1"
+	local action="$2"
+	local target_file="${3:-}"
+	local mq_main="" mq_authority="" mq_auth="" mq_hostport="" mq_remarks=""
+	local mq_server="" mq_port="" hostinfo=""
+	local mq_mode="" mq_alpn="" mq_sni="" mq_fp="" mq_pcs="" mq_vcn="" mq_host="" mq_path=""
+	local mq_user="" mq_pass="" mq_priv="" mq_pub="" mq_addr="" mq_stack="" mq_ds="" mq_rdns=""
+	local mq_group="" mq_group_hash=""
+
+	mq_main="${decode_link%%#*}"
+	if [ "${mq_main#*\?}" != "${mq_main}" ];then
+		mq_authority="${mq_main%%\?*}"
+	else
+		mq_authority="${mq_main}"
+	fi
+	mq_authority="${mq_authority%/}"
+
+	if [ "${decode_link#*#}" != "${decode_link}" ];then
+		mq_remarks=$(printf '%s' "${decode_link#*#}" | sub_uri_percent_decode)
+	fi
+
+	if [ "${mq_authority##*@}" != "${mq_authority}" ];then
+		mq_auth="${mq_authority%@*}"
+		mq_hostport="${mq_authority##*@}"
+	else
+		mq_auth=""
+		mq_hostport="${mq_authority}"
+	fi
+
+	mq_mode=$(sub_uri_query_value "${decode_link}" "mode" | sub_uri_percent_decode | tr 'A-Z' 'a-z')
+	mq_priv=$(sub_uri_query_value "${decode_link}" "privkey" | sub_uri_percent_decode)
+	[ -z "${mq_priv}" ] && mq_priv=$(sub_uri_query_value "${decode_link}" "privatekey" | sub_uri_percent_decode)
+	mq_pub=$(sub_uri_query_value "${decode_link}" "pubkey" | sub_uri_percent_decode)
+	[ -z "${mq_pub}" ] && mq_pub=$(sub_uri_query_value "${decode_link}" "publickey" | sub_uri_percent_decode)
+	mq_addr=$(sub_uri_query_value "${decode_link}" "address" | sub_uri_percent_decode)
+
+	if [ "${mq_mode}" = "warp" ] || [ "$(printf '%s' "${mq_auth}" | tr 'A-Z' 'a-z')" = "warp" ] || [ -n "${mq_priv}" ]; then
+		mq_mode="warp"
+	else
+		mq_mode="standard"
+		if [ -n "${mq_auth}" ]; then
+			case "${mq_auth}" in
+			*:*)
+				mq_user=$(printf '%s' "${mq_auth%%:*}" | sub_uri_percent_decode)
+				mq_pass=$(printf '%s' "${mq_auth#*:}" | sub_uri_percent_decode)
+				;;
+			*)
+				mq_user=$(printf '%s' "${mq_auth}" | sub_uri_percent_decode)
+				;;
+			esac
+		fi
+		[ -z "${mq_user}" ] && mq_user=$(sub_uri_query_value "${decode_link}" "user" | sub_uri_percent_decode)
+		[ -z "${mq_pass}" ] && mq_pass=$(sub_uri_query_value "${decode_link}" "pass" | sub_uri_percent_decode)
+	fi
+
+	mq_alpn=$(sub_uri_query_value "${decode_link}" "alpn" | sub_uri_percent_decode | tr 'A-Z' 'a-z')
+	[ "${mq_alpn}" = "h2" ] || mq_alpn="h3"
+	mq_sni=$(sub_uri_query_value "${decode_link}" "sni" | sub_uri_percent_decode)
+	mq_fp=$(sub_uri_query_value "${decode_link}" "fp" | sub_uri_percent_decode)
+	[ -z "${mq_fp}" ] && mq_fp=$(sub_uri_query_value "${decode_link}" "fingerprint" | sub_uri_percent_decode)
+	[ -z "${mq_fp}" ] && mq_fp="chrome"
+	mq_pcs=$(sub_uri_query_value "${decode_link}" "pcs" | sub_uri_percent_decode)
+	mq_vcn=$(sub_uri_query_value "${decode_link}" "vcn" | sub_uri_percent_decode)
+	mq_host=$(sub_uri_query_value "${decode_link}" "host" | sub_uri_percent_decode)
+	mq_path=$(sub_uri_query_value "${decode_link}" "path" | sub_uri_percent_decode)
+	mq_stack=$(sub_uri_query_value "${decode_link}" "stack" | sub_uri_percent_decode | tr 'A-Z' 'a-z')
+	[ -z "${mq_stack}" ] && mq_stack=$(sub_uri_query_value "${decode_link}" "ip_stack" | sub_uri_percent_decode | tr 'A-Z' 'a-z')
+	case "${mq_stack}" in
+	dual|v4only|v6only) ;;
+	*) mq_stack="dual" ;;
+	esac
+	mq_ds=$(sub_uri_query_value "${decode_link}" "ds" | sub_uri_percent_decode)
+	[ -z "${mq_ds}" ] && mq_ds="ForceIP"
+	mq_rdns=$(sub_uri_query_value "${decode_link}" "dns" | sub_uri_percent_decode)
+
+	hostinfo=$(sub_uri_split_host_port "${mq_hostport}")
+	mq_server=$(printf '%s' "${hostinfo}" | awk -F'\t' '{print $1}')
+	mq_port=$(printf '%s' "${hostinfo}" | awk -F'\t' '{print $2}')
+	[ -z "${mq_port}" ] && mq_port="443"
+	[ -z "${mq_remarks}" ] && mq_remarks="${mq_server}"
+
+	if [ "${action}" = "1" ];then
+		mq_group="${DOMAIN_NAME}"
+		mq_group_hash="${mq_group}_${SUB_SOURCE_TAG}"
+	elif [ "${action}" = "3" ] && [ -n "${DOMAIN_NAME:-}" ] && [ -n "${SUB_SOURCE_TAG:-}" ]; then
+		mq_group="${DOMAIN_NAME}"
+		mq_group_hash="${mq_group}_${SUB_SOURCE_TAG}"
+	fi
+
+	if [ -z "${mq_server}" -o -z "${mq_port}" ];then
+		echo_date "🔴MASQUE L3节点：缺少服务器地址或端口，跳过！"
+		return 1
+	fi
+	if [ "${mq_mode}" = "warp" ]; then
+		if [ -z "${mq_priv}" -o -z "${mq_pub}" -o -z "${mq_addr}" ]; then
+			echo_date "🔴MASQUE WARP节点：缺少 privkey/pubkey/address，跳过！"
+			return 1
+		fi
+	fi
+
+	if [ "${action}" = "1" ]; then
+		filter_nodes "masque" "${mq_remarks}" "${mq_server}" || return 1
+	fi
+
+	[ "${action}" != "3" ] && sub_log_node_success "🔷L3隧道(MASQUE/${mq_alpn})节点：${mq_remarks}"
+
+	json_init
+	json_add_string group "${mq_group_hash}"
+	json_add_string mode "${SUB_MODE:-2}"
+	json_add_string name "${mq_remarks}"
+	json_add_string server "${mq_server}"
+	json_add_string port "${mq_port}"
+	json_add_string type "10"
+	json_add_string l3_proto "masque"
+	json_add_string l3_domain_strategy "${mq_ds}"
+	[ -n "${mq_rdns}" ] && json_add_string l3_remote_dns "${mq_rdns}"
+	json_add_string masque_mode "${mq_mode}"
+	json_add_string masque_alpn "${mq_alpn}"
+	[ -n "${mq_sni}" ] && json_add_string masque_sni "${mq_sni}"
+	json_add_string masque_fingerprint "${mq_fp}"
+	[ -n "${mq_pcs}" ] && json_add_string masque_pcs "${mq_pcs}"
+	[ -n "${mq_vcn}" ] && json_add_string masque_vcn "${mq_vcn}"
+	[ -n "${mq_host}" ] && json_add_string masque_host "${mq_host}"
+	[ -n "${mq_path}" ] && json_add_string masque_path "${mq_path}"
+	if [ "${mq_mode}" = "warp" ]; then
+		json_add_string masque_warp_privkey "$(sub_l3_b64_encode "${mq_priv}")"
+		json_add_string masque_warp_pubkey "${mq_pub}"
+		json_add_string masque_local_addr "${mq_addr}"
+	else
+		[ -n "${mq_user}" ] && json_add_string masque_user "${mq_user}"
+		[ -n "${mq_pass}" ] && json_add_string masque_pass "$(sub_l3_b64_encode "${mq_pass}")"
+		json_add_string masque_ip_stack "${mq_stack}"
+	fi
+
+	if [ "${action}" = "1" ];then
+		json_write_object "${DIR}/online_${sub_count}_${SUB_SOURCE_TAG}.txt"
+	elif [ "${action}" = "2" ]; then
+		json_write_object "${DIR}/offline_node_new.txt"
+	elif [ "${action}" = "3" ] && [ -n "${target_file}" ]; then
+		json_write_object "${target_file}"
+	fi
+}
+
+sub_append_clash_l3_nodes(){
+	local input_file="$1"
+	local out_jsonl="$2"
+	local default_group="${3:-}"
+	local source_tag="${4:-}"
+	local apply_filter="${5:-0}"
+	local group_hash=""
+	local tmp_l3="${out_jsonl}.l3_append.$$"
+	local tmp_b64="${out_jsonl}.l3_b64.$$"
+	local uri_source="${input_file}"
+	local line="" scheme="" body=""
+	local DOMAIN_NAME="${default_group}"
+	local SUB_SOURCE_TAG="${source_tag}"
+
+	[ -f "${input_file}" ] || return 0
+	[ -n "${out_jsonl}" ] || return 0
+	[ -n "${default_group}" ] && [ -n "${source_tag}" ] && group_hash="${default_group}_${source_tag}"
+	: > "${tmp_l3}"
+
+	# 1. Plain or Base64-encoded URI lines (wg://, wireguard://, masque://)
+	if ! grep -Eq '^[[:space:]]*(wg|wireguard|masque)://' "${input_file}" 2>/dev/null \
+		&& ! grep -Eq '^proxies[[:space:]]*:' "${input_file}" 2>/dev/null; then
+		if tr -d '\r\n ' < "${input_file}" 2>/dev/null | base64 -d 2>/dev/null > "${tmp_b64}" \
+			&& grep -Eq '^[[:space:]]*(wg|wireguard|masque)://' "${tmp_b64}" 2>/dev/null; then
+			uri_source="${tmp_b64}"
+		fi
+	fi
+	if grep -Eq '^[[:space:]]*(wg|wireguard|masque)://' "${uri_source}" 2>/dev/null; then
+		while IFS= read -r line; do
+			line="$(printf '%s' "${line}" | sed 's/^[[:space:]]*//; s/[[:space:]\r]*$//')"
+			[ -n "${line}" ] || continue
+			scheme="$(sub_uri_scheme "${line}")"
+			body="$(sub_uri_body "${line}")"
+			case "${scheme}" in
+			wg|wireguard) add_l3_wg_node "${body}" 3 "${tmp_l3}" >/dev/null 2>&1 || true ;;
+			masque) add_l3_masque_node "${body}" 3 "${tmp_l3}" >/dev/null 2>&1 || true ;;
+			esac
+		done < "${uri_source}"
+	fi
+	rm -f "${tmp_b64}" >/dev/null 2>&1 || true
+
+	# 2. Clash / Mihomo YAML proxies: type: wireguard / type: masque (indentation-aware for nested lists)
+	if grep -Eq 'type[[:space:]]*:[[:space:]]*["'"'"']?(wireguard|masque)["'"'"']?' "${input_file}" 2>/dev/null; then
+		LC_ALL=C awk -v sub_mode="${SUB_MODE:-2}" -v grp="${group_hash}" '
+			function trim(s) { sub(/^[ \t\r\n]+/, "", s); sub(/[ \t\r\n]+$/, "", s); return s }
+			function lead_spaces(s,    n, ch, i) {
+				n = 0
+				for (i = 1; i <= length(s); i++) {
+					ch = substr(s, i, 1)
+					if (ch == " ") n++
+					else if (ch == "\t") n += 2
+					else break
+				}
+				return n
+			}
+			function unquote(s, c1, c2) {
+				s = trim(s)
+				if (length(s) >= 2) {
+					c1 = substr(s, 1, 1); c2 = substr(s, length(s), 1)
+					if ((c1 == "\"" && c2 == "\"") || (c1 == "\x27" && c2 == "\x27")) return substr(s, 2, length(s) - 2)
+				}
+				return s
+			}
+			function split_flow(body, out,    i, ch, in_sq, in_dq, depth, tok, len, cp, k, v) {
+				delete out; in_sq = 0; in_dq = 0; depth = 0; tok = ""; len = length(body)
+				for (i = 1; i <= len + 1; i++) {
+					ch = (i <= len) ? substr(body, i, 1) : ","
+					if (in_dq) { tok = tok ch; if (ch == "\\" && i < len) { i++; tok = tok substr(body, i, 1) } else if (ch == "\"") in_dq = 0; continue }
+					if (in_sq) { tok = tok ch; if (ch == "\x27") in_sq = 0; continue }
+					if (ch == "\"") { in_dq = 1; tok = tok ch; continue }
+					if (ch == "\x27") { in_sq = 1; tok = tok ch; continue }
+					if (ch == "[" || ch == "{") { depth++; tok = tok ch; continue }
+					if (ch == "]" || ch == "}") { if (depth > 0) depth--; tok = tok ch; continue }
+					if (ch == "," && depth == 0) {
+						tok = trim(tok); cp = index(tok, ":")
+						if (cp > 1) {
+							k = tolower(unquote(substr(tok, 1, cp - 1)))
+							v = unquote(substr(tok, cp + 1))
+							out[k] = v
+						}
+						tok = ""
+					} else tok = tok ch
+				}
+			}
+			function emit_item(it,    t, addr, res, alpn, mq_mode, ka, stack, fm_mode, fm_pass, pcs, vcn) {
+				t = tolower(it["type"])
+				if (t != "wireguard" && t != "masque") return
+				if (it["server"] == "" || it["port"] == "") return
+				if (it["name"] == "") it["name"] = it["server"]
+				addr = it["ip"]
+				if (it["ipv6"] != "") addr = (addr != "" ? addr "," it["ipv6"] : it["ipv6"])
+				if (addr == "" && it["address"] != "") {
+					addr = it["address"]
+					gsub(/[\[\] "\x27]/, "", addr)
+				}
+				if (t == "wireguard") {
+					if (it["private-key"] == "" || it["public-key"] == "") return
+					if (addr == "") return
+					res = it["reserved"]
+					gsub(/[\[\] "\x27]/, "", res)
+					ka = (it["keepalive"] != "" ? it["keepalive"] : (it["persistent-keepalive"] != "" ? it["persistent-keepalive"] : "25"))
+					fm_mode = (it["fm-mode"] != "" ? it["fm-mode"] : (it["fm_mode"] != "" ? it["fm_mode"] : "0"))
+					fm_pass = (it["fm-pass"] != "" ? it["fm-pass"] : it["fm_pass"])
+					printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", \
+						"wireguard", it["name"], it["server"], it["port"], \
+						it["private-key"], it["public-key"], \
+						(it["pre-shared-key"] != "" ? it["pre-shared-key"] : it["preshared-key"]), \
+						addr, res, (it["mtu"] != "" ? it["mtu"] : "1280"), \
+						ka, it["dns"], it["dialer-proxy"], fm_mode, fm_pass
+				} else {
+					alpn = tolower(it["alpn"])
+					gsub(/[\[\] "\x27]/, "", alpn)
+					sub(/,.*/, "", alpn)
+					if (alpn != "h2") alpn = "h3"
+					mq_mode = tolower(it["mode"])
+					if (mq_mode == "" && it["private-key"] != "") mq_mode = "warp"
+					if (mq_mode != "warp") mq_mode = "standard"
+					stack = tolower(it["ip-stack"] != "" ? it["ip-stack"] : (it["ip_stack"] != "" ? it["ip_stack"] : it["stack"]))
+					if (stack != "v4only" && stack != "v6only") stack = "dual"
+					pcs = (it["pcs"] != "" ? it["pcs"] : it["pinned-peer-cert-sha256"])
+					vcn = (it["vcn"] != "" ? it["vcn"] : it["verify-peer-cert-by-name"])
+					printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", \
+						"masque", it["name"], it["server"], it["port"], \
+						mq_mode, alpn, \
+						(it["sni"] != "" ? it["sni"] : it["servername"]), \
+						(it["client-fingerprint"] != "" ? it["client-fingerprint"] : it["fingerprint"]), \
+						it["host"], it["path"], \
+						(it["username"] != "" ? it["username"] : it["user"]), \
+						(it["password"] != "" ? it["password"] : it["pass"]), \
+						it["private-key"], it["public-key"], addr, stack, pcs, vcn
+				}
+			}
+			BEGIN { in_proxies = 0; has_cur = 0; item_indent = -1; last_key = "" }
+			{
+				sub(/\r$/, "")
+				raw = $0
+				if (raw ~ /^[ \t]*#/ || raw ~ /^[ \t]*$/) next
+				if (raw ~ /^proxies[ \t]*:/) { in_proxies = 1; item_indent = -1; last_key = ""; next }
+				if (in_proxies && raw ~ /^[^ \t-]/) {
+					if (has_cur) { emit_item(cur); delete cur; has_cur = 0 }
+					in_proxies = 0; item_indent = -1; last_key = ""
+					next
+				}
+				if (!in_proxies) next
+				ind = lead_spaces(raw)
+				tline = trim(raw)
+				if (tline ~ /^-[ \t]*\{.*\}$/ && (item_indent < 0 || ind <= item_indent)) {
+					if (has_cur) { emit_item(cur); delete cur; has_cur = 0 }
+					if (item_indent < 0) item_indent = ind
+					last_key = ""
+					sub(/^-[ \t]*\{/, "", tline); sub(/\}$/, "", tline)
+					split_flow(tline, flow)
+					emit_item(flow)
+					next
+				}
+				if (tline ~ /^-[ \t]+/) {
+					if (item_indent < 0 || ind <= item_indent) {
+						if (has_cur) { emit_item(cur); delete cur }
+						has_cur = 1
+						item_indent = ind
+						last_key = ""
+						sub(/^-[ \t]+/, "", tline)
+						cp = index(tline, ":")
+						if (cp > 1) {
+							k = tolower(unquote(substr(tline, 1, cp - 1)))
+							v = unquote(substr(tline, cp + 1))
+							cur[k] = v
+							last_key = k
+						}
+					} else if (has_cur && last_key != "") {
+						# Nested YAML block list item under previous key (e.g. dns:, alpn:, reserved:, address:)
+						sub(/^-[ \t]+/, "", tline)
+						val = unquote(tline)
+						if (val != "") {
+							cur[last_key] = (cur[last_key] != "" ? cur[last_key] "," val : val)
+						}
+					}
+					next
+				}
+				if (has_cur) {
+					cp = index(tline, ":")
+					if (cp > 1) {
+						k = tolower(unquote(substr(tline, 1, cp - 1)))
+						v = unquote(substr(tline, cp + 1))
+						cur[k] = v
+						last_key = k
+					}
+				}
+			}
+			END { if (has_cur) emit_item(cur) }
+		' "${input_file}" | run jq -Rrc \
+			--arg grp "${group_hash}" \
+			--arg mode "${SUB_MODE:-2}" \
+			--arg profile_id "${SUB_ACTIVE_PROFILE_ID:-}" \
+			--arg source_scope "${SUB_SOURCE_SCOPE:-}" \
+			--arg airport_id "${SUB_AIRPORT_IDENTITY:-}" \
+			--arg url_hash "${SUB_LINK_HASH:-}" '
+			def meta_obj:
+				{}
+				+ (if $profile_id != "" then {"_profile_id": $profile_id} else {} end)
+				+ (if $source_scope != "" then {"_source_scope": $source_scope} else {} end)
+				+ (if $airport_id != "" then {"_airport_identity": $airport_id} else {} end)
+				+ (if $url_hash != "" then {"_source_url_hash": $url_hash} else {} end);
+			split("\t") as $f
+			| if $f[0] == "wireguard" then
+				({
+					"group": $grp, "mode": $mode, "name": $f[1],
+					"server": $f[2], "port": $f[3], "type": "10",
+					"l3_proto": "wireguard", "l3_domain_strategy": "ForceIP",
+					"wg_secret_key": ($f[4] | @base64), "wg_public_key": $f[5],
+					"wg_local_addr": $f[7], "wg_mtu": $f[9],
+					"wg_keepalive": $f[10], "wg_no_kernel_tun": "1",
+					"wg_fm_mode": (if ($f[13] // "") != "" then $f[13] else "0" end)
+				}
+				+ (if ($f[6] // "") != "" then {"wg_preshared_key": ($f[6] | @base64)} else {} end)
+				+ (if ($f[8] // "") != "" then {"wg_reserved": $f[8]} else {} end)
+				+ (if ($f[11] // "") != "" then {"l3_remote_dns": ($f[11] | gsub("[\\[\\] \"'"'"']"; ""))} else {} end)
+				+ (if ($f[14] // "") != "" then {"wg_fm_pass": ($f[14] | @base64)} else {} end)
+				+ meta_obj)
+			  elif $f[0] == "masque" then
+				({
+					"group": $grp, "mode": $mode, "name": $f[1],
+					"server": $f[2], "port": $f[3], "type": "10",
+					"l3_proto": "masque", "l3_domain_strategy": "ForceIP",
+					"masque_mode": $f[4], "masque_alpn": $f[5],
+					"masque_fingerprint": (if ($f[7] // "") != "" then $f[7] else "chrome" end)
+				}
+				+ (if ($f[6] // "") != "" then {"masque_sni": $f[6]} else {} end)
+				+ (if ($f[8] // "") != "" then {"masque_host": $f[8]} else {} end)
+				+ (if ($f[9] // "") != "" then {"masque_path": $f[9]} else {} end)
+				+ (if ($f[16] // "") != "" then {"masque_pcs": $f[16]} else {} end)
+				+ (if ($f[17] // "") != "" then {"masque_vcn": $f[17]} else {} end)
+				+ (if $f[4] == "warp" then
+					{"masque_warp_privkey": (($f[12] // "") | @base64), "masque_warp_pubkey": ($f[13] // ""), "masque_local_addr": ($f[14] // "")}
+				   else
+					({"masque_ip_stack": (if ($f[15] // "") != "" then $f[15] else "dual" end)}
+					 + (if ($f[10] // "") != "" then {"masque_user": $f[10]} else {} end)
+					 + (if ($f[11] // "") != "" then {"masque_pass": ($f[11] | @base64)} else {} end))
+				   end)
+				+ meta_obj)
+			  else empty end
+		' >> "${tmp_l3}" 2>/dev/null || true
+	fi
+
+	# Propagate subscription profile metadata onto URI-parsed L3 nodes as well
+	if [ -s "${tmp_l3}" ] && [ -n "${SUB_ACTIVE_PROFILE_ID:-}${SUB_SOURCE_SCOPE:-}${SUB_AIRPORT_IDENTITY:-}${SUB_LINK_HASH:-}" ]; then
+		run jq -c \
+			--arg profile_id "${SUB_ACTIVE_PROFILE_ID:-}" \
+			--arg source_scope "${SUB_SOURCE_SCOPE:-}" \
+			--arg airport_id "${SUB_AIRPORT_IDENTITY:-}" \
+			--arg url_hash "${SUB_LINK_HASH:-}" '
+			(if $profile_id != "" and (._profile_id // "") == "" then ._profile_id = $profile_id else . end)
+			| (if $source_scope != "" and (._source_scope // "") == "" then ._source_scope = $source_scope else . end)
+			| (if $airport_id != "" and (._airport_identity // "") == "" then ._airport_identity = $airport_id else . end)
+			| (if $url_hash != "" and (._source_url_hash // "") == "" then ._source_url_hash = $url_hash else . end)
+		' "${tmp_l3}" > "${tmp_l3}.meta" 2>/dev/null && mv -f "${tmp_l3}.meta" "${tmp_l3}" || rm -f "${tmp_l3}.meta"
+	fi
+
+	# Apply keyword filters when caller relies on tool_can_filter=1 (so L3 nodes respect KEY_WORDS_1/KEY_WORDS_2)
+	if [ -s "${tmp_l3}" ] && [ "${apply_filter}" = "1" ] && type sub_filter_fancyss_jsonl_file >/dev/null 2>&1; then
+		if sub_filter_fancyss_jsonl_file "${tmp_l3}" "${tmp_l3}.filt" >/dev/null 2>&1; then
+			mv -f "${tmp_l3}.filt" "${tmp_l3}"
+		else
+			rm -f "${tmp_l3}.filt"
+		fi
+	fi
+
+	if [ -s "${tmp_l3}" ]; then
+		if [ -s "${out_jsonl}" ]; then
+			# Avoid duplicating type=10 nodes if native sub-tool already emitted them
+			run jq -nc --slurpfile existing "${out_jsonl}" --slurpfile extra "${tmp_l3}" '
+				($existing | map(select((.type // "") == "10") | "\(.name // "")\u001f\(.server // "")\u001f\(.port // "")")) as $seen
+				| ($existing + ($extra | map(select(("\(.name // "")\u001f\(.server // "")\u001f\(.port // "")" as $k | ($seen | index($k)) == null)))))
+				| .[]
+			' 2>/dev/null > "${tmp_l3}.merged" && mv -f "${tmp_l3}.merged" "${out_jsonl}" || cat "${tmp_l3}" >> "${out_jsonl}"
+		else
+			mv -f "${tmp_l3}" "${out_jsonl}"
+		fi
+	fi
+	rm -f "${tmp_l3}" "${tmp_l3}.merged" "${tmp_l3}.meta" "${tmp_l3}.filt" >/dev/null 2>&1 || true
+	return 0
+}
+
 get_fancyss_running_status(){
 	local STATUS_1=$(dbus get ss_basic_enable 2>/dev/null)
 	local STATUS_2=$(iptables --t nat -S|grep SHADOWSOCKS|grep -w "3333" 2>/dev/null)
@@ -8811,8 +9398,18 @@ get_online_rule_now(){
 			read NODE_NU_RAW NODE_NU_SS NODE_NU_SR NODE_NU_VM NODE_NU_VL NODE_NU_TJ NODE_NU_H2 NODE_NU_TC NODE_NU_NV NODE_NU_AT NODE_NU_TT <<-EOF
 			$(sub_collect_protocol_counts_from_summary "${SUB_TOOL_PARSE_SUMMARY_FILE_CURRENT}" "${pkg_type}")
 			EOF
+			if [ -s "${ONLINE_PARSED_FILE}" ];then
+				local _parsed_total=$(wc -l < "${ONLINE_PARSED_FILE}" 2>/dev/null | tr -d ' ')
+				[ -n "${_parsed_total}" ] || _parsed_total=0
+				if [ "${NODE_NU_TT:-0}" -lt "${_parsed_total}" ] 2>/dev/null;then
+					NODE_NU_TT="${_parsed_total}"
+				fi
+				if [ "${NODE_NU_RAW:-0}" -lt "${NODE_NU_TT:-0}" ] 2>/dev/null;then
+					NODE_NU_RAW="${NODE_NU_TT}"
+				fi
+			fi
 			if [ "${NODE_NU_TT}" = "0" ] && [ "${NODE_NU_RAW}" = "0" ];then
-				echo_date "⚠️订阅中不包含任何ss/ssr/vmess/vless/trojan/hysteria2/tuic/naive/anytls节点，退出！"
+				echo_date "⚠️订阅中不包含任何ss/ssr/vmess/vless/trojan/hysteria2/tuic/naive/anytls/wg/masque节点，退出！"
 				return 1
 			fi
 			if [ -f "${SUB_TOOL_PARSE_SUMMARY_FILE_CURRENT}" ];then
@@ -8834,7 +9431,7 @@ get_online_rule_now(){
 		$(sub_collect_protocol_counts_from_decoded_file "${DIR}/sub_file_decode_${SUB_LINK_HASH:0:4}.txt" "${pkg_type}")
 		EOF
 		if [ "${NODE_NU_TT}" = "0" ] && [ "${NODE_NU_RAW}" = "0" ];then
-			echo_date "⚠️订阅中不包含任何ss/ssr/vmess/vless/trojan/hysteria2/tuic/naive/anytls节点，退出！"
+			echo_date "⚠️订阅中不包含任何ss/ssr/vmess/vless/trojan/hysteria2/tuic/naive/anytls/wg/masque节点，退出！"
 			return 1
 		fi
 		sub_log_protocol_counts "${NODE_NU_RAW}" "${NODE_NU_SS}" "${NODE_NU_SR}" "${NODE_NU_VM}" "${NODE_NU_VL}" "${NODE_NU_TJ}" "${NODE_NU_H2}" "${NODE_NU_TC}" "${NODE_NU_NV}" "${NODE_NU_AT}" "${NODE_NU_TT}" "${pkg_type}" || return 1
@@ -8889,6 +9486,12 @@ get_online_rule_now(){
 				else
 					echo_date "⛔当前为lite版本，跳过AnyTLS节点！"
 				fi
+				;;
+			wg|wireguard)
+				add_l3_wg_node "${node_info}" 1
+				;;
+			masque)
+				add_l3_masque_node "${node_info}" 1
 				;;
 			*)
 				if [ -n "${node_type}" ];then
@@ -9253,20 +9856,40 @@ subscribe_failed(){
 	#echo ""
 }
 
-# 添加ss:// ssr:// vmess:// vless:// trojan:// hysteria2:// hy2:// tuic:// naive+https:// naive+quic:// anytls://离线节点
+# 添加ss:// ssr:// vmess:// vless:// trojan:// hysteria2:// hy2:// tuic:// naive+https:// naive+quic:// anytls:// wg:// wireguard:// masque://离线节点
 start_offline_update() {
 	echo_date "==================================================================="
-	echo_date "ℹ️通过ss/ssr/vmess/vless/trojan/hysteria2/tuic/naive/anytls链接添加节点..."
+	echo_date "ℹ️通过ss/ssr/vmess/vless/trojan/hysteria2/tuic/naive/anytls/wg/masque链接添加节点..."
 	mkdir -p $DIR
 	rm -rf $DIR/*
 	UNSUPPORTED_PROTO_LOG_FILE="${DIR}/unsupported_proto_offline.txt"
-	local nodes=$(dbus get ss_base64_links | base64 -d | urldecode)
+	local raw_links_file="${DIR}/offline_links_raw.txt"
+	dbus get ss_base64_links | base64 -d | tr -d '\r' > "${raw_links_file}" 2>/dev/null
 	local pkg_type=$(dbus get ss_basic_pkg_type)
 	[ -n "${pkg_type}" ] || pkg_type=$(cat /koolshare/webs/Module_shadowsocks.asp | tr -d '\r' | grep -Eo "PKG_TYPE=.+"|awk -F "=" '{print $2}'|sed 's/"//g')
-	for node in $nodes
+	local raw_line="" node="" node_type="" node_info=""
+	while IFS= read -r raw_line || [ -n "${raw_line}" ]
 	do
-		local node_type=$(sub_uri_scheme "${node}")
-		local node_info=$(sub_uri_body "${node}")
+		raw_line="$(printf '%s' "${raw_line}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+		[ -n "${raw_line}" ] || continue
+		node_type=$(sub_uri_scheme "${raw_line}")
+		case "${node_type}" in
+		wg|wireguard)
+			# Preserve literal '+', '%20', and '/*/*/' for single-pass RFC 3986 decoding inside add_l3_wg_node.
+			node_info=$(sub_uri_body "${raw_line}")
+			add_l3_wg_node "${node_info}" 2
+			continue
+			;;
+		masque)
+			# Preserve literal '+', '%20', and '/*/*/' for single-pass RFC 3986 decoding inside add_l3_masque_node.
+			node_info=$(sub_uri_body "${raw_line}")
+			add_l3_masque_node "${node_info}" 2
+			continue
+			;;
+		esac
+		node="$(printf '%s' "${raw_line}" | urldecode)"
+		node_type=$(sub_uri_scheme "${node}")
+		node_info=$(sub_uri_body "${node}")
 		case $node_type in
 		ss)
 			add_ss_node "${node_info}" 2
@@ -9319,7 +9942,8 @@ start_offline_update() {
 			continue
 			;;
 		esac
-	done
+	done < "${raw_links_file}"
+	rm -f "${raw_links_file}" >/dev/null 2>&1 || true
 	dbus remove ss_base64_links
 	echo_date "-------------------------------------------------------------------"
 	if [ -f "${DIR}/offline_node_new.txt" ];then

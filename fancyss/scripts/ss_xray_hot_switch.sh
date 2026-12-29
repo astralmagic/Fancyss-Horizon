@@ -211,7 +211,7 @@ hot_switch_node_eligible() {
 	if type fss_get_node_field_plain >/dev/null 2>&1; then
 		node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null || true)"
 		case "${node_type}" in
-		0|3|4|5|8)
+		0|3|4|5|8|10)
 			;;
 		*)
 			return 1
@@ -493,7 +493,20 @@ hot_switch_extract_outbound_addr() {
 	local outbound_file="$1"
 
 	[ -s "${outbound_file}" ] || return 0
-	run jq -r '[.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // empty' "${outbound_file}" 2>/dev/null
+	run jq -r '
+		def endpoint_host($raw):
+			if (($raw | type) != "string") or $raw == "" then ""
+			elif ($raw | startswith("[")) then
+				(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::[0-9]+)?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; "")))
+			elif ($raw | test("^[^:]+:[0-9]+$")) then ($raw | sub(":[0-9]+$"; ""))
+			else $raw end;
+		[
+			.settings.vnext[]?.address,
+			.settings.servers[]?.address,
+			.settings.address,
+			(.settings.peers[]?.endpoint // empty | endpoint_host(.))
+		] | map(select(type == "string" and length > 0)) | .[0] // empty
+	' "${outbound_file}" 2>/dev/null
 }
 
 hot_switch_collect_unlisted_domain() {
@@ -603,6 +616,12 @@ hot_switch_normalize_outbound_file() {
 			.streamSettings = ((.streamSettings // {}) | if type == "object" then . else {} end)
 			| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $dp})
 			| (if (.proxySettings | type) == "object" and ((.proxySettings.tag // "") == "") then del(.proxySettings.tag) else . end)
+			| (if (.protocol // "") == "wireguard" then
+				.settings = ((.settings // {}) | if type == "object" then . else {} end)
+				| .settings.noKernelTun = true
+			else
+				.
+			end)
 		else
 			if (.streamSettings.sockopt | type) == "object" then
 				del(.streamSettings.sockopt.dialerProxy)
@@ -633,8 +652,14 @@ hot_switch_normalize_outbound_file() {
 			.
 		end)
 		| (if $tag != "" then .tag = $tag else . end)
-		| tojson,
-		  ([.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address] | map(select(type == "string" and length > 0)) | .[0] // ""),
+		| def endpoint_host($raw):
+			if (($raw | type) != "string") or $raw == "" then ""
+			elif ($raw | startswith("[")) then
+				(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::[0-9]+)?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; "")))
+			elif ($raw | test("^[^:]+:[0-9]+$")) then ($raw | sub(":[0-9]+$"; ""))
+			else $raw end;
+		tojson,
+		  ([.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address, (.settings.peers[]?.endpoint // empty | endpoint_host(.))] | map(select(type == "string" and length > 0)) | .[0] // ""),
 		  (.protocol // ""),
 		  (if .protocol == "shadowsocks" then .settings.servers[0].method // "" else "" end),
 		  (if .protocol == "shadowsocks" then .settings.servers[0].password // "" else "" end)
@@ -883,6 +908,25 @@ hot_switch_single_node() {
 		hot_switch_log "目标节点 #${target_id} 不满足无重启热切条件（非 Xray 核心、自定义多出站/复杂 JSON 或依赖 helper），降级重载。"
 		return 1
 	}
+	if type fss_node_is_l3_tunnel >/dev/null 2>&1 && type fss_node_l3_has_v6 >/dev/null 2>&1; then
+		local _hs_v6_en="${ss_basic_proxy_ipv6:-}"
+		if [ -z "${_hs_v6_en}" ] && type dbus >/dev/null 2>&1; then
+			_hs_v6_en="$(dbus get ss_basic_proxy_ipv6 2>/dev/null || true)"
+		fi
+		if [ "${_hs_v6_en}" = "1" ]; then
+			local _hs_v6_mode="${ss_basic_proxy_ipv6_outbound:-}"
+			if type get_ipv6_proxy_outbound_mode >/dev/null 2>&1; then
+				_hs_v6_mode="$(get_ipv6_proxy_outbound_mode 2>/dev/null || printf '%s' "${_hs_v6_mode:-follow}")"
+			elif [ -z "${_hs_v6_mode}" ] && type dbus >/dev/null 2>&1; then
+				_hs_v6_mode="$(dbus get ss_basic_proxy_ipv6_outbound 2>/dev/null || true)"
+			fi
+			[ -n "${_hs_v6_mode}" ] || _hs_v6_mode="follow"
+			if [ "${_hs_v6_mode}" = "follow" ] && fss_node_is_l3_tunnel "${target_id}" && ! fss_node_l3_has_v6 "${target_id}"; then
+				hot_switch_log "❌D4 IPv6 隧道地址预检阻断 (L3_NO_V6_LOCAL_ADDR)：目标单节点 #${target_id} 为纯 IPv4 L3 隧道，无法承接 IPv6 跟随流量，降级重载拦截。"
+				return 1
+			fi
+		fi
+	fi
 
 	# 在子 shell 中管理 umask 077 私有事务目录与 Fail-Closed 回滚 trap；备份含节点凭据。
 	(

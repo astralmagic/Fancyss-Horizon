@@ -17,8 +17,8 @@
 	var FAMILIES = ['4', '6', 'both'];
 	var STATUSES = ['ok', 'unchanged', 'changed', 'paused', 'blocked', 'unknown'];
 	var REPAIR_ACTIONS = ['retain', 'replace', 'local', 'pause'];
-	var FULL_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9];
-	var LITE_TYPES = [0, 1, 3, 4, 5, 8];
+	var FULL_TYPES = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10];
+	var LITE_TYPES = [0, 1, 3, 4, 5, 8, 10];
 	var LOSS_REASONS = ['CAPABILITY_LOSS', 'ACTIVE_UNSUPPORTED'];
 	var ENVELOPE_KEYS = ['v', 'method', 'kind', 'data'];
 	var FAULT_KEYS = ['code', 'path', 'retry', 'writes', 'requestId', 'expected', 'observed'];
@@ -84,10 +84,10 @@
 	}
 	function sensKeyText(s) {
 		var parts = nstr(s).toLowerCase().split(/[^a-z0-9]+/).filter(function(x) { return x.length > 0; });
-		var exact = ['password', 'passwd', 'pass', 'passphrase', 'secret', 'token', 'uuid', 'apikey', 'privatekey', 'privkey'];
+		var exact = ['password', 'passwd', 'pass', 'passphrase', 'secret', 'token', 'uuid', 'apikey', 'privatekey', 'privkey', 'psk', 'preshared', 'fmpass', 'finalmask'];
 		for (var i = 0; i < parts.length; i++) {
 			var p = parts[i];
-			if (includes(exact, p) || /password$|passwd$|passphrase$|secret$|uuid$|token$|apikey$/.test(p)) return true;
+			if (includes(exact, p) || /password$|passwd$|passphrase$|secret$|uuid$|token$|apikey$|privkey$|preshared$/.test(p)) return true;
 		}
 		return false;
 	}
@@ -120,6 +120,69 @@
 		return false;
 	}
 
+	function l3AddrListHasV6(raw) {
+		var items = nstr(raw).split(/[,;\s]+/);
+		for (var i = 0; i < items.length; i++) {
+			var s = items[i].replace(/\/[0-9]+$/, '').replace(/^\s+|\s+$/g, '');
+			if (s.indexOf(':') !== -1 && /^[0-9A-Fa-f:.]+$/.test(s)) return true;
+		}
+		return false;
+	}
+
+	function l3MetaForNode(n, extras) {
+		var node = isObj(n) ? n : {};
+		var loc = node.locator !== undefined && node.locator !== null ? String(node.locator) : '';
+		var ex = (loc && isObj(extras) && isObj(extras[loc])) ? extras[loc] : {};
+		var tn = normType(node.type);
+		var customProto = nstr(alt(mget(ex, 'customL3Proto'), mget(node, 'customL3Proto'))).toLowerCase();
+		var isL3 = (tn === 10) || customProto === 'wireguard' || customProto === 'masque';
+		if (!isL3) {
+			return {isL3: false, proto: null, masqueMode: null, masqueAlpn: null, requiresUdpFront: false, v6Ready: true, mtu: null, hasFinalMask: false};
+		}
+		var proto = (tn === 10)
+			? (nstr(alt(mget(ex, 'l3Proto'), alt(mget(node, 'l3_proto'), mget(node, 'l3Proto')))).toLowerCase() || 'wireguard')
+			: customProto;
+		if (proto !== 'masque') proto = 'wireguard';
+		var mMode = proto === 'masque' ? (nstr(alt(mget(ex, 'masqueMode'), alt(mget(node, 'masque_mode'), mget(node, 'masqueMode')))).toLowerCase() || 'standard') : null;
+		var mAlpn = proto === 'masque' ? (nstr(alt(mget(ex, 'masqueAlpn'), alt(mget(node, 'masque_alpn'), mget(node, 'masqueAlpn')))).toLowerCase() || 'h3') : null;
+		var reqUdp = proto === 'wireguard' || (proto === 'masque' && mAlpn !== 'h2');
+		var v6Ready = true;
+		if (own(ex, 'l3V6Ready') && typeof ex.l3V6Ready === 'boolean') {
+			v6Ready = ex.l3V6Ready;
+		} else if (own(node, 'l3V6Ready') && typeof node.l3V6Ready === 'boolean') {
+			v6Ready = node.l3V6Ready;
+		} else if (tn === 10) {
+			if (proto === 'masque') {
+				if (mMode === 'warp') {
+					var mAddr = alt(mget(ex, 'masqueLocalAddr'), alt(mget(node, 'masque_local_addr'), mget(node, 'masqueLocalAddr')));
+					v6Ready = (mAddr !== null && mAddr !== undefined && nstr(mAddr) !== '') ? l3AddrListHasV6(mAddr) : false;
+				} else {
+					var mStack = nstr(alt(mget(ex, 'masqueIpStack'), alt(mget(node, 'masque_ip_stack'), mget(node, 'masqueIpStack')))).toLowerCase();
+					if (mStack === 'v4only') v6Ready = false;
+				}
+			} else {
+				var wAddr = alt(mget(ex, 'wgLocalAddr'), alt(mget(node, 'wg_local_addr'), mget(node, 'wgLocalAddr')));
+				v6Ready = (wAddr !== null && wAddr !== undefined && nstr(wAddr) !== '') ? l3AddrListHasV6(wAddr) : false;
+			}
+		}
+		var mtuRaw = alt(mget(ex, 'wgMtu'), alt(mget(node, 'wg_mtu'), mget(node, 'wgMtu')));
+		var mtu = (mtuRaw !== null && mtuRaw !== undefined && /^[0-9]+$/.test(nstr(mtuRaw))) ? parseInt(nstr(mtuRaw), 10) : null;
+		var fmMode = nstr(alt(mget(ex, 'wgFmMode'), alt(mget(node, 'wg_fm_mode'), mget(node, 'wgFmMode')))).toLowerCase();
+		var hasFm = ex.l3HasFm === true || node.l3HasFm === true ||
+			(proto === 'wireguard' && fmMode !== '' && fmMode !== '0') ||
+			nstr(alt(mget(node, 'l3_finalmask_json'), mget(node, 'l3FinalmaskJson'))) !== '';
+		return {
+			isL3: true,
+			proto: proto,
+			masqueMode: mMode,
+			masqueAlpn: mAlpn,
+			requiresUdpFront: reqUdp,
+			v6Ready: v6Ready,
+			mtu: mtu,
+			hasFinalMask: hasFm
+		};
+	}
+
 	function capForType(t, obfs0, ed, au, useJson0) {
 		var obfs = alt(obfs0, '').toString();
 		var tn = normType(t);
@@ -132,7 +195,7 @@
 			var res = {
 				save: true,
 				run: true,
-				shunt: (tn === 0 && ssOk) || includes([3, 4, 5, 8], tn),
+				shunt: (tn === 0 && ssOk) || includes([3, 4, 5, 8, 10], tn),
 				front: (tn === 0 && ssOk) || includes([3, 4, 5, 8], tn),
 				udp: tn === 6 ? false : (tn === 9 ? au === '1' : true),
 				share: !customJson,
@@ -145,7 +208,7 @@
 
 	function capabilityMatrix(ed, au) {
 		var out = {};
-		[0, 1, 3, 4, 5, 6, 7, 8, 9].forEach(function(t) {
+		[0, 1, 3, 4, 5, 6, 7, 8, 9, 10].forEach(function(t) {
 			out[String(t)] = capForType(t, '0', ed, au);
 		});
 		return out;
@@ -153,7 +216,11 @@
 
 	function nodeCap(n, extras, ed, au) {
 		var ex = mget(extras, String(n.locator)) || {};
-		return capForType(n.type === undefined ? null : n.type, alt(mget(ex, 'ssObfs'), ''), ed, au, isUseJson(n) || isUseJson(ex));
+		var cap = capForType(n.type === undefined ? null : n.type, alt(mget(ex, 'ssObfs'), ''), ed, au, isUseJson(n) || isUseJson(ex));
+		if (l3MetaForNode(n, extras).isL3) {
+			cap.front = false;
+		}
+		return cap;
 	}
 	function frontCapAt(g, loc) {
 		return nodeCap(g.byLoc[String(loc)] || {type: null}, g.extras, g.edition, g.anytlsUdp).front;
@@ -381,6 +448,7 @@
 				return {code: 'IDENTITY_MISMATCH', seq: seq, cycle: []};
 			}
 			if (cn.state !== null && cn.state !== undefined && cn.state !== 'ready') return {code: 'FRONT_PENDING', seq: seq, cycle: []};
+			if (l3MetaForNode(cn, g.extras).isL3) return {code: 'L3_FRONT_DISALLOWED', seq: seq, cycle: []};
 			seq.push(cur);
 			if (seq.length > 8) return {code: 'CHAIN_DEPTH', seq: seq.slice(0, 8), cycle: []};
 			var exC = mget(g.extras, String(cur)) || {};
@@ -1528,6 +1596,8 @@
 		createRefsAdapter: createRefsAdapter,
 		capForType: capForType,
 		nodeCap: nodeCap,
+		l3MetaForNode: l3MetaForNode,
+		l3AddrListHasV6: l3AddrListHasV6,
 		capabilityMatrix: capabilityMatrix,
 		repairOptions: repairOptions,
 		expandNodeChain: expandNodeChain,

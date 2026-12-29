@@ -120,6 +120,7 @@ jobs:
           python3 tests/test_acl_three_match_modes.py -v
           python3 tests/test_dualstack_game_dns_hijack.py -v
           python3 tests/test_shunt_probe.py -v
+          python3 tests/test_l3_tunnel.py -v
           python3 tests/test_m0_internal.py -v
 
       - name: Check lazy node environment derivation
@@ -562,6 +563,9 @@ jobs:
               python3 tests/test_fss4_dns.py -v
               FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
               FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox python3 tests/test_fss4_dns.py -v
+              node tests/fss4_l3_tunnel.js
+              FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_l3_tunnel.js
+              FSS4_BUSYBOX_APPLETS=1 FSS_TEST_BUSYBOX=/usr/bin/busybox node tests/fss4_l3_tunnel.js
               ;;
             change-txn-drafts)
               python3 tests/test_fss4_change_preview.py -v

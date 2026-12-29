@@ -53,6 +53,10 @@ class Candidate(unittest.TestCase):
         ids.update(k for pair in pairs for k in pair)
         with patch.dict(gate.LEGACY, full=gate.digest(sorted(ids))):
             self.assertEqual(len(gate.legacy_pairs(ids, pairs, 'full')), 90)
+            l3_extra = [['ss_basic_l3_f%d' % n, 'ss_node_table_l3_f%d' % n] for n in range(28)]
+            self.assertEqual(len(gate.legacy_pairs(ids, pairs + l3_extra, 'full')), 90)
+            with self.assertRaisesRegex(ValueError, 'L3 synonym drift'):
+                gate.legacy_pairs(ids, pairs + [['ss_basic_extra_x', 'ss_node_table_extra_x']], 'full')
             with self.assertRaisesRegex(ValueError, 'ID drift'):
                 gate.legacy_pairs((ids - {'ss_basic_mode'}) | {'unexpected'}, pairs, 'full')
             with self.assertRaisesRegex(ValueError, 'synonym drift'):

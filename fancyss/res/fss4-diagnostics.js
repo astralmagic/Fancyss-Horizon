@@ -234,5 +234,23 @@
         }
         return {run:run,cancel:function() { if (active) active.cancel(); }};
     }
-    return {terminalSummary:terminalSummary,browserControl:browserControl,routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, inspectBoth:inspectBoth, aggregate:aggregate, session:session};
+    function egressProfile(node, extras, chainPath) {
+        var prof = (Routes && typeof Routes.egressProfile === 'function')
+            ? Routes.egressProfile(node || {type: null}, extras || {}, chainPath || [])
+            : {carrier: 'l4_proxy', protocolLabel: 'L4 TCP/UDP Proxy', transportLayer: 'L4 TCP/UDP', eliminatesRttScissors: false, requiresUdpFront: false, v6Ready: true, chained: Array.isArray(chainPath) && chainPath.length > 1};
+        return {
+            carrier: prof.carrier,
+            protocolLabel: prof.protocolLabel,
+            transportLayer: prof.transportLayer,
+            eliminatesRttScissors: Boolean(prof.eliminatesRttScissors),
+            requiresUdpFront: Boolean(prof.requiresUdpFront),
+            v6Ready: Boolean(prof.v6Ready),
+            chained: Boolean(prof.chained),
+            summaryText: prof.eliminatesRttScissors
+                ? ('L3 IP 隧道（消除 TCP/TLS RTT 剪刀差） · ' + prof.protocolLabel)
+                : ('L4 TCP/UDP 代理（存在 TCP/TLS RTT 剪刀差） · ' + prof.protocolLabel),
+            hardwareNote: '实机抓包验证 RTT_TCP 与 RTT_TLS 差值需在物理路由器执行'
+        };
+    }
+    return {terminalSummary:terminalSummary,browserControl:browserControl,routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, inspectBoth:inspectBoth, aggregate:aggregate, session:session, egressProfile:egressProfile};
 }));

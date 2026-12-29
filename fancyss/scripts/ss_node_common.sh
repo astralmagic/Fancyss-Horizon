@@ -30,6 +30,12 @@ naive_pass
 v2ray_json
 xray_json
 tuic_json
+l3_finalmask_json
+wg_secret_key
+wg_preshared_key
+wg_fm_pass
+masque_pass
+masque_warp_privkey
 "
 
 FSS_NODE_RUNTIME_FIELDS="
@@ -1588,6 +1594,37 @@ fss_prune_node_json() {
 				or $k == "anytls_pass"
 				or $k == "anytls_sni"
 				or $k == "anytls_ai"
+			elif $type == "10" then
+				$k == "server"
+				or $k == "port"
+				or $k == "l3_proto"
+				or $k == "l3_domain_strategy"
+				or $k == "l3_remote_dns"
+				or $k == "l3_finalmask_json"
+				or $k == "wg_secret_key"
+				or $k == "wg_public_key"
+				or $k == "wg_preshared_key"
+				or $k == "wg_local_addr"
+				or $k == "wg_reserved"
+				or $k == "wg_mtu"
+				or $k == "wg_keepalive"
+				or $k == "wg_no_kernel_tun"
+				or $k == "wg_fm_mode"
+				or $k == "wg_fm_pass"
+				or $k == "masque_mode"
+				or $k == "masque_alpn"
+				or $k == "masque_sni"
+				or $k == "masque_fingerprint"
+				or $k == "masque_pcs"
+				or $k == "masque_vcn"
+				or $k == "masque_host"
+				or $k == "masque_path"
+				or $k == "masque_user"
+				or $k == "masque_pass"
+				or $k == "masque_warp_privkey"
+				or $k == "masque_warp_pubkey"
+				or $k == "masque_local_addr"
+				or $k == "masque_ip_stack"
 			else
 				false
 			end;
@@ -1980,7 +2017,7 @@ fss_migrate_legacy_nodes() {
 	else
 		fss_report_progress "${progress_cb}" "阶段2/4：未检测到可用 node-tool，回退 shell 迁移流程..."
 	fi
-	if [ -n "${node_tool}" ] && ! fss_legacy_nodes_have_xhttp_h3; then
+	if [ -n "${node_tool}" ] && ! fss_legacy_nodes_have_xhttp_h3 && ! fss_legacy_nodes_have_l3_tunnel; then
 		fss_report_progress "${progress_cb}" "阶段2/4：使用 node-tool 快速迁移旧版节点数据..."
 		fss_clear_v2_nodes >/dev/null 2>&1 || true
 		dbus set fss_data_migrating=1
@@ -2353,6 +2390,8 @@ fss_legacy_node_dump_to_v2_tsv() {
 				$k == "hy2_server" or $k == "hy2_port" or $k == "hy2_hop_interval" or $k == "hy2_pass" or $k == "hy2_up" or $k == "hy2_dl" or $k == "hy2_obfs" or $k == "hy2_obfs_pass" or $k == "hy2_sni" or $k == "hy2_pcs" or $k == "hy2_vcn" or $k == "hy2_ai" or $k == "hy2_tfo" or $k == "hy2_cg"
 			elif $type == "9" then
 				$k == "anytls_server" or $k == "anytls_port" or $k == "anytls_pass" or $k == "anytls_sni" or $k == "anytls_ai"
+			elif $type == "10" then
+				$k == "server" or $k == "port" or $k == "l3_proto" or $k == "l3_domain_strategy" or $k == "l3_remote_dns" or $k == "l3_finalmask_json" or $k == "wg_secret_key" or $k == "wg_public_key" or $k == "wg_preshared_key" or $k == "wg_local_addr" or $k == "wg_reserved" or $k == "wg_mtu" or $k == "wg_keepalive" or $k == "wg_no_kernel_tun" or $k == "wg_fm_mode" or $k == "wg_fm_pass" or $k == "masque_mode" or $k == "masque_alpn" or $k == "masque_sni" or $k == "masque_fingerprint" or $k == "masque_pcs" or $k == "masque_vcn" or $k == "masque_host" or $k == "masque_path" or $k == "masque_user" or $k == "masque_pass" or $k == "masque_warp_privkey" or $k == "masque_warp_pubkey" or $k == "masque_local_addr" or $k == "masque_ip_stack"
 			else
 				false
 			end;
@@ -2365,7 +2404,13 @@ fss_legacy_node_dump_to_v2_tsv() {
 			or $key == "naive_pass"
 			or $key == "v2ray_json"
 			or $key == "xray_json"
-			or $key == "tuic_json";
+			or $key == "tuic_json"
+			or $key == "l3_finalmask_json"
+			or $key == "wg_secret_key"
+			or $key == "wg_preshared_key"
+			or $key == "wg_fm_pass"
+			or $key == "masque_pass"
+			or $key == "masque_warp_privkey";
 		def decode_value($key; $value):
 			if is_b64_field($key) and ($value != "" and $value != null) then
 				try ($value | @base64d) catch $value
@@ -2405,6 +2450,17 @@ fss_legacy_node_dump_to_v2_tsv() {
 				.naive_prot = (if ((.naive_prot // "") == "") then "https" else .naive_prot end)
 			elif $type == "8" then
 				.hy2_obfs = (if ((.hy2_obfs // "") == "") then "0" else .hy2_obfs end)
+			elif $type == "10" then
+				.l3_proto = (if ((.l3_proto // "") == "") then "wireguard" else .l3_proto end)
+				| .l3_domain_strategy = (if ((.l3_domain_strategy // "") == "") then "ForceIP" else .l3_domain_strategy end)
+				| .wg_mtu = (if ((.wg_mtu // "") == "") then "1280" else .wg_mtu end)
+				| .wg_keepalive = (if ((.wg_keepalive // "") == "") then "25" else .wg_keepalive end)
+				| .wg_no_kernel_tun = (if ((.wg_no_kernel_tun // "") == "0") then "0" else "1" end)
+				| .wg_fm_mode = (if ((.wg_fm_mode // "") == "") then "0" else .wg_fm_mode end)
+				| .masque_mode = (if ((.masque_mode // "") == "") then "standard" else .masque_mode end)
+				| .masque_alpn = (if ((.masque_alpn // "") == "") then "h3" else .masque_alpn end)
+				| .masque_fingerprint = (if ((.masque_fingerprint // "") == "") then "chrome" else .masque_fingerprint end)
+				| .masque_ip_stack = (if ((.masque_ip_stack // "") == "") then "dual" else .masque_ip_stack end)
 			else
 				.
 			end;
@@ -2509,6 +2565,12 @@ fss_node_legacy_to_v2_json() {
 							or .key == "v2ray_json"
 							or .key == "xray_json"
 							or .key == "tuic_json"
+							or .key == "l3_finalmask_json"
+							or .key == "wg_secret_key"
+							or .key == "wg_preshared_key"
+							or .key == "wg_fm_pass"
+							or .key == "masque_pass"
+							or .key == "masque_warp_privkey"
 						)
 						and (.value != "" and .value != null)
 					)
@@ -2574,6 +2636,17 @@ fss_node_legacy_to_v2_json() {
 				.naive_prot = (if ((.naive_prot // "") == "") then "https" else .naive_prot end)
 			elif $type == "8" then
 				.hy2_obfs = (if ((.hy2_obfs // "") == "") then "0" else .hy2_obfs end)
+			elif $type == "10" then
+				.l3_proto = (if ((.l3_proto // "") == "") then "wireguard" else .l3_proto end)
+				| .l3_domain_strategy = (if ((.l3_domain_strategy // "") == "") then "ForceIP" else .l3_domain_strategy end)
+				| .wg_mtu = (if ((.wg_mtu // "") == "") then "1280" else .wg_mtu end)
+				| .wg_keepalive = (if ((.wg_keepalive // "") == "") then "25" else .wg_keepalive end)
+				| .wg_no_kernel_tun = (if ((.wg_no_kernel_tun // "") == "0") then "0" else "1" end)
+				| .wg_fm_mode = (if ((.wg_fm_mode // "") == "") then "0" else .wg_fm_mode end)
+				| .masque_mode = (if ((.masque_mode // "") == "") then "standard" else .masque_mode end)
+				| .masque_alpn = (if ((.masque_alpn // "") == "") then "h3" else .masque_alpn end)
+				| .masque_fingerprint = (if ((.masque_fingerprint // "") == "") then "chrome" else .masque_fingerprint end)
+				| .masque_ip_stack = (if ((.masque_ip_stack // "") == "") then "dual" else .masque_ip_stack end)
 			else
 				.
 			end;
@@ -2688,8 +2761,8 @@ fss_node_v2_to_legacy_script_lines() {
 	printf '%s' "${node_json}" | jq -r --arg idx "${node_index}" '
 		def is_runtime: . == "server_ip" or . == "latency" or . == "ping";
 		def is_bool: . == "v2ray_use_json" or . == "v2ray_mux_enable" or . == "v2ray_network_security_ai" or . == "v2ray_network_security_alpn_h2" or . == "v2ray_network_security_alpn_http" or . == "xray_use_json" or . == "xray_network_security_ai" or . == "xray_network_security_alpn_h2" or . == "xray_network_security_alpn_h3" or . == "xray_network_security_alpn_http" or . == "xray_show" or . == "trojan_ai" or . == "trojan_tfo" or . == "hy2_ai" or . == "hy2_tfo" or . == "anytls_ai";
-		def is_b64: . == "password" or . == "naive_pass" or . == "v2ray_json" or . == "xray_json" or . == "tuic_json";
-		def need_compact_json: . == "v2ray_json" or . == "xray_json" or . == "tuic_json";
+		def is_b64: . == "password" or . == "naive_pass" or . == "v2ray_json" or . == "xray_json" or . == "tuic_json" or . == "l3_finalmask_json" or . == "wg_secret_key" or . == "wg_preshared_key" or . == "wg_fm_pass" or . == "masque_pass" or . == "masque_warp_privkey";
+		def need_compact_json: . == "v2ray_json" or . == "xray_json" or . == "tuic_json" or . == "l3_finalmask_json";
 		def compact_json_string: try (fromjson | tojson) catch .;
 		to_entries[]
 		| select(.key | startswith("_") | not)
@@ -3362,6 +3435,90 @@ fss_legacy_nodes_have_xhttp_h3() {
 	dbus list ssconf_basic_xray_network_security_alpn_h3_ 2>/dev/null | awk -F '=' '$2 == "1" { found = 1 } END { exit !found }'
 }
 
+fss_legacy_nodes_have_l3_tunnel() {
+	dbus list ssconf_basic_type_ 2>/dev/null | awk -F '=' '$2 == "10" { found = 1; exit } END { exit !found }'
+}
+
+fss_l3_tunnel_ids() {
+	local cache="${FSS_L3_TUNNEL_CACHE_FILE:-/tmp/ss_l3_tunnel.ids}"
+	local ts="" cached_ts="" jq_bin="" matches="" tmp=""
+
+	ts=$(fss_get_node_config_ts) || return 1
+	if [ "${ts}" != "0" ] && [ -s "${cache}" ]; then
+		{
+			IFS= read -r cached_ts
+			if [ "${cached_ts}" = "${ts}" ]; then
+				cat
+				return $?
+			fi
+		} < "${cache}"
+	fi
+
+	jq_bin=$(fss_pick_jq_bin) || return 1
+	matches=$({ dbus list fss_node_ || printf '\n!read_error\n'; } | "${jq_bin}" -Rnr '
+		def custom_proto($raw):
+			if (($raw | type) != "string") or $raw == "" then ""
+			else
+				((try ($raw | fromjson) catch {}) as $c
+				| (($c.outbound // ($c.outbounds[0] // {})).protocol // "") | ascii_downcase)
+			end;
+		inputs
+		| if . == "!read_error" then error("DBus node list failed") else . end
+		| capture("^fss_node_(?<id>[0-9]+)=(?<blob>.*)$")
+		| .id as $id
+		| .blob | @base64d | fromjson
+		| ((.type // "") | tostring) as $t
+		| select(
+			$t == "10"
+			or ($t == "4" and ((.xray_use_json // "") | tostring) == "1" and (custom_proto(.xray_json) | . == "wireguard" or . == "masque"))
+			or ($t == "3" and ((.v2ray_use_json // "") | tostring) == "1" and (custom_proto(.v2ray_json) | . == "wireguard" or . == "masque"))
+		)
+		| $id
+	') || return 1
+	[ "${ts}" = "$(fss_get_node_config_ts)" ] || return 1
+	if [ "${ts}" != "0" ] && tmp=$(fss_mktemp_dir fss_l3_tunnel "${cache%/*}"); then
+		printf '%s\n' "${ts}" "${matches}" > "${tmp}/ids" && mv -f "${tmp}/ids" "${cache}"
+		rm -rf "${tmp}"
+	fi
+	printf '%s\n' "${matches}"
+}
+
+fss_ids_have_l3_tunnel() {
+	local ids_file="$1"
+	local schema="" matches=""
+
+	[ -f "${ids_file}" ] || return 1
+	schema=$(fss_detect_storage_schema) || return 1
+	if [ "${schema}" = "2" ]; then
+		# 检测失败时保守走 Shell 生成，避免旧版 node-tool 无法识别 type=10 L3 隧道节点。
+		matches=$(fss_l3_tunnel_ids) || return 0
+		[ -n "${matches}" ] || return 1
+		printf '%s\n' "${matches}" | awk 'NR == FNR { l3[$1] = 1; next }
+			$1 in l3 { found = 1; exit } END { exit !found }' - "${ids_file}"
+		return $?
+	fi
+	dbus list ssconf_basic_type_ 2>/dev/null | awk -F '=' '
+		NR == FNR { wanted[$1] = 1; next }
+		{
+			id = $1
+			sub(/^ssconf_basic_type_/, "", id)
+			if ((id in wanted) && $2 == "10") { found = 1; exit }
+		}
+		END { exit !found }
+	' "${ids_file}" -
+}
+
+fss_any_l3_tunnel_nodes() {
+	local schema="" matches=""
+	schema=$(fss_detect_storage_schema) || return 1
+	if [ "${schema}" = "2" ]; then
+		matches=$(fss_l3_tunnel_ids) || return 0
+		[ -n "$(printf '%s\n' "${matches}" | sed '/^$/d')" ]
+		return $?
+	fi
+	dbus list ssconf_basic_type_ 2>/dev/null | awk -F '=' '$2 == "10" { found = 1; exit } END { exit !found }'
+}
+
 fss_get_node_field_legacy() {
 	local node_id="$1"
 	local field="$2"
@@ -3391,7 +3548,7 @@ fss_get_node_field_legacy() {
 
 	if fss_is_b64_field "${store_field}"; then
 		case "${store_field}" in
-		v2ray_json|xray_json|tuic_json)
+		v2ray_json|xray_json|tuic_json|l3_finalmask_json)
 			value=$(fss_compact_json_value "${value}")
 			;;
 		esac
@@ -3433,6 +3590,22 @@ fss_extract_xray_like_server_field_from_json_text() {
 	local field="$2"
 
 	printf '%s' "${json_text}" | jq -r --arg field "${field}" '
+		def split_host_port($raw):
+			if (($raw | type) != "string") or $raw == "" then
+				["", ""]
+			elif ($raw | startswith("[")) then
+				[
+					(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::(?<port>[0-9]+))?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; ""))),
+					(try ($raw | capture("^\\[[^\\]]+\\]:(?<port>[0-9]+)$").port) catch "")
+				]
+			elif ($raw | test("^[^:]+:[0-9]+$")) then
+				[
+					($raw | sub(":[0-9]+$"; "")),
+					($raw | capture(":(?<port>[0-9]+)$").port)
+				]
+			else
+				[$raw, ""]
+			end;
 		(.outbound // (.outbounds[0] // {})) as $ob
 		| ($ob.protocol // "") as $protocol
 		| if ($protocol == "vmess" or $protocol == "vless") then
@@ -3441,12 +3614,21 @@ fss_extract_xray_like_server_field_from_json_text() {
 			else
 				(($ob.settings.vnext[0].port // $ob.settings.port // "") | tostring)
 			end
-		elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan") then
+		elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http") then
 			if $field == "host" then
 				($ob.settings.servers[0].address // $ob.settings.address // "")
 			else
 				(($ob.settings.servers[0].port // $ob.settings.port // "") | tostring)
 			end
+		elif ($protocol == "hysteria" or $protocol == "hysteria2" or $protocol == "masque") then
+			if $field == "host" then
+				($ob.settings.address // "")
+			else
+				(($ob.settings.port // "") | tostring)
+			end
+		elif ($protocol == "wireguard") then
+			(split_host_port($ob.settings.peers[0].endpoint // "")) as $hp
+			| if $field == "host" then $hp[0] else $hp[1] end
 		else
 			""
 		end
@@ -3477,6 +3659,22 @@ fss_node_json_server_host_port() {
 			else
 				(try ($raw | fromjson) catch {})
 			end;
+		def split_host_port($raw):
+			if (($raw | type) != "string") or $raw == "" then
+				["", ""]
+			elif ($raw | startswith("[")) then
+				[
+					(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::(?<port>[0-9]+))?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; ""))),
+					(try ($raw | capture("^\\[[^\\]]+\\]:(?<port>[0-9]+)$").port) catch "")
+				]
+			elif ($raw | test("^[^:]+:[0-9]+$")) then
+				[
+					($raw | sub(":[0-9]+$"; "")),
+					($raw | capture(":(?<port>[0-9]+)$").port)
+				]
+			else
+				[$raw, ""]
+			end;
 		def xray_like_host_port($cfg):
 			($cfg.outbound // ($cfg.outbounds[0] // {})) as $ob
 			| ($ob.protocol // "") as $protocol
@@ -3485,11 +3683,18 @@ fss_node_json_server_host_port() {
 					text($ob.settings.vnext[0].address // $ob.settings.address),
 					text($ob.settings.vnext[0].port // $ob.settings.port)
 				]
-			elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan") then
+			elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http") then
 				[
 					text($ob.settings.servers[0].address // $ob.settings.address),
 					text($ob.settings.servers[0].port // $ob.settings.port)
 				]
+			elif ($protocol == "hysteria" or $protocol == "hysteria2" or $protocol == "masque") then
+				[
+					text($ob.settings.address),
+					text($ob.settings.port)
+				]
+			elif ($protocol == "wireguard") then
+				split_host_port(text($ob.settings.peers[0].endpoint))
 			else
 				["", ""]
 			end;
@@ -3510,7 +3715,7 @@ fss_node_json_server_host_port() {
 				[$raw, ""]
 			end;
 		(.type // "") as $type
-		| if ($type == "0" or $type == "1" or $type == "5") then
+		| if ($type == "0" or $type == "1" or $type == "5" or $type == "10") then
 			[
 				text(.server),
 				text(.port)
@@ -3574,7 +3779,7 @@ fss_get_node_server_host_port() {
 	node_type="$(fss_get_node_field_plain "${node_id}" "type")" || return 1
 
 	case "${node_type}" in
-	0|1|5)
+	0|1|5|10)
 		host="$(fss_get_node_field_plain "${node_id}" "server")" || return 1
 		port="$(fss_get_node_field_plain "${node_id}" "port")" || return 1
 		;;
@@ -3684,14 +3889,24 @@ fss_list_node_server_hosts_v2_fast() {
 			else
 				(try fromjson catch {})
 			end;
+		def endpoint_host($raw):
+			if (($raw | type) != "string") or $raw == "" then
+				""
+			elif ($raw | startswith("[")) then
+				(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::[0-9]+)?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; "")))
+			elif ($raw | test("^[^:]+:[0-9]+$")) then
+				($raw | sub(":[0-9]+$"; ""))
+			else
+				$raw
+			end;
 		def xray_outbound_hosts($ob):
 			($ob.protocol // "") as $protocol
 			| if ($protocol == "vmess" or $protocol == "vless") then
 				[($ob.settings.vnext[]?.address // empty), ($ob.settings.address // empty)]
 			elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http") then
 				[($ob.settings.servers[]?.address // empty), ($ob.settings.address // empty)]
-			elif ($protocol == "hysteria" or $protocol == "hysteria2" or $protocol == "wireguard") then
-				[($ob.settings.address // empty), ($ob.settings.peers[]?.endpoint // empty | sub(":[^:]+$"; "") | sub("^\\["; "") | sub("\\]$"; ""))]
+			elif ($protocol == "hysteria" or $protocol == "hysteria2" or $protocol == "masque" or $protocol == "wireguard") then
+				[($ob.settings.address // empty), ($ob.settings.peers[]?.endpoint // empty | endpoint_host(.))]
 			else
 				[]
 			end
@@ -3824,7 +4039,7 @@ fss_refresh_node_direct_cache() {
 	mkdir -p "${cache_dir}" || return 1
 	rm -f "${tmp_file}" "${airport_tmp}"
 	node_tool="$(fss_pick_node_tool 2>/dev/null)" || node_tool=""
-	if [ -n "${node_tool}" ] && fss_node_tool_supports_command "${node_tool}" "airport-domains"; then
+	if [ -n "${node_tool}" ] && ! fss_any_l3_tunnel_nodes && fss_node_tool_supports_command "${node_tool}" "airport-domains"; then
 		if "${node_tool}" warm-cache --direct-domains >/dev/null 2>&1 && "${node_tool}" airport-domains --format text > "${airport_tmp}" 2>/dev/null; then
 			sort -u "${airport_tmp}" -o "${airport_tmp}" 2>/dev/null || true
 			if [ -s "${airport_tmp}" ];then
@@ -4038,7 +4253,9 @@ fss_export_current_node_env() {
 
 	schema=$(fss_detect_storage_schema)
 	if [ "${schema}" = "2" ];then
-		fss_export_current_node_env_with_node_tool "${node_id}" "$@" && return 0
+		if [ "$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" != "10" ]; then
+			fss_export_current_node_env_with_node_tool "${node_id}" "$@" && return 0
+		fi
 		node_json=$(fss_v2_get_node_json_by_id "${node_id}") || return 1
 		jq_bin="$(fss_pick_jq_bin)"
 		[ -n "${jq_bin}" ] || return 1
@@ -4072,11 +4289,18 @@ fss_export_current_node_env() {
 				or $f == "naive_pass"
 				or $f == "v2ray_json"
 				or $f == "xray_json"
-				or $f == "tuic_json";
+				or $f == "tuic_json"
+				or $f == "l3_finalmask_json"
+				or $f == "wg_secret_key"
+				or $f == "wg_preshared_key"
+				or $f == "wg_fm_pass"
+				or $f == "masque_pass"
+				or $f == "masque_warp_privkey";
 			def need_compact_json($f):
 				$f == "v2ray_json"
 				or $f == "xray_json"
-				or $f == "tuic_json";
+				or $f == "tuic_json"
+				or $f == "l3_finalmask_json";
 			def compact_json_string:
 				try (fromjson | tojson) catch .;
 			def to_plain_value($root; $field; $value):
@@ -4110,8 +4334,8 @@ fss_export_current_node_env() {
 			| (to_plain_value($root; $eff_field; $raw_value)) as $plain_value
 			| select($plain_value != "")
 			| (
-				if is_b64($eff_field) and $eff_field != "password" and $eff_field != "naive_pass" then
-					(if need_compact_json($eff_field) then ($plain_value | compact_json_string) else $plain_value end) | @base64
+				if need_compact_json($eff_field) then
+					($plain_value | compact_json_string) | @base64
 				else
 					$plain_value
 				end
@@ -4869,6 +5093,8 @@ fss_restore_native_backup_v2() {
 					$k == "hy2_server" or $k == "hy2_port" or $k == "hy2_hop_interval" or $k == "hy2_pass" or $k == "hy2_up" or $k == "hy2_dl" or $k == "hy2_obfs" or $k == "hy2_obfs_pass" or $k == "hy2_sni" or $k == "hy2_pcs" or $k == "hy2_vcn" or $k == "hy2_ai" or $k == "hy2_tfo" or $k == "hy2_cg"
 				elif $type == "9" then
 					$k == "anytls_server" or $k == "anytls_port" or $k == "anytls_pass" or $k == "anytls_sni" or $k == "anytls_ai"
+				elif $type == "10" then
+					$k == "server" or $k == "port" or $k == "l3_proto" or $k == "l3_domain_strategy" or $k == "l3_remote_dns" or $k == "l3_finalmask_json" or $k == "wg_secret_key" or $k == "wg_public_key" or $k == "wg_preshared_key" or $k == "wg_local_addr" or $k == "wg_reserved" or $k == "wg_mtu" or $k == "wg_keepalive" or $k == "wg_no_kernel_tun" or $k == "wg_fm_mode" or $k == "wg_fm_pass" or $k == "masque_mode" or $k == "masque_alpn" or $k == "masque_sni" or $k == "masque_fingerprint" or $k == "masque_pcs" or $k == "masque_vcn" or $k == "masque_host" or $k == "masque_path" or $k == "masque_user" or $k == "masque_pass" or $k == "masque_warp_privkey" or $k == "masque_warp_pubkey" or $k == "masque_local_addr" or $k == "masque_ip_stack"
 				else
 					false
 				end;
@@ -4989,14 +5215,24 @@ fss_extract_xray_like_all_server_hosts_from_json_text() {
 	[ -n "${json_text}" ] || return 0
 	jq_bin="$(fss_pick_jq_bin)" || return 1
 	printf '%s' "${json_text}" | "${jq_bin}" -r '
+		def endpoint_host($raw):
+			if (($raw | type) != "string") or $raw == "" then
+				""
+			elif ($raw | startswith("[")) then
+				(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::[0-9]+)?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; "")))
+			elif ($raw | test("^[^:]+:[0-9]+$")) then
+				($raw | sub(":[0-9]+$"; ""))
+			else
+				$raw
+			end;
 		def outbound_hosts($ob):
 			($ob.protocol // "") as $protocol
 			| if ($protocol == "vmess" or $protocol == "vless") then
 				[($ob.settings.vnext[]?.address // empty), ($ob.settings.address // empty)]
 			elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http") then
 				[($ob.settings.servers[]?.address // empty), ($ob.settings.address // empty)]
-			elif ($protocol == "hysteria" or $protocol == "hysteria2" or $protocol == "wireguard") then
-				[($ob.settings.address // empty), ($ob.settings.peers[]?.endpoint // empty | sub(":[^:]+$"; "") | sub("^\\["; "") | sub("\\]$"; ""))]
+			elif ($protocol == "hysteria" or $protocol == "hysteria2" or $protocol == "masque" or $protocol == "wireguard") then
+				[($ob.settings.address // empty), ($ob.settings.peers[]?.endpoint // empty | endpoint_host(.))]
 			else
 				[]
 			end
@@ -5024,13 +5260,88 @@ fss_node_exists() {
 	fi
 }
 
-fss_node_is_xray_chain_supported() {
+fss_node_get_custom_json_text() {
+	local node_id="$1"
+	local node_type="" use_json="" json_text=""
+
+	[ -n "${node_id}" ] || return 1
+	node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" || return 1
+	if [ "${node_type}" = "3" ]; then
+		use_json="$(fss_get_node_field_plain "${node_id}" "v2ray_use_json" 2>/dev/null)" || return 1
+		[ "${use_json}" = "1" ] || return 1
+		json_text="$(fss_get_node_field_plain "${node_id}" "v2ray_json" 2>/dev/null)" || return 1
+	elif [ "${node_type}" = "4" ]; then
+		use_json="$(fss_get_node_field_plain "${node_id}" "xray_use_json" 2>/dev/null)" || return 1
+		[ "${use_json}" = "1" ] || return 1
+		json_text="$(fss_get_node_field_plain "${node_id}" "xray_json" 2>/dev/null)" || return 1
+	else
+		return 1
+	fi
+	[ -n "${json_text}" ] || return 1
+	printf '%s' "${json_text}"
+	return 0
+}
+
+fss_node_custom_json_primary_protocol() {
+	local node_id="$1"
+	local json_text="" jq_bin=""
+
+	json_text="$(fss_node_get_custom_json_text "${node_id}" 2>/dev/null)" || return 1
+	jq_bin="$(fss_pick_jq_bin)" || return 1
+	printf '%s' "${json_text}" | "${jq_bin}" -r '((.outbound // (.outbounds[0] // {})).protocol // "") | ascii_downcase' 2>/dev/null
+}
+
+fss_node_is_l3_tunnel() {
+	local node_id="$1"
+	local node_type="" proto=""
+
+	[ -n "${node_id}" ] || return 1
+	node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" || return 1
+	if [ "${node_type}" = "10" ]; then
+		return 0
+	fi
+	if [ "${node_type}" = "3" ] || [ "${node_type}" = "4" ]; then
+		proto="$(fss_node_custom_json_primary_protocol "${node_id}" 2>/dev/null)" || proto=""
+		case "${proto}" in
+		wireguard|masque)
+			return 0
+			;;
+		esac
+	fi
+	return 1
+}
+
+fss_node_can_use_dialer_proxy() {
 	local node_id="$1"
 	local node_type=""
 	local ss_obfs=""
 
 	[ -n "${node_id}" ] || return 1
 	fss_node_exists "${node_id}" || return 1
+	node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" || return 1
+	case "${node_type}" in
+	0)
+		ss_obfs="$(fss_get_node_field_plain "${node_id}" "ss_obfs" 2>/dev/null)" || ss_obfs=""
+		[ "${ss_obfs}" != "tls" ] && return 0
+		return 1
+		;;
+	3|4|5|8|10)
+		return 0
+		;;
+	*)
+		return 1
+		;;
+	esac
+}
+
+fss_node_can_be_dialer_proxy() {
+	local node_id="$1"
+	local node_type=""
+	local ss_obfs=""
+
+	[ -n "${node_id}" ] || return 1
+	fss_node_exists "${node_id}" || return 1
+	fss_node_is_l3_tunnel "${node_id}" && return 1
 	node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" || return 1
 	case "${node_type}" in
 	0)
@@ -5045,6 +5356,260 @@ fss_node_is_xray_chain_supported() {
 		return 1
 		;;
 	esac
+}
+
+fss_node_is_xray_chain_supported() {
+	fss_node_can_use_dialer_proxy "$1"
+}
+
+fss_node_requires_udp_front() {
+	local node_id="$1"
+	local node_type="" l3_proto="" masque_alpn="" json_text="" jq_bin="" proto="" first_alpn=""
+
+	[ -n "${node_id}" ] || return 1
+	node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" || return 1
+	if [ "${node_type}" = "10" ]; then
+		l3_proto="$(fss_get_node_field_plain "${node_id}" "l3_proto" 2>/dev/null)" || l3_proto=""
+		[ -n "${l3_proto}" ] || l3_proto="wireguard"
+		if [ "${l3_proto}" = "masque" ]; then
+			masque_alpn="$(fss_get_node_field_plain "${node_id}" "masque_alpn" 2>/dev/null)" || masque_alpn=""
+			[ -n "${masque_alpn}" ] || masque_alpn="h3"
+			[ "${masque_alpn}" = "h2" ] && return 1
+			return 0
+		fi
+		return 0
+	fi
+	if [ "${node_type}" = "3" ] || [ "${node_type}" = "4" ]; then
+		json_text="$(fss_node_get_custom_json_text "${node_id}" 2>/dev/null)" || return 1
+		jq_bin="$(fss_pick_jq_bin)" || return 1
+		proto="$(printf '%s' "${json_text}" | "${jq_bin}" -r '((.outbound // (.outbounds[0] // {})).protocol // "") | ascii_downcase' 2>/dev/null)"
+		if [ "${proto}" = "wireguard" ]; then
+			return 0
+		elif [ "${proto}" = "masque" ]; then
+			first_alpn="$(printf '%s' "${json_text}" | "${jq_bin}" -r '(((.outbound // (.outbounds[0] // {})).streamSettings.tlsSettings.alpn // [])[0] // "") | ascii_downcase' 2>/dev/null)"
+			[ "${first_alpn}" = "h2" ] && return 1
+			return 0
+		fi
+	fi
+	return 1
+}
+
+fss_node_front_udp_grade() {
+	local node_id="$1"
+	local node_type="" ss_obfs="" proto=""
+
+	[ -n "${node_id}" ] || {
+		printf 'none\n'
+		return 0
+	}
+	node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" || {
+		printf 'none\n'
+		return 0
+	}
+	case "${node_type}" in
+	0)
+		ss_obfs="$(fss_get_node_field_plain "${node_id}" "ss_obfs" 2>/dev/null)" || ss_obfs=""
+		if [ "${ss_obfs}" = "tls" ]; then
+			printf 'none\n'
+		else
+			printf 'ss_native\n'
+		fi
+		;;
+	3|4)
+		proto="$(fss_node_custom_json_primary_protocol "${node_id}" 2>/dev/null)" || proto=""
+		case "${proto}" in
+		"")
+			printf 'full\n'
+			;;
+		http|blackhole|dns|freedom)
+			printf 'none\n'
+			;;
+		shadowsocks)
+			printf 'ss_native\n'
+			;;
+		*)
+			printf 'full\n'
+			;;
+		esac
+		;;
+	5|8)
+		printf 'full\n'
+		;;
+	*)
+		printf 'none\n'
+		;;
+	esac
+}
+
+fss_node_front_has_mux() {
+	local node_id="$1"
+	local node_type="" mux_en="" json_text="" jq_bin=""
+
+	[ -n "${node_id}" ] || return 1
+	node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" || return 1
+	if [ "${node_type}" = "3" ]; then
+		mux_en="$(fss_get_node_field_plain "${node_id}" "v2ray_mux_enable" 2>/dev/null)" || mux_en="0"
+		[ "${mux_en}" = "1" ] && return 0
+	fi
+	if [ "${node_type}" = "3" ] || [ "${node_type}" = "4" ]; then
+		json_text="$(fss_node_get_custom_json_text "${node_id}" 2>/dev/null)" || return 1
+		jq_bin="$(fss_pick_jq_bin)" || return 1
+		printf '%s' "${json_text}" | "${jq_bin}" -e '((.outbound // (.outbounds[0] // {})).mux.enabled // false) == true' >/dev/null 2>&1 && return 0
+	fi
+	return 1
+}
+
+fss_l3_addr_list_has_v4() {
+	local raw="$1"
+	[ -n "${raw}" ] || return 1
+	printf '%s\n' "${raw}" | tr ',; ' '\n' | awk '
+		NF == 0 { next }
+		{
+			s = $1
+			sub(/\/[0-9]+$/, "", s)
+			if (s ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) { found = 1; exit }
+		}
+		END { exit !found }
+	'
+}
+
+fss_l3_addr_list_has_v6() {
+	local raw="$1"
+	[ -n "${raw}" ] || return 1
+	printf '%s\n' "${raw}" | tr ',; ' '\n' | awk '
+		NF == 0 { next }
+		{
+			s = $1
+			sub(/\/[0-9]+$/, "", s)
+			if (index(s, ":") > 0 && s ~ /^[0-9A-Fa-f:.]+$/) { found = 1; exit }
+		}
+		END { exit !found }
+	'
+}
+
+fss_node_l3_has_v6() {
+	local node_id="$1"
+	local node_type="" l3_proto="" masque_mode="" masque_ip_stack="" addr_list="" json_text="" jq_bin="" proto=""
+
+	[ -n "${node_id}" ] || return 0
+	fss_node_is_l3_tunnel "${node_id}" || return 0
+	node_type="$(fss_get_node_field_plain "${node_id}" "type" 2>/dev/null)" || return 0
+	if [ "${node_type}" = "10" ]; then
+		l3_proto="$(fss_get_node_field_plain "${node_id}" "l3_proto" 2>/dev/null)" || l3_proto=""
+		[ -n "${l3_proto}" ] || l3_proto="wireguard"
+		if [ "${l3_proto}" = "masque" ]; then
+			masque_mode="$(fss_get_node_field_plain "${node_id}" "masque_mode" 2>/dev/null)" || masque_mode=""
+			[ -n "${masque_mode}" ] || masque_mode="standard"
+			if [ "${masque_mode}" = "warp" ]; then
+				addr_list="$(fss_get_node_field_plain "${node_id}" "masque_local_addr" 2>/dev/null)" || addr_list=""
+				fss_l3_addr_list_has_v6 "${addr_list}"
+				return $?
+			fi
+			masque_ip_stack="$(fss_get_node_field_plain "${node_id}" "masque_ip_stack" 2>/dev/null)" || masque_ip_stack=""
+			[ -n "${masque_ip_stack}" ] || masque_ip_stack="dual"
+			[ "${masque_ip_stack}" != "v4only" ]
+			return $?
+		fi
+		addr_list="$(fss_get_node_field_plain "${node_id}" "wg_local_addr" 2>/dev/null)" || addr_list=""
+		fss_l3_addr_list_has_v6 "${addr_list}"
+		return $?
+	fi
+	json_text="$(fss_node_get_custom_json_text "${node_id}" 2>/dev/null)" || return 0
+	jq_bin="$(fss_pick_jq_bin)" || return 0
+	proto="$(printf '%s' "${json_text}" | "${jq_bin}" -r '((.outbound // (.outbounds[0] // {})).protocol // "") | ascii_downcase' 2>/dev/null)"
+	if [ "${proto}" = "wireguard" ]; then
+		addr_list="$(printf '%s' "${json_text}" | "${jq_bin}" -r '((.outbound // (.outbounds[0] // {})).settings.address // []) | join(",")' 2>/dev/null)"
+		fss_l3_addr_list_has_v6 "${addr_list}"
+		return $?
+	elif [ "${proto}" = "masque" ]; then
+		if printf '%s' "${json_text}" | "${jq_bin}" -e '((.outbound // (.outbounds[0] // {})).streamSettings.masqueSettings.warp | type) == "object"' >/dev/null 2>&1; then
+			addr_list="$(printf '%s' "${json_text}" | "${jq_bin}" -r '((.outbound // (.outbounds[0] // {})).streamSettings.masqueSettings.warp.address // []) | join(",")' 2>/dev/null)"
+			fss_l3_addr_list_has_v6 "${addr_list}"
+			return $?
+		fi
+		return 0
+	fi
+	return 0
+}
+
+fss_chain_validate_l3_hops() {
+	local landing_id="$1"
+	local hops="$2"
+	local is_l3="0" req_udp="0" hop_idx=0 hop_id="" hop_name="" grade="" landing_type="" l3_proto="" wg_mtu="" wg_fm_mode=""
+	local warn_line=""
+
+	FSS_CHAIN_WARNINGS=""
+	FSS_CHAIN_WARNING_MESSAGES=""
+
+	[ -n "${landing_id}" ] && [ -n "${hops}" ] || return 0
+	fss_node_is_l3_tunnel "${landing_id}" && is_l3="1"
+	fss_node_requires_udp_front "${landing_id}" && req_udp="1"
+
+	while IFS= read -r hop_id
+	do
+		[ -n "${hop_id}" ] || continue
+		hop_idx=$((hop_idx + 1))
+		[ "${hop_idx}" -le 1 ] && continue
+		if fss_node_is_l3_tunnel "${hop_id}"; then
+			hop_name="$(fss_get_node_field_plain "${hop_id}" "name" 2>/dev/null)"
+			FSS_CHAIN_ERROR_CODE="L3_FRONT_DISALLOWED"
+			FSS_CHAIN_ERROR_REASON="节点 #${hop_id}${hop_name:+（${hop_name}）} 为 L3 隧道出站，仅支持作最终落地，不可作为链式前置跳"
+			return 1
+		fi
+		if [ "${req_udp}" = "1" ]; then
+			grade="$(fss_node_front_udp_grade "${hop_id}")"
+			if [ "${grade}" = "none" ]; then
+				hop_name="$(fss_get_node_field_plain "${hop_id}" "name" 2>/dev/null)"
+				FSS_CHAIN_ERROR_CODE="FRONT_UDP_UNSUPPORTED"
+				FSS_CHAIN_ERROR_REASON="当前 L3 载体需前置链全跳支持 UDP；前置节点 #${hop_id}${hop_name:+（${hop_name}）} 不支持 UDP，请更换支持 UDP 的前置或改用 MASQUE (H2/TCP)"
+				return 1
+			elif [ "${grade}" = "ss_native" ]; then
+				hop_name="$(fss_get_node_field_plain "${hop_id}" "name" 2>/dev/null)"
+				warn_line="FRONT_SS_NATIVE_UDP:${hop_id}"
+				FSS_CHAIN_WARNINGS="${FSS_CHAIN_WARNINGS:+${FSS_CHAIN_WARNINGS}
+}${warn_line}"
+				FSS_CHAIN_WARNING_MESSAGES="${FSS_CHAIN_WARNING_MESSAGES:+${FSS_CHAIN_WARNING_MESSAGES}
+}前置跳 #${hop_id}${hop_name:+「${hop_name}」} 为 Shadowsocks 原生 UDP（无 UoT），请确认服务端及链路放行 UDP；若 UDP 受限可改用 MASQUE (H2) 或 VLESS 前置"
+			fi
+		fi
+		if [ "${is_l3}" = "1" ] && fss_node_front_has_mux "${hop_id}"; then
+			hop_name="$(fss_get_node_field_plain "${hop_id}" "name" 2>/dev/null)"
+			FSS_CHAIN_WARNINGS="${FSS_CHAIN_WARNINGS:+${FSS_CHAIN_WARNINGS}
+}FRONT_MUX_CONFLICT:${hop_id}"
+			FSS_CHAIN_WARNING_MESSAGES="${FSS_CHAIN_WARNING_MESSAGES:+${FSS_CHAIN_WARNING_MESSAGES}
+}前置跳 #${hop_id}${hop_name:+「${hop_name}」} 开启了 Mux，叠加 L3 隧道易造成队头阻塞，建议关闭该前置节点 Mux"
+		fi
+	done <<-EOF
+${hops}
+EOF
+
+	if [ "${is_l3}" = "1" ] && [ "${hop_idx}" -gt 1 ]; then
+		landing_type="$(fss_get_node_field_plain "${landing_id}" "type" 2>/dev/null)" || landing_type=""
+		if [ "${landing_type}" = "10" ]; then
+			l3_proto="$(fss_get_node_field_plain "${landing_id}" "l3_proto" 2>/dev/null)" || l3_proto=""
+			[ -n "${l3_proto}" ] || l3_proto="wireguard"
+			if [ "${l3_proto}" = "wireguard" ]; then
+				wg_mtu="$(fss_get_node_field_plain "${landing_id}" "wg_mtu" 2>/dev/null)" || wg_mtu="1280"
+				case "${wg_mtu}" in
+				''|*[!0-9]*) wg_mtu="1280" ;;
+				esac
+				if [ "${wg_mtu}" -gt 1280 ]; then
+					FSS_CHAIN_WARNINGS="${FSS_CHAIN_WARNINGS:+${FSS_CHAIN_WARNINGS}
+}WG_CHAIN_MTU_HIGH:${landing_id}"
+					FSS_CHAIN_WARNING_MESSAGES="${FSS_CHAIN_WARNING_MESSAGES:+${FSS_CHAIN_WARNING_MESSAGES}
+}WireGuard 节点 #${landing_id} 绑定前置代理且 MTU=${wg_mtu} > 1280，链式多层封装建议将 MTU 调为 1280"
+				fi
+				wg_fm_mode="$(fss_get_node_field_plain "${landing_id}" "wg_fm_mode" 2>/dev/null)" || wg_fm_mode="0"
+				if [ -n "${wg_fm_mode}" ] && [ "${wg_fm_mode}" != "0" ]; then
+					FSS_CHAIN_WARNINGS="${FSS_CHAIN_WARNINGS:+${FSS_CHAIN_WARNINGS}
+}WG_FM_SKIPPED_IN_CHAIN:${landing_id}"
+					FSS_CHAIN_WARNING_MESSAGES="${FSS_CHAIN_WARNING_MESSAGES:+${FSS_CHAIN_WARNING_MESSAGES}
+}WireGuard 节点 #${landing_id} 已绑定前置代理，外层伪装由前置跳承载，建议关闭直连 FinalMask"
+				fi
+			fi
+		fi
+	fi
+	return 0
 }
 
 fss_node_get_dialer_proxy_meta() {
@@ -5145,6 +5710,8 @@ fss_chain_resolve_node_hops() {
 	FSS_CHAIN_ERROR_CODE=""
 	FSS_CHAIN_ERROR_REASON=""
 	FSS_CHAIN_RESOLVED_HOPS=""
+	FSS_CHAIN_WARNINGS=""
+	FSS_CHAIN_WARNING_MESSAGES=""
 
 	[ -n "${start_id}" ] || {
 		FSS_CHAIN_ERROR_CODE="missing_start"
@@ -5199,12 +5766,28 @@ ${cur_id}"
 
 		if [ -n "${next_id}" ]; then
 			has_any_chain="1"
-			if ! fss_node_is_xray_chain_supported "${cur_id}"; then
-				cur_name="$(fss_get_node_field_plain "${cur_id}" "name" 2>/dev/null)"
-				cur_type="$(fss_get_node_field_plain "${cur_id}" "type" 2>/dev/null)"
-				FSS_CHAIN_ERROR_CODE="unsupported_protocol"
-				FSS_CHAIN_ERROR_REASON="节点 #${cur_id}${cur_name:+（${cur_name}）}（type=${cur_type}）不是 Xray 原生支持协议（或启用了 SS tls obfs），不支持链式代理"
-				return 1
+			if [ "${depth}" -eq 1 ]; then
+				if ! fss_node_can_use_dialer_proxy "${cur_id}"; then
+					cur_name="$(fss_get_node_field_plain "${cur_id}" "name" 2>/dev/null)"
+					cur_type="$(fss_get_node_field_plain "${cur_id}" "type" 2>/dev/null)"
+					FSS_CHAIN_ERROR_CODE="unsupported_protocol"
+					FSS_CHAIN_ERROR_REASON="节点 #${cur_id}${cur_name:+（${cur_name}）}（type=${cur_type}）不是 Xray 原生支持协议（或启用了 SS tls obfs），不支持链式代理"
+					return 1
+				fi
+			else
+				if fss_node_is_l3_tunnel "${cur_id}"; then
+					cur_name="$(fss_get_node_field_plain "${cur_id}" "name" 2>/dev/null)"
+					FSS_CHAIN_ERROR_CODE="L3_FRONT_DISALLOWED"
+					FSS_CHAIN_ERROR_REASON="前置代理节点 #${cur_id}${cur_name:+（${cur_name}）} 为 L3 隧道出站，仅支持作最终落地，不可作为链式前置跳"
+					return 1
+				fi
+				if ! fss_node_can_be_dialer_proxy "${cur_id}"; then
+					cur_name="$(fss_get_node_field_plain "${cur_id}" "name" 2>/dev/null)"
+					cur_type="$(fss_get_node_field_plain "${cur_id}" "type" 2>/dev/null)"
+					FSS_CHAIN_ERROR_CODE="unsupported_protocol"
+					FSS_CHAIN_ERROR_REASON="节点 #${cur_id}${cur_name:+（${cur_name}）}（type=${cur_type}）不是 Xray 原生支持协议（或启用了 SS tls obfs），不支持链式代理"
+					return 1
+				fi
 			fi
 			if ! fss_node_exists "${next_id}"; then
 				cur_name="$(fss_get_node_field_plain "${cur_id}" "name" 2>/dev/null)"
@@ -5212,7 +5795,13 @@ ${cur_id}"
 				FSS_CHAIN_ERROR_REASON="节点 #${cur_id}${cur_name:+（${cur_name}）} 配置的前置代理节点 #${next_id}${next_name:+（${next_name}）} 不存在，为防止直连暴露真实IP已拒绝生效"
 				return 1
 			fi
-			if ! fss_node_is_xray_chain_supported "${next_id}"; then
+			if fss_node_is_l3_tunnel "${next_id}"; then
+				next_name="$(fss_get_node_field_plain "${next_id}" "name" 2>/dev/null)"
+				FSS_CHAIN_ERROR_CODE="L3_FRONT_DISALLOWED"
+				FSS_CHAIN_ERROR_REASON="前置代理节点 #${next_id}${next_name:+（${next_name}）} 为 L3 隧道出站，仅支持作最终落地，不可作为链式前置跳"
+				return 1
+			fi
+			if ! fss_node_can_be_dialer_proxy "${next_id}"; then
 				next_name="$(fss_get_node_field_plain "${next_id}" "name" 2>/dev/null)"
 				cur_type="$(fss_get_node_field_plain "${next_id}" "type" 2>/dev/null)"
 				FSS_CHAIN_ERROR_CODE="unsupported_protocol"
@@ -5221,16 +5810,28 @@ ${cur_id}"
 			fi
 			cur_id="${next_id}"
 		else
-			if [ "${has_any_chain}" = "1" ] && ! fss_node_is_xray_chain_supported "${cur_id}"; then
-				cur_name="$(fss_get_node_field_plain "${cur_id}" "name" 2>/dev/null)"
-				cur_type="$(fss_get_node_field_plain "${cur_id}" "type" 2>/dev/null)"
-				FSS_CHAIN_ERROR_CODE="unsupported_protocol"
-				FSS_CHAIN_ERROR_REASON="前置代理节点 #${cur_id}${cur_name:+（${cur_name}）}（type=${cur_type}）不支持 Xray 链式代理"
-				return 1
+			if [ "${has_any_chain}" = "1" ]; then
+				if fss_node_is_l3_tunnel "${cur_id}"; then
+					cur_name="$(fss_get_node_field_plain "${cur_id}" "name" 2>/dev/null)"
+					FSS_CHAIN_ERROR_CODE="L3_FRONT_DISALLOWED"
+					FSS_CHAIN_ERROR_REASON="前置代理节点 #${cur_id}${cur_name:+（${cur_name}）} 为 L3 隧道出站，仅支持作最终落地，不可作为链式前置跳"
+					return 1
+				fi
+				if ! fss_node_can_be_dialer_proxy "${cur_id}"; then
+					cur_name="$(fss_get_node_field_plain "${cur_id}" "name" 2>/dev/null)"
+					cur_type="$(fss_get_node_field_plain "${cur_id}" "type" 2>/dev/null)"
+					FSS_CHAIN_ERROR_CODE="unsupported_protocol"
+					FSS_CHAIN_ERROR_REASON="前置代理节点 #${cur_id}${cur_name:+（${cur_name}）}（type=${cur_type}）不支持 Xray 链式代理"
+					return 1
+				fi
 			fi
 			break
 		fi
 	done
+
+	if [ "${has_any_chain}" = "1" ]; then
+		fss_chain_validate_l3_hops "${start_id}" "${hops}" || return 1
+	fi
 
 	FSS_CHAIN_RESOLVED_HOPS="${hops}"
 	printf '%s\n' "${hops}"
@@ -5246,12 +5847,15 @@ fss_chain_resolve_target_hops() {
 	local dialer_name=""
 	local dialer_type=""
 	local sub_hops=""
+	local full_hops=""
 	local hop=""
 	local sub_max=1
 
 	FSS_CHAIN_ERROR_CODE=""
 	FSS_CHAIN_ERROR_REASON=""
 	FSS_CHAIN_RESOLVED_HOPS=""
+	FSS_CHAIN_WARNINGS=""
+	FSS_CHAIN_WARNING_MESSAGES=""
 
 	[ -n "${target_id}" ] || {
 		FSS_CHAIN_ERROR_CODE="missing_start"
@@ -5288,7 +5892,7 @@ fss_chain_resolve_target_hops() {
 		return 1
 		;;
 	esac
-	if ! fss_node_is_xray_chain_supported "${target_id}"; then
+	if ! fss_node_can_use_dialer_proxy "${target_id}"; then
 		target_name="$(fss_get_node_field_plain "${target_id}" "name" 2>/dev/null)"
 		target_type="$(fss_get_node_field_plain "${target_id}" "type" 2>/dev/null)"
 		FSS_CHAIN_ERROR_CODE="unsupported_protocol"
@@ -5307,7 +5911,13 @@ fss_chain_resolve_target_hops() {
 		FSS_CHAIN_ERROR_REASON="分流分支为节点 #${target_id}${target_name:+（${target_name}）} 指定的前置代理节点 #${dialer_override} 不存在，为防止直连暴露真实IP已拒绝生效"
 		return 1
 	fi
-	if ! fss_node_is_xray_chain_supported "${dialer_override}"; then
+	if fss_node_is_l3_tunnel "${dialer_override}"; then
+		dialer_name="$(fss_get_node_field_plain "${dialer_override}" "name" 2>/dev/null)"
+		FSS_CHAIN_ERROR_CODE="L3_FRONT_DISALLOWED"
+		FSS_CHAIN_ERROR_REASON="分流分支前置代理节点 #${dialer_override}${dialer_name:+（${dialer_name}）} 为 L3 隧道出站，仅支持作最终落地，不可作为链式前置跳"
+		return 1
+	fi
+	if ! fss_node_can_be_dialer_proxy "${dialer_override}"; then
 		dialer_name="$(fss_get_node_field_plain "${dialer_override}" "name" 2>/dev/null)"
 		dialer_type="$(fss_get_node_field_plain "${dialer_override}" "type" 2>/dev/null)"
 		FSS_CHAIN_ERROR_CODE="unsupported_protocol"
@@ -5335,8 +5945,13 @@ fss_chain_resolve_target_hops() {
 	done <<-EOF
 ${sub_hops}
 EOF
-	FSS_CHAIN_RESOLVED_HOPS="${target_id}
+	full_hops="${target_id}
 ${sub_hops}"
+	fss_chain_validate_l3_hops "${target_id}" "${full_hops}" || {
+		FSS_CHAIN_RESOLVED_HOPS=""
+		return 1
+	}
+	FSS_CHAIN_RESOLVED_HOPS="${full_hops}"
 	printf '%s\n' "${FSS_CHAIN_RESOLVED_HOPS}"
 	return 0
 }
@@ -5428,6 +6043,9 @@ fss_xray_inject_dialer_proxy_to_outbound_file() {
 				and ($cur_dp == "" or $ow == "1" or ($cur_dp | test("^proxy[0-9]+(_d[0-9]+)?$"))) then
 				.streamSettings = ((.streamSettings // {}) | if type == "object" then . else {} end)
 				| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $dp})
+				| if ((.protocol // "") == "wireguard") and ((.settings | type) == "object") then
+					.settings.noKernelTun = true
+				  else . end
 			else
 				.
 			end
@@ -5498,6 +6116,26 @@ fss_xray_json_extract_namespaced_outbounds() {
 			| map(select(type == "object" and (keys | length) > 0));
 		def sanitize_tag($t):
 			($t | tostring | gsub("[^A-Za-z0-9._-]"; "_"));
+		def split_host_port($raw):
+			if (($raw | type) != "string") or $raw == "" then
+				["", ""]
+			elif ($raw | startswith("[")) then
+				[
+					(try ($raw | capture("^\\[(?<host>[^\\]]+)\\](?::(?<port>[0-9]+))?$").host) catch ($raw | sub("^\\["; "") | sub("\\]$"; ""))),
+					(try ($raw | capture("^\\[[^\\]]+\\]:(?<port>[0-9]+)$").port) catch "")
+				]
+			elif ($raw | test("^[^:]+:[0-9]+$")) then
+				[
+					($raw | sub(":[0-9]+$"; "")),
+					($raw | capture(":(?<port>[0-9]+)$").port)
+				]
+			else
+				[$raw, ""]
+			end;
+		def rewrite_endpoint_host($ep; $addr):
+			split_host_port($ep) as $hp
+			| (if ($addr | contains(":")) and (($addr | startswith("[")) | not) then "[\($addr)]" else $addr end) as $fmt_host
+			| if ($hp[1] != "") then "\($fmt_host):\($hp[1])" else $fmt_host end;
 		def patch_ob_addr($ob; $addr):
 			if $addr == "" then
 				$ob
@@ -5507,8 +6145,10 @@ fss_xray_json_extract_namespaced_outbounds() {
 					($ob | .settings.vnext[0].address = $addr)
 				elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http") and (($ob.settings.servers | type) == "array") and (($ob.settings.servers | length) > 0) then
 					($ob | .settings.servers[0].address = $addr)
-				elif ($protocol == "hysteria" or $protocol == "hysteria2") and (($ob.settings | type) == "object") then
+				elif ($protocol == "hysteria" or $protocol == "hysteria2" or $protocol == "masque") and (($ob.settings | type) == "object") then
 					($ob | .settings.address = $addr)
+				elif ($protocol == "wireguard") and (($ob.settings.peers | type) == "array") and (($ob.settings.peers | length) > 0) then
+					($ob | .settings.peers[0].endpoint = rewrite_endpoint_host(($ob.settings.peers[0].endpoint // ""); $addr))
 				else
 					$ob
 				end
@@ -5533,7 +6173,10 @@ fss_xray_json_extract_namespaced_outbounds() {
 			else
 				($ob
 					| .streamSettings = ((.streamSettings // {}) | if type == "object" then . else {} end)
-					| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $ext_dp}))
+					| .streamSettings.sockopt = (((.streamSettings.sockopt // {}) | if type == "object" then . else {} end) + {"dialerProxy": $ext_dp})
+					| if (($ob.protocol // "") == "wireguard") and ((.settings | type) == "object") then
+						.settings.noKernelTun = true
+					  else . end)
 			end;
 		raw_list as $list
 		| if ($list | length) == 0 then
@@ -5684,3 +6327,608 @@ fss_hy2_hop_seconds() {
 		printf '30\n'
 	fi
 }
+
+# ==============================================================================
+# L3 Tunnel (type=10: WireGuard / MASQUE) Validation & Outbound JSON Builder
+# ==============================================================================
+
+fss_l3_normalize_reserved() {
+	local raw="$1"
+	local trimmed="" jq_bin=""
+
+	trimmed="$(printf '%s' "${raw}" | tr -d ' \t\r\n')"
+	[ -n "${trimmed}" ] || return 0
+	case "${trimmed}" in
+	*,*)
+		printf '%s\n' "${trimmed}" | awk -F ',' '
+			NF != 3 { exit 1 }
+			{
+				for (i = 1; i <= 3; i++) {
+					if ($i !~ /^[0-9]+$/) exit 1
+					v = $i + 0
+					if (v < 0 || v > 255) exit 1
+					a[i] = v
+				}
+				printf "%d,%d,%d\n", a[1], a[2], a[3]
+			}
+		'
+		return $?
+		;;
+	0x[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]|0X[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]|[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f])
+		trimmed="${trimmed#0x}"
+		trimmed="${trimmed#0X}"
+		printf '%d,%d,%d\n' "0x$(printf '%s' "${trimmed}" | cut -c1-2)" "0x$(printf '%s' "${trimmed}" | cut -c3-4)" "0x$(printf '%s' "${trimmed}" | cut -c5-6)"
+		return $?
+		;;
+	*)
+		# Accept 3-byte Base64 (e.g., Cloudflare WARP client_id) using pure jq (zero od dependency)
+		jq_bin="$(fss_pick_jq_bin 2>/dev/null)" || return 1
+		_FSS_B64_RES="${trimmed}" "${jq_bin}" -rn '
+			def b64_bytes($raw):
+				($raw | gsub("[ \\t\\r\\n]"; "") | gsub("-"; "+") | gsub("_"; "/")) as $s0
+				| ($s0 | length) as $l0
+				| if $l0 == 0 or ($l0 % 4) == 1 then error("bad b64 len")
+				  else
+					($s0 + (if ($l0 % 4) == 2 then "==" elif ($l0 % 4) == 3 then "=" else "" end)) as $s
+					| "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" as $alph
+					| [ range(0; ($s | length); 4) as $i
+						| ($s[$i:$i+1]) as $c0 | ($s[$i+1:$i+2]) as $c1 | ($s[$i+2:$i+3]) as $c2 | ($s[$i+3:$i+4]) as $c3
+						| ($alph | index($c0)) as $v0 | ($alph | index($c1)) as $v1
+						| (if $c2 == "=" then -1 else ($alph | index($c2)) end) as $v2
+						| (if $c3 == "=" then -1 else ($alph | index($c3)) end) as $v3
+						| if $v0 == null or $v1 == null or $v2 == null or $v3 == null then error("bad b64 char")
+						  elif ($v2 == -1 and $v3 != -1) then error("bad b64 pad")
+						  else
+							(($v0 * 4) + (($v1 / 16) | floor)),
+							(if $v2 >= 0 then ((($v1 % 16) * 16) + (($v2 / 4) | floor)) else empty end),
+							(if $v3 >= 0 then ((($v2 % 4) * 64) + $v3) else empty end)
+						  end
+					  ]
+				  end;
+			b64_bytes(env._FSS_B64_RES // "") as $b
+			| if ($b | length) == 3 then "\($b[0]),\($b[1]),\($b[2])" else error("not 3 bytes") end
+		' 2>/dev/null
+		return $?
+		;;
+	esac
+}
+
+fss_l3_decode_finalmask_json() {
+	local raw="$1"
+	local trimmed=""
+	trimmed="$(printf '%s' "${raw}" | sed 's/^[[:space:]]*//')"
+	[ -n "${trimmed}" ] || return 0
+	case "${trimmed}" in
+	\{*)
+		printf '%s' "${raw}"
+		return 0
+		;;
+	*)
+		fss_b64_decode "${trimmed}" 2>/dev/null
+		return $?
+		;;
+	esac
+}
+
+fss_l3_normalize_p256_b64() {
+	local raw="$1"
+	local jq_bin=""
+
+	[ -n "${raw}" ] || return 1
+	jq_bin="$(fss_pick_jq_bin 2>/dev/null)" || return 1
+	# Strip optional PEM armor (both multiline AND single-line stripped by HTML <input>), normalize URL-safe
+	# base64 & padding, decode via pure jq (zero od dependency), and verify ECDSA P-256 OID 1.2.840.10045.3.1.7.
+	_FSS_P256_RAW="${raw}" "${jq_bin}" -rn '
+		def norm_b64($raw):
+			($raw
+			 | gsub("-----BEGIN [^-]+-----"; "")
+			 | gsub("-----END [^-]+-----"; "")
+			 | gsub("[ \\t\\r\\n]"; "")
+			 | gsub("-"; "+")
+			 | gsub("_"; "/")) as $s0
+			| ($s0 | length) as $l0
+			| if $l0 == 0 or ($l0 % 4) == 1 then error("bad b64 len")
+			  else ($s0 + (if ($l0 % 4) == 2 then "==" elif ($l0 % 4) == 3 then "=" else "" end)) end;
+		def b64_bytes($s):
+			"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" as $alph
+			| [ range(0; ($s | length); 4) as $i
+				| ($s[$i:$i+1]) as $c0 | ($s[$i+1:$i+2]) as $c1 | ($s[$i+2:$i+3]) as $c2 | ($s[$i+3:$i+4]) as $c3
+				| ($alph | index($c0)) as $v0 | ($alph | index($c1)) as $v1
+				| (if $c2 == "=" then -1 else ($alph | index($c2)) end) as $v2
+				| (if $c3 == "=" then -1 else ($alph | index($c3)) end) as $v3
+				| if $v0 == null or $v1 == null or $v2 == null or $v3 == null then error("bad b64 char")
+				  elif ($v2 == -1 and $v3 != -1) then error("bad b64 pad")
+				  else
+					(($v0 * 4) + (($v1 / 16) | floor)),
+					(if $v2 >= 0 then ((($v1 % 16) * 16) + (($v2 / 4) | floor)) else empty end),
+					(if $v3 >= 0 then ((($v2 % 4) * 64) + $v3) else empty end)
+				  end
+			  ];
+		def has_p256_oid($b):
+			# ASN.1 DER OID 1.2.840.10045.3.1.7 (prime256v1): 06 08 2a 86 48 ce 3d 03 01 07
+			[6, 8, 42, 134, 72, 206, 61, 3, 1, 7] as $oid
+			| ($b | length) as $blen
+			| if $blen < 10 then false
+			  else any(range(0; $blen - 9); $b[.:.+10] == $oid) end;
+		norm_b64(env._FSS_P256_RAW // "") as $b64
+		| b64_bytes($b64) as $bytes
+		| if has_p256_oid($bytes) then $b64 else error("missing P-256 OID") end
+	' 2>/dev/null
+	return $?
+}
+
+fss_l3_validate_p256_key() {
+	fss_l3_normalize_p256_b64 "$1" >/dev/null 2>&1
+}
+
+fss_l3_build_fail() {
+	FSS_L3_BUILD_ERROR="$1"
+	printf '%s\n' "${FSS_L3_BUILD_ERROR}" >&2
+	return 1
+}
+
+fss_build_l3_outbound_json() {
+	local jq_bin=""
+	local tag="${L3_TAG:-proxy}"
+	local l3_proto="${L3_PROTO:-wireguard}"
+	local server="${L3_SERVER:-}"
+	local orig_server="${L3_ORIG_SERVER:-${L3_SERVER:-}}"
+	local port="${L3_PORT:-}"
+	local domain_strategy="${L3_DOMAIN_STRATEGY:-ForceIP}"
+	local remote_dns="${L3_REMOTE_DNS:-}"
+	local fm_raw="${L3_FINALMASK_JSON:-}"
+	local fm_json=""
+	local force_nkt="${L3_FORCE_NO_KERNEL_TUN:-0}"
+	local has_dialer="${L3_HAS_DIALER:-0}"
+	local wg_secret="${WG_SECRET_KEY:-}"
+	local wg_pub="${WG_PUBLIC_KEY:-}"
+	local wg_psk="${WG_PRESHARED_KEY:-}"
+	local wg_addr="${WG_LOCAL_ADDR:-}"
+	local wg_res_raw="${WG_RESERVED:-}"
+	local wg_res=""
+	local wg_mtu="${WG_MTU:-1280}"
+	local wg_ka="${WG_KEEPALIVE:-25}"
+	local wg_nkt="${WG_NO_KERNEL_TUN:-1}"
+	local wg_fm_mode="${WG_FM_MODE:-0}"
+	local wg_fm_pass="${WG_FM_PASS:-}"
+	local mq_mode="${MASQUE_MODE:-standard}"
+	local mq_alpn="${MASQUE_ALPN:-h3}"
+	local mq_sni="${MASQUE_SNI:-}"
+	local mq_fp="${MASQUE_FINGERPRINT:-chrome}"
+	local mq_pcs="${MASQUE_PCS:-}"
+	local mq_vcn="${MASQUE_VCN:-}"
+	local mq_host="${MASQUE_HOST:-}"
+	local mq_path="${MASQUE_PATH:-}"
+	local mq_user="${MASQUE_USER:-}"
+	local mq_pass="${MASQUE_PASS:-}"
+	local mq_warp_priv="${MASQUE_WARP_PRIVKEY:-}"
+	local mq_warp_pub="${MASQUE_WARP_PUBKEY:-}"
+	local mq_warp_priv_norm=""
+	local mq_warp_pub_norm=""
+	local mq_local_addr="${MASQUE_LOCAL_ADDR:-}"
+	local mq_ip_stack="${MASQUE_IP_STACK:-dual}"
+	local out_json=""
+
+	FSS_L3_BUILD_ERROR=""
+	jq_bin="$(fss_pick_jq_bin)" || {
+		fss_l3_build_fail "L3_FIELD_INVALID: 缺少 jq"
+		return 1
+	}
+
+	[ -n "${l3_proto}" ] || l3_proto="wireguard"
+	[ -n "${server}" ] || {
+		fss_l3_build_fail "L3_FIELD_INVALID: 对端服务器地址不能为空"
+		return 1
+	}
+	case "${port}" in
+	''|*[!0-9]*)
+		fss_l3_build_fail "L3_FIELD_INVALID: 对端端口必须是 1-65535 整数"
+		return 1
+		;;
+	esac
+	if [ "${port}" -lt 1 ] || [ "${port}" -gt 65535 ]; then
+		fss_l3_build_fail "L3_FIELD_INVALID: 对端端口超出范围 (1-65535)"
+		return 1
+	fi
+
+	case "${domain_strategy}" in
+	"" ) domain_strategy="ForceIP" ;;
+	AsIs|UseIP|UseIPv4|UseIPv6|UseIPv4v6|UseIPv6v4|ForceIP|ForceIPv4|ForceIPv6|ForceIPv4v6|ForceIPv6v4) ;;
+	*)
+		fss_l3_build_fail "L3_FIELD_INVALID: 非法 domainStrategy (${domain_strategy})"
+		return 1
+		;;
+	esac
+
+	if [ -n "${fm_raw}" ]; then
+		fm_json="$(fss_l3_decode_finalmask_json "${fm_raw}")" || fm_json=""
+	fi
+
+	if [ "${l3_proto}" = "wireguard" ]; then
+		[ -n "${wg_mtu}" ] || wg_mtu="1280"
+		case "${wg_mtu}" in
+		''|*[!0-9]*)
+			fss_l3_build_fail "L3_FIELD_INVALID: WireGuard MTU 必须为整数 (1280-1500)"
+			return 1
+			;;
+		esac
+		if [ "${wg_mtu}" -lt 1280 ] || [ "${wg_mtu}" -gt 1500 ]; then
+			fss_l3_build_fail "L3_FIELD_INVALID: WireGuard MTU 超出范围 (1280-1500)"
+			return 1
+		fi
+
+		[ -n "${wg_ka}" ] || wg_ka="25"
+		case "${wg_ka}" in
+		''|*[!0-9]*)
+			fss_l3_build_fail "L3_FIELD_INVALID: WireGuard KeepAlive 必须为整数 (0-65535)"
+			return 1
+			;;
+		esac
+		if [ "${wg_ka}" -lt 0 ] || [ "${wg_ka}" -gt 65535 ]; then
+			fss_l3_build_fail "L3_FIELD_INVALID: WireGuard KeepAlive 超出范围 (0-65535)"
+			return 1
+		fi
+
+		if [ -n "${wg_res_raw}" ]; then
+			wg_res="$(fss_l3_normalize_reserved "${wg_res_raw}")" || {
+				fss_l3_build_fail "L3_FIELD_INVALID: WireGuard Reserved 必须为 3 字节 (如 12,34,56 或 3B Base64)"
+				return 1
+			}
+		fi
+
+		if [ "${force_nkt}" = "1" ] || [ "${has_dialer}" = "1" ] || [ "${wg_nkt}" != "0" ]; then
+			wg_nkt="1"
+		else
+			wg_nkt="0"
+		fi
+
+		[ -n "${wg_fm_mode}" ] || wg_fm_mode="0"
+		case "${wg_fm_mode}" in
+		0|salamander|noise|custom) ;;
+		*)
+			fss_l3_build_fail "L3_FIELD_INVALID: 未知 WireGuard FinalMask 模式 (${wg_fm_mode})"
+			return 1
+			;;
+		esac
+		if [ "${has_dialer}" = "1" ] && [ "${wg_fm_mode}" != "custom" ]; then
+			wg_fm_mode="0"
+		fi
+		if [ "${wg_fm_mode}" = "salamander" ] && [ -z "${wg_fm_pass}" ]; then
+			fss_l3_build_fail "L3_FIELD_INVALID: Salamander 伪装密码不能为空"
+			return 1
+		fi
+		if [ "${wg_fm_mode}" = "custom" ] && [ -z "${fm_json}" ]; then
+			fss_l3_build_fail "L3_FIELD_INVALID: 自定义 FinalMask JSON 不能为空"
+			return 1
+		fi
+
+		# Pass all secret values via environment variables (env.*) instead of --arg so ps/cmdline never exposes secrets.
+		out_json="$(_L3_WG_SECRET="${wg_secret}" \
+			_L3_WG_PSK="${wg_psk}" \
+			_L3_WG_FM_PASS="${wg_fm_pass}" \
+			_L3_FM_JSON="${fm_json}" \
+			"${jq_bin}" -n \
+			--arg tag "${tag}" \
+			--arg server "${server}" \
+			--argjson port "${port}" \
+			--arg ds "${domain_strategy}" \
+			--arg remote_dns "${remote_dns}" \
+			--arg pub "${wg_pub}" \
+			--arg local_addr "${wg_addr}" \
+			--arg reserved "${wg_res}" \
+			--argjson mtu "${wg_mtu}" \
+			--argjson keepalive "${wg_ka}" \
+			--arg nkt "${wg_nkt}" \
+			--arg fm_mode "${wg_fm_mode}" '
+			def trim: gsub("^[ \\t\\r\\n]+|[ \\t\\r\\n]+$"; "");
+			def is_wg_key($k):
+				($k | test("^[0-9A-Fa-f]{64}$")) or ($k | test("^[A-Za-z0-9+/_-]{43}=?$"));
+			def is_ipv4($ip):
+				($ip | test("^([0-9]{1,3}\\.){3}[0-9]{1,3}$"))
+				and (($ip | split(".") | map(tonumber) | all(. >= 0 and . <= 255)));
+			def is_ipv6($ip):
+				($ip | contains(":")) and ($ip | test("^[0-9A-Fa-f:.]+$"));
+			def norm_cidr($raw):
+				($raw | trim) as $s
+				| if ($s | contains("/")) then
+					($s | split("/")) as $parts
+					| if ($parts | length) != 2 or ($parts[1] | test("^[0-9]+$") | not) then
+						error("invalid CIDR: " + $s)
+					  else
+						($parts[1] | tonumber) as $plen
+						| if is_ipv4($parts[0]) and $plen >= 0 and $plen <= 32 then $s
+						  elif is_ipv6($parts[0]) and $plen >= 0 and $plen <= 128 then $s
+						  else error("invalid CIDR: " + $s) end
+					  end
+				  elif is_ipv4($s) then ($s + "/32")
+				  elif is_ipv6($s) then ($s + "/128")
+				  else error("invalid tunnel address: " + $s) end;
+			def parse_remote_dns($raw):
+				($raw | trim) as $t
+				| if $t == "" then []
+				  else
+					($t | split("[,; \\t\\r\\n]+"; "") | map(select(length > 0))) as $items
+					| [ $items[] | if is_ipv4(.) or is_ipv6(.) then . else error("invalid remoteDNS IP: " + .) end ]
+				  end;
+			def format_endpoint($h; $p):
+				if ($h | contains(":")) and (($h | startswith("[")) | not) then
+					"[\($h)]:\($p)"
+				else
+					"\($h):\($p)"
+				end;
+			def validate_custom_fm($raw):
+				(try ($raw | fromjson) catch error("invalid finalmask JSON")) as $obj
+				| if ($obj | type) != "object" then error("finalmask must be JSON object")
+				  elif ($obj.udp? | type) == "array" then
+					($obj.udp | length) as $len
+					| (reduce range(0; $len) as $i (true;
+						if (($obj.udp[$i].type // "") == "udphop") and ($i != ($len - 1)) then false else . end
+					  )) as $ok
+					| if $ok then $obj else error("udphop must be last in finalmask.udp") end
+				  else $obj end;
+
+			(env._L3_WG_SECRET // "") as $secret
+			| (env._L3_WG_PSK // "") as $psk
+			| (env._L3_WG_FM_PASS // "") as $fm_pass
+			| (env._L3_FM_JSON // "") as $fm_json
+			| if ($secret | trim) == "" or (is_wg_key($secret | trim) | not) then
+				error("invalid wg_secret_key")
+			  elif ($pub | trim) == "" or (is_wg_key($pub | trim) | not) then
+				error("invalid wg_public_key")
+			  elif (($psk | trim) != "" and (is_wg_key($psk | trim) | not)) then
+				error("invalid wg_preshared_key")
+			  else . end
+			| (($local_addr | split("[,; \\t\\r\\n]+"; "") | map(trim) | map(select(length > 0))) | map(norm_cidr(.))) as $addrs
+			| if ($addrs | length) < 1 or ($addrs | length) > 4 then
+				error("wg_local_addr must contain 1-4 valid IPv4/IPv6 addresses")
+			  else . end
+			| parse_remote_dns($remote_dns) as $rdns
+			| (
+				{
+					"publicKey": ($pub | trim),
+					"endpoint": format_endpoint(($server | trim); $port)
+				}
+				+ (if ($psk | trim) != "" then {"preSharedKey": ($psk | trim)} else {} end)
+				+ (if $keepalive > 0 then {"keepAlive": $keepalive} else {} end)
+			  ) as $peer
+			| (
+				{
+					"secretKey": ($secret | trim),
+					"address": $addrs,
+					"peers": [$peer],
+					"mtu": $mtu,
+					"noKernelTun": ($nkt == "1")
+				}
+				+ (if $reserved != "" then {"reserved": ($reserved | split(",") | map(tonumber))} else {} end)
+				+ (if ($rdns | length) > 0 then {"remoteDNS": $rdns} else {} end)
+			  ) as $settings
+			| (
+				if $fm_mode == "salamander" then
+					{"udp": [{"type": "salamander", "settings": {"password": $fm_pass}}]}
+				elif $fm_mode == "noise" then
+					{"udp": [{"type": "noise", "settings": {"reset": "0", "noise": [{"rand": "10-50", "delay": "10-20"}, {"rand": "10-50", "delay": "10-20"}]}}]}
+				elif $fm_mode == "custom" then
+					validate_custom_fm($fm_json)
+				else
+					null
+				end
+			  ) as $finalmask
+			| {
+				"tag": $tag,
+				"protocol": "wireguard",
+				"settings": $settings,
+				"streamSettings": (
+					{"sockopt": {"domainStrategy": $ds}}
+					+ (if $finalmask != null then {"finalmask": $finalmask} else {} end)
+				)
+			  }
+		' 2>&1)" || {
+			fss_l3_build_fail "L3_FIELD_INVALID: ${out_json}"
+			return 1
+		}
+		printf '%s\n' "${out_json}"
+		return 0
+	fi
+
+	if [ "${l3_proto}" = "masque" ]; then
+		[ -n "${mq_mode}" ] || mq_mode="standard"
+		case "${mq_mode}" in
+		standard|warp) ;;
+		*)
+			fss_l3_build_fail "L3_FIELD_INVALID: 非法 masque_mode (${mq_mode})"
+			return 1
+			;;
+		esac
+
+		[ -n "${mq_alpn}" ] || mq_alpn="h3"
+		case "${mq_alpn}" in
+		h3|h2) ;;
+		*)
+			fss_l3_build_fail "L3_FIELD_INVALID: 非法 masque_alpn (${mq_alpn}，仅支持 h3/h2)"
+			return 1
+			;;
+		esac
+
+		[ -n "${mq_ip_stack}" ] || mq_ip_stack="dual"
+		case "${mq_ip_stack}" in
+		dual|v4only|v6only) ;;
+		*)
+			fss_l3_build_fail "L3_FIELD_INVALID: 非法 masque_ip_stack (${mq_ip_stack})"
+			return 1
+			;;
+		esac
+
+		if [ -n "${mq_path}" ]; then
+			case "${mq_path}" in
+			/*) ;;
+			*)
+				fss_l3_build_fail "L3_FIELD_INVALID: MASQUE path 必须以 / 开头"
+				return 1
+				;;
+			esac
+		fi
+
+		if [ "${mq_mode}" = "standard" ]; then
+			case "${mq_user}" in
+			*:*)
+				fss_l3_build_fail "L3_FIELD_INVALID: MASQUE standard 用户名严禁包含冒号 (:)"
+				return 1
+				;;
+			esac
+		else
+			# WARP mode requires ECDSA P-256 privateKey and SPKI publicKey (mutually exclusive with user/pass).
+			# Normalize optional multiline/single-line PEM armor into raw standard Base64 DER for Xray.
+			mq_warp_priv_norm="$(fss_l3_normalize_p256_b64 "${mq_warp_priv}")" || {
+				fss_l3_build_fail "L3_FIELD_INVALID: WARP 私钥必须为合法 ECDSA P-256 PKCS#8/SEC1 PEM 或 Base64（拒绝 P-384/Ed25519）"
+				return 1
+			}
+			mq_warp_pub_norm="$(fss_l3_normalize_p256_b64 "${mq_warp_pub}")" || {
+				fss_l3_build_fail "L3_FIELD_INVALID: WARP 公钥必须为合法 ECDSA P-256 SPKI PEM 或 Base64"
+				return 1
+			}
+		fi
+
+		# Auto-fill SNI from original server if it's a domain name and SNI is empty
+		if [ -z "${mq_sni}" ] && [ -n "$(fss_is_domain_name "${orig_server}" 2>/dev/null)" ]; then
+			mq_sni="${orig_server}"
+		fi
+
+		# Pass all secret values via environment variables (env.*) instead of --arg so ps/cmdline never exposes secrets.
+		out_json="$(_L3_FM_JSON="${fm_json}" \
+			_L3_MQ_PASS="${mq_pass}" \
+			_L3_MQ_WARP_PRIV="${mq_warp_priv_norm}" \
+			"${jq_bin}" -n \
+			--arg tag "${tag}" \
+			--arg server "${server}" \
+			--argjson port "${port}" \
+			--arg ds "${domain_strategy}" \
+			--arg remote_dns "${remote_dns}" \
+			--arg mq_mode "${mq_mode}" \
+			--arg mq_alpn "${mq_alpn}" \
+			--arg mq_sni "${mq_sni}" \
+			--arg mq_fp "${mq_fp}" \
+			--arg mq_pcs "${mq_pcs}" \
+			--arg mq_vcn "${mq_vcn}" \
+			--arg mq_host "${mq_host}" \
+			--arg mq_path "${mq_path}" \
+			--arg mq_user "${mq_user}" \
+			--arg mq_warp_pub "${mq_warp_pub_norm}" \
+			--arg mq_local_addr "${mq_local_addr}" '
+			def trim: gsub("^[ \\t\\r\\n]+|[ \\t\\r\\n]+$"; "");
+			def is_ipv4($ip):
+				($ip | test("^([0-9]{1,3}\\.){3}[0-9]{1,3}$"))
+				and (($ip | split(".") | map(tonumber) | all(. >= 0 and . <= 255)));
+			def is_ipv6($ip):
+				($ip | contains(":")) and ($ip | test("^[0-9A-Fa-f:.]+$"));
+			def norm_cidr($raw):
+				($raw | trim) as $s
+				| if ($s | contains("/")) then
+					($s | split("/")) as $parts
+					| if ($parts | length) != 2 or ($parts[1] | test("^[0-9]+$") | not) then
+						error("invalid CIDR: " + $s)
+					  else
+						($parts[1] | tonumber) as $plen
+						| if is_ipv4($parts[0]) and $plen >= 0 and $plen <= 32 then $s
+						  elif is_ipv6($parts[0]) and $plen >= 0 and $plen <= 128 then $s
+						  else error("invalid CIDR: " + $s) end
+					  end
+				  elif is_ipv4($s) then ($s + "/32")
+				  elif is_ipv6($s) then ($s + "/128")
+				  else error("invalid tunnel address: " + $s) end;
+			def parse_remote_dns($raw):
+				($raw | trim) as $t
+				| if $t == "" then []
+				  else
+					($t | split("[,; \\t\\r\\n]+"; "") | map(select(length > 0))) as $items
+					| [ $items[] | if is_ipv4(.) or is_ipv6(.) then . else error("invalid remoteDNS IP: " + .) end ]
+				  end;
+			def validate_custom_fm($raw):
+				if ($raw | trim) == "" then null
+				else
+					(try ($raw | fromjson) catch error("invalid finalmask JSON")) as $obj
+					| if ($obj | type) != "object" then error("finalmask must be JSON object")
+					  elif ($obj.udp? | type) == "array" then
+						($obj.udp | length) as $len
+						| (reduce range(0; $len) as $i (true;
+							if (($obj.udp[$i].type // "") == "udphop") and ($i != ($len - 1)) then false else . end
+						  )) as $ok
+						| if $ok then $obj else error("udphop must be last in finalmask.udp") end
+					  else $obj end
+				end;
+
+			(env._L3_FM_JSON // "") as $fm_json
+			| (env._L3_MQ_PASS // "") as $mq_pass
+			| (env._L3_MQ_WARP_PRIV // "") as $mq_warp_priv
+			| parse_remote_dns($remote_dns) as $rdns
+			| validate_custom_fm($fm_json) as $finalmask
+			| (
+				{
+					"address": ($server | trim),
+					"port": $port
+				}
+				+ (if ($rdns | length) > 0 then {"remoteDNS": $rdns} else {} end)
+			  ) as $settings
+			| (
+				{"alpn": [$mq_alpn]}
+				+ (if ($mq_sni | trim) != "" then {"serverName": ($mq_sni | trim)} else {} end)
+				+ (if ($mq_fp | trim) != "" and ($mq_fp | trim) != "none" then {"fingerprint": ($mq_fp | trim)} else {} end)
+				+ (if ($mq_pcs | trim) != "" then {"pinnedPeerCertSha256": ($mq_pcs | trim)} else {} end)
+				+ (if ($mq_vcn | trim) != "" then {"verifyPeerCertByName": ($mq_vcn | trim)} else {} end)
+			  ) as $tls_settings
+			| (
+				if $mq_mode == "warp" then
+					(($mq_local_addr | split("[,; \\t\\r\\n]+"; "") | map(trim) | map(select(length > 0))) | map(norm_cidr(.))) as $waddrs
+					| ($waddrs | map(select(contains(":") | not)) | length) as $v4c
+					| ($waddrs | map(select(contains(":"))) | length) as $v6c
+					| if ($waddrs | length) < 1 or $v4c > 1 or $v6c > 1 then
+						error("WARP masque_local_addr must contain at least 1 address and at most 1 IPv4 + 1 IPv6")
+					  else
+						(
+							{
+								"warp": {
+									"privateKey": ($mq_warp_priv | trim),
+									"publicKey": ($mq_warp_pub | trim),
+									"address": $waddrs
+								}
+							}
+							+ (if ($mq_host | trim) != "" then {"host": ($mq_host | trim)} else {} end)
+							+ (if ($mq_path | trim) != "" then {"path": ($mq_path | trim)} else {} end)
+						)
+					  end
+				else
+					(
+						{}
+						+ (if ($mq_host | trim) != "" then {"host": ($mq_host | trim)} else {} end)
+						+ (if ($mq_path | trim) != "" then {"path": ($mq_path | trim)} else {} end)
+						+ (if $mq_user != "" then {"user": $mq_user} else {} end)
+						+ (if $mq_pass != "" then {"pass": $mq_pass} else {} end)
+					)
+				end
+			  ) as $masque_settings
+			| {
+				"tag": $tag,
+				"protocol": "masque",
+				"settings": $settings,
+				"streamSettings": (
+					{
+						"network": "masque",
+						"security": "tls",
+						"tlsSettings": $tls_settings,
+						"masqueSettings": $masque_settings,
+						"sockopt": {"domainStrategy": $ds}
+					}
+					+ (if $finalmask != null then {"finalmask": $finalmask} else {} end)
+				)
+			  }
+		' 2>&1)" || {
+			fss_l3_build_fail "L3_FIELD_INVALID: ${out_json}"
+			return 1
+		}
+		printf '%s\n' "${out_json}"
+		return 0
+	fi
+
+	fss_l3_build_fail "L3_FIELD_INVALID: 暂不支持的 L3 载体 (${l3_proto})"
+	return 1
+}
+

@@ -598,7 +598,63 @@
 		return alt(ex.ssObfs, '');
 	}
 	function nodeCapAt(g, n) {
-		return Refs.capForType(n ? n.type : null, n ? ssObfsAt(g, n.locator) : '', g.edition, g.anytlsUdp);
+		return Refs.nodeCap(n || {type: null}, g.extras, g.edition, g.anytlsUdp);
+	}
+	function l3MetaAt(g, n) {
+		return Refs.l3MetaForNode(n || {type: null}, g.extras);
+	}
+	function l3ChainDiagnostics(g, seq) {
+		var list = Array.isArray(seq) ? seq : [];
+		var warnings = [];
+		if (list.length === 0) return {blocked: false, blockCode: null, warnings: warnings};
+		var ln = g.byLoc[String(list[0])] || null;
+		var l3m = l3MetaAt(g, ln);
+		if (!l3m.isL3) return {blocked: false, blockCode: null, warnings: warnings};
+		for (var i = 1; i < list.length; i++) {
+			var fn = g.byLoc[String(list[i])] || null;
+			if (!fn) continue;
+			if (l3MetaAt(g, fn).isL3) return {blocked: true, blockCode: 'L3_FRONT_DISALLOWED', warnings: warnings};
+			var fcap = nodeCapAt(g, fn);
+			if (l3m.requiresUdpFront && fcap.udp !== true) {
+				return {blocked: true, blockCode: 'FRONT_NO_UDP', warnings: warnings};
+			}
+			if (l3m.requiresUdpFront && Refs.normType(fn.type) === 0 && fcap.front === true) {
+				warnings.push('FRONT_SS_NATIVE_UDP');
+			}
+		}
+		if (list.length > 1) {
+			if (l3m.proto === 'wireguard' && l3m.mtu !== null && l3m.mtu > 1280) warnings.push('WG_CHAIN_MTU');
+			if (l3m.hasFinalMask) warnings.push('L3_CHAIN_FM_SKIPPED');
+		}
+		return {blocked: false, blockCode: null, warnings: uniq(warnings)};
+	}
+	function egressProfile(node, extras, chainPath) {
+		var l3m = Refs.l3MetaForNode(node || {type: null}, extras || {});
+		var chained = Array.isArray(chainPath) && chainPath.length > 1;
+		if (l3m.isL3) {
+			var carrier = l3m.proto === 'masque' ? (l3m.masqueAlpn === 'h2' ? 'masque_h2' : 'masque_h3') : 'wireguard';
+			var label = l3m.proto === 'masque'
+				? (l3m.masqueMode === 'warp' ? ('MASQUE WARP (' + (l3m.masqueAlpn || 'h3').toUpperCase() + ')') : ('MASQUE RFC 9484 (' + (l3m.masqueAlpn || 'h3').toUpperCase() + ')'))
+				: (l3m.hasFinalMask ? 'WireGuard L3 + FinalMask' : 'WireGuard L3');
+			return {
+				carrier: carrier,
+				protocolLabel: label,
+				transportLayer: 'L3 IP',
+				eliminatesRttScissors: true,
+				requiresUdpFront: l3m.requiresUdpFront,
+				v6Ready: l3m.v6Ready,
+				chained: chained
+			};
+		}
+		return {
+			carrier: 'l4_proxy',
+			protocolLabel: 'L4 TCP/UDP Proxy',
+			transportLayer: 'L4 TCP/UDP',
+			eliminatesRttScissors: false,
+			requiresUdpFront: false,
+			v6Ready: true,
+			chained: chained
+		};
 	}
 	function chainCapOk(g, cr, needShunt) {
 		var seq = cr.seq || [], foundCnt = 0;
@@ -614,16 +670,38 @@
 		var cap = nodeCapAt(g, ln);
 		return (needShunt ? cap.shunt : cap.run) === true;
 	}
-	function chainInfo(g, r, needShunt) {
+	function extendObj(dst) {
+		var out = isObj(dst) ? dst : {};
+		for (var i = 1; i < arguments.length; i++) {
+			var src = arguments[i];
+			if (!isObj(src)) continue;
+			var ks = Object.keys(src);
+			for (var j = 0; j < ks.length; j++) out[ks[j]] = src[ks[j]];
+		}
+		return out;
+	}
+	function l3V6BlockedAt(g, loc) {
+		if (loc === null || loc === undefined) return false;
+		var n = g.byLoc[String(loc)] || null;
+		if (!n) return false;
+		var l3m = l3MetaAt(g, n);
+		return Boolean(l3m && l3m.isL3 && !l3m.v6Ready);
+	}
+	function chainInfo(g, r, needShunt, fam) {
 		if (!r) return {path: [], seq: [], code: 'REFERENCE_DANGLING', loc: null, landingUid: null, landingLocator: null, ok: false};
-		var viewEff = (r.role || '') === 'fallback' ? g.view : Object.assign({}, g.view, {kvFlags: Object.assign({}, g.view.kvFlags || {}, {defFrontLoc: null})});
+		var viewEff = (r.role || '') === 'fallback' ? g.view : extendObj({}, g.view, {kvFlags: extendObj({}, g.view.kvFlags || {}, {defFrontLoc: null})});
 		var cr = Refs.expandRefChainForView(viewEff, r, g.anytlsUdp, g.edition);
 		var capBad = cr.kind === 'node' && cr.code === null && !chainCapOk(g, cr, needShunt);
 		var seq = Array.isArray(cr.seq) ? cr.seq : [], lloc = seq.length ? seq[0] : null, ln = lloc !== null ? (g.byLoc[String(lloc)] || null) : null;
-		var code = cr.code !== null && cr.code !== undefined ? cr.code : (capBad ? 'CAPABILITY_LOSS' : null);
+		var l3Diag = (cr.kind === 'node' && cr.code === null && !capBad) ? l3ChainDiagnostics(g, seq) : {blocked: false, blockCode: null, warnings: []};
+		var isFam6 = fam === '6' || ((fam === undefined || fam === null) && (r.family === '6' || r.role === 'ipv6'));
+		var l3V6Block = (cr.kind === 'node' && cr.code === null && !capBad && !l3Diag.blocked && isFam6 && ln !== null)
+			? l3V6BlockedAt(g, lloc) : false;
+		var code = cr.code !== null && cr.code !== undefined ? cr.code
+			: (capBad ? 'CAPABILITY_LOSS' : (l3Diag.blocked ? l3Diag.blockCode : (l3V6Block ? 'L3_NO_V6_LOCAL_ADDR' : null)));
 		var landingUid = ln && ln.uid ? ln.uid : (lloc !== null ? 'loc:' + String(lloc) : null);
 		return {path: Array.isArray(cr.path) ? cr.path : [], seq: seq, code: code, loc: cr.loc === undefined ? null : cr.loc,
-			landingUid: landingUid, landingLocator: lloc, ok: cr.code === null && !capBad && cr.kind === 'node'};
+			landingUid: landingUid, landingLocator: lloc, ok: code === null && cr.kind === 'node'};
 	}
 	function fixedRefFor(target, frontRaw, nodes) {
 		var ts = target === null || target === undefined ? '' : String(target), tl = locOf(ts), tn = null;
@@ -813,14 +891,20 @@
 		if (mode !== 'node') return {mode: mode, action: mode, path: [], code: null, landingUid: null, landingLocator: null, id: gid, targetIdentity: null, needInbound: mode !== 'follow' || (g6o && g6o.needInbound === true) || false};
 		var ci;
 		if (g6o && Array.isArray(g6o.path) && g6o.path.length > 0 && alt(g6o.targetUid, alt(g6o.locator, alt(g6o.target, null))) === null) {
-			ci = {path: g6o.path, code: null, ok: true, landingUid: g6o.path[g6o.path.length - 1], landingLocator: null};
+			var pUid = g6o.path[g6o.path.length - 1];
+			var pNode = g.byUid[pUid] || null;
+			if (pNode && l3V6BlockedAt(g, pNode.locator)) {
+				ci = {path: g6o.path, code: 'L3_NO_V6_LOCAL_ADDR', ok: false, landingUid: null, landingLocator: null};
+			} else {
+				ci = {path: g6o.path, code: null, ok: true, landingUid: pUid, landingLocator: pNode ? pNode.locator : null};
+			}
 		} else if (g6o && altN(g6o.targetUid, g6o.uid, g6o.locator, g6o.target, g6o.nodeId) !== null) {
 			var tv = altN(g6o.targetUid, g6o.uid, g6o.locator, g6o.target, g6o.nodeId);
-			ci = chainInfo(g, fixedRefFor(tv, alt(g6o.front, null), g.nodes), true);
-		} else if (g6ref !== null) ci = chainInfo(g, g6ref, true);
+			ci = chainInfo(g, extendObj(fixedRefFor(tv, alt(g6o.front, null), g.nodes), {role: 'ipv6', family: '6'}), true, '6');
+		} else if (g6ref !== null) ci = chainInfo(g, g6ref, true, '6');
 		else {
 			var gn = alt(kv.ss_basic_proxy_ipv6_node, '');
-			ci = gn !== '' ? chainInfo(g, fixedRefFor(gn, alt(kv.ss_basic_proxy_ipv6_dialer, null), g.nodes), true)
+			ci = gn !== '' ? chainInfo(g, extendObj(fixedRefFor(gn, alt(kv.ss_basic_proxy_ipv6_dialer, null), g.nodes), {role: 'ipv6', family: '6'}), true, '6')
 				: {path: [], code: 'REFERENCE_DANGLING', ok: false, landingUid: null, landingLocator: null};
 		}
 		var ln = ci.landingLocator !== null && ci.landingLocator !== undefined ? (g.byLoc[String(ci.landingLocator)] || null) : null;
@@ -828,7 +912,8 @@
 			landingUid: ci.landingUid, landingLocator: ci.landingLocator, id: gid,
 			targetIdentity: ln && ln.identity !== null && ln.identity !== undefined ? ln.identity : ci.landingUid, needInbound: true};
 	}
-	function defInfoOf(v, g, sysInfo) {
+	function defInfoOf(v, g, sysInfo, fam) {
+		var effFam = fam === '6' ? '6' : '4';
 		var fbx = altN(v.fallback, v.defaultFallback), fo = typeof fbx === 'string' ? {binding: fbx} : (isObj(fbx) ? fbx : null);
 		var dr = g.defRef || null, b = alt(fo ? alt(fo.binding, fo.action) : null, alt(dr ? dr.binding : null, 'follow'));
 		if (b === 'direct') return {action: 'direct', path: [], blocked: false, code: null, source: 'fallback', landingUid: null, landingLocator: null};
@@ -836,16 +921,20 @@
 		if (b === 'fixed' || (fo && altN(fo.targetUid, fo.target) !== null)) {
 			var ci;
 			if (fo && altN(fo.targetUid, fo.target) !== null && (fo.binding || 'fixed') === 'fixed') {
-				var fbRef = Object.assign(fixedRefFor(altN(fo.targetUid, fo.target), altN(fo.front, v.kv.ss_basic_shunt_default_dialer_node || null), g.nodes), {role: 'fallback'});
-				ci = chainInfo(g, fbRef, true);
-			} else ci = chainInfo(g, dr, true);
+				var fbRef = extendObj(fixedRefFor(altN(fo.targetUid, fo.target), altN(fo.front, v.kv.ss_basic_shunt_default_dialer_node || null), g.nodes), {role: 'fallback'});
+				ci = chainInfo(g, fbRef, true, effFam);
+			} else ci = chainInfo(g, dr, true, effFam);
 			return {action: ci.ok ? 'proxy' : 'reject', path: ci.path, blocked: !ci.ok, code: ci.code, source: 'fallback',
 				landingUid: ci.ok ? ci.landingUid : null, landingLocator: ci.ok ? ci.landingLocator : null};
 		}
 		if (dr !== null && (dr.front === 'fixed' || dr.front === 'none' || (v.kvFlags && v.kvFlags.defFrontLoc !== null && v.kvFlags.defFrontLoc !== undefined && dr.front === 'inherit'))) {
-			var ci2 = chainInfo(g, dr, true);
+			var ci2 = chainInfo(g, dr, true, effFam);
 			return {action: ci2.ok ? 'proxy' : 'reject', path: ci2.path, blocked: !ci2.ok, code: ci2.code, source: 'fallback_follow',
 				landingUid: ci2.ok ? ci2.landingUid : null, landingLocator: ci2.ok ? ci2.landingLocator : null};
+		}
+		var sysV6Blk = effFam === '6' && sysInfo.path.length > 0 && sysInfo.code === null && l3V6BlockedAt(g, sysInfo.landingLocator);
+		if (sysV6Blk) {
+			return {action: 'reject', path: sysInfo.path, blocked: true, code: 'L3_NO_V6_LOCAL_ADDR', source: 'fallback_follow', landingUid: null, landingLocator: null};
 		}
 		if (sysInfo.path.length > 0 && sysInfo.code === null) {
 			return {action: 'proxy', path: sysInfo.path, blocked: false, code: null, source: 'fallback_follow', landingUid: sysInfo.landingUid, landingLocator: sysInfo.landingLocator};
@@ -893,7 +982,7 @@
 		var rid = String(r.id), b = ref4.binding || 'inherit';
 		var en = (r.enabled === null || r.enabled === undefined || String(r.enabled) !== '0') && ref4.active !== false;
 		var m = ruleMatch(r, v, snap), hasMatch = matchNonEmpty(m);
-		var ci = b === 'fixed' ? chainInfo(g, ref4, true) : {path: [], seq: [], code: null, ok: false, landingUid: null, landingLocator: null}, t;
+		var ci = b === 'fixed' ? chainInfo(g, ref4, true, '4') : {path: [], seq: [], code: null, ok: false, landingUid: null, landingLocator: null}, t;
 		if (b === 'fixed') {
 			t = ci.ok ? {action: 'proxy', path: ci.path, landingUid: ci.landingUid, landingLocator: ci.landingLocator, blocked: false, err: null}
 				: {action: 'reject', path: ci.path, landingUid: null, landingLocator: null, blocked: true, err: ci.code || 'REFERENCE_DANGLING'};
@@ -922,16 +1011,17 @@
 		var en = (r.enabled === null || r.enabled === undefined || String(r.enabled) !== '0') && ref6.active !== false;
 		var m = ruleMatch(r, v, snap), hasMatch = matchNonEmpty(m);
 		var skipByOverride = g6.mode !== 'follow' && policy6 === 'override';
-		var ci = b === 'fixed' ? chainInfo(g, ref6, true) : {path: [], seq: [], code: null, ok: false, landingUid: null, landingLocator: null}, t;
+		var ci = b === 'fixed' ? chainInfo(g, ref6, true, '6') : {path: [], seq: [], code: null, ok: false, landingUid: null, landingLocator: null}, t;
 		if (b === 'fixed') {
 			t = ci.ok ? {action: 'proxy', path: ci.path, landingUid: ci.landingUid, landingLocator: ci.landingLocator, blocked: false, err: null, skipped: false, src: 'explicit6', inh: null, fAaaa: false}
 				: {action: 'reject', path: ci.path, landingUid: null, landingLocator: null, blocked: true, err: ci.code || 'REFERENCE_DANGLING', skipped: false, src: 'explicit6', inh: null, fAaaa: false};
 		} else if (b === 'reject') t = {action: 'reject', path: [], landingUid: null, landingLocator: null, blocked: false, err: null, skipped: false, src: 'explicit6', inh: null, fAaaa: true};
 		else if (b === 'direct') t = {action: 'direct', path: [], landingUid: null, landingLocator: null, blocked: false, err: null, skipped: false, src: 'explicit6', inh: null, fAaaa: false};
 		else if (b === 'follow') {
-			t = sysInfo.path.length > 0 && sysInfo.code === null
+			var sysL3Blk = sysInfo.path.length > 0 && sysInfo.code === null && l3V6BlockedAt(g, sysInfo.landingLocator);
+			t = sysInfo.path.length > 0 && sysInfo.code === null && !sysL3Blk
 				? {action: 'proxy', path: sysInfo.path, landingUid: sysInfo.landingUid, landingLocator: sysInfo.landingLocator, blocked: false, err: null, skipped: false, src: 'follow6', inh: 'system', fAaaa: false}
-				: {action: 'reject', path: [], landingUid: null, landingLocator: null, blocked: true, err: sysInfo.code || 'REFERENCE_DANGLING', skipped: false, src: 'follow6', inh: 'system', fAaaa: false};
+				: {action: 'reject', path: sysL3Blk ? sysInfo.path : [], landingUid: null, landingLocator: null, blocked: true, err: sysL3Blk ? 'L3_NO_V6_LOCAL_ADDR' : (sysInfo.code || 'REFERENCE_DANGLING'), skipped: false, src: 'follow6', inh: 'system', fAaaa: false};
 		} else {
 			if ((b4.action === 'direct' || b4.action === 'reject') && !b4.blocked) {
 				t = {action: b4.action, path: [], landingUid: null, landingLocator: null, blocked: false, err: null, skipped: false, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false};
@@ -940,7 +1030,10 @@
 			} else if (skipByOverride) {
 				t = {action: 'proxy', path: b4.path || [], landingUid: b4.landingUid, landingLocator: b4.landingLocator, blocked: false, err: null, skipped: true, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false};
 			} else {
-				t = {action: 'proxy', path: b4.path || [], landingUid: b4.landingUid, landingLocator: b4.landingLocator, blocked: false, err: null, skipped: false, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false};
+				var inhL3Blk = l3V6BlockedAt(g, b4.landingLocator);
+				t = inhL3Blk
+					? {action: 'reject', path: b4.path || [], landingUid: null, landingLocator: null, blocked: true, err: 'L3_NO_V6_LOCAL_ADDR', skipped: false, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false}
+					: {action: 'proxy', path: b4.path || [], landingUid: b4.landingUid, landingLocator: b4.landingLocator, blocked: false, err: null, skipped: false, src: 'inherit4', inh: 'v4:' + rid, fAaaa: false};
 			}
 		}
 		var cfgInst = en && hasMatch && !t.skipped, inst = entry6Eff && !wanP && cfgInst;
@@ -954,13 +1047,19 @@
 			filterAaaa: t.fAaaa === true && en, configTargetIdentity: cfgId, configTargetUid: b === 'fixed' ? altN(t.landingUid, ref6.uid, null) : null, quotaEligible: en && b === 'fixed', v6Mode: b,
 		});
 	}
-	function targetOrSys(g, spObj, defaultInfo) {
+	function targetOrSys(g, spObj, defaultInfo, fam) {
 		if (altN(spObj.targetUid, spObj.target) !== null) {
-			var ci = chainInfo(g, fixedRefFor(altN(spObj.targetUid, spObj.target), alt(spObj.front, null), g.nodes), true);
+			var ci = chainInfo(g, fixedRefFor(altN(spObj.targetUid, spObj.target), alt(spObj.front, null), g.nodes), true, fam);
 			var act = spObj.action !== null && spObj.action !== undefined ? spObj.action : (ci.ok ? 'proxy' : 'reject');
 			return {action: act, path: ci.ok ? ci.path : [], landingUid: ci.landingUid, landingLocator: ci.landingLocator, ok: ci.ok, code: ci.code, explicitFixed: true};
 		}
 		var a = altN(spObj.action, alt(defaultInfo.action, 'proxy'));
+		if (defaultInfo.blocked === true && (spObj.action === null || spObj.action === undefined || a === 'proxy' || a === 'node' || a === 'fixed')) {
+			return {action: 'proxy', path: [], landingUid: null, landingLocator: null, ok: false, code: defaultInfo.code || 'REFERENCE_DANGLING', explicitFixed: false};
+		}
+		if (fam === '6' && (a === 'proxy' || a === 'node' || a === 'fixed') && l3V6BlockedAt(g, defaultInfo.landingLocator)) {
+			return {action: 'proxy', path: [], landingUid: null, landingLocator: null, ok: false, code: 'L3_NO_V6_LOCAL_ADDR', explicitFixed: false};
+		}
 		return {action: a, path: a === 'proxy' ? (defaultInfo.path || []) : [],
 			landingUid: a === 'proxy' ? defaultInfo.landingUid : null, landingLocator: a === 'proxy' ? defaultInfo.landingLocator : null,
 			ok: true, code: null, explicitFixed: false};
@@ -985,7 +1084,7 @@
 		var protos = kind === 'dnsRelay' ? ['udp'] : protocolsOf(altN(sp.protocols, sp.network, sp.proto), kind === 'socks' ? ['tcp', 'udp'] : ['tcp']);
 		var pp = altN(sp.ports, sp.port), ports = pp === null ? 'all' : (typeof pp === 'number' ? String(pp) : pp);
 		var pOnly = sp.probeOnly !== null && sp.probeOnly !== undefined ? sp.probeOnly : (kind === 'statusProbe' || kind === 'statusProbe6');
-		var t = targetOrSys(C.g, sp, defInfo), act0 = t.action === 'node' || t.action === 'fixed' ? 'proxy' : t.action;
+		var t = targetOrSys(C.g, sp, defInfo, fam), act0 = t.action === 'node' || t.action === 'fixed' ? 'proxy' : t.action;
 		var blk = act0 === 'proxy' && !t.ok, famBlocked = fam === '6' && (!C.entry6Eff || C.wanP);
 		var row = spRow({
 			id: sid, special: skind, family: fam, inboundTags: itags, protocols: protos, ports: ports, probeOnly: pOnly === true,
@@ -995,7 +1094,8 @@
 			stopReason: famBlocked ? (!C.entry6Eff ? 'ENTRY6_DISABLED' : 'WAN6_PENDING') : (blk ? (t.code || 'REFERENCE_DANGLING') : null),
 			binding: alt(sp.binding, 'special'),
 		});
-		return {rows: [row], blockers: [], issues: []};
+		var spIssues = (blk && !famBlocked && t.code === 'L3_NO_V6_LOCAL_ADDR') ? [blockIssue('L3_NO_V6_LOCAL_ADDR', 'special.' + safeTok(sid))] : [];
+		return {rows: [row], blockers: [], issues: spIssues};
 	}
 	function webrtcSpecial(fam0, C) {
 		var fam = String(fam0), empty = {rows: [], blockers: [], issues: []};
@@ -1016,29 +1116,35 @@
 		var itags = alt(spW ? spW.inboundTags : null, fam === '4' ? ['tproxy-in'] : ['tproxy-in-v6']);
 		var wpath = fam === '4' ? 'refs.rtc.webrtc.4' : 'refs.rtc.webrtc.6', t;
 		var spTarget = spW ? altN(spW.targetUid, spW.target) : null;
-		if (spTarget !== null && spTarget !== 'follow') t = Object.assign(chainInfo(C.g, fixedRefFor(spTarget, alt(spW.front, null), C.g.nodes), true), {isFixed: true, kind: 'target'});
-		else if (wref !== null && wref.binding === 'fixed') t = Object.assign(chainInfo(C.g, wref, true), {isFixed: true, kind: 'target'});
+		if (spTarget !== null && spTarget !== 'follow') t = extendObj(chainInfo(C.g, fixedRefFor(spTarget, alt(spW.front, null), C.g.nodes), true, fam), {isFixed: true, kind: 'target'});
+		else if (wref !== null && wref.binding === 'fixed') t = extendObj(chainInfo(C.g, wref, true, fam), {isFixed: true, kind: 'target'});
 		else if (wref !== null && (wref.binding === 'direct' || wref.binding === 'reject')) t = {action: wref.binding, path: [], ok: true, isFixed: false, landingUid: null, landingLocator: null, code: null, kind: 'action'};
-		else if (wref === null && /^[1-9][0-9]{0,8}$/.test(C.kv.ss_basic_block_webrtc_node || '')) t = Object.assign(chainInfo(C.g, fixedRefFor(C.kv.ss_basic_block_webrtc_node, null, C.g.nodes), true), {isFixed: true, kind: 'target'});
+		else if (wref === null && /^[1-9][0-9]{0,8}$/.test(C.kv.ss_basic_block_webrtc_node || '')) t = extendObj(chainInfo(C.g, fixedRefFor(C.kv.ss_basic_block_webrtc_node, null, C.g.nodes), true, fam), {isFixed: true, kind: 'target'});
 		else {
 			var spath = C.sysInfo.path || [];
-			t = {action: 'proxy', path: spath, ok: spath.length > 0, isFixed: false, landingUid: C.sysInfo.landingUid, landingLocator: C.sysInfo.landingLocator, code: C.sysInfo.code, kind: 'sys'};
+			var wSysL3Blk = fam === '6' && spath.length > 0 && C.sysInfo.code === null && l3V6BlockedAt(C.g, C.sysInfo.landingLocator);
+			if (wSysL3Blk) {
+				t = {action: 'reject', path: spath, ok: false, isFixed: false, landingUid: null, landingLocator: null, code: 'L3_NO_V6_LOCAL_ADDR', kind: 'sys_l3_v6_block'};
+			} else {
+				t = {action: 'proxy', path: spath, ok: spath.length > 0, isFixed: false, landingUid: C.sysInfo.landingUid, landingLocator: C.sysInfo.landingLocator, code: C.sysInfo.code, kind: 'sys'};
+			}
 		}
 		if (t.isFixed && !t.ok) {
 			return {rows: [], blockers: [makeIssue('WEBRTC_TARGET_INVALID', wpath, 'repair', '#89', t.code || 'REFERENCE_DANGLING')],
 				issues: [blockIssue(t.code || 'REFERENCE_DANGLING', wpath)]};
 		}
-		var isRej = t.kind === 'action' && t.action === 'reject', act = isRej ? 'reject' : (t.kind === 'action' && t.action === 'direct' ? 'direct' : 'proxy');
+		var wL3Blk = t.kind === 'sys_l3_v6_block';
+		var isRej = t.kind === 'action' && t.action === 'reject', act = (wL3Blk || isRej) ? 'reject' : (t.kind === 'action' && t.action === 'direct' ? 'direct' : 'proxy');
 		var famBlk = fam === '6' && (!C.entry6Eff || C.wanP);
 		var row = spRow({
 			id: alt(spW ? spW.id : null, fam === '4' ? 'rtc' : 'rtc6'), special: fam === '4' ? 'webrtc' : 'webrtc6', family: fam,
 			inboundTags: itags, protocols: ['udp'], ports: ports, probeOnly: false,
-			action: act, path: act === 'proxy' ? (t.path || []) : [], landingUid: act === 'proxy' ? t.landingUid : null,
-			landingLocator: act === 'proxy' ? t.landingLocator : null, installed: !famBlk, blocked: false,
-			stopReason: famBlk ? (!C.entry6Eff ? 'ENTRY6_DISABLED' : 'WAN6_PENDING') : null,
-			binding: t.isFixed ? 'fixed' : (t.kind || 'follow'),
+			action: act, path: (act === 'proxy' || wL3Blk) ? (t.path || []) : [], landingUid: act === 'proxy' ? t.landingUid : null,
+			landingLocator: act === 'proxy' ? t.landingLocator : null, installed: !famBlk, blocked: wL3Blk,
+			stopReason: famBlk ? (!C.entry6Eff ? 'ENTRY6_DISABLED' : 'WAN6_PENDING') : (wL3Blk ? 'L3_NO_V6_LOCAL_ADDR' : null),
+			binding: t.isFixed ? 'fixed' : (wL3Blk ? 'sys' : (t.kind || 'follow')),
 		});
-		return {rows: [row], blockers: [], issues: []};
+		return {rows: [row], blockers: [], issues: (wL3Blk && !famBlk) ? [blockIssue('L3_NO_V6_LOCAL_ADDR', wpath)] : []};
 	}
 	function specialsBundle(fam0, C) {
 		var fam = String(fam0);
@@ -1057,7 +1163,7 @@
 			pre = s1.rows.concat(s2.rows, s3.rows, p1.rows, w1.rows); post = [];
 		} else {
 			var p6raw = own(C.spc, 'statusProbe6') ? C.spc.statusProbe6 : (own(C.spc, 'status_probe6') ? C.spc.status_probe6 : (C.kv.ss_basic_proxy_ipv6 === '1' && C.g6.mode === 'node' ? {enabled: true} : null));
-			var p6 = simpleSpecial('6', 'statusProbe6', p6raw, C, {action: 'proxy', path: C.g6.path || [], landingUid: C.g6.landingUid, landingLocator: C.g6.landingLocator});
+			var p6 = simpleSpecial('6', 'statusProbe6', p6raw, C, {action: 'proxy', path: C.g6.path || [], landingUid: C.g6.landingUid, landingLocator: C.g6.landingLocator, blocked: C.g6.blocked === true, code: C.g6.code || null});
 			var w6 = webrtcSpecial('6', C);
 			parts = [s1, s2, s3, p6, w6];
 			pre = s1.rows.concat(s2.rows, s3.rows); post = p6.rows.concat(w6.rows);
@@ -1229,9 +1335,9 @@
 		var caps = isObj(alt(v.capabilities, snap.capabilities)) ? alt(v.capabilities, snap.capabilities) : {};
 		var entry6Eff = req.entry6 && caps.entry6 !== false && caps.tproxy6 !== false;
 		var wanP = wan6Pending(v, snap, req.epoch), runtime6 = !entry6Eff ? 'disabled' : (wanP ? 'pending' : 'active');
-		var sysCi = chainInfo(g, g.sysRef, false);
+		var sysCi = chainInfo(g, g.sysRef, false, '4');
 		var sysInfo = {path: sysCi.path || [], landingUid: sysCi.landingUid, landingLocator: sysCi.landingLocator, code: sysCi.code, action: 'proxy'};
-		var g6 = global6Info(v, snap, v.kv, g), defInfo = defInfoOf(v, g, sysInfo);
+		var g6 = global6Info(v, snap, v.kv, g), defInfo = defInfoOf(v, g, sysInfo, '4'), defInfo6 = defInfoOf(v, g, sysInfo, '6');
 		var aclIn = aclInputOf(snap, v, req, []), aclRaw = Acl.computeAclNormalizeModel(aclIn);
 		if (hasFaultObj(aclRaw)) return modelFault('INVALID_REQUEST', 'acl', 'preview', null, null);
 		var aclUseAfter = req.view === 'draft' && aclIn.draft !== null;
@@ -1246,9 +1352,10 @@
 		var seq4raw = sb4.pre.concat(b4pre, sb4.post, [defRow(defInfo, '4', true, null)]);
 		var g6extra = [];
 		if (g6.mode !== 'follow') g6extra.push(g6Row(g6, entry6Eff && !wanP, !entry6Eff ? 'ENTRY6_DISABLED' : (wanP ? 'WAN6_PENDING' : (g6.blocked === true ? (g6.code || 'REFERENCE_DANGLING') : null))));
-		var seq6raw = sb6.pre.concat(b6, sb6.post, g6extra, [defRow(defInfo, '6', entry6Eff && !wanP, !entry6Eff ? 'ENTRY6_DISABLED' : (wanP ? 'WAN6_PENDING' : null))]);
-		var rows4 = seq4raw.map(function(r, i) { return Object.assign({}, r, {position: i}); });
-		var rows6 = seq6raw.map(function(r, i) { return Object.assign({}, r, {position: i}); });
+		var def6StopR = !entry6Eff ? 'ENTRY6_DISABLED' : (wanP ? 'WAN6_PENDING' : (defInfo6.blocked === true && defInfo6.code === 'L3_NO_V6_LOCAL_ADDR' ? 'L3_NO_V6_LOCAL_ADDR' : null));
+		var seq6raw = sb6.pre.concat(b6, sb6.post, g6extra, [defRow(defInfo6, '6', entry6Eff && !wanP, def6StopR)]);
+		var rows4 = seq4raw.map(function(r, i) { return extendObj({}, r, {position: i}); });
+		var rows6 = seq6raw.map(function(r, i) { return extendObj({}, r, {position: i}); });
 		var allRows = rows4.concat(rows6), allBoth = rows4.concat(rows6);
 		var storedRows = v.rawRuleCount !== undefined && v.rawRuleCount !== null ? v.rawRuleCount : v.rules.length;
 		var cfgIdent = uniq(allRows.filter(function(r) { return r.kind === 'business' && r.quotaEligible && r.configTargetUid !== null && r.configTargetUid !== undefined; }).map(function(r) { return r.configTargetUid; }));
@@ -1265,7 +1372,7 @@
 		var nodeDnsList = activeUids.map(function(u) {
 			var n = g.byUid[u] || null;
 			if (!n) return null;
-			return Object.assign(nodeDns(g, n.locator, snap), {uid: u, locator: n.locator});
+			return extendObj(nodeDns(g, n.locator, snap), {uid: u, locator: n.locator});
 		}).filter(Boolean);
 		var noACountV4 = 0;
 		nodeDnsList.forEach(function(nd) {
@@ -1286,6 +1393,8 @@
 		}
 		b4pre.forEach(function(r) { if (r.kind === 'business' && r.blocked && r.stopReason !== null) pushBlockedIssue(r); });
 		b6.forEach(function(r) { if (r.kind === 'business' && r.blocked && r.stopReason !== null && entry6Eff && !wanP) pushBlockedIssue(r); });
+		if (entry6Eff && !wanP && g6.mode === 'node' && g6.blocked === true && g6.code === 'L3_NO_V6_LOCAL_ADDR') nonBlockIssues.push(blockIssue('L3_NO_V6_LOCAL_ADDR', 'global6'));
+		if (entry6Eff && !wanP && g6.mode === 'follow' && defInfo6.blocked === true && defInfo6.code === 'L3_NO_V6_LOCAL_ADDR') nonBlockIssues.push(blockIssue('L3_NO_V6_LOCAL_ADDR', 'fallback.6'));
 		if (Array.isArray(aclC.issues)) nonBlockIssues = nonBlockIssues.concat(deepClone(aclC.issues));
 		var dnsQueryOk = !(caps.dnsQuery === false || caps.dns === false);
 		var dnsAaaaCap = dnsQueryOk && caps.aaaaFilter !== false && caps.dnsAaaaFilter !== false;
@@ -1342,17 +1451,18 @@
 			lists: nLists,
 			acl: {input: aclIn, acl4: aclC.acl4, acl6: aclC.acl6},
 			nodeLookupMap: nluMap, dnsSourcePolicies: srcPol,
-			entryCaps: Object.assign({}, caps, {entry6: req.entry6, entry6Eff: entry6Eff, entry6Runtime: entry6Eff}),
+			entryCaps: extendObj({}, caps, {entry6: req.entry6, entry6Eff: entry6Eff, entry6Runtime: entry6Eff}),
 			epoch: req.epoch, resolver: req.resolver, policy6: req.policy6, nodeV4Only: req.nodeV4Only,
 		};
 		var computedTid = 'T' + hash32(canon(binding)), tid = okCompile ? computedTid : null;
 		var isLoaded = loadedOk(snap, req), leObj = altN(snap.loadedEvidence, isObj(snap.loaded) ? snap.loaded.evidence : null);
+		var sysV6L3Blk = sysInfo.path.length > 0 && sysInfo.code === null && l3V6BlockedAt(g, sysInfo.landingLocator);
 		var tbl = {
 			schema: 1, kind: 'fss4-route-table', tableId: tid, snapshotId: req.snapshotId, view: req.view, schemaVer: v.schema, resolver: req.resolver,
 			nodeV4Only: req.nodeV4Only, entry6: req.entry6, entry6Runtime: entry6Eff, policy6: req.policy6, epoch: deepClone(req.epoch),
 			evidence: isLoaded ? 'loaded' : 'predicted', loadedEvidence: isLoaded ? deepClone(leObj) : null,
 			rows: allRows, lists: nLists, shuntIngressMode: v.kv.ss_basic_shunt_ingress_mode || '',
-			sysInfo: {path: sysInfo.path || [], landingUid: sysInfo.landingUid, landingLocator: sysInfo.landingLocator, code: sysInfo.code},
+			sysInfo: {path: sysInfo.path || [], landingUid: sysInfo.landingUid, landingLocator: sysInfo.landingLocator, code: sysInfo.code, v6L3Blocked: sysV6L3Blk},
 			configuredOrder6: seq6raw.filter(function(r) { return r.configInstalled; }).map(function(r) { return r.id; }),
 			runtime6: runtime6, aclInput: aclIn, aclUseAfter: aclUseAfter, global6: {mode: g6.mode, id: g6.id, action: g6.action}, defAction: defInfo.action,
 			dnsCaps: {queryOk: dnsQueryOk, aaaaFilterOk: dnsAaaaCap}, dnsSourcePolicies: srcPol, nodeLookupMap: nluMap,
@@ -1566,14 +1676,15 @@
 			else if (aclMode === 6) nm = hitPrx !== null ? {act: 'proxy', src: 'list_proxy', rsn: 'LIST_PROXY'} : (hitDir !== null ? {act: 'direct', src: 'list_direct', rsn: 'LIST_DIRECT'} : {act: 'direct', src: 'mode_6', rsn: 'NON_SHUNT_MODE'});
 			else nm = hitPrx !== null ? {act: 'proxy', src: 'list_proxy', rsn: 'LIST_PROXY'} : (hitDir !== null ? {act: 'direct', src: 'list_direct', rsn: 'LIST_DIRECT'} : {act: 'proxy', src: 'mode_' + String(aclMode), rsn: 'NON_SHUNT_MODE'});
 			var si = isObj(t.sysInfo) ? t.sysInfo : {path: [], landingUid: null, landingLocator: null, code: 'REFERENCE_DANGLING'};
-			var sblk = nm.act === 'proxy' && ((si.code !== null && si.code !== undefined) || (si.path || []).length === 0);
+			var sL3V6Blk = dev.family === '6' && nm.act === 'proxy' && si.v6L3Blocked === true;
+			var sblk = nm.act === 'proxy' && ((si.code !== null && si.code !== undefined) || (si.path || []).length === 0 || sL3V6Blk);
 			var mact = sblk ? 'blocked' : nm.act;
 			var mpath = mact === 'proxy' ? (si.path || []) : [];
 			var mnlu = sblk ? 'unavailable' : (mact !== 'proxy' ? 'none' : pathNodeLookup(t, mpath, si.landingUid));
 			wrapped = {trace: {entered: true, family: dev.family, aclId: aclD.aclId || null, ruleId: null, action: mact,
 				mode: aclMode, source: nm.src, path: mpath, nodeLookup: mnlu,
 				dnsA: dnsA, dnsAAAA: dnsAAAA, hijack: aclHij, ext: isRouter && aclD.entered === true, evidence: ev,
-				reason: sblk ? (si.code || 'REFERENCE_DANGLING') : nm.rsn},
+				reason: sL3V6Blk ? 'L3_NO_V6_LOCAL_ADDR' : (sblk ? (si.code || 'REFERENCE_DANGLING') : nm.rsn)},
 				detail: {result: isRouter ? 'ext_policy' : (sblk ? 'blocked' : 'matched'), outcome: sblk ? 'blocked' : 'matched',
 					fallthrough: false, domainInferred: false, landingLocator: mact === 'proxy' ? (si.landingLocator !== undefined ? si.landingLocator : null) : null,
 					landingUid: mact === 'proxy' ? (si.landingUid !== undefined ? si.landingUid : null) : null, origId: null, kind: 'mode',
@@ -1603,7 +1714,7 @@
 					var rblk = row.blocked === true, tact = rblk ? 'blocked' : row.action;
 					var luid = row.landingUid || (row.path.length > 0 ? row.path[row.path.length - 1] : null);
 					var nlu = rblk ? 'unavailable' : (tact !== 'proxy' ? 'none' : pathNodeLookup(t, row.path || [], luid));
-					var treason = row.kind === 'default' ? 'NO_SERVICE_MATCH' : (rblk ? (row.stopReason || 'TARGET_INVALID') : (!isDedicated && (aclD.result || '') === 'next_acl' ? 'NEXT_ACL' : 'FIRST_MATCH'));
+					var treason = (row.kind === 'default' && !(rblk && row.stopReason === 'L3_NO_V6_LOCAL_ADDR')) ? 'NO_SERVICE_MATCH' : (rblk ? (row.stopReason || 'TARGET_INVALID') : (!isDedicated && (aclD.result || '') === 'next_acl' ? 'NEXT_ACL' : 'FIRST_MATCH'));
 					var dres = (!isDedicated && isRouter) ? 'ext_policy' : (rblk ? 'blocked' : (row.kind === 'default' ? 'fallback' : (!isDedicated && (aclD.result || '') === 'next_acl' ? 'next_acl' : 'matched')));
 					wrapped = {trace: {entered: true, family: dev.family, aclId: isDedicated ? null : (aclD.aclId || null), ruleId: row.id || null, action: tact,
 						mode: isDedicated ? null : aclMode, source: row.source || 'rule', path: row.path || [], nodeLookup: nlu,
@@ -1921,6 +2032,7 @@
 		computeRoutesTraceModel: computeRoutesTraceModel, computeRoutesTraceDetailed: computeRoutesTraceDetailed, computeRoutesTraceEnvelope: computeRoutesTraceEnvelope,
 		computeCompile: computeRoutesCompileEnvelope, computeTrace: computeRoutesTraceEnvelope, computeModel: computeRoutesCompileModel,
 		compileResult: compileResult, loadedOk: loadedOk, traceStatus: traceStatus, traceResultLabel: traceResultLabel,
+		egressProfile: egressProfile, l3ChainDiagnostics: l3ChainDiagnostics,
 		faultEnvelope: faultEnvelope, hasDuplicateJsonKey: function(text) { return Txn.hasDuplicateJsonKey(text); },
 		createRoutesAdapter: createRoutesAdapter,
 	};

@@ -28,6 +28,7 @@
 - [IP/GEOIP 快速说明](./guides/README-IP-SUPPORT.md)
 - [部署指南](./guides/deployment-guide.md)
 - [节点分流设计文档](./design/node-shunt-design.md)
+- [L3 隧道出站设计文档（WireGuard + MASQUE）](./design/l3_tunnel_wireguard_masque_design.md)
 - [节点分流 MVP 文档](./implementation/node-shunt-mvp.md)
 - [sub-tool 维护文档](./implementation/sub-tool-maintenance.md)
 - [智能分流未来规划](./todo/future_todo_smart_shunt.md)

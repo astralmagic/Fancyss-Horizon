@@ -89,7 +89,8 @@ var PROTOCOLS = {
 	"6": { name: "NaïveProxy", fullOnly: true, shunt: false, front: false, udp: false, keyword: "NaïveProxy" },
 	"7": { name: "TUIC", fullOnly: true, shunt: false, front: false, udp: true, keyword: "TUIC" },
 	"8": { name: "Hysteria2 (HY2)", fullOnly: false, shunt: true, front: true, udp: true },
-	"9": { name: "AnyTLS", fullOnly: true, shunt: false, front: false, udp: false, keyword: "AnyTLS" }
+	"9": { name: "AnyTLS", fullOnly: true, shunt: false, front: false, udp: false, keyword: "AnyTLS" },
+	"10": { name: "L3 隧道 (WG / MASQUE)", fullOnly: false, shunt: true, front: false, udp: true, l3Tunnel: true }
 };
 
 function protocolCapability(type, edition, extra) {
@@ -98,6 +99,11 @@ function protocolCapability(type, edition, extra) {
 	var ed = edition === "lite" ? "lite" : "full";
 	var allowed = !(proto.fullOnly && ed === "lite");
 	var isSsTlsObfs = key === "0" && extra && String(extra.ss_obfs || "0") === "tls";
+	var customL3 = String((extra && extra.customL3Proto) || "").toLowerCase();
+	var isL3 = !!proto.l3Tunnel || (customL3 === "wireguard" || customL3 === "masque");
+	var l3Proto = key === "10" ? String((extra && (extra.l3_proto || extra.l3Proto)) || "wireguard").toLowerCase() : customL3;
+	var masqueAlpn = String((extra && (extra.masque_alpn || extra.masqueAlpn)) || "h3").toLowerCase();
+	var requiresUdpFront = isL3 && (l3Proto !== "masque" || masqueAlpn !== "h2");
 	return {
 		type: key,
 		name: proto.name,
@@ -107,8 +113,10 @@ function protocolCapability(type, edition, extra) {
 		save: allowed,
 		run: allowed,
 		shunt: allowed && !!proto.shunt && !isSsTlsObfs,
-		front: allowed && !!proto.front && !isSsTlsObfs,
+		front: allowed && !!proto.front && !isSsTlsObfs && !isL3,
 		udp: allowed && !!proto.udp,
+		l3Tunnel: isL3,
+		requiresUdpFront: requiresUdpFront,
 		limitation: !allowed ? proto.name + " 为 Full 专属协议。当前为 Lite 安装包，仅保留已有数据，不提供参数编辑、运行或分享；切换到 Full 包后才可使用，定位不会修改版本。" : ""
 	};
 }

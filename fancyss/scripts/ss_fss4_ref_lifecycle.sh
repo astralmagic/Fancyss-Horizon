@@ -189,7 +189,7 @@ def lc_route_node($n; $rsNodes):
 	| ($n + (if $rn != null then ($rn | {server, host, a, aaaa, nodeA, nodeAAAA} | with_entries(select(.value != null))) else {} end)
 	   + (if ($n.server == null and $n.host == null and ($rn == null or ($rn.server == null and $rn.host == null))) and ($n.nodeA == null and ($rn == null or ($rn.nodeA == null))) then {nodeA:1} else {} end));
 
-def lc_b64_fields: ["password","naive_pass","v2ray_json","xray_json","tuic_json"];
+def lc_b64_fields: ["password","naive_pass","v2ray_json","xray_json","tuic_json","l3_finalmask_json","wg_secret_key","wg_preshared_key","wg_fm_pass","masque_pass","masque_warp_privkey"];
 def lc_tracked_fields: [
 	"type","server","port","name","method","password","ss_obfs","ss_obfs_host",
 	"xray_uuid","xray_prot","xray_encryption","xray_flow","xray_network","xray_network_security","xray_network_security_sni","xray_network_path","xray_network_host",
@@ -198,6 +198,9 @@ def lc_tracked_fields: [
 	"hy2_server","hy2_port","hy2_pass","hy2_sni",
 	"anytls_server","anytls_port","anytls_pass","anytls_sni",
 	"naive_server","naive_port","naive_user","naive_pass",
+	"l3_proto","l3_domain_strategy","l3_remote_dns","l3_finalmask_json",
+	"wg_secret_key","wg_public_key","wg_preshared_key","wg_local_addr","wg_reserved","wg_mtu","wg_keepalive","wg_no_kernel_tun","wg_fm_mode","wg_fm_pass",
+	"masque_mode","masque_alpn","masque_sni","masque_fingerprint","masque_pcs","masque_vcn","masque_host","masque_path","masque_user","masque_pass","masque_warp_privkey","masque_warp_pubkey","masque_local_addr","masque_ip_stack",
 	"tuic_json","v2ray_json","xray_json","_dialer_proxy","_dialer_proxy_identity"
 ];
 def lc_strict_b64d($s):
