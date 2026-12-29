@@ -3,6 +3,54 @@
     else root.Fss4Diagnostics = factory(root.Fss4Routes);
 }(this, function(Routes) {
     'use strict';
+    function makeThenable(executor) {
+        if (typeof Promise === 'function') return new Promise(executor);
+        var state = 0, adopted = false, val, queue = [], api;
+        function flush() {
+            while (queue.length) {
+                var item = queue.shift();
+                var fn = state === 1 ? item.ok : item.err;
+                if (typeof fn !== 'function') {
+                    if (state === 1) item.resolve(val);
+                    else item.reject(val);
+                    continue;
+                }
+                try { item.resolve(fn(val)); } catch (e) { item.reject(e); }
+            }
+        }
+        function settle(nextState, v) {
+            if (state !== 0) return;
+            if (nextState === 1 && v === api) { settle(2, new Error('self')); return; }
+            if (nextState === 1 && v && (typeof v === 'object' || typeof v === 'function') && typeof v.then === 'function') {
+                var called = false;
+                try {
+                    v.then(function(y) { if (!called) { called = true; settle(1, y); } },
+                        function(r) { if (!called) { called = true; settle(2, r); } });
+                } catch (e) { if (!called) { called = true; settle(2, e); } }
+                return;
+            }
+            state = nextState;
+            val = v;
+            flush();
+        }
+        function resolve(v) { if (adopted) return; adopted = true; settle(1, v); }
+        function reject(r) { if (adopted) return; adopted = true; settle(2, r); }
+        api = {
+            then: function(onOk, onErr) {
+                return makeThenable(function(res, rej) {
+                    queue.push({ok: onOk, err: onErr, resolve: res, reject: rej});
+                    if (state !== 0) flush();
+                });
+            },
+            'catch': function(onErr) { return api.then(undefined, onErr); }
+        };
+        try { executor(resolve, reject); } catch (e) { reject(e); }
+        return api;
+    }
+    function resolved(val) {
+        if (typeof Promise === 'function') return Promise.resolve(val);
+        return makeThenable(function(resolve) { resolve(val); });
+    }
     function trace(req, table) {
         if (!Routes.checkTraceRequestData(req)) return {error:'INVALID_REQUEST'};
         var r = Routes.computeRoutesTraceModel(req, table);
@@ -113,14 +161,14 @@
             flow.leave();
         }
         function run() {
-            if (active) return Promise.resolve('busy');
-            if (typeof send !== 'function') return Promise.resolve('limited');
+            if (active) return resolved('busy');
+            if (typeof send !== 'function') return resolved('limited');
             var x = current(), started = clock.now();
-            if (!x || !x.table || !x.query || x.table.view !== 'loaded') return Promise.resolve('limited');
+            if (!x || !x.table || !x.query || x.table.view !== 'loaded') return resolved('limited');
             var token = flow.begin(x.query,x.table,started);
-            if (!token) return Promise.resolve('limited');
+            if (!token) return resolved('limited');
             var query = JSON.parse(JSON.stringify(x.query));
-            return new Promise(function(resolve) {
+            return makeThenable(function(resolve) {
                 var op = active = {timer:null,abort:null,end:end};
                 function end(status,abort) {
                     if (active !== op) return;
@@ -143,7 +191,7 @@
                 try {
                     var job = send({id:token.id,query:query,timeoutMs:token.timeoutMs,retries:0});
                     if (job && typeof job.abort === 'function') op.abort = function() { job.abort(); };
-                    Promise.resolve(job && job.promise || job).then(receive).catch(function() { end('failed'); });
+                    resolved(job && job.promise || job).then(receive).catch(function() { end('failed'); });
                 } catch (err) { end('failed'); }
             });
         }
@@ -162,6 +210,7 @@
     // A HAR is supplied by the operator. Even an exact tuple match cannot
     // prove LAN identity, the loaded branch or the proxy's downstream address.
     function terminalSummary(raw, target, now) {
+        if (typeof URL !== 'function') return null;
         if (!target || !Routes.isUint(now) || typeof raw !== 'string' || raw.length > 4194304 ||
             typeof target.domain !== 'string' || !/^[a-z0-9.-]+$/i.test(target.domain) ||
             !Routes.isUint(target.port) || target.port < 1 || target.port > 65535 ||
@@ -210,9 +259,9 @@
     function browserControl(env) {
         var active = null;
         function run() {
-            if (active) return Promise.resolve('busy');
-            if (!env || !env.fetch || !env.AbortController) return Promise.resolve('limited');
-            return new Promise(function(resolve) {
+            if (active) return resolved('busy');
+            if (!env || !env.fetch || !env.AbortController) return resolved('limited');
+            return makeThenable(function(resolve) {
                 var ctrl = new env.AbortController();
                 var op = active = {cancel:function() { end('cancelled',true); }};
                 var timer = env.setTimeout(function() { end('timeout',true); },6000);
@@ -224,8 +273,8 @@
                     resolve(status);
                 }
                 try {
-                    env.fetch('https://www.google.com/generate_204',{method:'GET',mode:'cors',credentials:'omit',
-                        redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:ctrl.signal})
+                    resolved(env.fetch('https://www.google.com/generate_204',{method:'GET',mode:'cors',credentials:'omit',
+                        redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:ctrl.signal}))
                         .then(function(r) {
                             end(r && r.type === 'opaque' ? 'opaque' : r && r.status === 204 ? 'received' : 'limited');
                         }).catch(function() { end('limited'); });
