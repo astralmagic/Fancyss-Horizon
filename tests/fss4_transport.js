@@ -613,7 +613,7 @@ async function runTests() {
                 fss_data_schema: '2',
                 fss_node_current: '1',
                 fss_node_1: s2Node({type: '4', name: 'Sys1'}),
-                fss_node_2: s2Node({type: '4', name: 'Bk2', password: 'SecretNodePass99'}),
+                fss_node_2: s2Node({type: '4', name: 'Bk2', _identity: 'u-node-2', password: 'SecretNodePass99'}),
                 fss_node_3: s2Node({type: '10', l3_proto: 'wireguard', wg_local_addr: '10.0.0.2/32'}),
                 ss_basic_proxy_ipv6: '1',
                 ss_basic_proxy_ipv6_outbound: 'follow',

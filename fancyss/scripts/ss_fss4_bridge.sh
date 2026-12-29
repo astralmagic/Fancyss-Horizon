@@ -2992,6 +2992,55 @@ fss4_br_change_query() (
 	return 0
 )
 
+# A failed list/get is not evidence of an absent key. Only accept a single
+# line and require both DBus views to agree when the key exists.
+fss4_br_fo_read() {
+	local key="$1" rows="" row="" value=""
+	FSS4_FO_EXISTS=0
+	FSS4_FO_VALUE=""
+	rows="$(dbus list "${key}" 2>/dev/null)" || return 1
+	row="$(printf '%s\n' "${rows}" | awk -v k="${key}=" 'index($0,k)==1 {print; n++} END {if(n>1) exit 1}')" || return 1
+	[ -n "${row}" ] || return 0
+	value="$(dbus get "${key}" 2>/dev/null)" || return 1
+	[ "${row}" = "${key}=${value}" ] || return 1
+	FSS4_FO_EXISTS=1
+	FSS4_FO_VALUE="${value}"
+}
+
+fss4_br_fo_matches() {
+	fss4_br_fo_read "$1" && [ "${FSS4_FO_EXISTS}" = "$2" ] && [ "${FSS4_FO_VALUE}" = "$3" ]
+}
+
+# Only release a failover blocker after the operator has restored the
+# complete preimage. DNS health alone cannot prove this. Never replay writes.
+fss4_br_fo_restored() {
+	local root="$1" task="$2" request="$3" owner="$4" hash="" image="" digest="" key="" prior="" existed="" sc=""
+	hash="$(fss4_br_id_key "${request}")" || return 1
+	[ "${task}" = "${root}/tasks/${hash}.json" ] || return 1
+	image="${root}/recovery/failover-${hash}.json"
+	[ -f "${image}" ] && [ ! -L "${image}" ] || return 1
+	digest="$(fss4_sha256_stdin "${FSS4_BR_SHA}" < "${image}")" || return 1
+	[ "${#digest}" -eq 64 ] || return 1
+	fss4_br_fo_read fss_data_schema || return 1
+	sc="${FSS4_FO_VALUE:-1}"
+	case "${sc}" in 1|2) ;; *) return 1 ;; esac
+	"${FSS4_BR_JQ}" -e --arg rid "${request}" --arg op "${owner}" --arg digest "${digest}" \
+		--argjson sc "${sc}" --slurpfile img "${image}" '
+		.planId == "FO" and .scope == "failover.save" and .operatorId == $op and .recoveryDigest == $digest
+		and ($img | length == 1) and ($img[0] | .kind == "fss4-failover-preimage-recovery"
+			and .verified == true and .requestId == $rid and .operatorId == $op and .schemaVersion == $sc
+			and (.keys | type == "array" and length > 0 and all(.[];
+				(.key | type == "string" and test("^[a-z0-9_]+$")) and
+				((.existed == false and .priorValue == null) or (.existed == true and (.priorValue | type == "string"))))))
+	' "${task}" >/dev/null 2>&1 || return 1
+	"${FSS4_BR_JQ}" -r '.keys[].key' "${image}" > "${FSS4_BR_WORK}/restore.keys" || return 1
+	while IFS= read -r key; do
+		existed="$("${FSS4_BR_JQ}" -r --arg k "${key}" '.keys[] | select(.key==$k) | if .existed then 1 else 0 end' "${image}")" || return 1
+		prior="$("${FSS4_BR_JQ}" -r --arg k "${key}" '.keys[] | select(.key==$k) | .priorValue // ""' "${image}")" || return 1
+		fss4_br_fo_matches "${key}" "${existed}" "${prior}" || return 1
+	done < "${FSS4_BR_WORK}/restore.keys"
+}
+
 # --- Endpoint 4b: change.reconcile (live 3-stage verification + guard/blocker reconciliation) ---
 fss4_br_change_reconcile() (
 	umask 077
@@ -3114,6 +3163,17 @@ fss4_br_change_reconcile() (
 		fi
 	done
 
+	local guard_fo="" checked_fo=""
+	if [ -e "${txn}/guard.json" ]; then
+		if ! guard_fo="$("${FSS4_BR_JQ}" -ers '
+			if length != 1 or (.[0].requestId | type) != "string" or (.[0].reason | type) != "string"
+			then error("invalid guard")
+			elif (.[0].reason | startswith("FAILOVER_")) then .[0].requestId else "" end
+		' "${txn}/guard.json" 2>/dev/null)"; then
+			fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "guard" "repair" "0" "${rid}" "" "corrupt_guard"
+			return 0
+		fi
+	fi
 	# Phase A: strictly validate ALL tasks/*.json files BEFORE any disk or state mutations!
 	local tf="" dup_t="" t_rid="" blk_n=0
 	for tf in "${txn}"/tasks/*.json; do
@@ -3145,11 +3205,22 @@ fss4_br_change_reconcile() (
 			return 0
 		fi
 		if [ -n "${t_rid}" ]; then
+			if "${FSS4_BR_JQ}" -e '.planId == "FO" or .scope == "failover.save"' "${tf}" >/dev/null 2>&1; then
+				if ! fss4_br_fo_restored "${txn}" "${tf}" "${t_rid}" "${operator}"; then
+					fss4_br_emit_fault "${method}" "CONFLICT" "failover" "repair" "0" "${rid}" "" "restore_required"
+					return 0
+				fi
+				[ "${guard_fo}" != "${t_rid}" ] || checked_fo="${t_rid}"
+			fi
 			blk_n=$((blk_n + 1))
 			printf '%s\n' "${tf}" > "${FSS4_BR_WORK}/blk_path_${blk_n}"
 			printf '%s\n' "${t_rid}" > "${FSS4_BR_WORK}/blk_rid_${blk_n}"
 		fi
 	done
+	if [ "${guard_fo}" != "${checked_fo}" ]; then
+		fss4_br_emit_fault "${method}" "CONFLICT" "failover" "repair" "0" "${rid}" "" "missing_task"
+		return 0
+	fi
 
 	# Phase B: read live router state & run live 3-stage DNS verification (if running) BEFORE any mutations!
 	local live_file="${FSS4_BR_WORK}/live_reconcile.json"
@@ -3455,39 +3526,62 @@ fss4_br_failover_save() (
 	fi
 
 	# Live DBus schema check (reject Schema 1/2 mismatch with CONFLICT).
-	local live_schema_raw="" live_schema="1"
-	live_schema_raw="$(fss4_br_dbus_get fss_data_schema)"
-	[ "${live_schema_raw}" = "2" ] && live_schema="2"
+	local live_schema=""
+	if ! fss4_br_fo_read fss_data_schema; then
+		fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "schema" "repair" "0" "${rid}" "" ""
+		return 0
+	fi
+	live_schema="${FSS4_FO_VALUE:-1}"
 	if [ "${schema}" != "${live_schema}" ]; then
 		fss4_br_emit_fault "${method}" "CONFLICT" "schema" "repair" "0" "${rid}" "${live_schema}" "${schema}"
 		return 0
 	fi
 
 	# Live DBus backup node checks when backup locator is non-empty.
-	local backup_loc="" sys_loc=""
+	# Legacy getters discard the DBus status. No failed read may be used
+	# as a default for self, dual-stack, edition or identity checks.
+	fss4_br_fo_check_read() {
+		if fss4_br_fo_read "$1"; then return 0; fi
+		fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "backup" "repair" "0" "${rid}" "" ""
+		return 1
+	}
+	local backup_loc="" sys_loc="" current_key=""
 	if [ "${schema}" = "2" ]; then
 		backup_loc="$("${FSS4_BR_JQ}" -r '.fields.fss_node_failover_backup // ""' "${FSS4_BR_WORK}/fo_data.json")"
-		sys_loc="$(fss4_br_dbus_get fss_node_current)"
+		current_key=fss_node_current
 	else
 		backup_loc="$("${FSS4_BR_JQ}" -r '.fields.ss_failover_s4_3 // ""' "${FSS4_BR_WORK}/fo_data.json")"
-		sys_loc="$(fss4_br_dbus_get ssconf_basic_node)"
+		current_key=ssconf_basic_node
 	fi
 
 	if [ -n "${backup_loc}" ]; then
-		if [ -n "${sys_loc}" ] && [ "${backup_loc}" = "${sys_loc}" ]; then
+		fss4_br_fo_check_read "${current_key}" || return 0
+		sys_loc="${FSS4_FO_VALUE}"
+		case "${sys_loc}" in
+			""|0*|*[!0-9]*)
+				fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "invalid_current"
+				return 0 ;;
+		esac
+		if [ "${backup_loc}" = "${sys_loc}" ]; then
 			fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "self"
 			return 0
 		fi
 
 		local n_type="" l3_block_v6="false" l3_block_proto=""
+		local identity_ok=0
 		local proxy_v6="" v6_out=""
-		proxy_v6="$(fss4_br_dbus_get ss_basic_proxy_ipv6)"
-		v6_out="$(fss4_br_dbus_get ss_basic_proxy_ipv6_outbound)"
+		fss4_br_fo_check_read ss_basic_proxy_ipv6 || return 0
+		proxy_v6="${FSS4_FO_VALUE}"
+		fss4_br_fo_check_read ss_basic_proxy_ipv6_outbound || return 0
+		v6_out="${FSS4_FO_VALUE}"
 		[ -n "${v6_out}" ] || v6_out="follow"
 
 		if [ "${schema}" = "2" ]; then
 			local raw_node_file="${FSS4_BR_WORK}/bk_node.raw" meta_file="${FSS4_BR_WORK}/bk_node.meta.json"
-			dbus get "fss_node_${backup_loc}" 2>/dev/null | tr -d '\r' > "${raw_node_file}"
+			if ! dbus get "fss_node_${backup_loc}" > "${raw_node_file}" 2>/dev/null; then
+				fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "backup" "repair" "0" "${rid}" "" ""
+				return 0
+			fi
 			chmod 600 "${raw_node_file}" 2>/dev/null || true
 			"${FSS4_BR_JQ}" -Rs '
 				def sstr: if . == null then "" elif type == "string" then . elif type == "number" or type == "boolean" then tostring else "" end;
@@ -3503,6 +3597,7 @@ fss4_br_failover_save() (
 					else null end;
 				def custom_l3_check($raw):
 					($raw | parse_json_any) as $j
+					| if ($j | type) != "object" then error("invalid custom node") else . end
 					| (if ($j | type) == "object" then
 						(if ($j.outbound | type) == "object" then $j.outbound
 						 elif ($j.outbounds | type) == "array" and (($j.outbounds | length) > 0) then $j.outbounds[0]
@@ -3541,6 +3636,8 @@ fss4_br_failover_save() (
 							valid: true,
 							type: $t,
 							identity: ($doc._identity | sstr),
+							source: (($doc._profile_id | sstr) as $p |
+								if $p != "" then $p elif $doc._source == "subscribe" then "sub" else "local" end),
 							l3BlockV6: $l3.block,
 							l3Proto: $l3.proto
 						  }
@@ -3552,48 +3649,57 @@ fss4_br_failover_save() (
 				fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "missing"
 				return 0
 			fi
-			if ! "${FSS4_BR_JQ}" -en --slurpfile fo "${FSS4_BR_WORK}/fo_data.json" --slurpfile meta "${meta_file}" '
+			if "${FSS4_BR_JQ}" -en --slurpfile fo "${FSS4_BR_WORK}/fo_data.json" --slurpfile meta "${meta_file}" '
 				($meta[0].identity // "") as $si | ($fo[0].backupUid // "") as $bu |
-				if $si == "" then true
-				else (($bu == $si) or ($bu | endswith(":" + $si))) end
+				$meta[0].source as $src |
+				($si != "") and
+				(if ($si | contains(":")) then $bu == $si
+				 else ($bu == ($src + ":" + $si) or ($src == "local" and $bu == $si)) end)
 			' >/dev/null 2>&1; then
-				fss4_br_emit_fault "${method}" "IDENTITY_MISMATCH" "backupUid" "repair" "0" "${rid}" "" "identity_mismatch"
-				return 0
+				identity_ok=1
 			fi
 			n_type="$("${FSS4_BR_JQ}" -r '.type' "${meta_file}")"
 			l3_block_v6="$("${FSS4_BR_JQ}" -r '.l3BlockV6 | tostring' "${meta_file}")"
 			l3_block_proto="$("${FSS4_BR_JQ}" -r '.l3Proto' "${meta_file}")"
 		else
 			local n_name="" s1_ident_file="${FSS4_BR_WORK}/s1_ident.txt"
-			n_type="$(fss4_br_dbus_get "ssconf_basic_type_${backup_loc}")"
-			n_name="$(fss4_br_dbus_get "ssconf_basic_name_${backup_loc}")"
+			fss4_br_fo_check_read "ssconf_basic_type_${backup_loc}" || return 0
+			n_type="${FSS4_FO_VALUE}"
+			fss4_br_fo_check_read "ssconf_basic_name_${backup_loc}" || return 0
+			n_name="${FSS4_FO_VALUE}"
 			if [ -z "${n_type}" ] && [ -z "${n_name}" ]; then
 				fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "missing"
 				return 0
 			fi
-			dbus get "ssconf_basic__identity_${backup_loc}" 2>/dev/null | sed -n '1p' | tr -d '\r\n' > "${s1_ident_file}"
-			if [ ! -s "${s1_ident_file}" ]; then
-				dbus get "ssconf_basic_identity_${backup_loc}" 2>/dev/null | sed -n '1p' | tr -d '\r\n' > "${s1_ident_file}"
+			fss4_br_fo_check_read "ssconf_basic__identity_${backup_loc}" || return 0
+			if [ -z "${FSS4_FO_VALUE}" ]; then
+				fss4_br_fo_check_read "ssconf_basic_identity_${backup_loc}" || return 0
 			fi
-			chmod 600 "${s1_ident_file}" 2>/dev/null || true
-			if ! "${FSS4_BR_JQ}" -Rse --slurpfile fo "${FSS4_BR_WORK}/fo_data.json" '
-				(gsub("^[ \t\r\n]+|[ \t\r\n]+$"; "")) as $si | ($fo[0].backupUid // "") as $bu |
-				if $si == "" then true
-				else (($bu == $si) or ($bu | endswith(":" + $si))) end
-			' "${s1_ident_file}" >/dev/null 2>&1; then
-				rm -f "${s1_ident_file}" 2>/dev/null || true
-				fss4_br_emit_fault "${method}" "IDENTITY_MISMATCH" "backupUid" "repair" "0" "${rid}" "" "identity_mismatch"
+			printf '%s' "${FSS4_FO_VALUE}" > "${s1_ident_file}" || {
+				fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "backup" "repair" "0" "${rid}" "" ""
 				return 0
+			}
+			chmod 600 "${s1_ident_file}" 2>/dev/null || true
+			if "${FSS4_BR_JQ}" -Rse --slurpfile fo "${FSS4_BR_WORK}/fo_data.json" '
+				(gsub("^[ \t\r\n]+|[ \t\r\n]+$"; "")) as $si | ($fo[0].backupUid // "") as $bu |
+				($si != "") and ($bu == $si or ((($si | contains(":")) | not) and $bu == ("local:" + $si)))
+			' "${s1_ident_file}" >/dev/null 2>&1; then
+				identity_ok=1
 			fi
 			rm -f "${s1_ident_file}" 2>/dev/null || true
 
 			if [ "${n_type}" = "10" ]; then
 				local l3_proto="" wg_local_addr="" masque_mode="" masque_local_addr="" masque_ip_stack=""
-				l3_proto="$(fss4_br_dbus_get "ssconf_basic_l3_proto_${backup_loc}" | tr 'A-Z' 'a-z')"
-				wg_local_addr="$(fss4_br_dbus_get "ssconf_basic_wg_local_addr_${backup_loc}")"
-				masque_mode="$(fss4_br_dbus_get "ssconf_basic_masque_mode_${backup_loc}" | tr 'A-Z' 'a-z')"
-				masque_local_addr="$(fss4_br_dbus_get "ssconf_basic_masque_local_addr_${backup_loc}")"
-				masque_ip_stack="$(fss4_br_dbus_get "ssconf_basic_masque_ip_stack_${backup_loc}" | tr 'A-Z' 'a-z')"
+				fss4_br_fo_check_read "ssconf_basic_l3_proto_${backup_loc}" || return 0
+				l3_proto="$(printf '%s' "${FSS4_FO_VALUE}" | tr 'A-Z' 'a-z')"
+				fss4_br_fo_check_read "ssconf_basic_wg_local_addr_${backup_loc}" || return 0
+				wg_local_addr="${FSS4_FO_VALUE}"
+				fss4_br_fo_check_read "ssconf_basic_masque_mode_${backup_loc}" || return 0
+				masque_mode="$(printf '%s' "${FSS4_FO_VALUE}" | tr 'A-Z' 'a-z')"
+				fss4_br_fo_check_read "ssconf_basic_masque_local_addr_${backup_loc}" || return 0
+				masque_local_addr="${FSS4_FO_VALUE}"
+				fss4_br_fo_check_read "ssconf_basic_masque_ip_stack_${backup_loc}" || return 0
+				masque_ip_stack="$(printf '%s' "${FSS4_FO_VALUE}" | tr 'A-Z' 'a-z')"
 				local lp="wireguard" mm="standard"
 				[ "${l3_proto}" = "masque" ] && lp="masque"
 				l3_block_proto="${lp}"
@@ -3610,15 +3716,20 @@ fss4_br_failover_save() (
 			elif [ "${n_type}" = "3" ] || [ "${n_type}" = "4" ]; then
 				local use_j="" raw_j_key=""
 				if [ "${n_type}" = "4" ]; then
-					use_j="$(fss4_br_dbus_get "ssconf_basic_xray_use_json_${backup_loc}")"
+					fss4_br_fo_check_read "ssconf_basic_xray_use_json_${backup_loc}" || return 0
+					use_j="${FSS4_FO_VALUE}"
 					raw_j_key="ssconf_basic_xray_json_${backup_loc}"
 				else
-					use_j="$(fss4_br_dbus_get "ssconf_basic_v2ray_use_json_${backup_loc}")"
+					fss4_br_fo_check_read "ssconf_basic_v2ray_use_json_${backup_loc}" || return 0
+					use_j="${FSS4_FO_VALUE}"
 					raw_j_key="ssconf_basic_v2ray_json_${backup_loc}"
 				fi
 				if [ "${use_j}" = "1" ]; then
 					local cj_raw="${FSS4_BR_WORK}/s1_custom_l3.raw" cj_meta="${FSS4_BR_WORK}/s1_custom_l3.meta.json"
-					dbus get "${raw_j_key}" 2>/dev/null | tr -d '\r' > "${cj_raw}"
+					if ! dbus get "${raw_j_key}" > "${cj_raw}" 2>/dev/null; then
+						fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "backup" "repair" "0" "${rid}" "" ""
+						return 0
+					fi
 					chmod 600 "${cj_raw}" 2>/dev/null || true
 					"${FSS4_BR_JQ}" -Rs '
 						def sstr: if . == null then "" elif type == "string" then . elif type == "number" or type == "boolean" then tostring else "" end;
@@ -3628,6 +3739,7 @@ fss4_br_failover_save() (
 							| @base64d | fromjson;
 						(gsub("^[ \t\r\n]+|[ \t\r\n]+$"; "")) as $s
 						| (if $s == "" then null else (try ($s | fromjson) catch (try ($s | b64d_json) catch null)) end) as $j
+						| if ($j | type) != "object" then error("invalid custom node") else . end
 						| (if ($j | type) == "object" then
 							(if ($j.outbound | type) == "object" then $j.outbound
 							 elif ($j.outbounds | type) == "array" and (($j.outbounds | length) > 0) then $j.outbounds[0]
@@ -3642,7 +3754,10 @@ fss4_br_failover_save() (
 								{block: (if ($warp.address | type) == "array" then ([$warp.address[]? | sstr | contains(":")] | any | not) else true end), proto: "masque"}
 							  else {block: false, proto: "masque"} end
 						  else {block: false, proto: ""} end
-					' "${cj_raw}" > "${cj_meta}" 2>/dev/null || printf '{"block":false,"proto":""}\n' > "${cj_meta}"
+					' "${cj_raw}" > "${cj_meta}" 2>/dev/null || {
+						fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "invalid_custom"
+						return 0
+					}
 					rm -f "${cj_raw}" 2>/dev/null || true
 					l3_block_v6="$("${FSS4_BR_JQ}" -r '.block | tostring' "${cj_meta}")"
 					l3_block_proto="$("${FSS4_BR_JQ}" -r '.proto' "${cj_meta}")"
@@ -3651,7 +3766,8 @@ fss4_br_failover_save() (
 		fi
 
 		local pkg_type="" fss4_ed=""
-		pkg_type="$(fss4_br_dbus_get ss_basic_pkg_type | tr 'A-Z' 'a-z')"
+		fss4_br_fo_check_read ss_basic_pkg_type || return 0
+		pkg_type="$(printf '%s' "${FSS4_FO_VALUE}" | tr 'A-Z' 'a-z')"
 		fss4_ed="$(printf '%s' "${FSS4_EDITION:-}" | tr 'A-Z' 'a-z')"
 		if [ "${pkg_type}" = "lite" ] || [ "${fss4_ed}" = "lite" ]; then
 			case "${n_type}" in
@@ -3666,6 +3782,23 @@ fss4_br_failover_save() (
 			fss4_br_emit_fault "${method}" "L3_NO_V6_LOCAL_ADDR" "backup" "repair" "0" "${rid}" "" "${l3_block_proto:-wireguard}"
 			return 0
 		fi
+		case "${n_type}" in
+			0|1|3|4|5|6|7|8|9|10) ;;
+			*) fss4_br_emit_fault "${method}" "INCOMPATIBLE" "backup" "repair" "0" "${rid}" "" "unknown_type"; return 0 ;;
+		esac
+		if [ "${identity_ok}" != 1 ]; then
+			fss4_br_emit_fault "${method}" "IDENTITY_MISMATCH" "backupUid" "repair" "0" "${rid}" "" "identity_mismatch"
+			return 0
+		fi
+	fi
+	# The locator and stable identity must be set or cleared together.
+	if ! "${FSS4_BR_JQ}" -e '
+		.fields as $f |
+		if .schema == 2 then ($f|has("fss_node_failover_backup")) == ($f|has("fss_node_failover_identity"))
+		else ($f|has("ss_failover_s4_3")) == ($f|has("fss_failover_node_identity")) end
+	' "${FSS4_BR_WORK}/fo_data.json" >/dev/null 2>&1; then
+		fss4_br_emit_fault "${method}" "INVALID_INPUT" "backupUid" "repair" "0" "${rid}" "" "pair_required"
+		return 0
 	fi
 
 	# Read live state metadata for receipt persistence.
@@ -3678,7 +3811,8 @@ fss4_br_failover_save() (
 		live_boot="$("${FSS4_BR_JQ}" -r '.bootId' "${fo_live}")"
 		live_wan="$("${FSS4_BR_JQ}" -r '.wanEpoch' "${fo_live}")"
 	else
-		live_boot="$(fss4_br_boot_id)"
+		fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "dbus" "repair" "0" "${rid}" "" ""
+		return 0
 	fi
 	local now_ep=""
 	now_ep="$(fss4_br_now_epoch || true)"
@@ -3704,18 +3838,16 @@ fss4_br_failover_save() (
 	while IFS= read -r k; do
 		[ -n "${k}" ] || continue
 		total=$((total + 1))
-		val="$("${FSS4_BR_JQ}" -r --arg k "${k}" '.fields[$k]' "${FSS4_BR_WORK}/fo_data.json")"
-		if fss4_br_dbus_key_exists "${k}"; then
-			prior_ex="1"
-			prior="$(fss4_br_dbus_get "${k}")"
-		else
-			prior_ex="0"
-			prior=""
+		if ! val="$("${FSS4_BR_JQ}" -er --arg k "${k}" '.fields[$k]' "${FSS4_BR_WORK}/fo_data.json")" || ! fss4_br_fo_read "${k}"; then
+			fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "fields.${k}" "repair" "0" "${rid}" "" ""
+			return 0
 		fi
-		printf '%s\n' "${k}" > "${FSS4_BR_WORK}/k_${total}"
-		printf '%s\n' "${val}" > "${FSS4_BR_WORK}/v_${total}"
-		printf '%s\n' "${prior_ex}" > "${FSS4_BR_WORK}/e_${total}"
-		printf '%s\n' "${prior}" > "${FSS4_BR_WORK}/p_${total}"
+		prior_ex="${FSS4_FO_EXISTS}"
+		prior="${FSS4_FO_VALUE}"
+		printf '%s\n' "${k}" > "${FSS4_BR_WORK}/k_${total}" &&
+		printf '%s\n' "${val}" > "${FSS4_BR_WORK}/v_${total}" &&
+		printf '%s\n' "${prior_ex}" > "${FSS4_BR_WORK}/e_${total}" &&
+		printf '%s\n' "${prior}" > "${FSS4_BR_WORK}/p_${total}" &&
 		"${FSS4_BR_JQ}" -cn --arg k "${k}" --argjson ex "$([ "${prior_ex}" = "1" ] && printf 'true' || printf 'false')" \
 			--arg pv "${prior}" --arg tv "${val}" \
 			'{key:$k, existed:$ex, priorValue:(if $ex then $pv else null end), targetValue:$tv}' \
@@ -3757,6 +3889,46 @@ fss4_br_failover_save() (
 		return 0
 	fi
 
+	# Reserve the request and publish a blocking, queryable intent BEFORE
+	# touching DBus. An interrupted save is never a free request ID.
+	local fo_rec_file="${FSS4_BR_WORK}/fo_receipt.json" fo_task_build="${FSS4_BR_WORK}/fo_task.json"
+	local fo_req_build="${FSS4_BR_WORK}/fo_req.json" fo_img_hash=""
+	fo_img_hash="$(fss4_sha256_stdin "${FSS4_BR_SHA}" < "${fo_rec_target}")" || fo_img_hash=""
+	if [ "${#fo_img_hash}" -ne 64 ] ||
+	   ! "${FSS4_BR_JQ}" -cn --arg rid "${rid}" --arg opid "${operator}" --arg dig "${fo_digest}" \
+		--argjson sb "${live_saved}" --argjson lb "${live_loaded}" --arg boot "${live_boot}" \
+		--argjson wan "${live_wan}" --argjson run "${live_run}" --argjson created "${now_ep}" \
+		--arg img "${fo_img_hash}" '
+		{schema:1, requestId:$rid, operatorId:$opid, planId:"FO", inputDigest:$dig, savedBefore:$sb,
+		 loadedBefore:$lb, bootId:$boot, wanEpoch:$wan, runEpoch:$run, createdAtEpoch:$created,
+		 scope:"failover.save", op:"save", recoveryDigest:$img}' > "${fo_req_build}" 2>/dev/null ||
+	   ! "${FSS4_BR_JQ}" -c '. + {
+		stage:"writing", terminal:false, runStarted:true, businessWrites:null, verified:false,
+		receipt:{requestId:.requestId,state:"unknown",savedRevision:.savedBefore,loadedRevision:null,
+			bootId:.bootId,wanEpoch:.wanEpoch,runEpoch:.runEpoch,components:{failover:"unknown"},
+			guardState:"unknown",rollback:"unavailable",nextAction:"reconcile",
+			failure:{code:"RECONCILE_REQUIRED",path:"failover"}}}' "${fo_req_build}" > "${fo_task_build}" 2>/dev/null ||
+	   ! fss4_br_atomic_copy_json "${req_idx_path}" "${fo_req_build}" ||
+	   ! fss4_br_atomic_copy_json "${task_path}" "${fo_task_build}"; then
+		fss4_br_emit_fault "${method}" "DURABILITY_UNAVAILABLE" "tasks" "query" "0" "${rid}" "" ""
+		return 0
+	fi
+
+	# Reuse the durable identity/digest, replacing only the terminal outcome.
+	fss4_br_fo_finish() {
+		local result_key="$1" result_file="$2" writes="$3"
+		"${FSS4_BR_JQ}" -e "${FSS4_BR_RECEIPT_VALID_JQ}" "${fo_rec_file}" >/dev/null 2>&1 &&
+		"${FSS4_BR_JQ}" -ce --slurpfile rec "${fo_rec_file}" --slurpfile res "${result_file}" \
+			--arg rk "${result_key}" --argjson bw "${writes}" '
+			select(($res | length) == 1 and $res[0].requestId == .requestId
+				and ($rec | length) == 1 and $rec[0].requestId == .requestId) |
+			. + {stage:$rec[0].state, terminal:true, runStarted:true, businessWrites:$bw,
+				verified:($rk == "failoverResponse"), receipt:$rec[0], ($rk):$res[0]}
+		' "${fo_req_build}" > "${fo_task_build}" 2>/dev/null &&
+		fss4_br_atomic_copy_json "${task_path}" "${fo_task_build}" &&
+		"${FSS4_BR_JQ}" -es --slurpfile want "${fo_task_build}" 'length == 1 and . == $want' "${task_path}" >/dev/null 2>&1
+	}
+
 	# Apply DBus writes one by one (empty string -> dbus remove, non-empty -> dbus set).
 	local idx=1 applied=0 fail_code="" fail_path="" comp_from=0
 	while [ "${idx}" -le "${total}" ]; do
@@ -3766,14 +3938,14 @@ fss4_br_failover_save() (
 			if ! dbus remove "${k}" >/dev/null 2>&1; then
 				fail_code="DBUS_WRITE_FAILED"
 				fail_path="fields.${k}"
-				comp_from="${applied}"
+				comp_from="${idx}"
 				break
 			fi
 		else
 			if ! dbus set "${k}=${val}" >/dev/null 2>&1; then
 				fail_code="DBUS_WRITE_FAILED"
 				fail_path="fields.${k}"
-				comp_from="${applied}"
+				comp_from="${idx}"
 				break
 			fi
 		fi
@@ -3783,20 +3955,14 @@ fss4_br_failover_save() (
 
 	# Read back EVERY key via dbus get (and dbus list absence for removals) to verify exact match.
 	if [ -z "${fail_code}" ]; then
-		local rb=""
+		local expected_exists=""
 		idx=1
 		while [ "${idx}" -le "${total}" ]; do
 			IFS= read -r k < "${FSS4_BR_WORK}/k_${idx}" || k=""
 			IFS= read -r val < "${FSS4_BR_WORK}/v_${idx}" || val=""
-			rb="$(fss4_br_dbus_get "${k}")"
-			if [ -z "${val}" ]; then
-				if [ -n "${rb}" ] || fss4_br_dbus_key_exists "${k}"; then
-					fail_code="READBACK_MISMATCH"
-					fail_path="fields.${k}"
-					comp_from="${total}"
-					break
-				fi
-			elif [ "${rb}" != "${val}" ]; then
+			expected_exists=1
+			[ -n "${val}" ] || expected_exists=0
+			if ! fss4_br_fo_matches "${k}" "${expected_exists}" "${val}"; then
 				fail_code="READBACK_MISMATCH"
 				fail_path="fields.${k}"
 				comp_from="${total}"
@@ -3806,34 +3972,22 @@ fss4_br_failover_save() (
 		done
 	fi
 
-	# Helper to persist failover task receipt + request index (compatible with change.query).
-	local fo_rec_file="${FSS4_BR_WORK}/fo_receipt.json"
-	local fo_task_build="${FSS4_BR_WORK}/fo_task.json"
-	local fo_req_build="${FSS4_BR_WORK}/fo_req.json"
-
 	# Reverse-order compensation on write or readback failure.
 	if [ -n "${fail_code}" ]; then
-		local cidx="${comp_from}" comp_ok=1 ck="" ce="" cp="" crb=""
+		local cidx="${comp_from}" comp_ok=1 ck="" ce="" cp=""
 		while [ "${cidx}" -ge 1 ]; do
-			IFS= read -r ck < "${FSS4_BR_WORK}/k_${cidx}" || ck=""
-			IFS= read -r ce < "${FSS4_BR_WORK}/e_${cidx}" || ce="0"
-			IFS= read -r cp < "${FSS4_BR_WORK}/p_${cidx}" || cp=""
-			if [ "${ce}" = "0" ]; then
-				if ! dbus remove "${ck}" >/dev/null 2>&1; then
-					comp_ok=0
+			if ! IFS= read -r ck < "${FSS4_BR_WORK}/k_${cidx}" ||
+			   ! IFS= read -r ce < "${FSS4_BR_WORK}/e_${cidx}" ||
+			   ! IFS= read -r cp < "${FSS4_BR_WORK}/p_${cidx}"; then
+				comp_ok=0
+			elif ! fss4_br_fo_matches "${ck}" "${ce}" "${cp}"; then
+				# A failed write can already have changed the current key.
+				if [ "${ce}" = "0" ]; then
+					dbus remove "${ck}" >/dev/null 2>&1 || comp_ok=0
 				else
-					crb="$(fss4_br_dbus_get "${ck}")"
-					if [ -n "${crb}" ] || fss4_br_dbus_key_exists "${ck}"; then
-						comp_ok=0
-					fi
+					dbus set "${ck}=${cp}" >/dev/null 2>&1 || comp_ok=0
 				fi
-			else
-				if ! dbus set "${ck}=${cp}" >/dev/null 2>&1; then
-					comp_ok=0
-				else
-					crb="$(fss4_br_dbus_get "${ck}")"
-					[ "${crb}" = "${cp}" ] || comp_ok=0
-				fi
+				fss4_br_fo_matches "${ck}" "${ce}" "${cp}" || comp_ok=0
 			fi
 			cidx=$((cidx - 1))
 		done
@@ -3855,26 +4009,10 @@ fss4_br_failover_save() (
 			"${FSS4_BR_JQ}" -cn --arg code "${fail_code}" --arg p "${fail_path}" --arg rid "${rid}" \
 				'{code:$code, path:$p, retry:"repair", writes:0, requestId:$rid, expected:null, observed:"compensated"}' \
 				> "${fault_out}" 2>/dev/null || true
-			"${FSS4_BR_JQ}" -cn \
-				--arg rid "${rid}" --arg opid "${operator}" --arg dig "${fo_digest}" \
-				--arg boot "${live_boot}" --argjson wan "${live_wan}" --argjson run "${live_run}" \
-				--argjson sb "${live_saved}" --argjson lb "${live_loaded}" --argjson created "${now_ep}" \
-				--slurpfile rec "${fo_rec_file}" --slurpfile flt "${fault_out}" '
-				{
-					schema:1, requestId:$rid, operatorId:$opid, planId:"FO", inputDigest:$dig,
-					scope:"failover.save", op:"save", bootId:$boot, wanEpoch:$wan, runEpoch:$run,
-					savedBefore:$sb, loadedBefore:$lb, createdAtEpoch:$created,
-					stage:"failed", terminal:true, runStarted:true, businessWrites:0, verified:false,
-					receipt:$rec[0], failoverFault:$flt[0]
-				}
-			' > "${fo_task_build}" 2>/dev/null || true
-			"${FSS4_BR_JQ}" -cn --arg rid "${rid}" --arg opid "${operator}" --arg dig "${fo_digest}" \
-				--argjson sb "${live_saved}" --arg boot "${live_boot}" --argjson wan "${live_wan}" \
-				--argjson run "${live_run}" --argjson created "${now_ep}" \
-				'{schema:1, requestId:$rid, operatorId:$opid, planId:"FO", inputDigest:$dig, savedBefore:$sb, bootId:$boot, wanEpoch:$wan, runEpoch:$run, createdAtEpoch:$created}' \
-				> "${fo_req_build}" 2>/dev/null || true
-			fss4_br_atomic_copy_json "${task_path}" "${fo_task_build}" || true
-			fss4_br_atomic_copy_json "${req_idx_path}" "${fo_req_build}" || true
+			if ! fss4_br_fo_finish failoverFault "${fault_out}" 0; then
+				fss4_br_emit_fault "${method}" "DURABILITY_UNAVAILABLE" "tasks" "query" "null" "${rid}" "" ""
+				return 0
+			fi
 			fss4_br_emit_fault "${method}" "${fail_code}" "${fail_path}" "repair" "0" "${rid}" "" "compensated"
 		else
 			# Compensation failed -> engage Fail-Closed guard so further writes are blocked until reconciled!
@@ -3900,26 +4038,10 @@ fss4_br_failover_save() (
 			"${FSS4_BR_JQ}" -cn --arg code "${fail_code}" --arg p "${fail_path}" --arg rid "${rid}" \
 				'{code:$code, path:$p, retry:"reconcile", writes:null, requestId:$rid, expected:null, observed:"compensation_failed"}' \
 				> "${fault_out}" 2>/dev/null || true
-			"${FSS4_BR_JQ}" -cn \
-				--arg rid "${rid}" --arg opid "${operator}" --arg dig "${fo_digest}" --arg st "${rec_st}" \
-				--arg boot "${live_boot}" --argjson wan "${live_wan}" --argjson run "${live_run}" \
-				--argjson sb "${live_saved}" --argjson lb "${live_loaded}" --argjson created "${now_ep}" \
-				--slurpfile rec "${fo_rec_file}" --slurpfile flt "${fault_out}" '
-				{
-					schema:1, requestId:$rid, operatorId:$opid, planId:"FO", inputDigest:$dig,
-					scope:"failover.save", op:"save", bootId:$boot, wanEpoch:$wan, runEpoch:$run,
-					savedBefore:$sb, loadedBefore:$lb, createdAtEpoch:$created,
-					stage:$st, terminal:true, runStarted:true, businessWrites:null, verified:false,
-					receipt:$rec[0], failoverFault:$flt[0]
-				}
-			' > "${fo_task_build}" 2>/dev/null || true
-			"${FSS4_BR_JQ}" -cn --arg rid "${rid}" --arg opid "${operator}" --arg dig "${fo_digest}" \
-				--argjson sb "${live_saved}" --arg boot "${live_boot}" --argjson wan "${live_wan}" \
-				--argjson run "${live_run}" --argjson created "${now_ep}" \
-				'{schema:1, requestId:$rid, operatorId:$opid, planId:"FO", inputDigest:$dig, savedBefore:$sb, bootId:$boot, wanEpoch:$wan, runEpoch:$run, createdAtEpoch:$created}' \
-				> "${fo_req_build}" 2>/dev/null || true
-			fss4_br_atomic_copy_json "${task_path}" "${fo_task_build}" || true
-			fss4_br_atomic_copy_json "${req_idx_path}" "${fo_req_build}" || true
+			if ! fss4_br_fo_finish failoverFault "${fault_out}" null; then
+				fss4_br_emit_fault "${method}" "DURABILITY_UNAVAILABLE" "tasks" "query" "null" "${rid}" "" ""
+				return 0
+			fi
 			fss4_br_emit_fault "${method}" "${fail_code}" "${fail_path}" "reconcile" "null" "${rid}" "" "compensation_failed"
 		fi
 		return 0
@@ -3955,31 +4077,11 @@ fss4_br_failover_save() (
 			rollback: "not_required", nextAction: "none", failure: null
 		}
 	' > "${fo_rec_file}" 2>/dev/null || true
-	if "${FSS4_BR_JQ}" -e "${FSS4_BR_RECEIPT_VALID_JQ}" "${fo_rec_file}" >/dev/null 2>&1; then
-		"${FSS4_BR_JQ}" -cn \
-			--arg rid "${rid}" --arg opid "${operator}" --arg dig "${fo_digest}" \
-			--arg boot "${live_boot}" --argjson wan "${live_wan}" --argjson run "${live_run}" \
-			--argjson sb "${live_saved}" --argjson lb "${live_loaded}" --argjson created "${now_ep}" \
-			--argjson bw "${total}" --slurpfile rec "${fo_rec_file}" --slurpfile resp "${fo_resp_data}" '
-			{
-				schema:1, requestId:$rid, operatorId:$opid, planId:"FO", inputDigest:$dig,
-				scope:"failover.save", op:"save", bootId:$boot, wanEpoch:$wan, runEpoch:$run,
-				savedBefore:$sb, loadedBefore:$lb, createdAtEpoch:$created,
-				stage:"saved_only", terminal:true, runStarted:true, businessWrites:$bw, verified:true,
-				receipt:$rec[0], failoverResponse:$resp[0]
-			}
-		' > "${fo_task_build}" 2>/dev/null || true
-		"${FSS4_BR_JQ}" -cn --arg rid "${rid}" --arg opid "${operator}" --arg dig "${fo_digest}" \
-			--argjson sb "${live_saved}" --arg boot "${live_boot}" --argjson wan "${live_wan}" \
-			--argjson run "${live_run}" --argjson created "${now_ep}" \
-			'{schema:1, requestId:$rid, operatorId:$opid, planId:"FO", inputDigest:$dig, savedBefore:$sb, bootId:$boot, wanEpoch:$wan, runEpoch:$run, createdAtEpoch:$created}' \
-			> "${fo_req_build}" 2>/dev/null || true
-		fss4_br_atomic_copy_json "${task_path}" "${fo_task_build}" || true
-		fss4_br_atomic_copy_json "${req_idx_path}" "${fo_req_build}" || true
-		fss4_br_sync_path "${txn}/tasks" || true
-		fss4_br_sync_path "${txn}/requests" || true
-		fss4_br_compact_completed "${txn}" || true
+	if ! fss4_br_fo_finish failoverResponse "${fo_resp_data}" "${total}"; then
+		fss4_br_emit_fault "${method}" "DURABILITY_UNAVAILABLE" "tasks" "query" "null" "${rid}" "" ""
+		return 0
 	fi
+	fss4_br_compact_completed "${txn}" || true
 
 	"${FSS4_BR_JQ}" -cn --slurpfile d "${fo_resp_data}" \
 		'{v:1, method:"failover.save", kind:"response", data:$d[0]}' 2>/dev/null || \

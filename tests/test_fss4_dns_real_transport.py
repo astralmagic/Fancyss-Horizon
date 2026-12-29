@@ -125,7 +125,11 @@ class BridgeSandbox:
         # Real jq wrapper that records every argv invocation to verify sessionToken never enters argv.
         self.jq_wrap = self.bin / "jq"
         self.jq_wrap.write_text(
-            f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{self.jq_argv_log}"\nexec "{jq_bin}" "$@"\n',
+            f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{self.jq_argv_log}"\n'
+            'if [ "$FSS4_TEST_DROP_FO_RECEIPT" = 1 ]; then\n'
+            '    case "$*" in *"failoverResponse"*"fo_req.json"*) exit 1 ;; esac\n'
+            'fi\n'
+            f'exec "{jq_bin}" "$@"\n',
             encoding="utf-8",
         )
         self.jq_wrap.chmod(0o755)
@@ -146,6 +150,9 @@ st = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{
 cmd = sys.argv[1] if len(sys.argv) > 1 else ""
 if cmd == "get" and len(sys.argv) >= 3:
     val = st.get(sys.argv[2], "")
+    if os.environ.get("FSS4_TEST_BAD_GET") == sys.argv[2]:
+        print(val)  # Even apparently valid stdout cannot override a failed read.
+        sys.exit(2)
     corrupt_k = os.environ.get("FSS4_TEST_CORRUPT_READBACK_KEY", "")
     corrupt_when = os.environ.get("FSS4_TEST_CORRUPT_READBACK_WHEN", "")
     if corrupt_k and sys.argv[2] == corrupt_k and (not corrupt_when or val == corrupt_when):
@@ -161,6 +168,8 @@ elif cmd == "set" and len(sys.argv) >= 3:
                 sys.exit(1)
             st[k] = v
     state_p.write_text(json.dumps(st), encoding="utf-8")
+    if os.environ.get("FSS4_TEST_LATE_ERROR") == k:
+        sys.exit(1)
 elif cmd == "remove" and len(sys.argv) >= 3:
     fail_rem = [x for x in os.environ.get("FSS4_TEST_FAIL_DBUS_REMOVE_KEY", "").split(",") if x]
     for k in sys.argv[2:]:
@@ -170,6 +179,8 @@ elif cmd == "remove" and len(sys.argv) >= 3:
     state_p.write_text(json.dumps(st), encoding="utf-8")
 elif cmd == "list":
     pref = sys.argv[2] if len(sys.argv) >= 3 else ""
+    if os.environ.get("FSS4_TEST_BAD_LIST") == pref:
+        sys.exit(1)
     for k, v in sorted(st.items()):
         if not pref or k.startswith(pref):
             print(f"{{k}}={{v}}")
@@ -2140,15 +2151,15 @@ echo ';; Query time: 7 msec'
             "fss_data_schema": "2",
             "fss_node_current": "1",
             "fss_node_1": encode_s2_node({"type": "4", "name": "SysNode", "_identity": "id-sys-1", "password": "SysSecretPassword11"}),
-            "fss_node_2": encode_s2_node({"type": "4", "name": "BackupNode", "_identity": "id-node-2", "password": node_secret}),
+            "fss_node_2": encode_s2_node({"type": "4", "name": "BackupNode", "_source": "subscribe", "_identity": "id-node-2", "password": node_secret}),
             "fss_node_3": encode_s2_node({"type": "7", "name": "LiteBlockedHy2"}),
             "fss_node_4": encode_s2_node({"type": "10", "l3_proto": "wireguard", "wg_local_addr": "10.0.0.2/32", "wg_secret_key": node_secret}),
-            "fss_node_5": encode_s2_node({"type": "10", "l3_proto": "wireguard", "wg_local_addr": "10.0.0.2/32,fd00::2/128", "wg_secret_key": node_secret}),
+            "fss_node_5": encode_s2_node({"_identity": "u-node-5", "type": "10", "l3_proto": "wireguard", "wg_local_addr": "10.0.0.2/32,fd00::2/128", "wg_secret_key": node_secret}),
             "fss_node_6": encode_s2_node({"type": "10", "l3_proto": "masque", "masque_mode": "warp", "masque_local_addr": "172.16.0.2/32"}),
             "fss_node_7": encode_s2_node({"type": "10", "l3_proto": "masque", "masque_mode": "standard", "masque_ip_stack": "v4only"}),
-            "fss_node_8": encode_s2_node({"type": "10", "l3_proto": "masque", "masque_mode": "standard", "masque_ip_stack": "dual"}),
+            "fss_node_8": encode_s2_node({"_identity": "u-node-8", "type": "10", "l3_proto": "masque", "masque_mode": "standard", "masque_ip_stack": "dual"}),
             "fss_node_9": encode_s2_node({"type": "4", "name": "CustomXrayWgV4", "xray_use_json": "1", "xray_json": base64.b64encode(wg_v4_custom.encode("utf-8")).decode("ascii")}),
-            "fss_node_10": encode_s2_node({"type": "4", "name": "CustomXrayWgDual", "xray_use_json": "1", "xray_json": base64.b64encode(wg_dual_custom.encode("utf-8")).decode("ascii")}),
+            "fss_node_10": encode_s2_node({"_identity": "u-node-10", "type": "4", "name": "CustomXrayWgDual", "xray_use_json": "1", "xray_json": base64.b64encode(wg_dual_custom.encode("utf-8")).decode("ascii")}),
             "fss_node_11": encode_s2_node({"type": "3", "name": "CustomV2MasqueWarpV4", "v2ray_use_json": "1", "v2ray_json": base64.b64encode(masque_warp_v4_custom.encode("utf-8")).decode("ascii")}),
             "fss_failover_node_identity": "legacy-stale-id",
             "ss_failover_enable": "0",
@@ -2179,6 +2190,20 @@ echo ';; Query time: 7 msec'
             "fss_node_failover_identity": "sub:id-node-2",
             "fss_failover_node_identity": "",
         }
+        before_save = sb.read_dbus()
+        for idx, key in enumerate(("fss_node_current", "ss_basic_proxy_ipv6",
+                                   "ss_basic_proxy_ipv6_outbound", "ss_basic_pkg_type", "fss_node_2")):
+            flag = "FSS4_TEST_BAD_GET" if key == "fss_node_2" else "FSS4_TEST_BAD_LIST"
+            denied = sb.ws_rpc("failover.save", tok, make_failover_save_env(
+                f"U_FO_READ_{idx}", 2, s2_fields, backup_uid="sub:id-node-2"), extra_env={flag: key})
+            self.assertEqual(denied["data"]["code"], "STORAGE_READ_ERROR", (key, denied))
+            self.assertEqual(denied["data"]["writes"], 0)
+        sb.write_dbus(dict(before_save, fss_node_current=""))
+        denied = sb.ws_rpc("failover.save", tok, make_failover_save_env(
+            "U_FO_NO_CURRENT", 2, s2_fields, backup_uid="sub:id-node-2"))
+        self.assertEqual(denied["data"]["code"], "INVALID_BACKUP", denied)
+        sb.write_dbus(before_save)
+        self.assertEqual(sb.dbus_set_calls(), [])
         r_s2 = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_FO_S2_1", 2, s2_fields, backup_uid="sub:id-node-2"))
         self.assertEqual(r_s2["kind"], "response", r_s2)
         d_s2 = r_s2["data"]
@@ -2288,6 +2313,23 @@ echo ';; Query time: 7 msec'
         self.assertEqual(r_id_mis["data"]["path"], "backupUid")
         self.assertEqual(r_id_mis["data"]["writes"], 0)
 
+        # A matching suffix from another subscription is not a matching UID.
+        for loc, uid in (("2", "other:id-node-2"), ("2", "id-node-2"), ("12", "local:loc12")):
+            current = sb.read_dbus()
+            current["fss_node_12"] = encode_s2_node({"type": "4", "name": "NoIdentity"})
+            sb.write_dbus(current)
+            result = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_SRC_" + uid, 2, {
+                "fss_node_failover_backup": loc, "fss_node_failover_identity": uid,
+            }, backup_uid=uid))
+            self.assertEqual(result["data"]["code"], "IDENTITY_MISMATCH", result)
+            self.assertEqual(sb.read_dbus(), current)
+        sb.write_dbus(dbus_before)
+        for loc, uid in (("2", "sub:id-node-2"), ("", None)):
+            partial = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_PART_" + loc, 2,
+                                {"fss_node_failover_backup": loc}, backup_uid=uid))
+            self.assertEqual(partial["data"]["code"], "INVALID_INPUT", partial)
+            self.assertEqual(sb.read_dbus(), dbus_before)
+
         # 4) Self-backup & missing node -> INVALID_BACKUP (writes: 0)
         r_self = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_FO_SELF", 2, {"fss_node_failover_backup": "1"}, backup_uid="id-sys-1"))
         self.assertEqual(r_self["kind"], "error")
@@ -2344,14 +2386,14 @@ echo ';; Query time: 7 msec'
         self.assertNotIn("ss_failover_s1", pre_comp)
         comp_fields = {
             "fss_node_failover_backup": "2",
-            "fss_node_failover_identity": "id-node-2",
+            "fss_node_failover_identity": "sub:id-node-2",
             "ss_basic_interval": "3",
             "ss_failover_enable": "0",
             "ss_failover_s1": "12",
         }
         r_wfail = sb.ws_rpc(
             "failover.save", tok,
-            make_failover_save_env("U_FO_WFAIL", 2, comp_fields, backup_uid="id-node-2"),
+            make_failover_save_env("U_FO_WFAIL", 2, comp_fields, backup_uid="sub:id-node-2"),
             extra_env={"FSS4_TEST_FAIL_DBUS_SET_KEY": "ss_failover_s1"},
         )
         self.assertEqual(r_wfail["kind"], "error", r_wfail)
@@ -2450,6 +2492,13 @@ echo ';; Query time: 7 msec'
         self.assertEqual(r_guard["data"]["path"], "guard")
         self.assertEqual(r_guard["data"]["retry"], "reconcile")
         self.assertEqual(r_guard["data"]["writes"], 0)
+        # DNS can be healthy while failover compensation is still incomplete.
+        snapshot = tree_bytes(sb.txn / "tasks")
+        locked = sb.ws_rpc("change.reconcile", tok, make_reconcile_env("U_FO_KEEP_GUARD", "manual_check"))
+        self.assertEqual(locked["kind"], "error", locked)
+        self.assertEqual(locked["data"]["observed"], "restore_required")
+        self.assertEqual(tree_bytes(sb.txn / "tasks"), snapshot)
+        self.assertEqual(json.loads((sb.txn / "guard.json").read_text()), guard_doc)
         self.assert_no_token_leaks(sb, tok)
 
         # 11) Schema 1 atomic write + cross-schema SCOPE_DENIED + identity check + type=4 custom JSON D4!
@@ -2505,10 +2554,27 @@ echo ';; Query time: 7 msec'
         self.assertEqual(r_s1_idmis_fb["kind"], "error")
         self.assertEqual(r_s1_idmis_fb["data"]["code"], "IDENTITY_MISMATCH")
         # Identity-without-locator bypass rejected on Schema 1 -> INVALID_INPUT (writes: 0)
+        for loc, uid in (("2", "other:s1-id-2"), ("6", "local:loc6")):
+            no_id = sb1.read_dbus()
+            no_id["ssconf_basic_type_6"] = "4"
+            sb1.write_dbus(no_id)
+            rejected = sb1.ws_rpc("failover.save", tok1, make_failover_save_env("U_S1_SRC_" + loc, 1, {
+                "ss_failover_s4_3": loc, "fss_failover_node_identity": uid,
+            }, backup_uid=uid))
+            self.assertEqual(rejected["data"]["code"], "IDENTITY_MISMATCH", rejected)
+            self.assertEqual(sb1.read_dbus(), no_id)
+
         r_s1_orphan = sb1.ws_rpc("failover.save", tok1, make_failover_save_env("U_FO_S1_ORPHAN_ID", 1, {"fss_failover_node_identity": "forged-s1"}))
         self.assertEqual(r_s1_orphan["kind"], "error")
         self.assertEqual(r_s1_orphan["data"]["code"], "INVALID_INPUT")
         self.assertEqual(r_s1_orphan["data"]["writes"], 0)
+
+        for idx, key in enumerate(("ssconf_basic_node", "ssconf_basic__identity_2", "ssconf_basic_xray_use_json_2")):
+            denied = sb1.ws_rpc("failover.save", tok1, make_failover_save_env(f"U_FO_S1_READ_{idx}", 1, {
+                "ss_failover_s4_3": "2", "fss_failover_node_identity": "s1-id-2",
+            }, backup_uid="s1-id-2"), extra_env={"FSS4_TEST_BAD_LIST": key})
+            self.assertEqual(denied["data"]["code"], "STORAGE_READ_ERROR", (key, denied))
+            self.assertEqual(denied["data"]["writes"], 0)
 
         r_s1_ok = sb1.ws_rpc("failover.save", tok1, make_failover_save_env("U_FO_S1_OK", 1, {
             "ss_failover_enable": "1",
@@ -2536,6 +2602,68 @@ echo ';; Query time: 7 msec'
                 self.assertEqual(r_s1_d4["data"]["writes"], 0)
         self.assertNotIn(node_secret, sb1.jq_argv_log.read_text(encoding="utf-8"))
         self.assert_no_token_leaks(sb1, tok1)
+
+    def test_21_failover_durable_intent_and_verified_repair(self) -> None:
+        sb = self.make_sandbox("fo_durability")
+        _, probe = sb.http_probe("991")
+        tok = probe["data"]["sessionToken"]
+        before = sb.read_dbus()
+        fields = {"ss_basic_interval": "3", "ss_failover_enable": "1"}
+
+        def save(rid, **env):
+            return sb.ws_rpc("failover.save", tok, make_failover_save_env(rid, 1, fields), extra_env=env)
+
+        # A failed list is not an absent setting. Unknown schema is not Schema 1.
+        bad = save("U_FO_LIST", FSS4_TEST_BAD_LIST="ss_failover_enable")
+        self.assertEqual(bad["data"]["code"], "STORAGE_READ_ERROR", bad)
+        sb.write_dbus(dict(before, fss_data_schema="3"))
+        self.assertEqual(save("U_FO_SCHEMA")["data"]["code"], "CONFLICT")
+        sb.write_dbus(before)
+        self.assertEqual(sb.dbus_set_calls(), [])
+
+        # A DBus client can return failure after making the change.
+        failed = save("U_FO_LATE", FSS4_TEST_LATE_ERROR="ss_failover_enable")
+        self.assertEqual(failed["data"]["observed"], "compensated", failed)
+        self.assertEqual(sb.read_dbus(), before)
+
+        # Drop only the final receipt, after both writes. The durable intent must
+        # survive, remain queryable and prevent a duplicate write or DNS unlock.
+        rid = "U_FO_LOST"
+        key = hashlib.sha256(rid.encode()).hexdigest()
+        saved = save(rid, FSS4_TEST_DROP_FO_RECEIPT="1")
+        self.assertEqual(saved["kind"], "error", saved)
+        self.assertEqual(saved["data"]["code"], "DURABILITY_UNAVAILABLE")
+        self.assertIsNone(saved["data"]["writes"])
+        self.assertEqual(sb.read_dbus(), dict(before, **fields))
+        task = sb.txn / "tasks" / f"{key}.json"
+        intent = json.loads(task.read_text())
+        self.assertFalse(intent["terminal"])
+        self.assertEqual(intent["stage"], "writing")
+        _, query = sb.http_query(rid, "992")
+        self.assertEqual(query["data"]["state"], "unknown", query)
+        calls = sb.dbus_set_calls()
+        self.assertEqual(save(rid)["data"]["code"], "CONFLICT")
+        self.assertEqual(save("U_FO_OTHER")["data"]["code"], "CONFLICT")
+
+        def reconcile(req):
+            return sb.ws_rpc("change.reconcile", tok, make_reconcile_env(req, "manual_check"))
+
+        self.assertEqual(reconcile("U_FO_ACTIVE")["data"]["observed"], "restore_required")
+        sb.write_dbus(dict(before, ss_basic_interval=""))
+        self.assertEqual(reconcile("U_FO_EMPTY")["data"]["observed"], "restore_required")
+        sb.write_dbus(before)
+        image = sb.txn / "recovery" / f"failover-{key}.json"
+        original = image.read_bytes()
+        image.write_bytes(original + b" ")
+        self.assertEqual(reconcile("U_FO_BAD_IMG")["data"]["observed"], "restore_required")
+        image.write_bytes(original)
+        self.assertEqual(json.loads(task.read_text()), intent)
+        done = reconcile("U_FO_REPAIRED")
+        self.assertEqual(done["kind"], "response", done)
+        self.assertEqual(json.loads(task.read_text())["stage"], "reconciled")
+        self.assertEqual(sb.dbus_set_calls(), calls)
+        self.assertEqual(sb.reload_calls(), [])
+        self.assert_no_token_leaks(sb, tok)
 
 
 if __name__ == "__main__":
