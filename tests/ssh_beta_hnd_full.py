@@ -37,7 +37,7 @@ def exercise(shell, case):
         (ks/"webs/Module_shadowsocks.asp").write_text(f'var PKG_ARCH="{arch}"\nvar PKG_TYPE="{kind}"\n')
         for prog in [mock/"skipd", ks/"bin/httpdb"]:
             executable(prog, "exit 99")
-        executable(mock/"id", "echo 0")
+        executable(mock/"id", 'if [ "$SCENARIO" = unprivileged ]; then echo 1000; else echo 0; fi')
         executable(mock/"uname", 'case "$1" in -m) echo armv7l;; -r) echo 4.19.183;; esac')
         executable(mock/"df", """
 case "$*" in
@@ -103,6 +103,9 @@ printf '600-12 4.0.0-dev.37 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
         target = target.replace('install_check_nodes "$pkg/bin/jq"', "install_check_nodes /usr/bin/jq")
         assert target.count('sh "$live/install.sh"') == 1
         target = target.replace('sh "$live/install.sh"', '"%MOCK%/handoff"')
+        # BusyBox ash can prefer its built-in applets to executables on PATH.
+        # Keep the real UID/architecture/space checks, supplying only fixture inputs.
+        target = "".join(f'{cmd}() {{ "%MOCK%/{cmd}" "$@"; }}\\n' for cmd in ("id","uname","df")) + target
         target = target.replace("%TEMP%", str(temp)).replace("%KS%", str(ks)).replace("%MOCK%", str(mock))
         test = root/"script.sh"
         test.write_text(target)
@@ -122,6 +125,7 @@ printf '600-12 4.0.0-dev.37 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
         assert (root/"download").exists() == (case in ("check", "offline", "apply")), msg
         calls = (root/"calls").read_text().splitlines() if (root/"calls").exists() else []
         assert calls == (["yes"] if case in ("apply", "disabled", "lost", "fail", "stale", "schema2", "wrong_receipt") else []), msg
+        if case=="unprivileged": assert "管理员 SSH" in r.stderr, msg
         if case=="dirty": assert (temp/"shadowsocks/keep").read_text()=="user"
         if case in ("node","bad_order"): assert "节点清单" in r.stdout+r.stderr, msg
         if case=="corrupt": assert "SHA-256" in r.stderr, msg
@@ -129,5 +133,5 @@ printf '600-12 4.0.0-dev.37 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
 
 for shell in [["sh"], ["busybox","ash"]]:
     for scenario in ["check","status","wrong_type","wrong_arch","old","space","busy","dirty","corrupt",
-                     "offline","node","fail","lost","stale","apply","disabled","schema2","bad_order","wrong_receipt"]:
+                     "offline","node","fail","lost","stale","apply","disabled","schema2","bad_order","wrong_receipt","unprivileged"]:
         exercise(shell, scenario)
