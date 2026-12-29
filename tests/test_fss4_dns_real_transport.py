@@ -125,7 +125,11 @@ class BridgeSandbox:
         # Real jq wrapper that records every argv invocation to verify sessionToken never enters argv.
         self.jq_wrap = self.bin / "jq"
         self.jq_wrap.write_text(
-            f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{self.jq_argv_log}"\nexec "{jq_bin}" "$@"\n',
+            f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{self.jq_argv_log}"\n'
+            'if [ "$FSS4_TEST_DROP_FO_RECEIPT" = 1 ]; then\n'
+            '    case "$*" in *"failoverResponse"*"fo_req.json"*) exit 1 ;; esac\n'
+            'fi\n'
+            f'exec "{jq_bin}" "$@"\n',
             encoding="utf-8",
         )
         self.jq_wrap.chmod(0o755)
@@ -161,6 +165,8 @@ elif cmd == "set" and len(sys.argv) >= 3:
                 sys.exit(1)
             st[k] = v
     state_p.write_text(json.dumps(st), encoding="utf-8")
+    if os.environ.get("FSS4_TEST_LATE_ERROR") == k:
+        sys.exit(1)
 elif cmd == "remove" and len(sys.argv) >= 3:
     fail_rem = [x for x in os.environ.get("FSS4_TEST_FAIL_DBUS_REMOVE_KEY", "").split(",") if x]
     for k in sys.argv[2:]:
@@ -170,6 +176,8 @@ elif cmd == "remove" and len(sys.argv) >= 3:
     state_p.write_text(json.dumps(st), encoding="utf-8")
 elif cmd == "list":
     pref = sys.argv[2] if len(sys.argv) >= 3 else ""
+    if os.environ.get("FSS4_TEST_BAD_LIST") == pref:
+        sys.exit(1)
     for k, v in sorted(st.items()):
         if not pref or k.startswith(pref):
             print(f"{{k}}={{v}}")
@@ -2450,6 +2458,13 @@ echo ';; Query time: 7 msec'
         self.assertEqual(r_guard["data"]["path"], "guard")
         self.assertEqual(r_guard["data"]["retry"], "reconcile")
         self.assertEqual(r_guard["data"]["writes"], 0)
+        # DNS can be healthy while failover compensation is still incomplete.
+        snapshot = tree_bytes(sb.txn / "tasks")
+        locked = sb.ws_rpc("change.reconcile", tok, make_reconcile_env("U_FO_KEEP_GUARD", "manual_check"))
+        self.assertEqual(locked["kind"], "error", locked)
+        self.assertEqual(locked["data"]["observed"], "restore_required")
+        self.assertEqual(tree_bytes(sb.txn / "tasks"), snapshot)
+        self.assertEqual(json.loads((sb.txn / "guard.json").read_text()), guard_doc)
         self.assert_no_token_leaks(sb, tok)
 
         # 11) Schema 1 atomic write + cross-schema SCOPE_DENIED + identity check + type=4 custom JSON D4!
@@ -2536,6 +2551,68 @@ echo ';; Query time: 7 msec'
                 self.assertEqual(r_s1_d4["data"]["writes"], 0)
         self.assertNotIn(node_secret, sb1.jq_argv_log.read_text(encoding="utf-8"))
         self.assert_no_token_leaks(sb1, tok1)
+
+    def test_21_failover_durable_intent_and_verified_repair(self) -> None:
+        sb = self.make_sandbox("fo_durability")
+        _, probe = sb.http_probe("991")
+        tok = probe["data"]["sessionToken"]
+        before = sb.read_dbus()
+        fields = {"ss_basic_interval": "3", "ss_failover_enable": "1"}
+
+        def save(rid, **env):
+            return sb.ws_rpc("failover.save", tok, make_failover_save_env(rid, 1, fields), extra_env=env)
+
+        # A failed list is not an absent setting. Unknown schema is not Schema 1.
+        bad = save("U_FO_LIST", FSS4_TEST_BAD_LIST="ss_failover_enable")
+        self.assertEqual(bad["data"]["code"], "STORAGE_READ_ERROR", bad)
+        sb.write_dbus(dict(before, fss_data_schema="3"))
+        self.assertEqual(save("U_FO_SCHEMA")["data"]["code"], "CONFLICT")
+        sb.write_dbus(before)
+        self.assertEqual(sb.dbus_set_calls(), [])
+
+        # A DBus client can return failure after making the change.
+        failed = save("U_FO_LATE", FSS4_TEST_LATE_ERROR="ss_failover_enable")
+        self.assertEqual(failed["data"]["observed"], "compensated", failed)
+        self.assertEqual(sb.read_dbus(), before)
+
+        # Drop only the final receipt, after both writes. The durable intent must
+        # survive, remain queryable and prevent a duplicate write or DNS unlock.
+        rid = "U_FO_LOST"
+        key = hashlib.sha256(rid.encode()).hexdigest()
+        saved = save(rid, FSS4_TEST_DROP_FO_RECEIPT="1")
+        self.assertEqual(saved["kind"], "error", saved)
+        self.assertEqual(saved["data"]["code"], "DURABILITY_UNAVAILABLE")
+        self.assertIsNone(saved["data"]["writes"])
+        self.assertEqual(sb.read_dbus(), dict(before, **fields))
+        task = sb.txn / "tasks" / f"{key}.json"
+        intent = json.loads(task.read_text())
+        self.assertFalse(intent["terminal"])
+        self.assertEqual(intent["stage"], "writing")
+        _, query = sb.http_query(rid, "992")
+        self.assertEqual(query["data"]["state"], "unknown", query)
+        calls = sb.dbus_set_calls()
+        self.assertEqual(save(rid)["data"]["code"], "CONFLICT")
+        self.assertEqual(save("U_FO_OTHER")["data"]["code"], "CONFLICT")
+
+        def reconcile(req):
+            return sb.ws_rpc("change.reconcile", tok, make_reconcile_env(req, "manual_check"))
+
+        self.assertEqual(reconcile("U_FO_ACTIVE")["data"]["observed"], "restore_required")
+        sb.write_dbus(dict(before, ss_basic_interval=""))
+        self.assertEqual(reconcile("U_FO_EMPTY")["data"]["observed"], "restore_required")
+        sb.write_dbus(before)
+        image = sb.txn / "recovery" / f"failover-{key}.json"
+        original = image.read_bytes()
+        image.write_bytes(original + b" ")
+        self.assertEqual(reconcile("U_FO_BAD_IMG")["data"]["observed"], "restore_required")
+        image.write_bytes(original)
+        self.assertEqual(json.loads(task.read_text()), intent)
+        done = reconcile("U_FO_REPAIRED")
+        self.assertEqual(done["kind"], "response", done)
+        self.assertEqual(json.loads(task.read_text())["stage"], "reconciled")
+        self.assertEqual(sb.dbus_set_calls(), calls)
+        self.assertEqual(sb.reload_calls(), [])
+        self.assert_no_token_leaks(sb, tok)
 
 
 if __name__ == "__main__":
