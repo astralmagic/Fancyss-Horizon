@@ -26,6 +26,8 @@
 	var PREVIEW_METHOD = 'change.preview';
 	var CONFIRM_METHOD = 'change.confirm';
 	var QUERY_METHOD = 'change.query';
+	var RECONCILE_METHOD = 'change.reconcile';
+	var FAILOVER_SAVE_METHOD = 'failover.save';
 	var REAL_WRITE_SCOPE = 'dns.plan';
 	var REAL_WRITE_FIELD = 'ss_basic_dns_plan';
 	var RPC_FRAME_BEGIN = '__FSS4_RPC_BEGIN__';
@@ -36,6 +38,27 @@
 	var DEFAULT_HTTP_TIMEOUT_MS = 15000;
 	var TOKEN_RE = /^S[0-9a-f]{64}$/;
 	var ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+	var REASON_RE = /^[A-Za-z0-9._: -]{1,128}$/;
+	var FAILOVER_ALLOWED_KEYS = {
+		ss_failover_enable: 1,
+		ss_failover_c1: 1,
+		ss_failover_c2: 1,
+		ss_failover_c3: 1,
+		ss_failover_s1: 1,
+		ss_failover_s2_1: 1,
+		ss_failover_s2_2: 1,
+		ss_failover_s3_1: 1,
+		ss_failover_s3_2: 1,
+		ss_failover_s4_1: 1,
+		ss_failover_s4_2: 1,
+		ss_failover_s4_3: 1,
+		ss_failover_s5: 1,
+		ss_basic_interval: 1,
+		fss_node_failover_backup: 1,
+		fss_node_failover_identity: 1,
+		fss_failover_node_identity: 1,
+		ss_failover_node_identity: 1
+	};
 	var CAP_KEYS = ['authenticated', 'sameOrigin', 'opaqueHandle', 'queryableResponse', 'prewriteIsolated'];
 	var QUERY_CAP_KEYS = ['authenticated', 'sameOrigin', 'queryableResponse'];
 	var hasOwn = Object.prototype.hasOwnProperty;
@@ -102,6 +125,51 @@
 	function nextHttpId() {
 		requestSeq = (requestSeq + 1) % 89999999;
 		return 10000000 + requestSeq;
+	}
+
+	function makeRequestId(prefix) {
+		var ts = String(typeof Date.now === 'function' ? Date.now() : (new Date()).getTime());
+		return (prefix || 'U') + '_' + ts + '_' + String(nextHttpId());
+	}
+
+	function makeClientErrorResult(code, path, retry, writes, requestId, observed) {
+		return {
+			ok: false,
+			code: typeof code === 'string' && code ? code : 'TRANSPORT_UNAVAILABLE',
+			path: typeof path === 'string' ? path : 'transport',
+			retry: typeof retry === 'string' ? retry : 'repair',
+			writes: writes === undefined ? 0 : writes,
+			requestId: requestId === undefined ? null : requestId,
+			expected: null,
+			observed: observed === undefined ? null : observed
+		};
+	}
+
+	function faultToResult(env, fallbackReqId) {
+		var ed = (isObj(env) && isObj(env.data)) ? env.data : {};
+		return {
+			ok: false,
+			code: typeof ed.code === 'string' ? ed.code : 'INVALID_RESPONSE',
+			path: typeof ed.path === 'string' ? ed.path : 'response',
+			retry: typeof ed.retry === 'string' ? ed.retry : 'repair',
+			writes: ed.writes === undefined ? 0 : ed.writes,
+			requestId: ed.requestId !== undefined ? ed.requestId : (fallbackReqId || null),
+			expected: ed.expected !== undefined ? ed.expected : null,
+			observed: ed.observed !== undefined ? ed.observed : null
+		};
+	}
+
+	function mergeOkResponseData(data) {
+		var out = {ok: true};
+		if (isObj(data)) {
+			var keys = Object.keys(data);
+			for (var i = 0; i < keys.length; i++) {
+				var k = keys[i];
+				out[k] = deepClone(data[k]);
+			}
+		}
+		out.ok = true;
+		return out;
 	}
 
 	function hasDuplicateJsonKey(text) {
@@ -853,6 +921,160 @@
 			}).catch(function() { return null; });
 		}
 
+		function reconcileGuard(callOpts) {
+			callOpts = isObj(callOpts) ? callOpts : {};
+			var reqId;
+			if (callOpts.requestId !== undefined && callOpts.requestId !== null) {
+				if (!isId(callOpts.requestId)) {
+					return Promise.resolve(makeClientErrorResult('INVALID_REQUEST', 'requestId', 'repair', 0, null, null));
+				}
+				reqId = callOpts.requestId;
+			} else {
+				reqId = makeRequestId('REC');
+			}
+			var reason = 'operator_reconcile';
+			if (callOpts.reason !== undefined && callOpts.reason !== null) {
+				if (typeof callOpts.reason !== 'string' || !REASON_RE.test(callOpts.reason) || callOpts.reason.replace(/ /g, '').length === 0) {
+					return Promise.resolve(makeClientErrorResult('INVALID_INPUT', 'reason', 'repair', 0, reqId, null));
+				}
+				reason = callOpts.reason;
+			}
+			return probe().then(function(p) {
+				if (closed) {
+					return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, reqId, null);
+				}
+				if (!p || !p.ok) {
+					return makeClientErrorResult((p && p.code) || 'TRANSPORT_UNAVAILABLE', (p && p.path) || 'probe', 'repair', 0, reqId, null);
+				}
+				if (p.legacyLockBusy === true) {
+					return makeClientErrorResult('BUSY', 'legacy_lock', 'query', 0, reqId, 'legacy_lock');
+				}
+				if (!hasCaps(liveCaps, CAP_KEYS) || !sessionToken) {
+					return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, reqId, null);
+				}
+				var env = {
+					v: 1,
+					method: RECONCILE_METHOD,
+					kind: 'request',
+					data: {
+						requestId: reqId,
+						reason: reason
+					}
+				};
+				return sendWsRpcSerialized(RECONCILE_METHOD, env).then(function(reply) {
+					if (!isObj(reply) || reply.v !== 1 || reply.method !== RECONCILE_METHOD) {
+						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'repair', 0, reqId, null);
+					}
+					if (reply.kind === 'error') {
+						return faultToResult(reply, reqId);
+					}
+					if (reply.kind !== 'response' || !isObj(reply.data) || reply.data.requestId !== reqId || reply.data.reconciled !== true) {
+						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'repair', 0, reqId, null);
+					}
+					var out = mergeOkResponseData(reply.data);
+					return refreshRuntimeEvidence().then(function() { return out; }, function() { return out; });
+				}, function() {
+					return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, reqId, null);
+				});
+			}, function() {
+				return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, reqId, null);
+			});
+		}
+
+		function saveFailover(payload, callOpts) {
+			callOpts = isObj(callOpts) ? callOpts : {};
+			if (!isObj(payload)) {
+				return Promise.resolve(makeClientErrorResult('INVALID_INPUT', 'payload', 'repair', 0, null, null));
+			}
+			var reqId;
+			var rawReqId = (payload.requestId !== undefined && payload.requestId !== null) ? payload.requestId : callOpts.requestId;
+			if (rawReqId !== undefined && rawReqId !== null) {
+				if (!isId(rawReqId)) {
+					return Promise.resolve(makeClientErrorResult('INVALID_REQUEST', 'requestId', 'repair', 0, null, null));
+				}
+				reqId = rawReqId;
+			} else {
+				reqId = makeRequestId('FO');
+			}
+			if (payload.schema !== 1 && payload.schema !== 2) {
+				return Promise.resolve(makeClientErrorResult('INVALID_INPUT', 'schema', 'repair', 0, reqId, null));
+			}
+			var backupUid = null;
+			if (payload.backupUid !== undefined && payload.backupUid !== null) {
+				if (!isId(payload.backupUid)) {
+					return Promise.resolve(makeClientErrorResult('INVALID_INPUT', 'backupUid', 'repair', 0, reqId, null));
+				}
+				backupUid = payload.backupUid;
+			}
+			if (!isObj(payload.fields)) {
+				return Promise.resolve(makeClientErrorResult('INVALID_INPUT', 'fields', 'repair', 0, reqId, null));
+			}
+			var fKeys = Object.keys(payload.fields);
+			if (fKeys.length < 1 || fKeys.length > 18) {
+				return Promise.resolve(makeClientErrorResult('INVALID_INPUT', 'fields', 'repair', 0, reqId, null));
+			}
+			var cleanFields = {};
+			for (var i = 0; i < fKeys.length; i++) {
+				var fk = fKeys[i];
+				if (!own(FAILOVER_ALLOWED_KEYS, fk)) {
+					return Promise.resolve(makeClientErrorResult('SCOPE_DENIED', 'fields.' + fk, 'repair', 0, reqId, null));
+				}
+				if (payload.schema === 2 && (fk === 'ss_failover_s4_3' || fk === 'ss_failover_node_identity')) {
+					return Promise.resolve(makeClientErrorResult('SCOPE_DENIED', 'fields.' + fk, 'repair', 0, reqId, null));
+				}
+				if (payload.schema === 1 && (fk === 'fss_node_failover_backup' || fk === 'fss_node_failover_identity')) {
+					return Promise.resolve(makeClientErrorResult('SCOPE_DENIED', 'fields.' + fk, 'repair', 0, reqId, null));
+				}
+				if (typeof payload.fields[fk] !== 'string') {
+					return Promise.resolve(makeClientErrorResult('INVALID_INPUT', 'fields.' + fk, 'repair', 0, reqId, null));
+				}
+				cleanFields[fk] = payload.fields[fk];
+			}
+			var schema = payload.schema;
+			return probe().then(function(p) {
+				if (closed) {
+					return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, reqId, null);
+				}
+				if (!p || !p.ok) {
+					return makeClientErrorResult((p && p.code) || 'TRANSPORT_UNAVAILABLE', (p && p.path) || 'probe', 'repair', 0, reqId, null);
+				}
+				if (p.legacyLockBusy === true) {
+					return makeClientErrorResult('BUSY', 'legacy_lock', 'query', 0, reqId, 'legacy_lock');
+				}
+				if (!hasCaps(liveCaps, CAP_KEYS) || !sessionToken) {
+					return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, reqId, null);
+				}
+				var env = {
+					v: 1,
+					method: FAILOVER_SAVE_METHOD,
+					kind: 'request',
+					data: {
+						requestId: reqId,
+						schema: schema,
+						backupUid: backupUid,
+						fields: cleanFields
+					}
+				};
+				return sendWsRpcSerialized(FAILOVER_SAVE_METHOD, env).then(function(reply) {
+					if (!isObj(reply) || reply.v !== 1 || reply.method !== FAILOVER_SAVE_METHOD) {
+						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'query', null, reqId, null);
+					}
+					if (reply.kind === 'error') {
+						return faultToResult(reply, reqId);
+					}
+					if (reply.kind !== 'response' || !isObj(reply.data) || reply.data.requestId !== reqId ||
+						reply.data.readbackVerified !== true || !Array.isArray(reply.data.appliedKeys)) {
+						return makeClientErrorResult('INVALID_RESPONSE', 'response', 'query', null, reqId, null);
+					}
+					return mergeOkResponseData(reply.data);
+				}, function() {
+					return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'query', null, reqId, null);
+				});
+			}, function() {
+				return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, reqId, null);
+			});
+		}
+
 		function queryViaHttp(requestId) {
 			if (!isId(requestId)) {
 				return Promise.resolve(faultEnvelope(QUERY_METHOD, 'INVALID_REQUEST', 'requestId', 'repair', 0, null, null, null));
@@ -1065,6 +1287,8 @@
 		return {
 			probe: probe,
 			sampleDns: sampleDns,
+			reconcileGuard: reconcileGuard,
+			saveFailover: saveFailover,
 			refreshRuntimeEvidence: refreshRuntimeEvidence,
 			send: send,
 			queryViaHttp: queryViaHttp,
@@ -1078,12 +1302,36 @@
 		};
 	}
 
+	function reconcileGuard(opts) {
+		var t = createRouterTransport(opts || {});
+		return t.reconcileGuard(opts).then(function(res) {
+			t.close();
+			return res;
+		}, function() {
+			t.close();
+			return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'repair', 0, null, null);
+		});
+	}
+
+	function saveFailover(payload, opts) {
+		var t = createRouterTransport(opts || {});
+		return t.saveFailover(payload, opts).then(function(res) {
+			t.close();
+			return res;
+		}, function() {
+			t.close();
+			return makeClientErrorResult('TRANSPORT_UNAVAILABLE', 'transport', 'query', null, null, null);
+		});
+	}
+
 	return {
 		BRIDGE_METHOD: BRIDGE_METHOD,
 		PROBE_METHOD: PROBE_METHOD,
 		PREVIEW_METHOD: PREVIEW_METHOD,
 		CONFIRM_METHOD: CONFIRM_METHOD,
 		QUERY_METHOD: QUERY_METHOD,
+		RECONCILE_METHOD: RECONCILE_METHOD,
+		FAILOVER_SAVE_METHOD: FAILOVER_SAVE_METHOD,
 		REAL_WRITE_SCOPE: REAL_WRITE_SCOPE,
 		REAL_WRITE_FIELD: REAL_WRITE_FIELD,
 		RPC_FRAME_BEGIN: RPC_FRAME_BEGIN,
@@ -1095,6 +1343,8 @@
 		observe: observe,
 		queryInstall: queryInstall,
 		probeRouterTransport: probeRouterTransport,
+		reconcileGuard: reconcileGuard,
+		saveFailover: saveFailover,
 		createRouterTransport: createRouterTransport
 	};
 }));
