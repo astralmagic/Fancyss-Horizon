@@ -1220,319 +1220,91 @@ cleanup_install_tmp(){
 	esac
 }
 
-__get_name_by_type() {
-	case "$1" in
-	6)
-		echo "Naïve"
-		;;
-	7)
-		echo "tuic"
-		;;
-	8)
-		echo "hysteria2"
-		;;
-	9)
-		echo "AnyTLS"
-		;;
-	esac
-}
-
-append_backup_nodes_schema2(){
-	local backup_file="$1"
-	local order_csv next_id max_id reserved_max imported_order="" node_json node_id stored_json node_ts
-	local first_imported=""
-
-	[ -f "${backup_file}" ] || return 1
-	order_csv=$(dbus get fss_node_order)
-	next_id=$(dbus get fss_node_next_id)
-	[ -n "${next_id}" ] || next_id=1
-	max_id=$(printf '%s' "${order_csv}" | tr ',' '\n' | sed '/^$/d' | sort -n | tail -n1)
-	[ -n "${max_id}" ] || max_id=0
-	reserved_max=$(jq -r '._id // empty' "${backup_file}" 2>/dev/null | sed '/^$/d' | sort -n | tail -n1)
-	if [ -n "${reserved_max}" ] && [ "${reserved_max}" -gt "${max_id}" ] 2>/dev/null;then
-		max_id="${reserved_max}"
-	fi
-	if [ "${next_id}" -le "${max_id}" ] 2>/dev/null;then
-		next_id=$((max_id + 1))
-	fi
-
-	while IFS= read -r node_json
-	do
-		[ -z "${node_json}" ] && continue
-		node_json=$(printf '%s' "${node_json}" | jq -c . 2>/dev/null)
-		[ -z "${node_json}" ] && continue
-		node_id=$(printf '%s' "${node_json}" | jq -r '._id // empty')
-		if [ -z "${node_id}" ];then
-			node_id="${next_id}"
-			next_id=$((next_id + 1))
-		fi
-		node_ts=$(fss_now_ts_ms)
-		stored_json=$(printf '%s' "${node_json}" | jq -c --arg id "${node_id}" --argjson ts "${node_ts}" '
-			with_entries(select(.value != "" and .value != null))
-			| del(._schema, ._rev, ._source, ._updated_at, ._migrated_from, .server_ip, .latency, .ping)
-			| if ((.type // "") == "4" and ((.xray_prot // "") == "")) then .xray_prot = "vless" else . end
-			| . + {
-				"_schema": 2,
-				"_id": $id,
-				"_rev": 1,
-				"_source": "lite-restore",
-				"_updated_at": $ts
-			}
-			| ._created_at = (((._created_at // $ts) | tonumber? // $ts) | if . < 1000000000000 then (. * 1000) else . end)
-		')
-		fss_clear_webtest_cache_node "${node_id}"
-		dbus set fss_node_${node_id}="$(fss_b64_encode "${stored_json}")"
-		imported_order="${imported_order}${imported_order:+,}${node_id}"
-		[ -n "${first_imported}" ] || first_imported="${node_id}"
-		if [ "${node_id}" -gt "${max_id}" ] 2>/dev/null;then
-			max_id="${node_id}"
-		fi
-	done < "${backup_file}"
-
-	[ -z "${imported_order}" ] && return 1
-	if [ -n "${order_csv}" ];then
-		dbus set fss_node_order="${order_csv},${imported_order}"
-	else
-		dbus set fss_node_order="${imported_order}"
-	fi
-	dbus set fss_data_schema=2
-	dbus set fss_node_next_id="$((max_id + 1))"
-	if [ -z "$(fss_get_current_node_id 2>/dev/null)" ] && [ -n "${first_imported}" ];then
-		fss_set_current_node_id "${first_imported}"
-	fi
-	fss_touch_node_catalog_ts >/dev/null 2>&1
-	fss_touch_node_config_ts >/dev/null 2>&1
-	return 0
-}
-
-full2lite(){
-	# 当从full版本切换到lite版本的时候，需要将full-only节点进行备份后，从节点列表里删除相应节点
-	# 1. 将所有不支持的节点数据储存到备份文件
-	local backup_dir="/koolshare/configs/fanyss"
-	local backup_file="${backup_dir}/fancyss_kv.json"
-	if [ "$(fss_detect_storage_schema 2>/dev/null)" = "2" ];then
-		local remove_flag=0
-		local keep_order=""
-		local max_keep=0
-		local old_current="$(fss_get_current_node_id 2>/dev/null)"
-		local old_failover="$(fss_get_failover_node_id 2>/dev/null)"
-		local new_current=""
-		local new_failover=""
-		local tmp_dir=""
-		local nodes_dir=""
-		local meta_file=""
-		local removed_ids=""
-		local json_file=""
-		local node_meta=""
-		local TY=""
-		local NAME=""
-		mkdir -p "${backup_dir}"
-		: > "${backup_file}"
-		tmp_dir="$(fss_mktemp_dir full2lite 2>/dev/null)"
-		nodes_dir="${tmp_dir}/nodes"
-		meta_file="${tmp_dir}/nodes.meta.tsv"
-		if [ -n "${tmp_dir}" ] && fss_dump_v2_node_json_dir "${nodes_dir}" >/dev/null 2>&1; then
-			find "${nodes_dir}" -maxdepth 1 -type f -name '*.json' | sort | xargs -r jq -r '[._id, (.type // ""), (.name // "")] | @tsv' > "${meta_file}" 2>/dev/null || true
-		fi
-		while IFS= read -r NU
-		do
-			[ -n "${NU}" ] || continue
-			TY=""
-			NAME=""
-			json_file="${nodes_dir}/${NU}.json"
-			if [ -s "${meta_file}" ] && [ -f "${json_file}" ]; then
-				node_meta="$(grep -m1 "^${NU}	" "${meta_file}" 2>/dev/null)"
-				if [ -n "${node_meta}" ]; then
-					TY="$(printf '%s' "${node_meta}" | awk -F '\t' '{print $2}')"
-					NAME="$(printf '%s' "${node_meta}" | cut -f3-)"
-				fi
-			fi
-			if [ -z "${TY}" ]; then
-				TY="$(fss_get_node_field_plain "${NU}" type)"
-				NAME="$(fss_get_node_field_plain "${NU}" name)"
-			fi
-			case "${TY}" in
-			6|7|9)
-				echo_date "备份并从节点列表里移除第$NU个$(__get_name_by_type ${TY})节点：【${NAME}】"
-				if [ -f "${json_file}" ]; then
-					jq -c '
-						with_entries(select(.value != "" and .value != null))
-						| del(._schema, ._rev, ._source, ._updated_at, ._migrated_from, .server_ip, .latency, .ping)
-					' "${json_file}" >> "${backup_file}"
-				else
-					fss_v2_get_node_json_by_id "${NU}" | jq -c '
-						with_entries(select(.value != "" and .value != null))
-						| del(._schema, ._rev, ._source, ._updated_at, ._migrated_from, .server_ip, .latency, .ping)
-					' >> "${backup_file}"
-				fi
-				removed_ids="${removed_ids} ${NU}"
-				dbus remove fss_node_${NU}
-				remove_flag=1
-				;;
-			*)
-				keep_order="${keep_order}${keep_order:+,}${NU}"
-				if [ "${NU}" -gt "${max_keep}" ] 2>/dev/null;then
-					max_keep="${NU}"
-				fi
-				;;
-			esac
-		done <<-EOF
-		$(fss_list_node_ids)
-		EOF
-		if [ "${remove_flag}" != "1" ];then
-			rm -rf "${tmp_dir}"
-			rm -rf "${backup_file}"
-			return
-		fi
-		for NU in ${removed_ids}
-		do
-			[ -n "${NU}" ] || continue
-			fss_clear_webtest_cache_node "${NU}"
-		done
-		[ -n "${keep_order}" ] && dbus set fss_node_order="${keep_order}" || dbus remove fss_node_order
-		if [ -n "${keep_order}" ];then
-			if printf '%s' "${keep_order}" | tr ',' '\n' | grep -Fxq "${old_current}" 2>/dev/null;then
-				new_current="${old_current}"
-			else
-				new_current="$(printf '%s' "${keep_order}" | cut -d ',' -f 1)"
-			fi
-			if [ -n "${old_failover}" ] && printf '%s' "${keep_order}" | tr ',' '\n' | grep -Fxq "${old_failover}" 2>/dev/null;then
-				new_failover="${old_failover}"
-			fi
-		fi
-		fss_set_current_node_id "${new_current}"
-		fss_set_failover_node_id "${new_failover}"
-		dbus set fss_data_schema=2
-		dbus set fss_node_next_id="$((max_keep + 1))"
-		fss_touch_node_catalog_ts >/dev/null 2>&1
-		fss_touch_node_config_ts >/dev/null 2>&1
-		if [ -s "${backup_file}" ];then
-			echo_date "📁lite版本不支持的节点成功备份到${backup_file}"
-		else
-			rm -rf "${backup_file}"
-		fi
-		rm -rf "${tmp_dir}"
-		return
-	fi
-	local tmp_kv=""
-	tmp_kv="$(install_mktemp_file fancyss_kv 2>/dev/null)" || tmp_kv="/tmp/fancyss_kv.$$"
-	chmod 600 "${tmp_kv}" >/dev/null 2>&1 || true
-	dbus list ssconf_basic_ | grep -E "_[0-9]+=" | sed '/^ssconf_basic_.\+_[0-9]\+=$/d' | sed 's/^ssconf_basic_//' >"${tmp_kv}"
-	NODES_INFO=$(sed -n 's/type_\([0-9]\+=[679]\)/\1/p' "${tmp_kv}" | sort -n)
-	if [ -z "${NODES_INFO}" ];then
-		rm -rf "${tmp_kv}" "${backup_file}"
-		return
-	fi
-	if [ -n "${NODES_INFO}" ];then
-		mkdir -p "${backup_dir}"
-		: > "${backup_file}"
-		for NODE_INFO in ${NODES_INFO}
-		do
-			local NU=$(echo "${NODE_INFO}" | awk -F"=" '{print $1}')
-			local TY=$(echo "${NODE_INFO}" | awk -F"=" '{print $2}')
-			echo_date "备份并从节点列表里移除第$NU个$(__get_name_by_type ${TY})节点：【$(dbus get ssconf_basic_name_${NU})】"
-			# 备份
-			grep "_${NU}=" "${tmp_kv}" | sed "s/_${NU}=/\":\"/" | sed 's/^/"/;s/$/\"/;s/$/,/g;1 s/^/{/;$ s/,$/}/' | tr -d '\n' | sed 's/$/\n/' >>"${backup_file}"
-			# 删除
-			dbus list ssconf_basic_|grep "_${NU}="|sed -n 's/\(ssconf_basic_\w\+\)=.*/\1/p' |  while read key
-			do
-				dbus remove $key
+# Run under the writer lock, before staging binaries or stopping the service.
+# A partial extraction must never replace a working installation.
+install_check_payload(){
+	local pkg="$1" rel="" arch="" assets=""
+	arch="$(cat "${pkg}/.valid" 2>/dev/null)" || return 1
+	[ -n "${arch}" ] && [ "${arch}" = "${PKG_ARCH}" ] && [ "${PKG_NAME}" = fancyss ] || return 1
+	case "${PKG_TYPE}" in full|lite) ;; *) return 1 ;; esac
+	case "${arch}" in
+		hnd|hnd_v8)
+			for rel in jq dnsclient fss-dns-filter node-tool status-tool webtest-tool; do
+				[ -f "${pkg}/bin/${rel}" ] && [ -s "${pkg}/bin/${rel}" ] && [ ! -L "${pkg}/bin/${rel}" ] || return 1
 			done
-		done
-		
-		if [ -s "${backup_file}" ];then
-			echo_date "📁lite版本不支持的节点成功备份到${backup_file}"
-			rm -rf "${tmp_kv}"
+			;;
+	esac
+	for rel in ss/ssconfig.sh ss/version ss/websocket scripts/ss_base.sh scripts/ss_node_common.sh \
+		scripts/ss_xray_install.sh scripts/ss_fss4_bridge.sh scripts/ss_fss4_common.sh \
+		scripts/ss_fss4_snapshot.sh scripts/ss_status_main.sh webs/Module_shadowsocks.asp \
+		res/fss4-nav.js res/fss4-stage3.js res/fss4-transport.js res/fss4-nav.css \
+		bin/websocketd bin/xray bin/chinadns-ng bin/smartdns scripts/ss_subscribe_profile_lib.sh uninstall.sh; do
+		[ -f "${pkg}/${rel}" ] && [ -s "${pkg}/${rel}" ] && [ ! -L "${pkg}/${rel}" ] || return 1
+	done
+	assets="$(grep -Eo '/res/fss4-[a-z0-9-]+\.(js|css)' "${pkg}/webs/Module_shadowsocks.asp")" || return 1
+	for rel in ${assets}; do
+		[ -s "${pkg}${rel}" ] && [ -f "${pkg}${rel}" ] && [ ! -L "${pkg}${rel}" ] || return 1
+	done
+	for rel in naive tuic-client anytls-zig; do
+		if [ "${PKG_TYPE}" = full ]; then
+			[ -s "${pkg}/bin/${rel}" ] && [ -f "${pkg}/bin/${rel}" ] && [ ! -L "${pkg}/bin/${rel}" ] || return 1
 		else
-			rm -rf "${tmp_kv}" "${backup_file}"
+			[ ! -e "${pkg}/bin/${rel}" ] && [ ! -L "${pkg}/bin/${rel}" ] || return 1
 		fi
-	fi
+	done
 }
 
-lite2full(){
-	if [ ! -f "/koolshare/configs/fanyss/fancyss_kv.json" ];then
-		return
-	fi
-	
-	echo_date "检测到上次安装fancyss lite备份的不支持节点，准备恢复！"
-	if [ "$(fss_detect_storage_schema 2>/dev/null)" = "2" ];then
-		append_backup_nodes_schema2 "/koolshare/configs/fanyss/fancyss_kv.json"
-		echo_date "节点恢复成功！"
-		sync
-		rm -rf /koolshare/configs/fanyss/fancyss_kv.json
-		return
-	fi
-	NODE_INDEX=$(dbus list ssconf_basic_name_ | sed -n 's/^.*_\([0-9]\+\)=.*/\1/p' | sort -rn | sed -n '1p')
-	[ -z "${NODE_INDEX}" ] && NODE_INDEX="0"
-	local count=$((NODE_INDEX + 1))
-	local jq_bin="/koolshare/bin/jq"
-	[ -x "${jq_bin}" ] || jq_bin="jq"
-	while IFS= read -r nodes; do
-		[ -n "${nodes}" ] || continue
-		printf '%s\n' "${nodes}" | "${jq_bin}" -r 'to_entries[] | select(.key | test("^[A-Za-z0-9_]+$")) | "\(.key)\t\(.value | tostring)"' 2>/dev/null | while IFS='	' read -r _k _v; do
-			[ -n "${_k}" ] || continue
-			dbus set "ssconf_basic_${_k}_${count}=${_v}"
-		done
-		count=$((count + 1))
-	done < /koolshare/configs/fanyss/fancyss_kv.json
-	echo_date "节点恢复成功！"
-	sync
-	rm -rf /koolshare/configs/fanyss/fancyss_kv.json
-}
-
-check_empty_node(){
-	# 从full版本切换为lite版本后，full-only节点将会被删除，比如naive、tuic、AnyTLS节点
-	# 如果安装lite版本的时候，full版本使用的是以上节点，则这些节点可能是空的，此时应该切换为下一个不为空的节点，或者关闭插件（没有可用节点的情况）
-	if [ "$(fss_detect_storage_schema 2>/dev/null)" = "2" ];then
-		local NODES_SEQ=$(fss_list_node_ids)
-		if [ -z "${NODES_SEQ}" ];then
-			dbus set ss_basic_enable="0"
-			ss_basic_enable="0"
-			return 0
+# Never call the legacy getters here: they may repair identities or select
+# the first node. Stream only into jq. The final marker detects a failed or
+# interrupted DBus producer even on ash without pipefail.
+install_check_nodes(){
+	local jq_bin="$1" enabled="$2" schema="" current="" backup="" order=""
+	schema="$(dbus get fss_data_schema)" || return 1
+	case "${schema}" in
+		2)
+			current="$(dbus get fss_node_current)" || return 1
+			backup="$(dbus get fss_node_failover_backup)" || return 1
+			order="$(dbus get fss_node_order)" || return 1
+			;;
+		1|"")
+			schema=1
+			current="$(dbus get ssconf_basic_node)" || return 1
+			backup="$(dbus get ss_failover_s4_3)" || return 1
+			;;
+		*) return 1 ;;
+	esac
+	(
+		if [ "${schema}" = 2 ]; then
+			dbus list fss_node_ || exit 1
+		else
+			dbus list ssconf_basic_name_ || exit 1
+			dbus list ssconf_basic_type_ || exit 1
 		fi
-
-		local CURR_NODE=$(fss_get_current_node_id)
-		if [ -z "${CURR_NODE}" ];then
-			dbus set ss_basic_enable="0"
-			ss_basic_enable="0"
-			return 0
-		fi
-
-		local NODE_FIRST=$(printf '%s\n' "${NODES_SEQ}" | sed -n '1p')
-		local CURR_TYPE=$(fss_get_node_field_plain "${CURR_NODE}" type)
-		if [ -z "${CURR_TYPE}" ];then
-			echo_date "检测到当前节点为空，调整默认节点为节点列表内的第一个节点!"
-			fss_set_current_node_id "${NODE_FIRST}"
-			return 0
-		fi
-		return 0
-	fi
-	local NODES_SEQ=$(dbus list ssconf_basic_name_ | sed -n 's/^.*_\([0-9]\+\)=.*/\1/p' | sort -n)
-	if [ -z "${NODES_SEQ}" ];then
-		# 没有任何节点，可能是新安装插件，可能是full安装lite被删光了
-		dbus set ss_basic_enable="0"
-		ss_basic_enable="0"
-		return 0
-	fi
-	
-	local CURR_NODE=$(dbus get ssconf_basic_node)
-	if [ -z "${CURR_NODE}" ];then
-		# 有节点，但是没有没有选择节点
-		dbus set ss_basic_enable="0"
-		ss_basic_enable="0"
-		return 0
-	fi
-	
-	local NODE_INDEX=$(echo ${NODES_SEQ} | sed 's/.*[[:space:]]//')
-	local NODE_FIRST=$(echo ${NODES_SEQ} | awk '{print $1}')
-	local CURR_TYPE=$(dbus get ssconf_basic_type_${CURR_NODE})
-	if [ -z "${CURR_TYPE}" ];then
-		# 有节点，选择了节点，但是节点是空的，此时选择最后一个节点作为默认节点
-		echo_date "检测到当前节点为空，调整默认节点为节点列表内的第一个节点!"
-		dbus set ssconf_basic_node=${NODE_FIRST}
-		ssconf_basic_node=${NODE_FIRST}
-		sync
-	fi
+		printf '\n__FSS4_COMPLETE__\n'
+	) | "${jq_bin}" -Rne --arg schema "${schema}" --arg current "${current}" --arg backup "${backup}" \
+		--arg order "${order}" --arg enabled "${enabled}" --arg edition "${PKG_TYPE}" '
+		def allowed:
+			. as $t | (["0","1","3","4","5","8","10"] | index($t) != null) or
+			($edition == "full" and (["6","7","9"] | index($t) != null));
+		reduce inputs as $line ({nodes:{}, names:{}, done:false};
+			if .done then error("trailing data")
+			elif $line == "__FSS4_COMPLETE__" then .done=true
+			elif $schema == "2" and ($line | test("^fss_node_[0-9]+=")) then
+				($line | capture("^fss_node_(?<id>[0-9]+)=(?<blob>.*)$")) as $n |
+				if .nodes[$n.id] != null then error("duplicate")
+				else .nodes[$n.id] = ($n.blob | @base64d | fromjson | .type | tostring) end
+			elif $schema == "1" and ($line | test("^ssconf_basic_(name|type)_[0-9]+=")) then
+				($line | capture("^ssconf_basic_(?<field>name|type)_(?<id>[0-9]+)=(?<val>.*)$")) as $n |
+				if $n.field == "name" then .names[$n.id] = true
+				elif .nodes[$n.id] != null then error("duplicate")
+				else .nodes[$n.id] = $n.val end
+			else . end)
+		| .done and (.nodes | all(.[]; allowed)) and
+			(if $schema == "2" then (.nodes | keys) == ($order | split(",") | sort)
+			 else (.nodes | keys) == (.names | keys) end) and
+			(if $current == "" then $enabled != "1" and (.nodes | length == 0) else .nodes[$current] != null end) and
+			($backup == "" or (.nodes[$backup] != null and $backup != $current))
+	' >/dev/null 2>&1
 }
 
 check_device(){
@@ -2038,7 +1810,10 @@ install_now(){
 	local PLVER payload_sum install_id
 	PLVER="$(cat "$DIR/ss/version")" || exit_install 1
 	case "$PLVER" in ""|*[!0-9A-Za-z.+_-]*) exit_install 1 ;; esac
-	[ -s "$DIR/ss/ssconfig.sh" ] || exit_install 1
+	if ! install_check_payload "${DIR}"; then
+		echo_date "候选包型不符或缺少运行文件，未停服。请重新核对安装包。"
+		exit_install 1
+	fi
 	payload_sum="$(md5sum "$DIR/ss/ssconfig.sh")" || exit_install 1
 	payload_sum="${payload_sum%% *}"
 	install_id="$(date +%s)-$$"
@@ -2050,16 +1825,24 @@ install_now(){
 	[ -n "${OLD_VER}" ] && version_lt "${OLD_VER}" "3.6.0" && FORCE_LEGACY_CACHE_RESET=1
 	[ -n "${OLD_VER}" ] && version_lt "${OLD_VER}" "3.5.13" && FORCE_SCHEMA2_SECRET_NORMALIZE=1
 
-	#local PKG_ARCH_OLD=$(cat /koolshare/webs/Module_shadowsocks.asp 2>/dev/null | grep -Eo "PKG_ARCH=.+" | awk -F"=" '{print $2}' |sed 's/"//g')
-	#local PKG_TYPE_OLD=$(cat /koolshare/webs/Module_shadowsocks.asp 2>/dev/null | grep -Eo "PKG_TYPE=.+" | awk -F"=" '{print $2}' |sed 's/"//g')
-	local TITLE_OLD=$(dbus get softcenter_module_shadowsocks_title)
-	local PKG_TYPE_OLD=""
 
 	# print message
 	local TITLE_NEW="科学上网 ${PKG_TYPE}"
 	local DESCR="科学上网 ${PKG_TYPE} for AsusWRT/Merlin platform"
 	echo_date "安装版本：${PKG_NAME}_${PKG_ARCH}_${PKG_TYPE}_${PLVER}"
 	
+	local ENABLE preflight_jq="${DIR}/bin/jq"
+	[ -x "$preflight_jq" ] || preflight_jq=/usr/bin/jq
+	ENABLE="$(dbus get ss_basic_enable)" || exit_install 1
+	case "$ENABLE" in 0|1|"") ;; *) exit_install 1 ;; esac
+	if ! install_check_nodes "$preflight_jq" "$ENABLE"; then
+		echo_date "节点清单、主备引用或目标版本兼容性未通过核验。请在原版本处理不兼容节点或使用 Full 包。未停服，未删除节点。"
+		exit_install 1
+	fi
+	if [ -s /koolshare/configs/fanyss/fancyss_kv.json ]; then
+		echo_date "检测到旧版隔离备份，已原样保留。请单独核对身份与引用，不自动导回。"
+	fi
+
 	# Phase 1: read-only space precheck before staging Xray, stopping service, or touching flash.
 	if ! precheck_install_space "readonly" "${DIR}"; then
 		exit_install 1
@@ -2083,9 +1866,9 @@ install_now(){
 	fi
 
 	# stop first
-	local ENABLE
-	ENABLE="$(dbus get ss_basic_enable)" || exit_install 1
-	case "$ENABLE" in 0|1|"") ;; *) exit_install 1 ;; esac
+	local before_stop
+	before_stop="$(dbus get ss_basic_enable)" || exit_install 1
+	[ "$before_stop" = "$ENABLE" ] && install_check_nodes "$preflight_jq" "$ENABLE" || exit_install 1
 	install_checkpoint prepared pending pending pending || exit_install 1
 	if [ "$ENABLE" = 1 ]; then
 		[ -s /koolshare/ss/ssconfig.sh ] &&
@@ -2099,36 +1882,9 @@ install_now(){
 		find /koolshare/ss/postscripts -name "P*.sh" | xargs -i mv {} -f /tmp/ss_backup
 	fi
 
-	# check old version type
-	if [ -f "/koolshare/webs/Module_shadowsocks.asp" ];then
-		PKG_TYPE_OLD="$(get_pkg_field_from_file /koolshare/webs/Module_shadowsocks.asp "TYPE")"
-		[ -z "${PKG_TYPE_OLD}" ] && PKG_TYPE_OLD="$(dbus get ss_basic_pkg_type)"
-		# 已经安装，此次为升级
-		if [ "${PKG_TYPE_OLD}" = "lite" ];then
-			OLD_TYPE="lite"
-		else
-			OLD_TYPE="full"
-		fi
-	else
-		# 没有安装，此次为全新安装
-		OLD_TYPE=""
-	fi
-
-	# full → lite, backup nodes
-	if [ "${PKG_TYPE}" == "lite" -a "${OLD_TYPE}" == "full" ];then
-		echo_date "当前版本：full，即将安装：lite"
-		full2lite
-	fi
-	
-	# lite → full, restore nodes
-	if [ "${PKG_TYPE}" == "full" -a "${OLD_TYPE}" == "lite" ];then
-		# only restore backup node when upgrade fancyss from lite to full
-		echo_date "当前版本：lite，即将安装：full"
-		lite2full
-	fi
-
-	# check empty node
-	check_empty_node
+	# Only compatible data reaches this point. Never delete, auto-import
+	# or renumber nodes on an edition change.
+	[ -n "${ENABLE}" ] || dbus set ss_basic_enable=0 || exit_install 1
 	cleanup_legacy_smartdns_user_configs "${OLD_VER}"
 
 	# remove some file first
@@ -2458,8 +2214,8 @@ install_now(){
 	[ -z "$(dbus get ss_basic_curl)" ] && dbus set ss_basic_curl="http://connectivitycheck.platform.hicloud.com/generate_204"
 
 	# 延迟测试默认开启，所有平台默认显示 web 落地延迟列
-	dbus set ss_basic_latency_val="2"
-	dbus set ss_basic_latency_batch="1"
+	[ -n "$(dbus get ss_basic_latency_val)" ] || dbus set ss_basic_latency_val="2"
+	[ -n "$(dbus get ss_basic_latency_batch)" ] || dbus set ss_basic_latency_batch="1"
 
 	# 因版本变化导致一些值没有了，更改一下
 	if [ "$(dbus get ss_basic_chng_china_2_tcp)" == "5" ];then
