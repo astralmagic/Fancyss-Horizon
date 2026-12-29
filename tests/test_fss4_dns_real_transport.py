@@ -145,11 +145,20 @@ if os.environ.get("FSS4_TEST_FAIL_DBUS_SET") == "1" and len(sys.argv) >= 2 and s
 st = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
 cmd = sys.argv[1] if len(sys.argv) > 1 else ""
 if cmd == "get" and len(sys.argv) >= 3:
-    print(st.get(sys.argv[2], ""))
+    val = st.get(sys.argv[2], "")
+    corrupt_k = os.environ.get("FSS4_TEST_CORRUPT_READBACK_KEY", "")
+    corrupt_when = os.environ.get("FSS4_TEST_CORRUPT_READBACK_WHEN", "")
+    if corrupt_k and sys.argv[2] == corrupt_k and (not corrupt_when or val == corrupt_when):
+        print("__CORRUPT_READBACK__")
+    else:
+        print(val)
 elif cmd == "set" and len(sys.argv) >= 3:
+    fail_key = os.environ.get("FSS4_TEST_FAIL_DBUS_SET_KEY", "")
     for arg in sys.argv[2:]:
         if "=" in arg:
             k, v = arg.split("=", 1)
+            if fail_key and k == fail_key:
+                sys.exit(1)
             st[k] = v
     state_p.write_text(json.dumps(st), encoding="utf-8")
 elif cmd == "list":
@@ -573,6 +582,33 @@ def make_query_env(request_id: str) -> dict:
         "kind": "request",
         "data": {"requestId": request_id},
     }
+
+
+def make_reconcile_env(request_id: str, reason: str = "operator_reconcile") -> dict:
+    return {
+        "v": 1,
+        "method": "change.reconcile",
+        "kind": "request",
+        "data": {"requestId": request_id, "reason": reason},
+    }
+
+
+def make_failover_save_env(request_id: str, schema: int, fields: dict, backup_uid=None) -> dict:
+    return {
+        "v": 1,
+        "method": "failover.save",
+        "kind": "request",
+        "data": {
+            "requestId": request_id,
+            "schema": schema,
+            "backupUid": backup_uid,
+            "fields": fields,
+        },
+    }
+
+
+def encode_s2_node(doc: dict) -> str:
+    return base64.b64encode(json.dumps(doc, separators=(",", ":")).encode("utf-8")).decode("ascii")
 
 
 class Fss4DnsRealTransportTests(unittest.TestCase):
@@ -1884,6 +1920,418 @@ echo ';; Query time: 7 msec'
         self.assertEqual(cfb1["data"]["guardState"], "unknown")
         self.assertEqual(cfb1["data"]["nextAction"], "reconcile")
         self.assertEqual(cfb1["data"]["failure"]["code"], "STATE_WRITE_FAILED")
+
+    def _trigger_active_guard(self, sb: BridgeSandbox, rid_base: str = "U_GBASE", rid_fail: str = "U_GFAIL") -> str:
+        _, pr0 = sb.http_probe("970")
+        tok0 = pr0["data"]["sessionToken"]
+        pv0 = sb.ws_rpc("change.preview", tok0, make_preview_env(pr0["data"], "apply", []))
+        cf0 = sb.ws_rpc("change.confirm", tok0, make_confirm_env(pv0["data"], rid_base))
+        self.assertEqual(cf0["data"]["state"], "loaded", cf0)
+
+        _, pr1 = sb.http_probe("971")
+        tok1 = pr1["data"]["sessionToken"]
+        pv1 = sb.ws_rpc("change.preview", tok1, make_preview_env(pr1["data"], "apply", [
+            {"field": "ss_basic_dns_plan", "before": "1", "after": "2"},
+        ]))
+        cf1 = sb.ws_rpc(
+            "change.confirm", tok1, make_confirm_env(pv1["data"], rid_fail),
+            extra_env={"FSS4_TEST_FAIL_UDP_PLANS": "1,2"},
+        )
+        self.assertEqual(cf1["data"]["state"], "protected", cf1)
+        self.assertTrue((sb.txn / "guard.json").is_file())
+        return tok1
+
+    def test_19_change_reconcile_healthy_failclosed_stopped_and_busy(self) -> None:
+        # 1) Live broken DNS -> FAILS CLOSED: guard.json + blocking task remain untouched!
+        sb = self.make_sandbox("reconcile_live")
+        tok = self._trigger_active_guard(sb, "U_REC_BASE", "U_REC_GUARD")
+        guard_before = (sb.txn / "guard.json").read_bytes()
+        task_h = hashlib.sha256(b"U_REC_GUARD").hexdigest()
+        task_path = sb.txn / "tasks" / f"{task_h}.json"
+        task_before = task_path.read_bytes()
+
+        # DNS daemon on plan "1" is currently broken (udp_ok=False) after failed rollback.
+        for label, dns_kwargs, exp_path, exp_obs in [
+            ("udp_broken", {"udp_ok": False, "tcp_ok": True, "query_ok": True}, "udp", "DNS_UDP_FAILED"),
+            ("tcp_broken", {"udp_ok": True, "tcp_ok": False, "query_ok": True}, "tcp", "DNS_TCP_FAILED"),
+            ("query_broken", {"udp_ok": True, "tcp_ok": True, "query_ok": False}, "query", "DNS_QUERY_FAILED"),
+        ]:
+            with self.subTest(label=label):
+                sb.write_dns_daemon("1", 7913, **dns_kwargs)
+                bad_rec = sb.ws_rpc("change.reconcile", tok, make_reconcile_env(f"U_REC_FAIL_{label}", "manual_check"))
+                self.assertEqual(bad_rec["kind"], "error", bad_rec)
+                self.assertEqual(bad_rec["data"]["code"], "RECONCILE_VERIFICATION_FAILED")
+                self.assertEqual(bad_rec["data"]["path"], exp_path)
+                self.assertEqual(bad_rec["data"]["retry"], "repair")
+                self.assertEqual(bad_rec["data"]["observed"], exp_obs)
+                self.assertEqual(bad_rec["data"]["writes"], 0)
+                self.assertEqual((sb.txn / "guard.json").read_bytes(), guard_before, "guard.json must remain intact on failed verify")
+                self.assertEqual(task_path.read_bytes(), task_before, "blocking task must remain untouched on failed verify")
+
+        # 2) Legacy lock busy -> BUSY (writes: 0), guard.json untouched!
+        sb.write_dns_daemon("1", 7913, udp_ok=True, tcp_ok=True, query_ok=True)
+        leg_lock = sb.legacy_lock_dir / "fancyss.lock"
+        leg_lock.write_text("", encoding="utf-8")
+        leg_h = subprocess.Popen(
+            ["sh", "-c", f'exec 8>"{leg_lock}"; "{self.flock_bin}" -x 8; echo READY; sleep 5'],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            self.assertEqual(leg_h.stdout.readline().strip(), "READY")
+            busy_rec = sb.ws_rpc("change.reconcile", tok, make_reconcile_env("U_REC_BUSY", "operator_reconcile"))
+            self.assertEqual(busy_rec["kind"], "error", busy_rec)
+            self.assertEqual(busy_rec["data"]["code"], "BUSY")
+            self.assertEqual(busy_rec["data"]["path"], "legacy_lock")
+            self.assertEqual(busy_rec["data"]["writes"], 0)
+            self.assertTrue((sb.txn / "guard.json").is_file())
+        finally:
+            try:
+                os.killpg(leg_h.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            leg_h.wait(timeout=5)
+            leg_h.stdout.close()
+            leg_h.stderr.close()
+
+        # 3) Envelope validation (duplicate key, extra key, invalid reason) -> writes: 0
+        dup_frame = '{"sessionToken":"' + tok + '","envelope":{"v":1,"method":"change.reconcile","kind":"request","data":{"requestId":"U_DUP","requestId":"U_DUP","reason":"ok"}}}'
+        r_dup = sb.ws_call(["fss4_rpc change.reconcile", dup_frame])
+        self.assertEqual(extract_framed_json(r_dup.stdout)["data"]["code"], "INVALID_REQUEST")
+        bad_reason = sb.ws_rpc("change.reconcile", tok, make_reconcile_env("U_BAD_RSN", "$(evil)"))
+        self.assertEqual(bad_reason["kind"], "error")
+        self.assertEqual(bad_reason["data"]["code"], "INVALID_INPUT")
+        self.assertEqual(bad_reason["data"]["writes"], 0)
+
+        # 4) Live healthy DNS -> clears guard.json, archives blocking task (keeps history!), restores loadedRevision & runEpoch!
+        dbus_before = list(sb.dbus_set_calls())
+        ok_rec = sb.ws_rpc("change.reconcile", tok, make_reconcile_env("U_REC_OK_1", "operator_reconcile"))
+        self.assertEqual(ok_rec["kind"], "response", ok_rec)
+        rd = ok_rec["data"]
+        self.assertEqual(rd["requestId"], "U_REC_OK_1")
+        self.assertTrue(rd["reconciled"])
+        self.assertEqual(rd["guardState"], "unchanged")
+        self.assertEqual(rd["savedRevision"], 2)
+        self.assertEqual(rd["loadedRevision"], 2)
+        self.assertEqual(rd["runEpoch"], 2)
+        self.assertEqual(rd["bootId"], "BOOT-TEST-1")
+        self.assertEqual(rd["wanEpoch"], 4)
+        self.assertEqual(rd["dnsPlan"], "1")
+        self.assertTrue(rd["serviceEnabled"])
+        self.assertEqual(rd["clearedTasks"], ["U_REC_GUARD"])
+        self.assertEqual(rd["writes"], 0)
+        self.assertFalse((sb.txn / "guard.json").exists())
+        self.assertFalse((sb.txn / "inflight.json").exists())
+        self.assertEqual(sb.dbus_set_calls(), dbus_before, "reconcile must not mutate DBus")
+
+        # Historical task preserved and marked reconciled; query still returns honest historical protected receipt!
+        archived = json.loads(task_path.read_text(encoding="utf-8"))
+        self.assertTrue(archived["terminal"])
+        self.assertEqual(archived["stage"], "reconciled")
+        self.assertEqual(archived["reconciledBy"], "U_REC_OK_1")
+        self.assertEqual(archived["receipt"]["state"], "protected")
+        _, q_hist = sb.http_query("U_REC_GUARD", "972")
+        self.assertEqual(q_hist["kind"], "response")
+        self.assertEqual(q_hist["data"]["state"], "protected")
+
+        # dns-runtime.json & real-state.json verified and probe now reports loadedRevision == savedRevision!
+        rt = json.loads((sb.txn / "dns-runtime.json").read_text(encoding="utf-8"))
+        self.assertEqual(rt["source"], "real_dns_executor")
+        self.assertEqual(rt["lastRequestId"], "U_REC_OK_1")
+        self.assertEqual(rt["loadedRevision"], 2)
+        self.assertEqual(rt["runEpoch"], 2)
+        _, pr_after = sb.http_probe("973")
+        self.assertEqual(pr_after["data"]["guardState"], "unchanged")
+        self.assertEqual(pr_after["data"]["savedRevision"], 2)
+        self.assertEqual(pr_after["data"]["loadedRevision"], 2)
+        self.assertEqual(pr_after["data"]["loadedDns"], "1")
+
+        # Subsequent real DNS change.confirm is unblocked and succeeds!
+        tok_after = pr_after["data"]["sessionToken"]
+        pv_next = sb.ws_rpc("change.preview", tok_after, make_preview_env(pr_after["data"], "apply", [
+            {"field": "ss_basic_dns_plan", "before": "1", "after": "2"},
+        ]))
+        cf_next = sb.ws_rpc("change.confirm", tok_after, make_confirm_env(pv_next["data"], "U_AFTER_REC"))
+        self.assertEqual(cf_next["kind"], "response", cf_next)
+        self.assertEqual(cf_next["data"]["state"], "loaded")
+        self.assertEqual(cf_next["data"]["savedRevision"], 3)
+        self.assertEqual(cf_next["data"]["loadedRevision"], 3)
+        self.assert_no_token_leaks(sb, tok_after)
+
+        # 5) Stopped service -> clears guard.json, removes stale dns-runtime.json, keeps loadedRevision: null!
+        sb_stop = self.make_sandbox("reconcile_stopped")
+        tok_s = self._trigger_active_guard(sb_stop, "U_STOP_BASE", "U_STOP_GUARD")
+        self.assertTrue((sb_stop.txn / "dns-runtime.json").is_file())
+        st = sb_stop.read_dbus()
+        st["ss_basic_enable"] = "0"
+        sb_stop.write_dbus(st)
+        sb_stop.write_dns_daemon("1", 7913, udp_ok=False, tcp_ok=False, query_ok=False)
+
+        rec_stop = sb_stop.ws_rpc("change.reconcile", tok_s, make_reconcile_env("U_REC_STOP_1", "service_stopped"))
+        self.assertEqual(rec_stop["kind"], "response", rec_stop)
+        sd = rec_stop["data"]
+        self.assertTrue(sd["reconciled"])
+        self.assertEqual(sd["guardState"], "unchanged")
+        self.assertIsNone(sd["loadedRevision"], "stopped service must never fabricate loadedRevision")
+        self.assertFalse(sd["serviceEnabled"])
+        self.assertEqual(sd["clearedTasks"], ["U_STOP_GUARD"])
+        self.assertEqual(sd["writes"], 0)
+        self.assertFalse((sb_stop.txn / "guard.json").exists())
+        self.assertFalse((sb_stop.txn / "dns-runtime.json").exists(), "stale dns-runtime.json must be removed when stopped")
+        rs_stop = json.loads((sb_stop.txn / "real-state.json").read_text(encoding="utf-8"))
+        self.assertIsNone(rs_stop["loadedRevision"])
+        self.assertIsNone(rs_stop["loadedDns"])
+        self.assertEqual(rs_stop["lastObservedDns"], "1")
+        _, pr_stop = sb_stop.http_probe("974")
+        self.assertEqual(pr_stop["data"]["guardState"], "unchanged")
+        self.assertIsNone(pr_stop["data"]["loadedRevision"])
+        self.assertIsNone(pr_stop["data"]["runtimeEvidence"])
+        self.assert_no_token_leaks(sb_stop, tok_s)
+
+    def test_20_failover_save_schema2_schema1_validation_d4_guard_busy_and_compensation(self) -> None:
+        sb = self.make_sandbox("failover_s2")
+        node_secret = "WG-SuperSecretKey-99887766=="
+        sb.write_dbus({
+            "ss_basic_dns_plan": "1",
+            "ss_basic_enable": "1",
+            "ss_basic_status": "1",
+            "ss_basic_dns_serverx": "0",
+            "fss_data_schema": "2",
+            "fss_node_current": "1",
+            "fss_node_1": encode_s2_node({"type": "4", "name": "SysNode", "password": "SysSecretPassword11"}),
+            "fss_node_2": encode_s2_node({"type": "4", "name": "BackupNode", "password": node_secret}),
+            "fss_node_3": encode_s2_node({"type": "7", "name": "LiteBlockedHy2"}),
+            "fss_node_4": encode_s2_node({"type": "10", "l3_proto": "wireguard", "wg_local_addr": "10.0.0.2/32", "wg_secret_key": node_secret}),
+            "fss_node_5": encode_s2_node({"type": "10", "l3_proto": "wireguard", "wg_local_addr": "10.0.0.2/32,fd00::2/128", "wg_secret_key": node_secret}),
+            "fss_node_6": encode_s2_node({"type": "10", "l3_proto": "masque", "masque_mode": "warp", "masque_local_addr": "172.16.0.2/32"}),
+            "fss_node_7": encode_s2_node({"type": "10", "l3_proto": "masque", "masque_mode": "standard", "masque_ip_stack": "v4only"}),
+            "fss_node_8": encode_s2_node({"type": "10", "l3_proto": "masque", "masque_mode": "standard", "masque_ip_stack": "dual"}),
+            "fss_failover_node_identity": "legacy-stale-id",
+            "ss_failover_enable": "0",
+            "ss_basic_interval": "2",
+            "ss_basic_proxy_ipv6": "1",
+            "ss_basic_proxy_ipv6_outbound": "follow",
+        })
+        _, pr = sb.http_probe("980")
+        tok = pr["data"]["sessionToken"]
+
+        # 1) Schema 2 atomic write + clearing stale fss_failover_node_identity + exact readback!
+        s2_fields = {
+            "ss_failover_enable": "1",
+            "ss_failover_c1": "1",
+            "ss_failover_c2": "0",
+            "ss_failover_c3": "1",
+            "ss_failover_s1": "5",
+            "ss_failover_s2_1": "10",
+            "ss_failover_s2_2": "120",
+            "ss_failover_s3_1": "15",
+            "ss_failover_s3_2": "240",
+            "ss_failover_s4_1": "2",
+            "ss_failover_s4_2": "3",
+            "ss_failover_s5": "2000",
+            "ss_basic_interval": "30",
+            "fss_node_failover_backup": "2",
+            "fss_node_failover_identity": "u-node-2",
+            "fss_failover_node_identity": "",
+        }
+        r_s2 = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_FO_S2_1", 2, s2_fields, backup_uid="u-node-2"))
+        self.assertEqual(r_s2["kind"], "response", r_s2)
+        d_s2 = r_s2["data"]
+        self.assertEqual(d_s2["requestId"], "U_FO_S2_1")
+        self.assertEqual(d_s2["schema"], 2)
+        self.assertEqual(d_s2["backupUid"], "u-node-2")
+        self.assertTrue(d_s2["readbackVerified"])
+        self.assertEqual(d_s2["writes"], len(s2_fields))
+        self.assertEqual(d_s2["appliedKeys"], sorted(s2_fields.keys()))
+        cur_db = sb.read_dbus()
+        for k, v in s2_fields.items():
+            self.assertEqual(cur_db[k], v, f"DBus key {k} mismatch")
+        self.assertEqual(sb.reload_calls(), [], "failover.save must never trigger DNS/proxy reload")
+        self.assertNotIn(node_secret, sb.jq_argv_log.read_text(encoding="utf-8"), "node secret must never enter jq argv")
+        self.assertNotIn(node_secret, json.dumps(r_s2), "node secret must never appear in receipt")
+
+        # 2) Disallowed keys -> SCOPE_DENIED (writes: 0)
+        dbus_before = dict(sb.read_dbus())
+        for bad_k in ("ss_basic_dns_plan", "ssconf_basic_node", "fss_node_current", "ss_basic_password"):
+            res_badk = sb.ws_rpc("failover.save", tok, make_failover_save_env(f"U_FO_BADK_{bad_k}", 2, {bad_k: "1"}))
+            self.assertEqual(res_badk["kind"], "error", bad_k)
+            self.assertEqual(res_badk["data"]["code"], "SCOPE_DENIED", bad_k)
+            self.assertEqual(res_badk["data"]["writes"], 0)
+        self.assertEqual(sb.read_dbus(), dbus_before)
+
+        # 3) Invalid values / empty fields / duplicate keys -> INVALID_INPUT / INVALID_REQUEST (writes: 0)
+        bad_val_cases = [
+            ("empty_fields", {}),
+            ("bad_enable", {"ss_failover_enable": "2"}),
+            ("bad_s1_zero", {"ss_failover_s1": "0"}),
+            ("bad_s1_high", {"ss_failover_s1": "61"}),
+            ("bad_s2_2_high", {"ss_failover_s2_2": "301"}),
+            ("bad_s4_1", {"ss_failover_s4_1": "4"}),
+            ("bad_s5", {"ss_failover_s5": "5000"}),
+            ("bad_interval", {"ss_basic_interval": "99"}),
+            ("bad_backup_loc", {"fss_node_failover_backup": "0"}),
+            ("bad_identity", {"fss_node_failover_identity": "../evil"}),
+        ]
+        for label, fdict in bad_val_cases:
+            with self.subTest(bad_val=label):
+                res_bv = sb.ws_rpc("failover.save", tok, make_failover_save_env(f"U_FO_BV_{label}", 2, fdict))
+                self.assertEqual(res_bv["kind"], "error", res_bv)
+                self.assertEqual(res_bv["data"]["code"], "INVALID_INPUT")
+                self.assertEqual(res_bv["data"]["writes"], 0)
+        dup_fo = '{"sessionToken":"' + tok + '","envelope":{"v":1,"method":"failover.save","kind":"request","data":{"requestId":"U_FO_DUP","schema":2,"backupUid":null,"fields":{"ss_failover_enable":"1","ss_failover_enable":"0"}}}}'
+        r_dup_fo = sb.ws_call(["fss4_rpc failover.save", dup_fo])
+        self.assertEqual(extract_framed_json(r_dup_fo.stdout)["data"]["code"], "INVALID_REQUEST")
+
+        # 4) Self-backup & missing node -> INVALID_BACKUP (writes: 0)
+        r_self = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_FO_SELF", 2, {"fss_node_failover_backup": "1"}, backup_uid="u-node-1"))
+        self.assertEqual(r_self["kind"], "error")
+        self.assertEqual(r_self["data"]["code"], "INVALID_BACKUP")
+        self.assertEqual(r_self["data"]["path"], "backup")
+        self.assertEqual(r_self["data"]["writes"], 0)
+
+        r_miss = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_FO_MISS", 2, {"fss_node_failover_backup": "99"}, backup_uid="u-node-99"))
+        self.assertEqual(r_miss["kind"], "error")
+        self.assertEqual(r_miss["data"]["code"], "INVALID_BACKUP")
+        self.assertEqual(r_miss["data"]["writes"], 0)
+
+        # 5) Lite incompatible node type (type=7 under FSS4_EDITION=lite) -> INCOMPATIBLE (writes: 0)
+        r_lite = sb.ws_rpc(
+            "failover.save", tok,
+            make_failover_save_env("U_FO_LITE", 2, {"fss_node_failover_backup": "3"}, backup_uid="u-node-3"),
+            extra_env={"FSS4_EDITION": "lite"},
+        )
+        self.assertEqual(r_lite["kind"], "error", r_lite)
+        self.assertEqual(r_lite["data"]["code"], "INCOMPATIBLE")
+        self.assertEqual(r_lite["data"]["writes"], 0)
+
+        # 6) D4 IPv4-only L3 under proxy_ipv6=1 + follow -> L3_NO_V6_LOCAL_ADDR (writes: 0)!
+        for loc, label in (("4", "wg_v4only"), ("6", "masque_warp_v4only"), ("7", "masque_std_v4only")):
+            with self.subTest(d4=label):
+                r_d4 = sb.ws_rpc("failover.save", tok, make_failover_save_env(f"U_FO_D4_{label}", 2, {
+                    "fss_node_failover_backup": loc,
+                    "fss_node_failover_identity": f"u-node-{loc}",
+                }, backup_uid=f"u-node-{loc}"))
+                self.assertEqual(r_d4["kind"], "error", r_d4)
+                self.assertEqual(r_d4["data"]["code"], "L3_NO_V6_LOCAL_ADDR")
+                self.assertEqual(r_d4["data"]["writes"], 0)
+        # Dual-stack WireGuard (loc=5) and MASQUE standard dual (loc=8) succeed!
+        for loc in ("5", "8"):
+            r_ok_l3 = sb.ws_rpc("failover.save", tok, make_failover_save_env(f"U_FO_L3OK_{loc}", 2, {
+                "fss_node_failover_backup": loc,
+                "fss_node_failover_identity": f"u-node-{loc}",
+            }, backup_uid=f"u-node-{loc}"))
+            self.assertEqual(r_ok_l3["kind"], "response", r_ok_l3)
+            self.assertEqual(r_ok_l3["data"]["writes"], 2)
+
+        # 7) Reverse compensation on mid-batch DBus write failure & readback mismatch!
+        pre_comp = dict(sb.read_dbus())
+        comp_fields = {
+            "fss_node_failover_backup": "2",
+            "fss_node_failover_identity": "u-node-2-comp",
+            "ss_basic_interval": "60",
+            "ss_failover_enable": "0",
+        }
+        r_wfail = sb.ws_rpc(
+            "failover.save", tok,
+            make_failover_save_env("U_FO_WFAIL", 2, comp_fields, backup_uid="u-node-2-comp"),
+            extra_env={"FSS4_TEST_FAIL_DBUS_SET_KEY": "ss_failover_enable"},
+        )
+        self.assertEqual(r_wfail["kind"], "error", r_wfail)
+        self.assertEqual(r_wfail["data"]["code"], "DBUS_WRITE_FAILED")
+        self.assertEqual(r_wfail["data"]["observed"], "compensated")
+        self.assertEqual(r_wfail["data"]["writes"], 0)
+        self.assertEqual(sb.read_dbus(), pre_comp, "all prior DBus keys must be compensated back on write failure")
+
+        r_rbfail = sb.ws_rpc(
+            "failover.save", tok,
+            make_failover_save_env("U_FO_RBFAIL", 2, comp_fields, backup_uid="u-node-2-comp"),
+            extra_env={"FSS4_TEST_CORRUPT_READBACK_KEY": "ss_basic_interval", "FSS4_TEST_CORRUPT_READBACK_WHEN": "60"},
+        )
+        self.assertEqual(r_rbfail["kind"], "error", r_rbfail)
+        self.assertEqual(r_rbfail["data"]["code"], "READBACK_MISMATCH")
+        self.assertEqual(r_rbfail["data"]["observed"], "compensated")
+        self.assertEqual(r_rbfail["data"]["writes"], 0)
+        self.assertEqual(sb.read_dbus(), pre_comp, "all prior DBus keys must be compensated back on readback mismatch")
+
+        # 8) Legacy busy -> BUSY (writes: 0)
+        leg_lock = sb.legacy_lock_dir / "koolss.lock"
+        leg_lock.write_text("", encoding="utf-8")
+        leg_h = subprocess.Popen(
+            ["sh", "-c", f'exec 8>"{leg_lock}"; "{self.flock_bin}" -x 8; echo READY; sleep 5'],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            self.assertEqual(leg_h.stdout.readline().strip(), "READY")
+            r_busy = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_FO_BUSY", 2, {"ss_failover_enable": "0"}))
+            self.assertEqual(r_busy["kind"], "error", r_busy)
+            self.assertEqual(r_busy["data"]["code"], "BUSY")
+            self.assertEqual(r_busy["data"]["path"], "legacy_lock")
+            self.assertEqual(r_busy["data"]["writes"], 0)
+        finally:
+            try:
+                os.killpg(leg_h.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            leg_h.wait(timeout=5)
+            leg_h.stdout.close()
+            leg_h.stderr.close()
+
+        # 9) Active guard.json -> CONFLICT (path: "guard", retry: "reconcile", writes: 0)!
+        guard_p = sb.txn / "guard.json"
+        guard_p.write_text('{"schema":1,"state":"active","requestId":"U_G","reason":"DNS_UDP_FAILED"}\n', encoding="utf-8")
+        guard_p.chmod(0o600)
+        r_guard = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_FO_GUARD", 2, {"ss_failover_enable": "0"}))
+        self.assertEqual(r_guard["kind"], "error", r_guard)
+        self.assertEqual(r_guard["data"]["code"], "CONFLICT")
+        self.assertEqual(r_guard["data"]["path"], "guard")
+        self.assertEqual(r_guard["data"]["retry"], "reconcile")
+        self.assertEqual(r_guard["data"]["writes"], 0)
+        self.assert_no_token_leaks(sb, tok)
+
+        # 10) Schema 1 atomic write + self/missing/D4 checks!
+        sb1 = self.make_sandbox("failover_s1")
+        sb1.write_dbus({
+            "ss_basic_dns_plan": "1",
+            "ss_basic_enable": "1",
+            "ss_basic_status": "1",
+            "ss_basic_dns_serverx": "0",
+            "ssconf_basic_node": "1",
+            "ssconf_basic_type_1": "4",
+            "ssconf_basic_name_1": "S1-Sys",
+            "ssconf_basic_type_2": "4",
+            "ssconf_basic_name_2": "S1-Backup",
+            "ssconf_basic_type_3": "10",
+            "ssconf_basic_name_3": "S1-WG-v4",
+            "ssconf_basic_l3_proto_3": "wireguard",
+            "ssconf_basic_wg_local_addr_3": "10.0.0.2/32",
+            "ss_basic_proxy_ipv6": "1",
+            "ss_basic_proxy_ipv6_outbound": "follow",
+            "ss_failover_node_identity": "old-s1-ident",
+        })
+        _, pr1 = sb1.http_probe("985")
+        tok1 = pr1["data"]["sessionToken"]
+        r_s1_ok = sb1.ws_rpc("failover.save", tok1, make_failover_save_env("U_FO_S1_OK", 1, {
+            "ss_failover_enable": "1",
+            "ss_failover_s4_3": "2",
+            "fss_failover_node_identity": "u-s1-2",
+            "ss_failover_node_identity": "",
+        }, backup_uid="u-s1-2"))
+        self.assertEqual(r_s1_ok["kind"], "response", r_s1_ok)
+        self.assertEqual(r_s1_ok["data"]["schema"], 1)
+        self.assertEqual(r_s1_ok["data"]["writes"], 4)
+        self.assertTrue(r_s1_ok["data"]["readbackVerified"])
+        db1 = sb1.read_dbus()
+        self.assertEqual(db1["ss_failover_s4_3"], "2")
+        self.assertEqual(db1["fss_failover_node_identity"], "u-s1-2")
+        self.assertEqual(db1["ss_failover_node_identity"], "")
+
+        r_s1_d4 = sb1.ws_rpc("failover.save", tok1, make_failover_save_env("U_FO_S1_D4", 1, {
+            "ss_failover_s4_3": "3",
+            "fss_failover_node_identity": "u-s1-3",
+        }, backup_uid="u-s1-3"))
+        self.assertEqual(r_s1_d4["kind"], "error")
+        self.assertEqual(r_s1_d4["data"]["code"], "L3_NO_V6_LOCAL_ADDR")
+        self.assertEqual(r_s1_d4["data"]["writes"], 0)
+        self.assert_no_token_leaks(sb1, tok1)
 
 
 if __name__ == "__main__":
