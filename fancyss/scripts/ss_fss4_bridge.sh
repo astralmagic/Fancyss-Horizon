@@ -3538,17 +3538,31 @@ fss4_br_failover_save() (
 	fi
 
 	# Live DBus backup node checks when backup locator is non-empty.
-	local backup_loc="" sys_loc=""
+	# Legacy getters discard the DBus status. No failed read may be used
+	# as a default for self, dual-stack, edition or identity checks.
+	fss4_br_fo_check_read() {
+		if fss4_br_fo_read "$1"; then return 0; fi
+		fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "backup" "repair" "0" "${rid}" "" ""
+		return 1
+	}
+	local backup_loc="" sys_loc="" current_key=""
 	if [ "${schema}" = "2" ]; then
 		backup_loc="$("${FSS4_BR_JQ}" -r '.fields.fss_node_failover_backup // ""' "${FSS4_BR_WORK}/fo_data.json")"
-		sys_loc="$(fss4_br_dbus_get fss_node_current)"
+		current_key=fss_node_current
 	else
 		backup_loc="$("${FSS4_BR_JQ}" -r '.fields.ss_failover_s4_3 // ""' "${FSS4_BR_WORK}/fo_data.json")"
-		sys_loc="$(fss4_br_dbus_get ssconf_basic_node)"
+		current_key=ssconf_basic_node
 	fi
 
 	if [ -n "${backup_loc}" ]; then
-		if [ -n "${sys_loc}" ] && [ "${backup_loc}" = "${sys_loc}" ]; then
+		fss4_br_fo_check_read "${current_key}" || return 0
+		sys_loc="${FSS4_FO_VALUE}"
+		case "${sys_loc}" in
+			""|0*|*[!0-9]*)
+				fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "invalid_current"
+				return 0 ;;
+		esac
+		if [ "${backup_loc}" = "${sys_loc}" ]; then
 			fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "self"
 			return 0
 		fi
@@ -3556,13 +3570,18 @@ fss4_br_failover_save() (
 		local n_type="" l3_block_v6="false" l3_block_proto=""
 		local identity_ok=0
 		local proxy_v6="" v6_out=""
-		proxy_v6="$(fss4_br_dbus_get ss_basic_proxy_ipv6)"
-		v6_out="$(fss4_br_dbus_get ss_basic_proxy_ipv6_outbound)"
+		fss4_br_fo_check_read ss_basic_proxy_ipv6 || return 0
+		proxy_v6="${FSS4_FO_VALUE}"
+		fss4_br_fo_check_read ss_basic_proxy_ipv6_outbound || return 0
+		v6_out="${FSS4_FO_VALUE}"
 		[ -n "${v6_out}" ] || v6_out="follow"
 
 		if [ "${schema}" = "2" ]; then
 			local raw_node_file="${FSS4_BR_WORK}/bk_node.raw" meta_file="${FSS4_BR_WORK}/bk_node.meta.json"
-			dbus get "fss_node_${backup_loc}" 2>/dev/null | tr -d '\r' > "${raw_node_file}"
+			if ! dbus get "fss_node_${backup_loc}" > "${raw_node_file}" 2>/dev/null; then
+				fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "backup" "repair" "0" "${rid}" "" ""
+				return 0
+			fi
 			chmod 600 "${raw_node_file}" 2>/dev/null || true
 			"${FSS4_BR_JQ}" -Rs '
 				def sstr: if . == null then "" elif type == "string" then . elif type == "number" or type == "boolean" then tostring else "" end;
@@ -3578,6 +3597,7 @@ fss4_br_failover_save() (
 					else null end;
 				def custom_l3_check($raw):
 					($raw | parse_json_any) as $j
+					| if ($j | type) != "object" then error("invalid custom node") else . end
 					| (if ($j | type) == "object" then
 						(if ($j.outbound | type) == "object" then $j.outbound
 						 elif ($j.outbounds | type) == "array" and (($j.outbounds | length) > 0) then $j.outbounds[0]
@@ -3643,16 +3663,22 @@ fss4_br_failover_save() (
 			l3_block_proto="$("${FSS4_BR_JQ}" -r '.l3Proto' "${meta_file}")"
 		else
 			local n_name="" s1_ident_file="${FSS4_BR_WORK}/s1_ident.txt"
-			n_type="$(fss4_br_dbus_get "ssconf_basic_type_${backup_loc}")"
-			n_name="$(fss4_br_dbus_get "ssconf_basic_name_${backup_loc}")"
+			fss4_br_fo_check_read "ssconf_basic_type_${backup_loc}" || return 0
+			n_type="${FSS4_FO_VALUE}"
+			fss4_br_fo_check_read "ssconf_basic_name_${backup_loc}" || return 0
+			n_name="${FSS4_FO_VALUE}"
 			if [ -z "${n_type}" ] && [ -z "${n_name}" ]; then
 				fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "missing"
 				return 0
 			fi
-			dbus get "ssconf_basic__identity_${backup_loc}" 2>/dev/null | sed -n '1p' | tr -d '\r\n' > "${s1_ident_file}"
-			if [ ! -s "${s1_ident_file}" ]; then
-				dbus get "ssconf_basic_identity_${backup_loc}" 2>/dev/null | sed -n '1p' | tr -d '\r\n' > "${s1_ident_file}"
+			fss4_br_fo_check_read "ssconf_basic__identity_${backup_loc}" || return 0
+			if [ -z "${FSS4_FO_VALUE}" ]; then
+				fss4_br_fo_check_read "ssconf_basic_identity_${backup_loc}" || return 0
 			fi
+			printf '%s' "${FSS4_FO_VALUE}" > "${s1_ident_file}" || {
+				fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "backup" "repair" "0" "${rid}" "" ""
+				return 0
+			}
 			chmod 600 "${s1_ident_file}" 2>/dev/null || true
 			if "${FSS4_BR_JQ}" -Rse --slurpfile fo "${FSS4_BR_WORK}/fo_data.json" '
 				(gsub("^[ \t\r\n]+|[ \t\r\n]+$"; "")) as $si | ($fo[0].backupUid // "") as $bu |
@@ -3664,11 +3690,16 @@ fss4_br_failover_save() (
 
 			if [ "${n_type}" = "10" ]; then
 				local l3_proto="" wg_local_addr="" masque_mode="" masque_local_addr="" masque_ip_stack=""
-				l3_proto="$(fss4_br_dbus_get "ssconf_basic_l3_proto_${backup_loc}" | tr 'A-Z' 'a-z')"
-				wg_local_addr="$(fss4_br_dbus_get "ssconf_basic_wg_local_addr_${backup_loc}")"
-				masque_mode="$(fss4_br_dbus_get "ssconf_basic_masque_mode_${backup_loc}" | tr 'A-Z' 'a-z')"
-				masque_local_addr="$(fss4_br_dbus_get "ssconf_basic_masque_local_addr_${backup_loc}")"
-				masque_ip_stack="$(fss4_br_dbus_get "ssconf_basic_masque_ip_stack_${backup_loc}" | tr 'A-Z' 'a-z')"
+				fss4_br_fo_check_read "ssconf_basic_l3_proto_${backup_loc}" || return 0
+				l3_proto="$(printf '%s' "${FSS4_FO_VALUE}" | tr 'A-Z' 'a-z')"
+				fss4_br_fo_check_read "ssconf_basic_wg_local_addr_${backup_loc}" || return 0
+				wg_local_addr="${FSS4_FO_VALUE}"
+				fss4_br_fo_check_read "ssconf_basic_masque_mode_${backup_loc}" || return 0
+				masque_mode="$(printf '%s' "${FSS4_FO_VALUE}" | tr 'A-Z' 'a-z')"
+				fss4_br_fo_check_read "ssconf_basic_masque_local_addr_${backup_loc}" || return 0
+				masque_local_addr="${FSS4_FO_VALUE}"
+				fss4_br_fo_check_read "ssconf_basic_masque_ip_stack_${backup_loc}" || return 0
+				masque_ip_stack="$(printf '%s' "${FSS4_FO_VALUE}" | tr 'A-Z' 'a-z')"
 				local lp="wireguard" mm="standard"
 				[ "${l3_proto}" = "masque" ] && lp="masque"
 				l3_block_proto="${lp}"
@@ -3685,15 +3716,20 @@ fss4_br_failover_save() (
 			elif [ "${n_type}" = "3" ] || [ "${n_type}" = "4" ]; then
 				local use_j="" raw_j_key=""
 				if [ "${n_type}" = "4" ]; then
-					use_j="$(fss4_br_dbus_get "ssconf_basic_xray_use_json_${backup_loc}")"
+					fss4_br_fo_check_read "ssconf_basic_xray_use_json_${backup_loc}" || return 0
+					use_j="${FSS4_FO_VALUE}"
 					raw_j_key="ssconf_basic_xray_json_${backup_loc}"
 				else
-					use_j="$(fss4_br_dbus_get "ssconf_basic_v2ray_use_json_${backup_loc}")"
+					fss4_br_fo_check_read "ssconf_basic_v2ray_use_json_${backup_loc}" || return 0
+					use_j="${FSS4_FO_VALUE}"
 					raw_j_key="ssconf_basic_v2ray_json_${backup_loc}"
 				fi
 				if [ "${use_j}" = "1" ]; then
 					local cj_raw="${FSS4_BR_WORK}/s1_custom_l3.raw" cj_meta="${FSS4_BR_WORK}/s1_custom_l3.meta.json"
-					dbus get "${raw_j_key}" 2>/dev/null | tr -d '\r' > "${cj_raw}"
+					if ! dbus get "${raw_j_key}" > "${cj_raw}" 2>/dev/null; then
+						fss4_br_emit_fault "${method}" "STORAGE_READ_ERROR" "backup" "repair" "0" "${rid}" "" ""
+						return 0
+					fi
 					chmod 600 "${cj_raw}" 2>/dev/null || true
 					"${FSS4_BR_JQ}" -Rs '
 						def sstr: if . == null then "" elif type == "string" then . elif type == "number" or type == "boolean" then tostring else "" end;
@@ -3703,6 +3739,7 @@ fss4_br_failover_save() (
 							| @base64d | fromjson;
 						(gsub("^[ \t\r\n]+|[ \t\r\n]+$"; "")) as $s
 						| (if $s == "" then null else (try ($s | fromjson) catch (try ($s | b64d_json) catch null)) end) as $j
+						| if ($j | type) != "object" then error("invalid custom node") else . end
 						| (if ($j | type) == "object" then
 							(if ($j.outbound | type) == "object" then $j.outbound
 							 elif ($j.outbounds | type) == "array" and (($j.outbounds | length) > 0) then $j.outbounds[0]
@@ -3717,7 +3754,10 @@ fss4_br_failover_save() (
 								{block: (if ($warp.address | type) == "array" then ([$warp.address[]? | sstr | contains(":")] | any | not) else true end), proto: "masque"}
 							  else {block: false, proto: "masque"} end
 						  else {block: false, proto: ""} end
-					' "${cj_raw}" > "${cj_meta}" 2>/dev/null || printf '{"block":false,"proto":""}\n' > "${cj_meta}"
+					' "${cj_raw}" > "${cj_meta}" 2>/dev/null || {
+						fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "invalid_custom"
+						return 0
+					}
 					rm -f "${cj_raw}" 2>/dev/null || true
 					l3_block_v6="$("${FSS4_BR_JQ}" -r '.block | tostring' "${cj_meta}")"
 					l3_block_proto="$("${FSS4_BR_JQ}" -r '.proto' "${cj_meta}")"
@@ -3726,7 +3766,8 @@ fss4_br_failover_save() (
 		fi
 
 		local pkg_type="" fss4_ed=""
-		pkg_type="$(fss4_br_dbus_get ss_basic_pkg_type | tr 'A-Z' 'a-z')"
+		fss4_br_fo_check_read ss_basic_pkg_type || return 0
+		pkg_type="$(printf '%s' "${FSS4_FO_VALUE}" | tr 'A-Z' 'a-z')"
 		fss4_ed="$(printf '%s' "${FSS4_EDITION:-}" | tr 'A-Z' 'a-z')"
 		if [ "${pkg_type}" = "lite" ] || [ "${fss4_ed}" = "lite" ]; then
 			case "${n_type}" in

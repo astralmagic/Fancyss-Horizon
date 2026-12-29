@@ -150,6 +150,9 @@ st = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{
 cmd = sys.argv[1] if len(sys.argv) > 1 else ""
 if cmd == "get" and len(sys.argv) >= 3:
     val = st.get(sys.argv[2], "")
+    if os.environ.get("FSS4_TEST_BAD_GET") == sys.argv[2]:
+        print(val)  # Even apparently valid stdout cannot override a failed read.
+        sys.exit(2)
     corrupt_k = os.environ.get("FSS4_TEST_CORRUPT_READBACK_KEY", "")
     corrupt_when = os.environ.get("FSS4_TEST_CORRUPT_READBACK_WHEN", "")
     if corrupt_k and sys.argv[2] == corrupt_k and (not corrupt_when or val == corrupt_when):
@@ -2187,6 +2190,20 @@ echo ';; Query time: 7 msec'
             "fss_node_failover_identity": "sub:id-node-2",
             "fss_failover_node_identity": "",
         }
+        before_save = sb.read_dbus()
+        for idx, key in enumerate(("fss_node_current", "ss_basic_proxy_ipv6",
+                                   "ss_basic_proxy_ipv6_outbound", "ss_basic_pkg_type", "fss_node_2")):
+            flag = "FSS4_TEST_BAD_GET" if key == "fss_node_2" else "FSS4_TEST_BAD_LIST"
+            denied = sb.ws_rpc("failover.save", tok, make_failover_save_env(
+                f"U_FO_READ_{idx}", 2, s2_fields, backup_uid="sub:id-node-2"), extra_env={flag: key})
+            self.assertEqual(denied["data"]["code"], "STORAGE_READ_ERROR", (key, denied))
+            self.assertEqual(denied["data"]["writes"], 0)
+        sb.write_dbus(dict(before_save, fss_node_current=""))
+        denied = sb.ws_rpc("failover.save", tok, make_failover_save_env(
+            "U_FO_NO_CURRENT", 2, s2_fields, backup_uid="sub:id-node-2"))
+        self.assertEqual(denied["data"]["code"], "INVALID_BACKUP", denied)
+        sb.write_dbus(before_save)
+        self.assertEqual(sb.dbus_set_calls(), [])
         r_s2 = sb.ws_rpc("failover.save", tok, make_failover_save_env("U_FO_S2_1", 2, s2_fields, backup_uid="sub:id-node-2"))
         self.assertEqual(r_s2["kind"], "response", r_s2)
         d_s2 = r_s2["data"]
@@ -2551,6 +2568,13 @@ echo ';; Query time: 7 msec'
         self.assertEqual(r_s1_orphan["kind"], "error")
         self.assertEqual(r_s1_orphan["data"]["code"], "INVALID_INPUT")
         self.assertEqual(r_s1_orphan["data"]["writes"], 0)
+
+        for idx, key in enumerate(("ssconf_basic_node", "ssconf_basic__identity_2", "ssconf_basic_xray_use_json_2")):
+            denied = sb1.ws_rpc("failover.save", tok1, make_failover_save_env(f"U_FO_S1_READ_{idx}", 1, {
+                "ss_failover_s4_3": "2", "fss_failover_node_identity": "s1-id-2",
+            }, backup_uid="s1-id-2"), extra_env={"FSS4_TEST_BAD_LIST": key})
+            self.assertEqual(denied["data"]["code"], "STORAGE_READ_ERROR", (key, denied))
+            self.assertEqual(denied["data"]["writes"], 0)
 
         r_s1_ok = sb1.ws_rpc("failover.save", tok1, make_failover_save_env("U_FO_S1_OK", 1, {
             "ss_failover_enable": "1",
