@@ -1156,6 +1156,177 @@ async function testReplayAll26Stage3BrowserCases() {
     }
 }
 
+async function testCrossPrFailoverStage3ToRealTransportBridge() {
+    const Transport = require(path.join(RES, 'fss4-transport.js'));
+    const token = 'S' + 'a'.repeat(64);
+    const httpCalls = [];
+    const wsSent = [];
+    let dropNextWs = false;
+
+    const rt = Transport.createRouterTransport({
+        httpPost: async function(url, body) {
+            httpCalls.push({url, body});
+            return {
+                v: 1, method: 'transport.probe', kind: 'response',
+                data: {
+                    ok: true, writes: 0,
+                    sessionToken: token,
+                    transport: 'ws',
+                    wsAvailable: true,
+                    durabilityOk: true,
+                    allowedScopes: ['dns.plan'],
+                    guardState: 'unchanged',
+                    capabilities: {
+                        authenticated: true, sameOrigin: true,
+                        opaqueHandle: true, queryableResponse: true, prewriteIsolated: true
+                    },
+                    epoch: {
+                        bootId: 'B1', wanEpoch: 1, runEpoch: 1,
+                        savedRevision: 10, loadedRevision: 10,
+                        resourceDigest: 'r1', capabilityDigest: 'c1'
+                    }
+                }
+            };
+        },
+        wsFactory: function() {
+            const ws = {
+                readyState: 0,
+                _buf: [],
+                send: function(msg) {
+                    ws._buf.push(String(msg));
+                    if (ws._buf.length < 2) return;
+                    const header = ws._buf.shift();
+                    const payload = ws._buf.shift();
+                    wsSent.push({header, payload});
+                    if (header === 'fss4_rpc failover.save') {
+                        const frame = JSON.parse(payload);
+                        const d = frame.envelope.data;
+                        setImmediate(function() {
+                            if (dropNextWs) {
+                                ws.readyState = 3;
+                                if (ws.onclose) ws.onclose({code: 1006});
+                            } else if (ws.onmessage) {
+                                const reply = {
+                                    v: 1, method: 'failover.save', kind: 'response',
+                                    data: {
+                                        requestId: d.requestId,
+                                        schema: 2,
+                                        appliedKeys: Object.keys(d.fields).sort(),
+                                        backupUid: d.backupUid,
+                                        readbackVerified: true,
+                                        writes: Object.keys(d.fields).length
+                                    }
+                                };
+                                ws.onmessage({data: '__FSS4_RPC_BEGIN__' + JSON.stringify(reply) + '__FSS4_RPC_END__'});
+                            }
+                        });
+                    }
+                },
+                close: function() { ws.readyState = 3; }
+            };
+            setImmediate(function() { ws.readyState = 1; if (ws.onopen) ws.onopen(); });
+            return ws;
+        }
+    });
+
+    const dbFss = {
+        fss_data_schema: '2',
+        fss_node_order: '1,2',
+        fss_node_current: '1',
+        fss_node_current_identity: 'u1',
+        fss_node_1: b64(JSON.stringify({_id: '1', _schema: 2, _source: 'subscribe', _profile_id: 'subA', _identity: 'u1', name: 'Sys-1', type: '4', server: 'a.invalid', port: '443'})),
+        fss_node_2: b64(JSON.stringify({_id: '2', _schema: 2, _source: 'subscribe', _profile_id: 'subA', _identity: 'u2', name: 'Bak-2', type: '4', server: 'b.invalid', port: '443'}))
+    };
+    const env = createStage3Env({
+        db_ss: {
+            ss_basic_enable: '1', ss_basic_mode: '2',
+            ss_failover_enable: '1', ss_failover_c1: '1', ss_failover_s1: '3',
+            ss_failover_s3_2: '500', ss_failover_s4_1: '2', ss_failover_s4_2: '1', ss_failover_s5: '2000', ss_basic_interval: '2'
+        },
+        db_fss: dbFss
+    });
+    // Populate legacy failover controls in DOM with default s3_2=500 & s4_1=2
+    const legacyDefaults = {
+        ss_failover_enable: '1', ss_failover_c1: '1', ss_failover_c2: '0', ss_failover_c3: '0',
+        ss_failover_s1: '3', ss_failover_s2_1: '15', ss_failover_s2_2: '4',
+        ss_failover_s3_1: '20', ss_failover_s3_2: '500', ss_failover_s4_1: '2',
+        ss_failover_s4_2: '1', ss_failover_s4_3: '2', ss_failover_s5: '2000', ss_basic_interval: '2'
+    };
+    Object.keys(legacyDefaults).forEach(function(id) {
+        const el = env.doc.createElement('input');
+        el.id = id;
+        if (id === 'ss_failover_enable' || id.indexOf('ss_failover_c') === 0) {
+            el.type = 'checkbox';
+            el.checked = legacyDefaults[id] === '1';
+        } else {
+            el.type = 'text';
+            el.value = legacyDefaults[id];
+        }
+        env.doc.body.appendChild(el);
+    });
+    env.win.Fss4Transport = rt;
+
+    const root = env.doc.getElementById('mount');
+    env.win.Fss4Stage3.render(root, 'failover');
+    const sel = root.querySelector('select[data-option="backup"]');
+    assert.ok(sel);
+    sel.value = 'subA:u2';
+    sel.dispatchEvent(new env.win.Event('change'));
+
+    const previewBtn = root.querySelector('button');
+    assert.equal(previewBtn.textContent, '预演故障处理');
+    previewBtn.click();
+    const confirmBtn = root.querySelector('[data-failover-confirm="1"]');
+    assert.ok(confirmBtn && !confirmBtn.disabled, 'Step-2 confirm button must enable after clean preview');
+
+    function assertCapturedFrame(call) {
+        assert.equal(call.header, 'fss4_rpc failover.save');
+        const frame = JSON.parse(call.payload);
+        assert.equal(frame.sessionToken, token);
+        assert.equal(frame.envelope.method, 'failover.save');
+        const d = frame.envelope.data;
+        assert.equal(d.schema, 2);
+        assert.equal(d.fields.ss_failover_s3_2, '500');
+        assert.equal(d.fields.ss_failover_s4_1, '2');
+        assert.equal(Object.prototype.hasOwnProperty.call(d.fields, 'ss_failover_s4_3'), false, 'Schema 2 must never send ss_failover_s4_3');
+        assert.equal(d.fields.fss_node_failover_backup, '2');
+        assert.equal(d.fields.fss_node_failover_identity, 'subA:u2');
+    }
+
+    async function waitReceiptSettled(el) {
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+            const t = String(el.textContent || '');
+            if (t && t.indexOf('正在通过受控通道保存') === -1) return t;
+            await new Promise(r => setImmediate(r));
+        }
+        return String(el.textContent || '');
+    }
+
+    const receiptEl = root.querySelector('[data-failover-receipt="1"]');
+    // 1) Happy roundtrip through real Fss4Transport.saveFailover -> WS RPC frame -> receipt
+    confirmBtn.click();
+    const statusText1 = await waitReceiptSettled(receiptEl);
+    assert.equal(httpCalls.length, 1, 'One HTTP /_api/ probe call for first save');
+    assert.equal(httpCalls[0].body.method, 'ss_fss4_bridge.sh');
+    assert.equal(httpCalls[0].body.fields, '', 'HTTP /_api/ probe must carry empty fields');
+    assert.equal(wsSent.length, 1, 'Exactly one WS failover.save frame sent');
+    assertCapturedFrame(wsSent[0]);
+    assert.ok(statusText1.indexOf('已保存') !== -1 && statusText1.indexOf('回读已核对') !== -1, 'Receipt must confirm readback: ' + statusText1);
+
+    // 2) WS drop mid-saveFailover -> real Fss4Transport returns writes: null -> Stage3 shows unknown-state warning
+    dropNextWs = true;
+    previewBtn.click();
+    confirmBtn.click();
+    const statusText2 = await waitReceiptSettled(receiptEl);
+    assert.equal(httpCalls.length, 2, 'Second HTTP /_api/ probe call for second save');
+    assert.equal(httpCalls[1].body.fields, '', 'Second HTTP /_api/ probe must carry empty fields');
+    assert.equal(wsSent.length, 2, 'Second WS failover.save frame sent');
+    assertCapturedFrame(wsSent[1]);
+    assert.ok(statusText2.indexOf('状态未知') !== -1 && statusText2.indexOf('原任务号') !== -1, 'WS drop must surface unknown-state warning: ' + statusText2);
+    rt.close();
+}
+
 async function main() {
     testEs5AndLfHygiene();
     testEs5MissingPromiseUrlBlobFallback();
@@ -1166,7 +1337,8 @@ async function main() {
     testWelcomeCohortsAndUpdateFiveSegments();
     testAllTenPagesZeroWritesAndButtonOrder();
     await testReplayAll26Stage3BrowserCases();
-    console.log('PASS stage3 beta hardening (ES5 resilience, redaction, L3 D2/D4 & egressProfile, #welcome/#update/#fail, and 26 browser scenarios)');
+    await testCrossPrFailoverStage3ToRealTransportBridge();
+    console.log('PASS stage3 beta hardening (ES5 resilience, redaction, L3 D2/D4 & egressProfile, #welcome/#update/#fail, 26 browser scenarios, and real transport roundtrip)');
 }
 
 main().catch(function(err) {
