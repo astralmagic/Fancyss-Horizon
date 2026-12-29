@@ -3554,6 +3554,7 @@ fss4_br_failover_save() (
 		fi
 
 		local n_type="" l3_block_v6="false" l3_block_proto=""
+		local identity_ok=0
 		local proxy_v6="" v6_out=""
 		proxy_v6="$(fss4_br_dbus_get ss_basic_proxy_ipv6)"
 		v6_out="$(fss4_br_dbus_get ss_basic_proxy_ipv6_outbound)"
@@ -3615,6 +3616,8 @@ fss4_br_failover_save() (
 							valid: true,
 							type: $t,
 							identity: ($doc._identity | sstr),
+							source: (($doc._profile_id | sstr) as $p |
+								if $p != "" then $p elif $doc._source == "subscribe" then "sub" else "local" end),
 							l3BlockV6: $l3.block,
 							l3Proto: $l3.proto
 						  }
@@ -3626,13 +3629,14 @@ fss4_br_failover_save() (
 				fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "missing"
 				return 0
 			fi
-			if ! "${FSS4_BR_JQ}" -en --slurpfile fo "${FSS4_BR_WORK}/fo_data.json" --slurpfile meta "${meta_file}" '
+			if "${FSS4_BR_JQ}" -en --slurpfile fo "${FSS4_BR_WORK}/fo_data.json" --slurpfile meta "${meta_file}" '
 				($meta[0].identity // "") as $si | ($fo[0].backupUid // "") as $bu |
-				if $si == "" then true
-				else (($bu == $si) or ($bu | endswith(":" + $si))) end
+				$meta[0].source as $src |
+				($si != "") and
+				(if ($si | contains(":")) then $bu == $si
+				 else ($bu == ($src + ":" + $si) or ($src == "local" and $bu == $si)) end)
 			' >/dev/null 2>&1; then
-				fss4_br_emit_fault "${method}" "IDENTITY_MISMATCH" "backupUid" "repair" "0" "${rid}" "" "identity_mismatch"
-				return 0
+				identity_ok=1
 			fi
 			n_type="$("${FSS4_BR_JQ}" -r '.type' "${meta_file}")"
 			l3_block_v6="$("${FSS4_BR_JQ}" -r '.l3BlockV6 | tostring' "${meta_file}")"
@@ -3650,14 +3654,11 @@ fss4_br_failover_save() (
 				dbus get "ssconf_basic_identity_${backup_loc}" 2>/dev/null | sed -n '1p' | tr -d '\r\n' > "${s1_ident_file}"
 			fi
 			chmod 600 "${s1_ident_file}" 2>/dev/null || true
-			if ! "${FSS4_BR_JQ}" -Rse --slurpfile fo "${FSS4_BR_WORK}/fo_data.json" '
+			if "${FSS4_BR_JQ}" -Rse --slurpfile fo "${FSS4_BR_WORK}/fo_data.json" '
 				(gsub("^[ \t\r\n]+|[ \t\r\n]+$"; "")) as $si | ($fo[0].backupUid // "") as $bu |
-				if $si == "" then true
-				else (($bu == $si) or ($bu | endswith(":" + $si))) end
+				($si != "") and ($bu == $si or ((($si | contains(":")) | not) and $bu == ("local:" + $si)))
 			' "${s1_ident_file}" >/dev/null 2>&1; then
-				rm -f "${s1_ident_file}" 2>/dev/null || true
-				fss4_br_emit_fault "${method}" "IDENTITY_MISMATCH" "backupUid" "repair" "0" "${rid}" "" "identity_mismatch"
-				return 0
+				identity_ok=1
 			fi
 			rm -f "${s1_ident_file}" 2>/dev/null || true
 
@@ -3740,6 +3741,23 @@ fss4_br_failover_save() (
 			fss4_br_emit_fault "${method}" "L3_NO_V6_LOCAL_ADDR" "backup" "repair" "0" "${rid}" "" "${l3_block_proto:-wireguard}"
 			return 0
 		fi
+		case "${n_type}" in
+			0|1|3|4|5|6|7|8|9|10) ;;
+			*) fss4_br_emit_fault "${method}" "INCOMPATIBLE" "backup" "repair" "0" "${rid}" "" "unknown_type"; return 0 ;;
+		esac
+		if [ "${identity_ok}" != 1 ]; then
+			fss4_br_emit_fault "${method}" "IDENTITY_MISMATCH" "backupUid" "repair" "0" "${rid}" "" "identity_mismatch"
+			return 0
+		fi
+	fi
+	# The locator and stable identity must be set or cleared together.
+	if ! "${FSS4_BR_JQ}" -e '
+		.fields as $f |
+		if .schema == 2 then ($f|has("fss_node_failover_backup")) == ($f|has("fss_node_failover_identity"))
+		else ($f|has("ss_failover_s4_3")) == ($f|has("fss_failover_node_identity")) end
+	' "${FSS4_BR_WORK}/fo_data.json" >/dev/null 2>&1; then
+		fss4_br_emit_fault "${method}" "INVALID_INPUT" "backupUid" "repair" "0" "${rid}" "" "pair_required"
+		return 0
 	fi
 
 	# Read live state metadata for receipt persistence.
