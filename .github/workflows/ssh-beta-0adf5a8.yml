@@ -1,0 +1,120 @@
+name: HND Full SSH beta 0adf5a8
+on:
+  push:
+    branches: ['beta/ssh-hnd-full-0adf5a8']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ssh-beta-0adf5a8
+  cancel-in-progress: false
+
+env:
+  REV: '0adf5a8b338857c43f1f1e4641075b0515dfb7fa'
+  TAG: 'beta-4.0.0-dev.37-hnd-full-0adf5a8'
+  ZIP_SHA: '895f55152efbfc6ebcc1ef132ba0a29c524446e7dc7296d4840d8d12e0ab0ffe'
+  PKG_SHA: '8ac20e6af6301c4c6852e735b4771ce51565f67648b4c69a6f9646a7dbd610be'
+  SCRIPT_SHA: '3eca4de7db51277f9409c67ba34fe72488dd2db417d87eb55419e5ad281dc568'
+
+jobs:
+  verify:
+    if: github.repository == 'astralmagic/Fancyss-Horizon' && github.ref == 'refs/heads/beta/ssh-hnd-full-0adf5a8'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /ssh-beta/
+            /tests/ssh_beta_hnd_full.py
+      - name: Retrieve original candidate after checking both source gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for run in 52495331573 52495331556; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+              jq -e --arg rev "$REV" '.event=="push" and .head_branch=="next/4.0" and .head_sha==$rev and .conclusion=="success"' >/dev/null
+          done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52495331573/artifacts" |
+            jq -e --arg sum "$ZIP_SHA" '.artifacts[] | select(.id==18133713350 and .name=="fancyss-hnd-packages" and .expired==false and .digest==("sha256:"+$sum))' >/dev/null
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/18133713350/zip" -o "$RUNNER_TEMP/candidate.zip"
+      - name: Verify pinned bytes and prepare only HND Full
+        run: |
+          set -euo pipefail
+          echo "$ZIP_SHA  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/candidate.zip" fancyss_hnd_full.tar.gz > fancyss_hnd_full.tar.gz
+          cp ssh-beta/upgrade-hnd-full.sh .
+          printf '%s  %s\n' "$PKG_SHA" fancyss_hnd_full.tar.gz "$SCRIPT_SHA" upgrade-hnd-full.sh > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          grep -Fq "$SCRIPT_SHA" ssh-beta/README.md
+          grep -Fq "$PKG_SHA" ssh-beta/README.md
+      - name: Run offline mock device tests against the packaged installer
+        run: |
+          set -euo pipefail
+          if ! command -v busybox >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y busybox
+          fi
+          sh -n upgrade-hnd-full.sh
+          busybox ash -n upgrade-hnd-full.sh
+          python3 tests/ssh_beta_hnd_full.py fancyss_hnd_full.tar.gz
+
+  prerelease:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /ssh-beta/
+            /tests/ssh_beta_hnd_full.py
+      - name: Retrieve original candidate after checking both source gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for run in 52495331573 52495331556; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+              jq -e --arg rev "$REV" '.event=="push" and .head_branch=="next/4.0" and .head_sha==$rev and .conclusion=="success"' >/dev/null
+          done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52495331573/artifacts" |
+            jq -e --arg sum "$ZIP_SHA" '.artifacts[] | select(.id==18133713350 and .name=="fancyss-hnd-packages" and .expired==false and .digest==("sha256:"+$sum))' >/dev/null
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/18133713350/zip" -o "$RUNNER_TEMP/candidate.zip"
+      - name: Verify pinned bytes and prepare only HND Full
+        run: |
+          set -euo pipefail
+          echo "$ZIP_SHA  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/candidate.zip" fancyss_hnd_full.tar.gz > fancyss_hnd_full.tar.gz
+          cp ssh-beta/upgrade-hnd-full.sh .
+          printf '%s  %s\n' "$PKG_SHA" fancyss_hnd_full.tar.gz "$SCRIPT_SHA" upgrade-hnd-full.sh > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          grep -Fq "$SCRIPT_SHA" ssh-beta/README.md
+          grep -Fq "$PKG_SHA" ssh-beta/README.md
+      - name: Create one non-latest prerelease at the original build SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.6.13
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/lts" --jq .object.sha)" = f967481e3b8ce77f3a6b2b5548dcd01213ec44c3
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq length)" = 0
+          gh release create "$TAG" fancyss_hnd_full.tar.gz upgrade-hnd-full.sh SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$REV" --prerelease --latest=false \
+            --title 'Fancyss Horizon 4.0.0-dev.37 · HND Full · SSH Beta' --notes-file ssh-beta/README.md
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
+            jq -e '.prerelease==true and .draft==false and (.assets|length)==3' >/dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$REV"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v3.6.13
