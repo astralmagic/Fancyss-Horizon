@@ -398,6 +398,28 @@ function testEs5MissingPromiseUrlBlobFallback() {
     assert.equal(cBtn.disabled, true);
     deferredSave.resolve({ok: true, requestId: 'FO-NO-PROMISE', savedRevision: 7, state: 'saved_only', backupUid: 'B'});
     assert.ok(root.querySelector('[data-failover-receipt="1"]').textContent.includes('FO-NO-PROMISE'));
+
+    // 7. makeThenable adoption race lock across all three files: once resolve(pendingThenable) starts adopting,
+    //    subsequent executor resolve()/reject()/throw MUST be ignored.
+    for (const file of ['fss4-diagnostics.js', 'fss4-logs.js', 'fss4-stage3.js']) {
+        const src = readRes(file);
+        const m = src.match(/function makeThenable\(executor\)\s*\{[\s\S]*?\n    \}/);
+        assert.ok(m, 'makeThenable must exist in ' + file);
+        const fn = vm.runInContext('(function(){ ' + m[0] + '; return makeThenable; })()', ctx);
+        const inner = makeDeferredThenable();
+        let settledVal = null, rejectedErr = null;
+        fn(function(resolve, reject) {
+            resolve(inner.thenable);
+            resolve('race-override-ok');
+            reject(new Error('race-override-err'));
+            throw new Error('race-override-throw');
+        }).then(function(v) { settledVal = v; }, function(e) { rejectedErr = e; });
+        assert.equal(settledVal, null, file + ' must stay pending while adopting nested thenable');
+        assert.equal(rejectedErr, null, file + ' must ignore racing reject/throw after adoption');
+        inner.resolve('adopted-winner');
+        assert.equal(settledVal, 'adopted-winner', file + ' must settle with adopted thenable value');
+        assert.equal(rejectedErr, null);
+    }
 }
 
 function testRedactionComplete() {
@@ -432,20 +454,27 @@ function testRedactionComplete() {
         assert.ok(!out.includes('secret') && !out.includes('pass') && !out.includes('privkey') && !out.includes('masqtok77') && !out.includes('198.51.100'), 'Leak in: ' + out);
     }
 
-    // 2. Credentialed HTTP(S) URIs & secret query params
+    // 2. All HTTP(S) URIs (credentialed, user-only, path-token subscription URLs) & secret query params
     const credHttp = redact('https://alice:TopSecret99@sub.example.invalid/feed?token=tok_abc');
     assert.ok(!credHttp.includes('alice') && !credHttp.includes('TopSecret99') && !credHttp.includes('tok_abc'), credHttp);
+    const pathTokHttp = redact('sub=https://sub.example.invalid/subscribe/topsecret-path-token99 and user=https://onlytok88@sub.example.invalid/x');
+    assert.ok(!pathTokHttp.includes('topsecret-path-token99') && !pathTokHttp.includes('onlytok88') && !pathTokHttp.includes('sub.example.invalid'), pathTokHttp);
     const qHttp = redact('https://sub.example.invalid/get?token=t1&key=k1&pass=p1&password=p2&secret=s1&uuid=u1&privkey=pk1&psk=psk1&fmpass=fm1&finalmask=fm2&safe=ok');
+    assert.equal(qHttp, '[REDACTED_URI]', 'Entire HTTP(S) URL must be scrubbed: ' + qHttp);
+    const bareQuery = redact('?token=t1&key=k1&pass=p1&password=p2&secret=s1&uuid=u1&privkey=pk1&psk=psk1&fmpass=fm1&finalmask=fm2&safe=ok');
     for (const leaked of ['t1', 'k1', 'p1', 'p2', 's1', 'u1', 'pk1', 'psk1', 'fm1', 'fm2']) {
-        assert.ok(!qHttp.includes('=' + leaked), 'Query secret leaked (' + leaked + '): ' + qHttp);
+        assert.ok(!bareQuery.includes('=' + leaked), 'Query secret leaked (' + leaked + '): ' + bareQuery);
     }
-    assert.ok(qHttp.includes('safe=ok'), 'Non-secret query param should remain: ' + qHttp);
+    assert.ok(bareQuery.includes('safe=ok'), 'Non-secret query param should remain: ' + bareQuery);
 
-    // 3. Authorization headers & standalone Bearer/Token
-    const authOut = redact('Authorization: Bearer eyJSecret123 | Authorization: Basic dXNlcjpwYXNz | Authorization: Token tokAuth9 | Bearer standBearer42 | Token standTok88');
-    for (const leaked of ['eyJSecret123', 'dXNlcjpwYXNz', 'tokAuth9', 'standBearer42', 'standTok88']) {
+    // 3. Authorization headers, standalone Bearer/Basic/Token, and prose preservation ("Token invalid")
+    const authOut = redact('Authorization: Bearer eyJSecret123 | Authorization: Basic dXNlcjpwYXNz | Authorization: Token tokAuth9 | Bearer standBearer42 | Basic dXNlcjpwYXNz== | Token standTok_8899');
+    for (const leaked of ['eyJSecret123', 'dXNlcjpwYXNz', 'tokAuth9', 'standBearer42', 'standTok_8899']) {
         assert.ok(!authOut.includes(leaked), 'Auth leaked (' + leaked + '): ' + authOut);
     }
+    assert.equal(redact('Token invalid'), 'Token invalid', 'Prose "Token invalid" must NOT be corrupted');
+    assert.equal(redact('Token expired'), 'Token expired', 'Prose "Token expired" must NOT be corrupted');
+    assert.equal(redact('Basic auth'), 'Basic auth', 'Short prose "Basic auth" must NOT be corrupted');
 
     // 4. PEM private key blocks (full & single-line header)
     const pemFull = 'prefix -----BEGIN EC PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSECRETKEYDATA\n-----END EC PRIVATE KEY----- suffix';
@@ -454,28 +483,37 @@ function testRedactionComplete() {
     const pemHead = redact('-----BEGIN PRIVATE KEY----- truncatedSecretLine');
     assert.ok(!pemHead.includes('truncatedSecretLine') && pemHead.includes('[REDACTED_KEY]'), pemHead);
 
-    // 5. All 22 secret key=val and JSON pairs
+    // 5. All secret key=val / JSON pairs + prefixed/indexed DBus keys + ss_subprof_* (preserving ss_subprof_ids) + nested finalmask JSON
     const secretKeys = [
-        'password', 'passwd', 'secret', 'secretKey', 'preSharedKey', 'privateKey', 'privkey', 'psk',
-        'wg_secret_key', 'wg_preshared_key', 'wg_fm_pass', 'masque_pass', 'masque_warp_privkey',
-        'l3_finalmask_json', 'finalmask', 'fmpass', 'fm_pass', 'token', 'uuid',
-        'naive_pass', 'hy2_pass', 'anytls_pass'
+        'password', 'passwd', 'passphrase', 'secret', 'secretKey', 'preSharedKey', 'privateKey', 'privkey', 'psk',
+        'api_key', 'api-key', 'wg_secret_key', 'wg_preshared_key', 'wg_fm_pass', 'masque_pass', 'masque_warp_privkey',
+        'l3_finalmask_json', 'finalmask', 'fmpass', 'fm_pass', 'hy2_obfs_pass', 'hy2_pass', 'naive_pass', 'anytls_pass',
+        'xray_uuid', 'v2ray_uuid', 'trojan_uuid', 'token', 'uuid', 'cookie', 'authorization', 'credential',
+        'ssconf_basic_password_1', 'ssconf_basic_wg_secret_key_2', 'ssconf_basic_xray_uuid_3', 'ssconf_basic_hy2_obfs_pass_4',
+        'ss_basic_password', 'ss_subprof_1', 'ss_subprof_p2_url', 'fss_node_1', 'fss_node_42', 'ss_online_links', 'ss_base64_links'
     ];
     for (const k of secretKeys) {
-        const marker = 'VAL_' + k.toUpperCase() + '_991';
+        const marker = 'VAL_' + k.replace(/[^A-Za-z0-9]/g, '_').toUpperCase() + '_991';
         const kvOut = redact(k + '=' + marker + ' next');
         assert.ok(!kvOut.includes(marker), 'kv leaked for ' + k + ': ' + kvOut);
         const jsonOut = redact('{"' + k + '":"' + marker + '"}');
         assert.ok(!jsonOut.includes(marker), 'JSON leaked for ' + k + ': ' + jsonOut);
     }
-    const fmObjOut = redact('{"l3_finalmask_json":{"type":"salamander","password":"fmObjSecret"}}');
-    assert.ok(!fmObjOut.includes('fmObjSecret'), 'JSON object finalmask leaked: ' + fmObjOut);
+    assert.equal(redact('ss_subprof_ids=1,2,3'), 'ss_subprof_ids=1,2,3', 'ss_subprof_ids kv must be preserved');
+    assert.equal(redact('{"ss_subprof_ids":"1,2,3"}'), '{"ss_subprof_ids":"1,2,3"}', 'ss_subprof_ids JSON must be preserved');
+    const nestedFmJson = redact('{"l3_finalmask_json":{"a":{"b":1,"c":"}"},"k":"LEAK_NESTED"},"ok":1}');
+    assert.ok(!nestedFmJson.includes('LEAK_NESTED') && nestedFmJson.includes('"ok":1'), 'Nested finalmask JSON must be fully scrubbed: ' + nestedFmJson);
+    const nestedFmKv = redact('ssconf_basic_l3_finalmask_json_5={"outer":{"inner":"LEAK_KV"}} keep=1');
+    assert.ok(!nestedFmKv.includes('LEAK_KV') && nestedFmKv.includes('keep=1'), 'Prefixed nested finalmask kv must be fully scrubbed: ' + nestedFmKv);
 
-    // 6. IPv4 and IPv6 literals
-    const ipOut = redact('v4=192.0.2.17 gw=10.0.0.2 v6a=::1 v6b=2001:db8::1 v6c=[2001:db8::9] v6d=::ffff:192.0.2.1 v6e=2001:0db8:85a3:0000:0000:8a2e:0370:7334 v6f=2001:db8:1:2');
-    for (const leaked of ['192.0.2.17', '10.0.0.2', '::1', '2001:db8::1', '2001:db8::9', '::ffff', '85a3', '7334', '2001:db8:1:2']) {
+    // 6. IPv4 and IPv6 literals (single-bracket [2001:db8::1]:443, full 8-group IPv6, MAC preserved!)
+    const ipOut = redact('v4=192.0.2.17 gw=10.0.0.2 v6a=::1 v6b=2001:db8::1 v6c=[2001:db8::1]:443 v6d=::ffff:192.0.2.1 v6e=2001:0db8:85a3:0000:0000:8a2e:0370:7334');
+    for (const leaked of ['192.0.2.17', '10.0.0.2', '::1', '2001:db8::1', '::ffff', '85a3', '7334']) {
         assert.ok(!ipOut.includes(leaked), 'IP leaked (' + leaked + '): ' + ipOut);
     }
+    assert.equal(redact('[2001:db8::1]:443'), '[REDACTED_IP]:443', 'Bracketed IPv6+port must use single brackets');
+    assert.equal(redact('02:00:00:00:00:26'), '02:00:00:00:00:26', '6-group MAC address must NOT be corrupted');
+    assert.equal(redact('aa:bb:cc:dd:ee:ff'), 'aa:bb:cc:dd:ee:ff', 'Hex MAC address must NOT be corrupted');
 
     // 7. Legitimate UI strings MUST NOT be corrupted
     const safeSamples = [
@@ -676,6 +714,9 @@ async function testFailoverTwoStepSaveAndGuards() {
             ss_failover_enable: '1',
             ss_failover_c1: '1',
             ss_failover_s1: '3',
+            ss_failover_c3: '0',
+            ss_failover_s3_1: '10',
+            ss_failover_s3_2: '500',
             ss_failover_s4_1: '2',
             ss_failover_s4_2: '1',
             ss_failover_s5: '3000',
@@ -683,6 +724,7 @@ async function testFailoverTwoStepSaveAndGuards() {
         };
         let dbFss = {};
         if (schema === 2) {
+            dbSs.ss_failover_s4_3 = '99';
             dbFss = {
                 fss_data_schema: '2',
                 fss_node_current: '1',
@@ -770,6 +812,9 @@ async function testFailoverTwoStepSaveAndGuards() {
                     requestId: 'FO-101',
                     savedRevision: 15,
                     state: 'saved_only',
+                    appliedKeys: Object.keys(req.fields),
+                    readbackVerified: true,
+                    writes: Object.keys(req.fields).length,
                     backupUid: req.backupUid,
                     message: 'sync ok password=SecretReceipt99 192.0.2.44'
                 };
@@ -782,35 +827,83 @@ async function testFailoverTwoStepSaveAndGuards() {
         assert.equal(call.schema, schema);
         assert.equal(call.backupUid, targetUid);
         assert.equal(call.fields.ss_failover_s1, '3');
+        assert.equal(call.fields.ss_failover_s3_1, '10');
+        assert.equal(call.fields.ss_failover_s3_2, '500', 'Default ss_failover_s3_2=500 must be preserved');
         assert.equal(call.fields.ss_failover_s5, '3000');
         assert.equal(call.fields.ss_basic_interval, '4');
         if (schema === 2) {
             assert.equal(call.fields.fss_node_failover_backup, '3');
             assert.equal(call.fields.fss_node_failover_identity, 'P:u3');
-            assert.equal(Object.prototype.hasOwnProperty.call(call.fields, 'ss_failover_s4_3'), false, 'Schema 2 must not emit ss_failover_s4_3');
+            assert.equal(Object.prototype.hasOwnProperty.call(call.fields, 'ss_failover_s4_3'), false, 'Schema 2 must not emit ss_failover_s4_3 even when stale in db_ss');
         } else {
             assert.equal(call.fields.ss_failover_s4_3, '3');
             assert.equal(call.fields.fss_failover_node_identity, 'local:u3');
             assert.equal(Object.prototype.hasOwnProperty.call(call.fields, 'fss_node_failover_backup'), false, 'Schema 1 must not emit Schema 2 key');
         }
-        assert.ok(receipt.textContent.includes('已保存故障转移策略') && receipt.textContent.includes('FO-101') && receipt.textContent.includes('保存版 15'), receipt.textContent);
+        assert.ok(receipt.textContent.includes('已保存故障转移策略') && receipt.textContent.includes('FO-101') &&
+            receipt.textContent.includes('保存版 15') && receipt.textContent.includes('生效字段') &&
+            receipt.textContent.includes('写入 ') && receipt.textContent.includes('回读已核对'), receipt.textContent);
         assert.ok(!receipt.textContent.includes('SecretReceipt99') && !receipt.textContent.includes('192.0.2.44'), 'Receipt must be redacted: ' + receipt.textContent);
         assert.equal(confirmBtn.disabled, true, 'Confirm button must disable after successful save until next preview');
         assert.equal(writes.length, 0);
+
+        // Verify writes: null (unknown write outcome) explicitly warns instead of claiming no writes
+        previewBtn.click();
+        win.Fss4Transport = {
+            saveFailover: async function() {
+                return {ok: false, code: 'TRANSPORT_UNAVAILABLE', writes: null, requestId: 'FO-UNK-9'};
+            }
+        };
+        confirmBtn.click();
+        await new Promise(r => setTimeout(r, 0));
+        assert.ok(receipt.textContent.includes('状态未知（写入结果未确认），请按原任务号核对') && receipt.textContent.includes('FO-UNK-9'), receipt.textContent);
+        assert.equal(receipt.textContent.includes('未写入配置'), false, 'writes: null must NEVER claim 未写入配置');
 
         // Verify error & rejected saveFailover receipts redact secrets and never fall back to legacy writes
         previewBtn.click();
         win.Fss4Transport = {
             saveFailover: async function() {
-                return {ok: false, code: 'CONFLICT', message: 'wg://leakErr@198.51.100.8:51820'};
+                return {ok: false, code: 'CONFLICT', writes: 0, requestId: 'FO-ERR-2', message: 'wg://leakErr@198.51.100.8:51820'};
             }
         };
         confirmBtn.click();
         await new Promise(r => setTimeout(r, 0));
-        assert.ok(receipt.textContent.includes('CONFLICT') && receipt.textContent.includes('未写入配置'));
+        assert.ok(receipt.textContent.includes('CONFLICT') && receipt.textContent.includes('FO-ERR-2') && receipt.textContent.includes('未写入配置'));
         assert.ok(!receipt.textContent.includes('leakErr') && !receipt.textContent.includes('198.51.100.8'));
         assert.equal(writes.length, 0);
     }
+
+    // Single-node mode: ss_failover_s4_1='0' (close) & out-of-range sanitization check
+    const singleCalls = [];
+    const envSingle = createStage3Env({
+        db_ss: {
+            ss_basic_enable: '1', ss_basic_mode: '2',
+            ss_failover_enable: '1', ss_failover_c1: '1', ss_failover_s1: '5',
+            ss_failover_c2: '0', ss_failover_s2_1: '99', ss_failover_s2_2: '0',
+            ss_failover_c3: '0', ss_failover_s3_2: '1000', ss_failover_s4_1: '0', ss_failover_s4_2: '1',
+            ss_failover_s5: '2000', ss_basic_interval: '2'
+        },
+        db_fss: {
+            fss_data_schema: '2', fss_node_current: '1', fss_node_order: '1,2',
+            fss_node_1: b64(JSON.stringify({_id: '1', _identity: 'u1', _source: 'subscribe', _profile_id: 'P', type: '4', name: 'N1'})),
+            fss_node_2: b64(JSON.stringify({_id: '2', _identity: 'u2', _source: 'subscribe', _profile_id: 'P', type: '4', name: 'N2'}))
+        }
+    });
+    envSingle.win.Fss4Transport = {
+        saveFailover: async function(req) { singleCalls.push(req); return {ok: true, requestId: 'FO-SINGLE', writes: 1, appliedKeys: ['ss_failover_s4_1'], readbackVerified: true}; }
+    };
+    const rootS = envSingle.doc.getElementById('mount');
+    envSingle.win.Fss4Stage3.render(rootS, 'failover');
+    rootS.querySelector('button').click();
+    const confirmS = rootS.querySelector('[data-failover-confirm="1"]');
+    assert.equal(confirmS.disabled, false, 'Single-node s4_1=0 must pass preview');
+    confirmS.click();
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(singleCalls.length, 1);
+    assert.equal(singleCalls[0].fields.ss_failover_s4_1, '0');
+    assert.equal(singleCalls[0].fields.ss_failover_s3_2, '1000');
+    assert.equal(Object.prototype.hasOwnProperty.call(singleCalls[0].fields, 'ss_failover_s2_1'), false, 'Out-of-range s2_1=99 must be dropped by sanitizeFailoverField');
+    assert.equal(Object.prototype.hasOwnProperty.call(singleCalls[0].fields, 'ss_failover_s2_2'), false, 'Out-of-range s2_2=0 must be dropped by sanitizeFailoverField');
 
     // Error preview (ACTION_FORBIDDEN in shunt mode) must keep Step-2 disabled
     const envErr = createStage3Env();
@@ -893,6 +986,53 @@ function testDiagL3VsL4EgressProfile() {
     targetInput.oninput();
     explainBtn.click();
     assert.equal(statusEl.textContent.includes('出口形态'), false, 'Direct route must not append proxy egressProfile: ' + statusEl.textContent);
+
+    // Isolation check: when data.diagnostic supplies q.table (or q.nodes), NEVER fall back to live diagCtx.view.nodes / extras!
+    // Live db_fss has locator=2 as WireGuard L3 (uid='A:wg2'); synthetic q.table also uses locator=2 (uid='A:wg2') as L4 or without q.nodes.
+    const R = win.Fss4Routes;
+    const ep = R.makeEpoch();
+    const synthSnap = {
+        epoch: ep, loadedEvidence: Object.assign({}, ep, {verified: true, readback: true}),
+        snapshotId: 'R12', schema: 2,
+        nodes: [{locator: 2, uid: 'A:wg2', identity: 'wg2', source: 'A', type: 4, state: 'ready'}],
+        refs: [
+            {owner: 'sys', role: 'system', family: 'both', binding: 'fixed', uid: 'A:wg2', locator: 2, active: true, front: 'inherit', frontUid: null},
+            {owner: 'def', role: 'fallback', family: 'both', binding: 'fixed', uid: 'A:wg2', locator: 2, active: true, front: 'inherit', frontUid: null}
+        ],
+        rules: [], kv: {ss_basic_mode: '7'}, acl: {mainMode: 7, rows: []}, capabilities: {udp: true, ext: true, mangle: true}
+    };
+    const synthTable = R.computeRoutesCompileDetailed(R.makeCompileData({view: 'loaded'}), synthSnap).table;
+    assert.ok(synthTable && synthTable.tableId, 'synthTable must compile cleanly');
+
+    // Case A: q.table provided WITHOUT q.nodes -> must NOT leak live WireGuard L3 profile for uid='A:wg2'
+    root.replaceChildren();
+    win.Fss4Stage3.render(root, 'diag-path', {
+        diagnostic: {devices: [Object.assign({}, R.makeDevice(), {label: 'synth-dev'})], epoch: ep, table: synthTable}
+    });
+    const tSynth = root.querySelector('[data-option="target"]');
+    tSynth.value = 'synth.example.invalid';
+    tSynth.oninput();
+    root.querySelector('button').click();
+    assert.equal(root.querySelector('[role="status"]').textContent.includes('WireGuard'), false, 'Synthetic q.table without q.nodes must not inherit live diagCtx L3 node');
+    assert.equal(root.querySelector('[role="status"]').textContent.includes('出口形态'), false, 'Synthetic q.table without q.nodes must not append live egressProfile');
+
+    // Case B: q.table AND q.nodes provided (L4 node sharing locator=2 with live WG node) WITHOUT q.extras -> must NOT inherit live WG extras!
+    root.replaceChildren();
+    win.Fss4Stage3.render(root, 'diag-path', {
+        diagnostic: {
+            devices: [Object.assign({}, R.makeDevice(), {label: 'synth-dev'})],
+            epoch: ep, table: synthTable,
+            nodes: [{locator: 2, uid: 'A:wg2', type: 4, state: 'ready'}]
+        }
+    });
+    const tSynth2 = root.querySelector('[data-option="target"]');
+    tSynth2.value = 'synth.example.invalid';
+    tSynth2.oninput();
+    root.querySelector('button').click();
+    const s2Text = root.querySelector('[role="status"]').textContent;
+    assert.ok(s2Text.includes('L4 TCP/UDP 代理') && !s2Text.includes('WireGuard') && !s2Text.includes('L3 IP 隧道'),
+        'Synthetic q.nodes must not inherit live diagCtx extras on shared locator: ' + s2Text);
+
     assert.equal(writes.length, 0, 'diag-path egressProfile inspection must do zero writes');
 }
 

@@ -5,7 +5,7 @@
     'use strict';
     function makeThenable(executor) {
         if (typeof Promise === 'function') return new Promise(executor);
-        var state = 0, val, queue = [];
+        var state = 0, adopted = false, val, queue = [], api;
         function flush() {
             while (queue.length) {
                 var item = queue.shift();
@@ -20,6 +20,7 @@
         }
         function settle(nextState, v) {
             if (state !== 0) return;
+            if (nextState === 1 && v === api) { settle(2, new Error('self')); return; }
             if (nextState === 1 && v && (typeof v === 'object' || typeof v === 'function') && typeof v.then === 'function') {
                 var called = false;
                 try {
@@ -32,10 +33,9 @@
             val = v;
             flush();
         }
-        function resolve(v) { settle(1, v); }
-        function reject(r) { settle(2, r); }
-        try { executor(resolve, reject); } catch (e) { reject(e); }
-        var api = {
+        function resolve(v) { if (adopted) return; adopted = true; settle(1, v); }
+        function reject(r) { if (adopted) return; adopted = true; settle(2, r); }
+        api = {
             then: function(onOk, onErr) {
                 return makeThenable(function(res, rej) {
                     queue.push({ok: onOk, err: onErr, resolve: res, reject: rej});
@@ -44,6 +44,7 @@
             },
             'catch': function(onErr) { return api.then(undefined, onErr); }
         };
+        try { executor(resolve, reject); } catch (e) { reject(e); }
         return api;
     }
     function resolved(val) {
