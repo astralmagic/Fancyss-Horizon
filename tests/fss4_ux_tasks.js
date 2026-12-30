@@ -162,4 +162,6 @@ async function run(){
     assert.equal(lost.storage.size,0);
     console.log('UX-B/C PASS real scoped preview, cancel, save, load saved, later draft, double confirm and direct apply');
 }
-run().catch(e=>{console.error(e);process.exitCode=1;});
+run().then(()=>{
+    require("node:child_process").execFileSync(process.execPath,[require.resolve("./fss4_ux_dns_live")],{stdio:"inherit"});
+}).catch(e=>{console.error(e);process.exitCode=1;});
