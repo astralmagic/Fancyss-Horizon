@@ -240,6 +240,11 @@ ux_configure() {
 		else current="$(rt_value ssconf_basic_node)"; fi
 		[ "$target" = "$current" ] && { [ -z "$fn" ] || [ "$fn" = "$ident" ]; } || ux_fault IDENTITY_MISMATCH
 	elif [ "$mode" = 7 ]; then
+		# An older runtime ignores the unification flag. Never acknowledge
+		# migration on such a package, even if the service is currently off.
+		[ -f "$root/koolshare/scripts/ss_node_shunt.sh" ] &&
+			grep -q '^fss_shunt_unified_identity_matches()' "$root/koolshare/scripts/ss_node_shunt.sh" ||
+			ux_fault TOOL_UNAVAILABLE
 		ux_stage ss_basic_shunt_default_node "$target" &&
 			ux_stage ss_basic_shunt_default_node_identity "$ident" &&
 			ux_stage ss_basic_shunt_default_dialer_node "$front" &&

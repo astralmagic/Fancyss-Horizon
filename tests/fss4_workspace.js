@@ -17,6 +17,10 @@ function projection(x,action) {
         routes.concat(s.fss_data_schema==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]);
     return hash(keys.map(k=>(s[k]||'')+'\n').join(''));
 }
+function installUnified(x) {
+    fs.mkdirSync(x.env.dir+'/koolshare/scripts',{recursive:true});
+    x.put('/koolshare/scripts/ss_node_shunt.sh','fss_shunt_unified_identity_matches() { :; }\n');
+}
 function op(x,action,params) {
     const {client,env}=x;
     const requestId='UX_'+crypto.randomBytes(12).toString('hex');
@@ -73,6 +77,8 @@ async function run() {
     {
         const x=fixture('direct-bootstrap'), {env}=x;
         const direct=()=>op(x,'exit',{target:'DIRECT',front:''});
+        assert.equal((await direct().call('preview')).error,'TOOL_UNAVAILABLE');
+        installUnified(x);
         await direct().preview();
         const withoutTarget=[{id:'local',enabled:'1',target_node_id:'DIRECT',ipv6_node_id:'2'},
             {id:'disabled',enabled:'0',target_node_id:'2'}];
@@ -141,6 +147,7 @@ async function run() {
     }
     for(const scenario of ['success','fault','identity','failure']) {
         const x=fixture('switch'+scenario), {env,put}=x;
+        installUnified(x);
         env.writeDbus({...env.readDbus(),ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'b'});
         const db=env.readDbus();
         const request=op(x,'exit',{target:x.payload.after,front:''});
