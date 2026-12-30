@@ -646,7 +646,7 @@ jobs:
               ;;
             nav-frontend)
               node tests/fss4_nav.js
-              for suite in tasks paths network nodes maintenance tools diagnostics; do
+              for suite in tasks paths network nodes maintenance tools diagnostics regression; do
                 node "tests/fss4_ux_$suite.js"
               done
               node tests/proxy_form_save.js
@@ -836,6 +836,25 @@ jobs:
           name: fss4-m4-candidate
           path: ${{ runner.temp }}/m4-candidate.json
           if-no-files-found: error
+          retention-days: 7
+      - name: Prepare the opt-in dev.39 HND Full SSH kit from the verified M4 build
+        id: ssh_kit
+        run: |
+          set -euo pipefail
+          [[ "$(cat fancyss/ss/version)" == 4.0.0-dev.39 ]] || exit 0
+          if ! command -v busybox >/dev/null || ! command -v jq >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y busybox jq
+          fi
+          python3 scripts/fss4_ssh_beta.py "$RUNNER_TEMP/m4/packages" "$RUNNER_TEMP/m4-candidate.json" "$RUNNER_TEMP/ssh-beta"
+          echo 'ready=yes' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.ssh_kit.outputs.ready == 'yes'
+        with:
+          name: fancyss-4.0.0-dev.39-hnd-full-ssh
+          path: ${{ runner.temp }}/ssh-beta/
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 7
 
   release:

@@ -380,6 +380,12 @@
                     read('/_api/fss_node',function(nodes){
                         win.db_ss=ss;
                         win.db_fss=Object.assign({},meta,nodes);
+                        if (String(meta.fss_data_schema) !== '2' && ss.ss_failover_s4_3) {
+                            return read('/_api/fss_failover_node_identity',function(legacy){
+                                if (own(legacy,'fss_failover_node_identity')) win.db_fss.fss_failover_node_identity=legacy.fss_failover_node_identity;
+                                create(win,root);
+                            });
+                        }
                         create(win,root);
                     });
                 });

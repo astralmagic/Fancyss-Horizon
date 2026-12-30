@@ -208,7 +208,7 @@ function assertNoSecretLeaks(obj, label) {
 
 	/* build.sh allowlist & mock-script exclusion check */
 	const buildSrc = fs.readFileSync(BUILD_SH, 'utf8');
-	assert.ok(buildSrc.includes('|fss4-shunt-exec.js)'), 'build.sh must allowlist fss4-shunt-exec.js');
+	assert.ok(/(?:^|[\s|])fss4-shunt-exec\.js(?:\||\))/m.test(buildSrc), 'build.sh must allowlist fss4-shunt-exec.js');
 	assert.equal(buildSrc.includes('ss_fss4_shunt.sh|') || buildSrc.includes('|ss_fss4_shunt.sh'), false, 'build.sh must keep ss_fss4_shunt.sh excluded from packages');
 }
 

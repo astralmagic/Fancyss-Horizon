@@ -122,13 +122,17 @@
 		}
 		u.state.nodes = function (saved) {
 			return projection(!!saved).list.map(function (n) {
-				var healthy = valid(n);
+				var healthy = valid(n), badge = n.l3Badge;
+				var l3 = badge && badge.isL3 ? {
+					isL3: true, l3Proto: badge.l3Proto, v6Ready: badge.v6Ready === true,
+					requiresUdpFront: badge.requiresUdpFront, masqueAlpn: badge.requiresUdpFront === false ? 'h2' : 'h3'
+				} : null;
 				return {
 					id: text(n.locator), uid: n.sessionUid || n.uid, identity: n.identity || '', source: n.source,
 					name: name(n), server: host(n), type: n.typeStr, blocked: !healthy, single: healthy,
 					shunt: healthy && n.capabilities.shunt, front: healthy && n.capabilities.front,
 					dialerId: text(n.dialerProxyRaw), dialerIdentity: text(n.dialerProxyIdentity),
-					temporary: !!n.uidFallback || !!n.pending
+					l3Meta: l3, temporary: !!n.uidFallback || !!n.pending
 				};
 			});
 		};
@@ -138,6 +142,8 @@
 			list.forEach(function (other) {
 				if (text(other.dialerProxyRaw) === id) result.push(name(other) + ' 的前置');
 			});
+			var draft = u.get('diagnosis.backup');
+			if (draft && draft.id && (text(draft.id) === id || (draft.uid && draft.uid === n.uid))) result.push('备用（草稿）');
 			var backup = text(u.fss().fss_data_schema) === '2' ? 'fss_node_failover_backup' : 'ss_failover_s4_3';
 			[[backup,'备用'],['ss_basic_block_webrtc_node','WebRTC']].forEach(function (pair) {
 				if (text(u.get(pair[0],u.fss()[pair[0]] || u.saved(pair[0]))) === id) result.push(pair[1]);
@@ -354,7 +360,8 @@
 			var refsNow = refs(n,projection(false).list);
 			u.modal('删除节点',stack(u.note(name(n) + ' · ' + origin(n),'warn'),refsNow.length ?
 				u.note('请先替换以下引用。系统不会自动选择其他节点。','warn') : '本次只加入删除草稿，取消不改变节点库。',
-				refsNow.map(function (s) { return tag(s); })),[u.cancel(),refsNow.length ? u.link('管理规则','rules') :
+				refsNow.map(function (s) { return tag(s); })),[u.cancel(),refsNow.length ? (refsNow.some(function(r) { return r.indexOf('备用') === 0; }) ?
+				u.link('故障策略','fail') : u.link('管理规则','rules')) :
 				btn('加入删除草稿',function () {
 					if (!current(n) || refs(n,projection(false).list).length) return;
 					var pending = privateEntry(active(sessionKey(n)));

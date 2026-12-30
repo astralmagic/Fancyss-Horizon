@@ -67,6 +67,7 @@
         function lookup(m, r) {
             if (!r || !(r.id || r.uid || r.identity)) return null;
             var matches = m.nodes.filter(function (node) {
+                if (r.source && r.source !== node.source) return false;
                 if (r.uid || r.identity) return (!r.uid || r.uid === node.uid) && (!r.identity || r.identity === node.identity);
                 return r.id === node.id || r.id === node.uid;
             });
@@ -74,7 +75,7 @@
         }
         function bind(m, r) {
             var node = lookup(m, r);
-            return node ? ref(node.id, node.uid, node.identity) : r;
+            return node ? Object.assign(ref(node.id, node.uid, node.identity), {source: node.source}) : r;
         }
         function savedRef(m, r) {
             // Legacy rows may have only a locator. Bind once per session. A
@@ -163,8 +164,8 @@
             m.system = savedOnly ? m.savedSystem : u.get('paths.system', m.savedSystem);
             m.savedFallback = fallback;
             m.fallback = savedOnly ? fallback : u.get('paths.fallback', fallback);
-            m.global6.node = bind(m, ref(get('ss_basic_proxy_ipv6_node', db.ss_basic_proxy_ipv6_node || ''), '',
-                !savedOnly && u.items().some(function (x) { return x.key === 'ss_basic_proxy_ipv6_node'; }) ? '' : db.ss_basic_proxy_ipv6_node_identity));
+            var saved6 = savedRef(m, ref(db.ss_basic_proxy_ipv6_node || '', '', db.ss_basic_proxy_ipv6_node_identity));
+            m.global6.node = savedOnly ? saved6 : bind(m, u.get('paths.global6', saved6));
             m.savedPresets = dataArray('ss_basic_shunt_custom_presets', m).map(function (x, i) { return S.serializeCustomPreset(S.normalizeCustomPreset(x, i + 1)); });
             m.customPresets = m.savedPresets.map(function (x) { return savedOnly ? x : u.get(presetKey + x.id, x); }).filter(Boolean);
             if (!savedOnly) u.items().forEach(function (item) {
@@ -215,7 +216,8 @@
             } else if (m.policy6 === 'override' && r.action === 'proxy' && m.global6.mode !== 'follow') {
                 six = globalPath(m); source = '统一继承';
             } else {
-                six = four; source = '继承 IPv4';
+                six = m.entry6 ? chain(m, readRef(r, 'target_node'), readRef(r, 'dialer_node'), '6') : four;
+                source = '继承 IPv4';
             }
             return {id: r.id, name: title(m, r), v4: four.text, v6: m.entry6 ? six.text : '未启用',
                 source: source, configured6: six.text, valid: matches(m, r) && !four.error && !six.error,
@@ -785,8 +787,8 @@
                 u.render();
             }
             function nodeSetting(value) {
-                stage('ss_basic_proxy_ipv6_node', value, str(u.saved('ss_basic_proxy_ipv6_node', '')), '全局 IPv6 节点',
-                    function (v) { return nodeName(snapshot(), ref(v)); }, 'dual');
+                stage('paths.global6', choose(m, value), snapshot(true).global6.node, '全局 IPv6 节点',
+                    function (v) { return nodeName(snapshot(), v); }, 'dual');
                 u.render();
             }
             var entries = m.rules.map(function (r) {
@@ -803,7 +805,7 @@
                     update('ss_basic_proxy_ipv6_outbound', v, 'follow', '全局 IPv6 出口', globalModes);
                 }, 'ss_basic_proxy_ipv6_outbound')) : u.note('当前未启用。原有 IPv6 出口与前置将保留。'),
                 enabled && global.mode === 'node' ? u.field('指定出口节点',
-                    select(nodeOptions(m, 'target'), global.node.id, nodeSetting, 'ss_basic_proxy_ipv6_node')) : null,
+                    select(nodeOptions(m, 'target'), lookup(m, global.node) ? global.node.id : (global.node.id ? 'invalid' : ''), nodeSetting, 'ss_basic_proxy_ipv6_node')) : null,
                 enabled && global.mode !== 'follow' ? u.field('继承分支的 IPv6 优先级', select(priorities, m.policy6, function (v) {
                     update('ss_basic_proxy_ipv6_priority', v, 'fallback', '继承分支的 IPv6 优先级', priorities);
                 }, 'ss_basic_proxy_ipv6_priority'), '规则显式指定和拒绝始终优先。仅兜底时，其他规则沿用 IPv4 路径。') : null,

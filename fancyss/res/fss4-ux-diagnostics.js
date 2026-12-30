@@ -231,6 +231,7 @@
 			var shunt = String(kv.ss_basic_mode) === '7', current = sc === 2 ? kv.fss_node_current : kv.ssconf_basic_node;
 			var ctx = {schema:sc,kv:kv,shunt:shunt,nodes:[],system:null};
 			var known = network ? network.extractNodesFromKv(kv,{schema:sc,edition:edition}) : [];
+			var remaining = state.nodes && state.nodes(false);
 			var extras = {}, all = [];
 			known.forEach(function(n) {
 				var lm = n.l3Meta && n.l3Meta.isL3 ? n.l3Meta : {};
@@ -240,7 +241,10 @@
 				all.push(item);
 				extras[String(n.locator)] = {ssObfs:n.ssObfs || '0',dialerRaw:n.dialerRaw || '',dialerIdent:n.dialerIdent || '',
 					l3Proto:lm.proto,l3V6Ready:lm.v6Ready,customL3Proto:lm.customL3Proto,masqueMode:lm.masqueMode,masqueAlpn:lm.masqueAlpn};
-				if (item.valid && item.identity && item.uid && !/^local:loc\d+$/.test(item.uid)) {
+				var present = !remaining || remaining.some(function(row) {
+					return !row.blocked && row.id === String(n.locator) && row.uid === n.uid;
+				});
+				if (present && item.valid && item.identity && item.uid && !/^local:loc\d+$/.test(item.uid)) {
 					ctx.nodes.push(item);
 					if (String(current) === String(item.locator)) ctx.system = item.uid;
 				}
@@ -278,13 +282,13 @@
 		}
 		function policyPlan(ctx,backup) {
 			var fields = {}, errors = [], enabled = raw('enable') === '1';
+			var edits = u.items().filter(function(it) { return it.page === 'fail' && it.scope === 'failover.settings'; });
 			Object.keys(defs).forEach(function(k) {
+				if (k === 's5') return; // History and interval belong to the preview-only checks page.
 				var v = raw(k);
 				if (values[k] ? values[k].indexOf(v) < 0 : !/^[01]$/.test(v)) errors.push(conditionNames[k] + '超出允许范围');
-				else fields[failPrefix+k] = v;
+				else if (edits.some(function(it) { return it.key === failPrefix+k; })) fields[failPrefix+k] = v;
 			});
-			fields[intervalKey] = get(intervalKey,'3');
-			if (!/^[1-5]$/.test(fields[intervalKey])) errors.push('检测间隔超出范围');
 			if (enabled && !['c1','c2','c3'].some(function(k) { return raw(k) === '1'; })) errors.push('请选择至少一个触发条件');
 			if (ctx.shunt && raw('s4_1') !== '2') errors.push('分流模式下不使用关闭或重启插件，请改为仅考虑切换');
 			if (backup.id && !backup.uid) errors.push('原备用节点缺失或身份已变，请按用途重新选择');
@@ -295,7 +299,7 @@
 				var key = ctx.schema === 2 ? 'fss_node_failover_backup' : 'ss_failover_s4_3';
 				if (!change || change.error || !change.fields || change.fields[key] !== backup.id || (backup.uid && !ctx.system)) {
 					errors.push('备用身份、系统代理或完整前置链无法核对，请重新选择');
-				} else {
+				} else if (edit) {
 					Object.assign(fields,change.fields);
 					backupUid = backup.uid;
 				}
@@ -333,9 +337,9 @@
 			var desc = (enabled ? '只提醒。' + gates.text : '关闭检测。') + ' 备用 ' + (backup.uid ? nameOf(backup.uid) : '未指定') +
 				'。只保存检测与候选设置，不授权自动处理。';
 			var can = !auto && state.canSavePolicy && state.canSavePolicy() && !trial.errors.length && typeof state.confirmPolicy === 'function';
-			var changed = u.items().some(function(it) { return own(trial.payload.fields,it.key) || it.key === 'diagnosis.backup'; });
+			var changed = Object.keys(trial.payload.fields).length > 0;
 			var actions = [u.cancel()];
-			if (can && (changed || u.saved(failPrefix + 'enable') == null)) actions.push(b('核对并保存策略',function() {
+			if (can && changed) actions.push(b('核对并保存策略',function() {
 				var next = policyContext(), fresh = policyPlan(next,u.get('diagnosis.backup',readBackup(next)));
 				if (fresh.errors.length || proposed !== JSON.stringify(fresh.payload) || !state.canSavePolicy()) {
 					u.close(); u.toast('配置或权限已变化，请重新预演。'); return;
