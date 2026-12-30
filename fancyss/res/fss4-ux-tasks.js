@@ -1,10 +1,20 @@
-/* A comparison is always local. Only an explicitly enabled, probed transport may confirm. */
+/* A comparison is local. Only a scoped grant from the router may authorize confirmation. */
 (function () {
     'use strict';
     window.Fss4UX.register(function (u) {
         var win=u.win, state=u.state, dns='ss_basic_dns_plan', bridge, probe, client, appliedPending=null;
         var busy=false, serial=0, pending=null, history=[], key='fss4.ux.pending.v1', blocked=false;
-        var dnsEnabled=win.FSS4_REAL_DNS_TRANSPORT_ENABLED===true;
+        // Explicit false is a deployment kill switch. An absent flag uses device capabilities.
+        // True never substitutes for a probed, authenticated grant.
+        var dnsEnabled=win.FSS4_REAL_DNS_TRANSPORT_ENABLED===undefined || win.FSS4_REAL_DNS_TRANSPORT_ENABLED===true;
+        var grantUntil=0;
+        function needsBridge(route) {
+            return ['fail','dig','main'].indexOf(route)>=0 || (dnsEnabled && route==='dns');
+        }
+        function useProbe(p) {
+            probe=p;
+            grantUntil=p && p.dnsPlanAuthorized===true ? Date.now()+1000*p.sessionTtlSec : 0;
+        }
         function schema(){return String(u.fss().fss_data_schema)==='2'?2:1;}
         function dnsName(v){return ({1:'ChinaDNS-NG',2:'SmartDNS'})[v] || '待核实';}
         function current(){return String(u.get(dns,u.saved(dns,'1')));}
@@ -23,11 +33,17 @@
                 loadedRev=observedDns.loadedRevision;
                 loadedPlan=observedDns.loadedPlan;
             }
+            var tools=probe && probe.tools || {};
+            var allowed=!!(dnsEnabled && ready() && probe.dnsPlanAuthorized===true && Date.now()<grantUntil &&
+                client.probeChannel().ok && probe.dnsBefore===String(u.saved(dns,'1')) &&
+                probe.savedRevision===savedRev && probe.loadedRevision===loadedRev &&
+                Array.isArray(probe.allowedScopes) && probe.allowedScopes.length===1 && probe.allowedScopes[0]==='dns.plan');
             return {savedRevision:savedRev,
                 loadedRevision:loadedRev,
                 dnsPlan:loadedPlan,
-                canWriteDns:!!(ready() && dnsEnabled && client.probeChannel().ok &&
-                    probe.dnsBefore===String(u.saved(dns,'1')) && probe.allowedScopes.indexOf('dns.plan')>=0)};
+                canWriteDns:allowed,
+                canLoadDns:allowed && probe.serviceEnabled===true && tools.ssconfig===true && tools.listenerCheck===true &&
+                    (tools.dnsclient===true || tools.dig===true || (tools.nslookup===true && String(u.saved('ss_basic_dns_serverx'))==='1'))};
         }
         u.evidence=evidence;
         function connect() {
@@ -36,7 +52,7 @@
             bridge=bridge || win.Fss4Transport.createRouterTransport(win.FSS4_REAL_DNS_TRANSPORT_OPTS || {});
             return bridge.probe().then(function(p){
                 busy=false;
-                probe=p;
+                useProbe(p);
                 if (p && p.ok) {
                     var opts=bridge.createDraftSessionOpts({schema:schema()});
                     client=win.Fss4Drafts.createDraftSession(opts);
@@ -61,7 +77,7 @@
                 busy = false;
                 if (state.ensureAcl) state.ensureAcl(true);
                 if (state.observeRoute) state.observeRoute(u.route());
-                if (bridge || dnsEnabled || ['fail','dig','main'].indexOf(u.route())>=0) connect();
+                if (bridge || needsBridge(u.route())) connect();
                 u.render();
                 if (!silent) u.toast('已同步最新配置');
             }, function() {
@@ -86,7 +102,7 @@
             } catch (ignore) { /* The original id remains in the current session. */ }
         }
         state.checkTransport=function(next) {
-            if (!bridge && (['fail','dig','main'].indexOf(next)>=0 || (dnsEnabled && next==='dns'))) connect();
+            if (!pending && needsBridge(next) && (!bridge || (next==='dns' && Date.now()>=grantUntil))) connect();
         };
         state.sampleDns=function(host,type) {
             return bridge && probe && probe.ok && probe.hasSessionToken ? bridge.sampleDns(host,type) : null;
@@ -97,7 +113,7 @@
                 if(p && /^[A-Za-z0-9_.:-]{1,96}$/.test(p.id) && /^(dns|policy|reconcile|shunt)$/.test(p.kind)) pending=p;
             } catch(ignore) {}
             if (pending && pending.kind==='shunt') return state.queryOriginal();
-            if (pending || dnsEnabled || ['fail','dig','main'].indexOf(u.route())>=0) connect();
+            if (pending || needsBridge(u.route())) connect();
         };
         state.receipts=function(){
             return pending ? [{id:pending.id,title:title(pending.kind),at:pending.at,result:busy?'正在核对':'结果未知，请查询原任务',pending:true}].concat(history) : history.slice();
@@ -121,7 +137,7 @@
             task.reconcile=true;
             // Refresh the guard without replacing the DNS draft session or losing the original id.
             return bridge.probe().then(function(p){
-                probe=p; busy=false; u.render();
+                useProbe(p); busy=false; u.render();
                 u.toast(p && p.guardState==='active' ? '保护状态已触发，请先核对保护状态。' : '保护状态待核对，原任务已保留。');
             },function(){probe=null; unknown();});
         }
@@ -129,9 +145,22 @@
             if (!r || task!==pending) return unknown();
             if (r.ok && (r.state==='saved_only' || (r.state==='loaded' && r.loadedVerified===true))) {
                 var value=String(client.getSavedKv()[dns]);
-                if (value!==task.target) return unknown();
-                probe.dnsBefore=value;
-                if (r.state==='loaded') probe.loadedDns=value;
+                if (value!==task.target || !r.receipt || r.receipt.requestId!==task.id) return unknown();
+                // The real adapter refreshes after confirm. Query-only recovery may need
+                // a separate probe. A receipt alone cannot establish the current device value.
+                var latest=bridge.getLastProbe();
+                if (!latest || !latest.ok || latest.dnsBefore!==value || latest.savedRevision!==r.savedRevision ||
+                    latest.loadedRevision!==r.loadedRevision || latest.externalDrift || latest.guardState!=='unchanged' ||
+                    latest.bootId!==r.receipt.bootId || latest.wanEpoch!==r.receipt.wanEpoch ||
+                    (r.state==='loaded' && (latest.loadedDns!==value || latest.runEpoch!==r.receipt.runEpoch))) {
+                    if (!task.rechecked) {
+                        task.rechecked=true;
+                        return bridge.probe().then(function(){return acceptDns(task,r,true);},unknown);
+                    }
+                    blocked=true;
+                    return finish(task,'设备状态已变化，请同步后核对 DNS。');
+                }
+                useProbe(latest);
                 var newer=current();
                 u.db()[dns]=value;
                 if (!task.loadOnly) {
@@ -146,9 +175,12 @@
             } else if (r.state==='protected' || r.state==='failed' || r.state==='old_running' ||
                     (!queried && r.kind==='fault' && r.method==='change.confirm' && r.requestId===task.id &&
                      r.writes===0 && r.state==='error' && r.nextAction!=='query')) {
-                if (r.state==='protected') probe.guardState='active';
-                if (r.state==='old_running') blocked=true;
-                finish(task,'执行未完成，已保留草稿。');
+                if (r.state==='protected') {
+                    probe.guardState='active';
+                    return finish(task,'DNS 恢复未核实，已开启写入保护。');
+                }
+                blocked=true;
+                finish(task,r.state==='old_running'?'原 DNS 仍在运行，请同步后核对。':'执行未完成，已保留草稿。请同步后重试。');
             } else unknown();
         }
         state.queryOriginal=function(){
@@ -172,7 +204,8 @@
             },unknown);
         };
         function plan(op,loadOnly) {
-            if (!evidence().canWriteDns) return;
+            var ev=evidence();
+            if (!ev.canWriteDns || (op==='apply' && !ev.canLoadDns)) return u.dnsReview();
             var target=loadOnly ? probe.dnsBefore : current(), generation=++serial;
             var check=state.dnsCheck(target);
             if (!check.ok) return u.toast(check.message);
@@ -197,7 +230,12 @@
                     u.line('已保存版本','v'+String(client.getVersions().savedRevision)),
                     u.note(op==='save'?'只保存主方案，不重载服务。':'使用已保存参数重载 DNS，解析可能短暂中断。','warn')),
                     [u.cancel(),u.btn('确认'+action,function(){
-                        if (!evidence().canWriteDns || generation!==serial || (!loadOnly && current()!==target)) return;
+                        if (generation!==serial || busy || pending) return;
+                        var fresh=evidence();
+                        if (!fresh.canWriteDns || (op==='apply' && !fresh.canLoadDns) || (!loadOnly && current()!==target)) {
+                            serial++; return u.dnsReview();
+                        }
+                        serial++;
                         busy=true;remember(task);u.close();u.render();
                         // Transport already queries once on a dropped reply. Further lookups are explicit.
                         return client.confirm({confirmed:true,requestId:task.id,autoQuery:false}).then(function(result){
@@ -214,22 +252,29 @@
         }
         u.dnsReview=function(){
             var ev=evidence(), v=current(), stored=String(u.saved(dns,'1')), dirty=v!==stored;
-            var check=state.dnsCheck(v), actions=[u.cancel()], enabled=probe && probe.serviceEnabled;
+            var check=state.dnsCheck(v), actions=[u.cancel()], enabled=ev.canLoadDns;
             if (ev.canWriteDns) {
-                if (ev.savedRevision!==ev.loadedRevision && enabled) actions.push(u.btn('加载已保存方案',function(){plan('apply',true);}));
+                if (ev.savedRevision!==ev.loadedRevision && enabled && state.dnsCheck(stored).ok)
+                    actions.push(u.btn('加载已保存方案',function(){plan('apply',true);}));
                 if (dirty && check.ok) {
                     actions.push(u.btn('仅保存主方案',function(){plan('save',false);},enabled?'ghost':'primary'));
                     if (enabled) actions.push(u.btn('保存并加载主方案',function(){plan('apply',false);},'primary'));
                 }
             }
             if (pending) actions.push(u.btn('查询原任务',function(){u.close();state.queryOriginal();},'primary'));
-            if (!ev.canWriteDns && !pending) actions.push(u.compat('dns','ss_basic_dns_plan','在兼容管理中保存','primary'));
+            if (!ev.canWriteDns && !pending && dnsEnabled && !busy && (!probe || probe.guardState!=='active')) {
+                actions.push(u.btn('重新核对',function(){
+                    u.close();
+                    if (blocked || (probe && (probe.externalDrift || probe.dnsBefore!==stored))) syncSavedState();
+                    else connect();
+                },'primary'));
+            }
             u.modal('DNS 主方案变更',u.stack(
                 u.line('主方案',dirty?dnsName(stored)+' → '+dnsName(v):dnsName(stored)+' · 未修改'),
                 u.line('当前加载',ev.dnsPlan ? dnsName(ev.dnsPlan) : '暂无加载回执'),
                 !check.ok?u.note(check.message,'warn'):null,
-                !ev.canWriteDns ? u.note(pending?'有未核实的任务，请先查询原任务。':'当前连接未开放直接写入，可在兼容管理中保存。','warn') :
-                    !enabled ? u.note('服务停用，仅支持保存。') : null),actions);
+                !ev.canWriteDns ? u.note(pending?'有未核实的任务，请先查询原任务。':'当前连接未开放直接写入。','warn') :
+                    !enabled ? u.note(probe.serviceEnabled?'缺少 DNS 加载验证工具，仅支持保存。':'服务停用，仅支持保存。') : null),actions);
         };
         function requestId(prefix) {
             var bytes=new Uint32Array(3);
