@@ -19,7 +19,7 @@
 		function bold(t) { return el('strong', {}, t); }
 		function wired(key) { return {'data-ux-field': key, id: 'ux-' + key}; }
 		function prefFlag(key, def) { return String(u.pref ? u.pref(key, def) : u.saved(key, def)) === '1'; }
-		function hideServer() { return privacy.hideServer || prefFlag('ss_basic_noserver', '0'); }
+		function hideServer() { return privacy.hideServer || (prefFlag('ss_basic_noserver', '0') && !privacy.revealServer); }
 		function name(n) {
 			if (privacy.hideName) return n.identityMissing && n.uid === n.locator ? '待确认节点' : '节点 ' + n.locator;
 			return n.name + (n.hasDuplicateName ? ' · ' + origin(n) + ' ' + n.locator : '');
@@ -68,6 +68,7 @@
 		}
 		u.state.onNodePageLeave = function (from, to) {
 			if (from === to) return;
+			privacy.revealServer = false;
 			if (from === 'imports') { fileGeneration++; importState = null; }
 		};
 		u.state.nodes = function () {
@@ -122,23 +123,26 @@
 		function privacyBtn(secret, label) {
 			var hidden = secret === 'hideServer' ? hideServer() : privacy.hideName;
 			return btn((hidden ? '显示' : '隐藏') + label, function () {
-				if (secret === 'hideServer' && prefFlag('ss_basic_noserver', '0') && !privacy.hideServer) {
-					u.setPref('ss_basic_noserver', '0');
-					return;
-				}
-				privacy[secret] = !privacy[secret];
+				if (secret === 'hideServer' && prefFlag('ss_basic_noserver', '0')) {
+					privacy.hideServer = false;
+					privacy.revealServer = hidden;
+				} else privacy[secret] = !hidden;
 				u.render();
 			}, 'sm ghost');
 		}
 		// Single-modal QR share: reveals directly, or offers 1-click inline reveal when privacy mode is on.
 		function share(n) {
+			if (!prefFlag('ss_basic_qrcode', '1')) return u.toast('已关闭二维码与分享。');
 			if (!valid(n) || n.typeStr === '10') {
 				u.toast('受限或含私钥的隧道节点不支持标准分享。'); return;
 			}
 			var eligible = lib.checkShareEligibility(n, {ss_basic_qrcode: '1'}, {hideName: false, hideServer: false});
 			if (!eligible.allowed) { u.toast('当前协议或参数不支持标准分享。'); return; }
-			var masked = privacy.hideName || hideServer() || !prefFlag('ss_basic_qrcode', '1');
+			var masked = privacy.hideName || hideServer();
 			function renderQr() {
+				if (!prefFlag('ss_basic_qrcode', '1') || savedNodes().indexOf(n) < 0) {
+					u.close(); return u.toast('请重新核对节点和分享偏好。');
+				}
 				var res = lib.buildStandardShareUri(n);
 				if (!res.ok) { u.toast('无法生成分享内容，请检查节点参数。'); return; }
 				var qr = el('div', {class: 'ux-node-qr'}), uri = el('textarea', {readonly: true, 'aria-label': '分享链接', rows: 3}, res.uri);
@@ -158,7 +162,7 @@
 		}
 		function usageDialog(n) {
 			selected = n.uid;
-			var a = refs(n, savedNodes()), assignable = valid(n);
+			var a = refs(n, savedNodes()), assignable = valid(n), split = text(u.saved('ss_basic_mode')) === '7';
 			var reason = !assignable ? (n.capabilities.unsupportedInLite ? '需要 Full 包，原配置已保留。' : '节点身份待确认，请核对订阅。') :
 				!n.shuntCompatible ? '此协议仅支持单节点模式，不可作为分流出口。' : '';
 			var rules = assignable && n.shuntCompatible && u.state.retargetableRules ? u.state.retargetableRules() : [];
@@ -185,13 +189,90 @@
 				box(u.line('当前引用', a.length ? a.join('、') : '暂无引用'),
 					u.line('分流与前置', reason || (n.capabilities.front ? '可用于分流和前置' : '可用于分流，不可作为前置'))),
 				reason ? u.note(reason, 'warn') : null,
+				assignable && !n.uidFallback && (!split || n.shuntCompatible) && u.state.openExit ?
+					btn(split ? '设为未命中出口' : '设为当前节点', function () {
+						u.state.openExit(text(n.locator), n.uid);
+					}, 'primary sm') : null,
 				quickBox,
 				tools(
 					btn('查看参数', function () { u.close(); u.go('config', {node: text(n.locator)}); }, 'sm ghost'),
-					btn('二维码与分享', function () { share(n); }, 'sm ghost'),
+					prefFlag('ss_basic_qrcode', '1') ? btn('二维码与分享', function () { share(n); }, 'sm ghost') : null,
 					u.compat('config', null, '在兼容管理中编辑 / 删除', 'sm ghost'))),
 				[u.cancel(), u.link('订阅档案', 'profiles')]);
 		}
+		// Stage a permutation of the existing identities, never drag a node record or a URI.
+		function editOrder() {
+			var raw = kv(), before = text(raw.fss_node_order), all = savedNodes();
+			var ids = all.map(function (n) { return text(n.locator); });
+			var byUid = Object.create(null), hash = win.Fss4Dualstack && win.Fss4Dualstack.sha256Hex;
+			if (text(raw.fss_data_schema) !== '2' || !prefFlag('ss_basic_dragable', '1') ||
+				!hash || before !== ids.join(',') || all.some(function (n) {
+					if (!valid(n) || !n.identity || n.uidFallback || own(byUid, n.uid)) return true;
+					byUid[n.uid] = n;
+					return false;
+				})) return u.toast('请先核对节点身份与顺序。');
+			var binding = hash(ids.map(function (id) { return hash(raw['fss_node_' + id]); }).join(','));
+			raw.ss_basic_dragable = '1';
+			// The candidate comparison follows the effective default after migration.
+			if (text(raw.ss_basic_mode) === '7' && text(raw.ss_basic_shunt_unified) === '1') {
+				raw.fss_node_current = raw.ss_basic_shunt_default_node;
+			}
+			var store = lib.createNodeLibraryStore({kv:raw, edition:edition});
+			var order = all.map(function (n) { return n.uid; }), dragging = null;
+			var panel = stack(), submit = btn('核对顺序', review, 'primary', {disabled:true});
+			function move(from, to) {
+				if (from == null || from === to || to < 0 || to >= order.length) return;
+				var next = order.slice();
+				next.splice(to, 0, next.splice(from, 1)[0]);
+				var result = store.reorderPersistentOrder(next);
+				if (!result.ok) return u.toast('节点顺序有冲突，请重新读取。');
+				order = next;
+				submit.disabled = !result.dirty;
+				draw();
+				u.focus('ux-order-' + to);
+			}
+			function draw() {
+				panel.textContent = '';
+				order.forEach(function (uid, idx) {
+					var title = name(byUid[uid]);
+					function step(label, pos) {
+						return btn(label, function () { move(idx, pos); }, 'sm ghost',
+							{'aria-label':label + ' ' + title, disabled:pos < 0 || pos >= order.length});
+					}
+					panel.appendChild(el('div', {class:'row ux-node-sort', id:'ux-order-' + idx, tabindex:'-1',
+						draggable:'true', ondragstart:function (ev) {
+							dragging = idx;
+							ev.dataTransfer.effectAllowed = 'move';
+							ev.dataTransfer.setData('text/plain', 'move');
+						}, ondragend:function () { dragging = null; },
+						ondragover:function (ev) { if (dragging != null) ev.preventDefault(); },
+						ondrop:function (ev) { ev.preventDefault(); move(dragging, idx); dragging = null; }},
+						bold((idx + 1) + '. ' + title), tools(step('上移', idx - 1), step('下移', idx + 1))));
+				});
+			}
+			function review() {
+				if (submit.disabled || !prefFlag('ss_basic_dragable', '1') || savedNodes() !== all) {
+					u.close(); return u.toast('节点或偏好已变化，请重新排序。');
+				}
+				var staged = store.confirmOrderDraft();
+				if (!staged.ok || staged.intent.before !== before || staged.intent.after === before) return u.toast('请核对排序。');
+				var diff = staged.intent.nextFailoverCandidateDiff;
+				function candidate(uid) { return byUid[uid] ? name(byUid[uid]) : '无可用候选'; }
+				var lines = order.map(function (uid, idx) {
+					return uid !== all[idx].uid ? u.line('第 ' + (idx + 1) + ' 位', name(byUid[uid])) : null;
+				});
+				if (diff.changed) lines.unshift(u.line('下一候选', candidate(diff.beforeCandidate) + ' → ' + candidate(diff.afterCandidate)));
+				u.state.nativeAction({action:'order', params:{before:before, after:staged.intent.after, binding:binding},
+					title:'路由器节点顺序', details:stack(lines), label:'确认保存顺序'});
+			}
+			draw();
+			u.modal('调整节点顺序', panel, [u.cancel(), submit]);
+		}
+		u.state.orderControl = function () {
+			if (!prefFlag('ss_basic_dragable', '1') || savedNodes().length < 2) return null;
+			return text(u.fss().fss_data_schema) !== '2' ? quiet('旧版节点存储按编号排序。') :
+				btn('调整节点顺序', editOrder, 'sm ghost', {disabled:!u.state.nativeAction});
+		};
 		function library() {
 			var all = savedNodes();
 			var pref = prefFlag('ss_basic_node_cards', '1');
@@ -252,7 +333,7 @@
 			if (filters.scroll) win.requestAnimationFrame(function () { list.scrollTop = filters.scroll; });
 			return stack(u.top('节点与订阅', all.length + ' 个节点 · ' + all.filter(function (n) { return valid(n) && n.shuntCompatible; }).length + ' 个可用于分流',
 					u.compat('nodes', null, '新增 / 管理节点', 'primary sm')),
-				row(tools(u.link('订阅档案', 'profiles'), u.link('导入预检', 'imports'), u.link('显示与排序', 'prefs')),
+				row(tools(u.link('订阅档案', 'profiles'), u.link('导入预检', 'imports'), u.link('显示与排序', 'prefs'), u.state.orderControl()),
 					tools(privacyBtn('hideName', '名称'), privacyBtn('hideServer', '地址'))),
 				el('div', {class: 'ux-node-search'}, search, u.select(sources, known[filters.source] || (filters.source ? 'lost' : ''), function (v) {
 					var key = Object.keys(known).filter(function (id) { return known[id] === v; })[0];

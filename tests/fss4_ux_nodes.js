@@ -42,7 +42,7 @@ function open(route='nodes', schema=2, lite=false, second=standby) {
     win.SHUNT_PRESET_MANIFEST = manifest.SHUNT_PRESET_MANIFEST;
     const root = doc.createElement('div');doc.body.appendChild(root);
     const u = shell.create(win,root);
-    u.state.references = id => id === '2' ? ['系统代理'] : [];
+    u.state.references = id => id === '2' ? ['未命中出口'] : [];
     u.render();
     const label = name => Array.from(doc.querySelectorAll('button')).filter(b=>b.textContent===name || b.getAttribute('aria-label')===name);
     function button(name,index=0) {
@@ -82,7 +82,7 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     assert.doesNotMatch(doc.body.textContent,/SS-08|香港 02|example.invalid/);
     click('取消');click('显示名称');click('显示地址');
     click('香港 02 · 查看用途');
-    assert.match(doc.body.textContent,/系统代理/);
+    assert.match(doc.body.textContent,/未命中出口/);
     click('查看参数');
     assert.equal(u.route(),'config');
     assert.match(doc.body.textContent,/香港 02/);

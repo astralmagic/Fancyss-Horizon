@@ -42,6 +42,8 @@
 .ux4 .ux-node-results.compact .tools {margin-top: 0}
 .ux4 .ux-node-qr {align-self: center; max-width: 100%; padding: 8px; background: white; color: #192633}
 .ux4 .ux-node-sort {border-top: 1px solid #2a3b4a; padding: 9px 0}
+.ux4 .ux-node-sort strong {overflow-wrap: anywhere; min-width: 0; flex: 1}
+.ux4 .ux-node-sort:focus {outline: 2px solid #64e2c2; outline-offset: -2px}
 .ux4 .ux-node-sort[draggable="true"] {cursor: grab}
 .ux4 .ux-node-file {border: 1px dashed #628498; padding: 18px; border-radius: 10px; display: flex; flex-flow: column; gap: 10px}
 @media (max-width:750px) {

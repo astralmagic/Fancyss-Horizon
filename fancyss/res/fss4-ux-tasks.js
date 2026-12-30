@@ -72,7 +72,7 @@
         }
         state.syncSavedState = syncSavedState;
         state.syncRequired = function(){return blocked;};
-        function title(kind){return {shunt:'分流出口',policy:'故障策略',dns:'DNS 主方案',reconcile:'保护状态核对'}[kind];}
+        function title(kind){return {workspace:'工作台配置',shunt:'分流出口',policy:'故障策略',dns:'DNS 主方案',reconcile:'保护状态核对'}[kind];}
         function record(task,result) {
             history.unshift({id:task.id,title:title(task.kind),result:result,at:Date.now(),pending:false});
             if (history.length>30) history.pop();
@@ -94,9 +94,10 @@
         state.startReceipts=function(){
             try {
                 var p=JSON.parse(win.sessionStorage.getItem(key));
-                if(p && /^[A-Za-z0-9_.:-]{1,96}$/.test(p.id) && /^(dns|policy|reconcile|shunt)$/.test(p.kind)) pending=p;
+                if(p && /^[A-Za-z0-9_.:-]{1,96}$/.test(p.id) && /^(dns|policy|reconcile|shunt|workspace)$/.test(p.kind))
+                    pending={id:p.id,kind:p.kind,at:Number(p.at)};
             } catch(ignore) {}
-            if (pending && pending.kind==='shunt') return state.queryOriginal();
+            if (pending && (pending.kind==='shunt' || pending.kind==='workspace')) return state.queryOriginal();
             if (pending || dnsEnabled || ['fail','dig','main'].indexOf(u.route())>=0) connect();
         };
         state.receipts=function(){
@@ -156,6 +157,7 @@
             var task=pending;
             task.reconcile=false;
             busy=true;
+            if (task.kind==='workspace') return queryWorkspace(task);
             if (task.kind==='shunt') return queryRoute(task);
             if (task.kind==='dns' && task.target && client) {
                 return client.queryOriginal({requestId:task.id}).then(function(r){return acceptDns(task,r,true);},unknown);
@@ -305,6 +307,108 @@
                 return routeResult(task,r);
             },function(){c.close();unknown();});
         }
+        // The server owns the same fixed projections. No field names are sent to
+        // the device. Bind a tab's view before preview, then read back from HTTP
+        // independently of the WS acknowledgement (including after a reload).
+        var routingKeys=('ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_shunt_ingress_mode '+
+            'ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_shunt_default_dialer_node '+
+            'ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets '+
+            'ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node').split(' ');
+        var prefKeys='row node_cards noserver qrcode tablet dragable'.split(' ').map(function(k){return 'ss_basic_'+k;});
+        function projection(action,ss,fss) {
+            var keys;
+            switch(action) {
+            case 'preferences': keys=prefKeys;break;
+            case 'order': keys=['fss_node_order'];break;
+            case 'rule':case 'preset':
+                keys=routingKeys.concat(String(fss.fss_data_schema)==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]).concat(['ss_basic_shunt_rule_ts']);break;
+            case 'power':case 'exit':case 'mode':case 'restart':
+                keys=routingKeys.concat(String(fss.fss_data_schema)==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]);break;
+            default:return null;
+            }
+            return win.Fss4Dualstack.sha256Hex(keys.map(function(k){
+                var v=(k.indexOf('fss_')===0 ? fss : ss)[k];
+                return String(v==null?'':v)+'\n';
+            }).join(''));
+        }
+        function queryWorkspace(task) {
+            if (pending!==task) return;
+            var c=routeClient();
+            return c.nativeAction('query',{requestId:task.id}).then(function(r){
+                c.close();workspaceResult(task,r);
+            },function(){c.close();if (pending===task) unknown();});
+        }
+        function workspaceResult(task,r) {
+            if (pending!==task) return;
+            if (!r || r.requestId!==task.id || (task.action && r.action!==task.action)) return unknown();
+            if (r.state==='running' && (task.polls||0)<15) {
+                task.polls=(task.polls||0)+1;
+                return win.setTimeout(function(){queryWorkspace(task);},4000);
+            }
+            if (r.state==='protected' || r.state==='restored') {
+                blocked=true;
+                return finish(task,r.state==='protected'?'恢复未核实，已保护配置。':'操作失败，已恢复原配置，请重新同步。');
+            }
+            if ((r.state!=='saved' && r.state!=='applied') || !/^[a-f0-9]{64}$/.test(r.savedHash)) return unknown();
+            function stale(){
+                if (task!==pending) return;
+                blocked=true;finish(task,'设备已返回结果，配置回读不一致，请同步后核对。');
+            }
+            if (!win.$ || !win.$.ajax) return stale();
+            u.readSnapshot(win,function(ss,fss){
+                if (task!==pending) return;
+                if (Number(fss.fss_data_schema||1)!==r.schema || projection(r.action,ss,fss)!==r.savedHash) return stale();
+                win.db_ss=ss;win.db_fss=fss;
+                probe=client=null;
+                if (task.onSuccess) task.onSuccess(r);
+                finish(task,r.state==='saved'?'配置已保存':'已应用，设备回读通过');
+                if (state.observeRoute) state.observeRoute(u.route());
+                if (bridge || dnsEnabled) connect();
+            },stale);
+        }
+        state.nativeAction=function(spec) {
+            if (busy || blocked || pending) {
+                return u.modal('操作暂不可用',u.note(blocked?'请先同步配置。':pending?'请先查询上次操作。':'正在处理其他任务。'),
+                    [u.cancel(),blocked?u.btn('同步配置',function(){u.close();syncSavedState();}):
+                        pending?u.btn('查询原任务',function(){u.close();state.queryOriginal();}):null]);
+            }
+            if (!win.crypto || !win.crypto.getRandomValues || !win.Fss4Transport || !win.Fss4Dualstack)
+                return u.toast('当前浏览器无法建立安全的提交会话。');
+            var base=projection(spec.action,u.db(),u.fss());
+            if (!base) return u.toast('此操作不可用。');
+            var c=routeClient(), cancelled=false, sent=false;
+            var task={id:requestId('UX'),kind:'workspace',at:Date.now(),action:spec.action,onSuccess:spec.onSuccess};
+            var data={requestId:task.id,schema:schema(),action:spec.action,base:base,params:JSON.parse(JSON.stringify(spec.params))};
+            function cancel(){if (!sent && !cancelled) {cancelled=true;c.close();busy=false;}}
+            function fail(code) {
+                if (cancelled) return;
+                if (pending===task) remember(null);
+                busy=false;c.close();
+                if (/^(STALE_RULES|IDENTITY_MISMATCH|PROTECTED|REPLAN)$/.test(code)) blocked=true;
+                u.render();
+                u.modal('操作未执行',u.note(routeErrors[code] || ({
+                    INVALID_REQUEST:'设备不支持此操作或参数无效。',EMPTY_RULES:'请先添加有效的分流规则。',
+                    INVALID_CHAIN:'检查节点身份和前置链。',TOOL_UNAVAILABLE:'缺少必要组件，请核对安装包。'
+                })[code] || '未能通过设备检查，请检查连接和服务状态。','warn'),
+                    [u.cancel(),u.btn('同步配置',function(){u.close();syncSavedState();},'primary')]);
+            }
+            function confirm(){
+                if (cancelled || sent || pending) return;
+                if (projection(data.action,u.db(),u.fss())!==base) return fail('STALE_RULES');
+                sent=true;remember(task);u.close();u.render();
+                return c.nativeAction('confirm',data).then(function(r){
+                    if (r && r.error) return fail(r.error);
+                    c.close();return workspaceResult(task,r);
+                },function(){c.close();return queryWorkspace(task);});
+            }
+            busy=true;
+            u.modal(spec.title,u.note('正在检查设备…'),[u.cancel()],cancel);
+            return c.nativeAction('preview',data).then(function(r){
+                if (cancelled) return;
+                if (!r || r.state!=='ready' || r.writes!==0 || r.requestId!==task.id || r.action!==task.action) return fail(r && r.error);
+                u.modal(spec.title,spec.details,[u.cancel(),u.btn(spec.label || '确认并应用',confirm,'primary')],cancel);
+            },function(){fail();});
+        };
         // Single-modal preflight + confirm flow for shunt rule exit retargeting.
         state.previewRetarget=function(key) {
             var change=state.retargetDraft(key), c, task, submitted=false, cancelled=false;
