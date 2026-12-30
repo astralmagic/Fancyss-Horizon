@@ -18,8 +18,10 @@ fss4_dig_binding() (
 # during this sample. Never enable logging. Require dnsmasq extra query ID
 # plus loopback source and port. Multiple matches remain unattributed.
 fss4_dig_log_cursor() {
+	local uid
+	uid="$(awk '$1=="Uid:" && $3~/^[0-9]+$/{print $3; exit}' /proc/$$/status)" && [ -n "$uid" ] || return 1
 	[ -f "$1" ] && [ ! -L "$1" ] && [ "$(readlink -f "$1")" = "$1" ] &&
-		[ "$(stat -c %u "$1")" = "$(id -u)" ] && stat -c '%i:%s' "$1"
+		[ "$(stat -c %u "$1")" = "$uid" ] && stat -c '%i:%s' "$1"
 }
 fss4_dig_trace() (
 	[ -n "$cursor" ] || exit 1

@@ -75,7 +75,19 @@
             record(task,text);remember(null);
             u.render();u.toast(text);
         }
-        function acceptDns(task,r) {
+        function needsReconcile(task,d) {
+            return d && d.requestId===task.id && d.state==='unknown' && d.nextAction==='reconcile' &&
+                (d.guardState==='active' || d.guardState==='unknown');
+        }
+        function offerReconcile(task) {
+            task.reconcile=true;
+            // Refresh the guard without replacing the DNS draft session or losing the original id.
+            return bridge.probe().then(function(p){
+                probe=p; busy=false; u.render();
+                u.toast(p && p.guardState==='active' ? '原任务要求核对保护状态，请确认后再执行。' : '保护状态待核对，原任务已保留。');
+            },function(){probe=null; unknown();});
+        }
+        function acceptDns(task,r,queried) {
             if (!r || task!==pending) return unknown();
             if (r.ok && (r.state==='saved_only' || (r.state==='loaded' && r.loadedVerified===true))) {
                 var value=String(client.getSavedKv()[dns]);
@@ -91,7 +103,11 @@
                     if (newer!==task.target) u.set(dns,newer,{base:value,label:'DNS 主方案',page:'dns',describe:dnsName});
                 }
                 finish(task,r.state==='loaded'?'DNS 已加载并通过运行核对':'主方案已保存，尚未加载');
-            } else if (r.state==='protected' || r.state==='failed' || r.state==='old_running' || r.writes===0 && r.state!=='unknown') {
+            } else if (queried && needsReconcile(task,r.receipt)) {
+                return offerReconcile(task);
+            } else if (r.state==='protected' || r.state==='failed' || r.state==='old_running' ||
+                    (!queried && r.kind==='fault' && r.method==='change.confirm' && r.requestId===task.id &&
+                     r.writes===0 && r.state==='error' && r.nextAction!=='query')) {
                 if (r.state==='protected') probe.guardState='active';
                 if (r.state==='old_running') blocked=true;
                 finish(task,'执行未完成，保留草稿。请重新核对已保存与运行状态。');
@@ -100,14 +116,16 @@
         state.queryOriginal=function(){
             if (!pending || busy || !win.Fss4Transport) return;
             var task=pending;
+            task.reconcile=false;
             busy=true;
             if (task.kind==='dns' && task.target && client) {
-                return client.queryOriginal({requestId:task.id}).then(function(r){acceptDns(task,r);},unknown);
+                return client.queryOriginal({requestId:task.id}).then(function(r){return acceptDns(task,r,true);},unknown);
             }
             var query = bridge && bridge.queryViaHttp ? bridge.queryViaHttp(task.id) :
                 win.Fss4Transport.queryViaHttp(task.id, win.FSS4_REAL_DNS_TRANSPORT_OPTS || {});
             return query.then(function(reply){
                 var d=reply && reply.kind==='response' && reply.data;
+                if (needsReconcile(task,d)) return offerReconcile(task);
                 if (!d || d.requestId!==task.id || !/^(failed|protected|saved_only|loaded|old_running)$/.test(d.state)) return unknown();
                 // A historical receipt alone cannot prove which version is loaded now.
                 blocked=true;
@@ -142,7 +160,7 @@
                         // Transport already queries once on a dropped reply. Further lookups are explicit.
                         return client.confirm({confirmed:true,requestId:task.id,autoQuery:false}).then(function(result){
                             if (result && /^(accepted|saved|loading)$/.test(result.state)) {
-                                return client.queryOriginal({requestId:task.id}).then(function(q){acceptDns(task,q);},unknown);
+                                return client.queryOriginal({requestId:task.id}).then(function(q){return acceptDns(task,q,true);},unknown);
                             }
                             acceptDns(task,result);
                         },unknown);
@@ -179,48 +197,111 @@
             return prefix+'_'+Array.prototype.join.call(bytes,'_');
         }
         state.canSavePolicy=function(){return ready() && client.probeChannel().ok;};
+        // Re-read only the keys being confirmed. A stale tab cannot overwrite a later saved edit.
+        function samePolicyBase(fields) {
+            var groups={};
+            Object.keys(fields).forEach(function(k){
+                var prefix=k.indexOf('fss_node_')===0 ? 'fss_node_failover_' :
+                    k.indexOf('fss_')===0 ? 'fss_failover_node_identity' : 'ss_failover_';
+                (groups[prefix] || (groups[prefix]=[])).push(k);
+            });
+            return Promise.all(Object.keys(groups).map(function(prefix){
+                return new Promise(function(resolve){
+                    if (!win.$ || !win.$.ajax) return resolve(false);
+                    win.$.ajax({type:'GET',url:'/_api/'+prefix,dataType:'json',cache:false,timeout:12000,
+                        error:function(){resolve(false);},success:function(body){
+                            var values=body && body.result && body.result[0];
+                            resolve(!!values && typeof values==='object' && !Array.isArray(values) &&
+                                groups[prefix].every(function(k){
+                                    var db=k.indexOf('fss_')===0 ? u.fss() : u.db();
+                                    return String(values[k] == null ? '' : values[k])===String(db[k] == null ? '' : db[k]);
+                                }));
+                        }});
+                });
+            })).then(function(results){return results.every(Boolean);},function(){return false;});
+        }
         state.confirmPolicy=function(payload,summary) {
             if (!state.canSavePolicy()) return;
             var data=JSON.parse(JSON.stringify(payload));
-            if (!data || !data.fields || data.schema!==schema() || Object.keys(data.fields).some(function(k){
-                return !/^(ss_failover_(enable|c[123]|s1|s[23]_[12]|s4_[123]|s5|node_identity)|ss_basic_interval|fss_failover_node_identity|fss_node_failover_(backup|identity))$/.test(k);
+            if (!data || !data.fields || data.schema!==schema() || !Object.keys(data.fields).length || Object.keys(data.fields).some(function(k){
+                return !/^(ss_failover_(enable|c[123]|s1|s[23]_[12]|s4_[123]|node_identity)|fss_failover_node_identity|fss_node_failover_(backup|identity))$/.test(k);
             })) return u.toast('策略字段范围不正确');
-            u.modal('确认保存故障策略',u.stack(u.note(summary),u.note('只保存本页策略，不执行自动切换，不提交其他草稿。')),
+            var locator=data.schema===2?'fss_node_failover_backup':'ss_failover_s4_3';
+            function submitted() {
+                return u.items().filter(function(it){
+                    return it.page==='fail' && it.scope==='failover.settings' &&
+                        data.fields[it.key==='diagnosis.backup'?locator:it.key]!=null;
+                });
+            }
+            var edits=submitted();
+            if (!edits.length) return;
+            var lines=edits.map(function(it){
+                function show(v){return it.describe ? it.describe(v) : String(v);}
+                return u.line(it.label,show(it.base)+' → '+show(it.value));
+            });
+            u.modal('确认保存故障策略',u.stack(u.note(summary),lines,u.note('只保存本页策略，不执行自动切换，不提交其他草稿。')),
                 [u.cancel(),u.btn('确认保存策略',function(){
-                    if(!state.canSavePolicy()) return;
-                    var task={id:requestId('FO'),kind:'policy',at:Date.now()};
-                    busy=true;remember(task);u.close();
-                    data.requestId=task.id;
-                    return bridge.saveFailover(data,{requestId:task.id}).then(function(r){
-                        if (!r || r.requestId!==task.id) return unknown();
-                        if (r.ok && r.readbackVerified) {
-                            Object.keys(data.fields).forEach(function(k){
-                                var db=k.indexOf('fss_')===0 ? u.fss() : u.db();
-                                db[k]=data.fields[k];
-                                if (u.get(k)===data.fields[k]) u.revert(k);
-                            });
-                            var selected=u.get('diagnosis.backup'), id=data.schema===2 ? data.fields.fss_node_failover_backup : data.fields.ss_failover_s4_3;
-                            if (id!=null && selected && String(selected.id)===String(id) && selected.uid===data.backupUid) u.revert('diagnosis.backup');
-                            finish(task,'策略已保存，未切换出口');
-                        } else if (r.writes===0) finish(task,'保存未完成，请核对策略');
-                        else unknown();
-                    },unknown);
+                    if(!state.canSavePolicy() || JSON.stringify(edits)!==JSON.stringify(submitted())) {
+                        u.close(); return u.toast('策略已变化，请重新预演。');
+                    }
+                    busy=true;u.close();
+                    return samePolicyBase(data.fields).then(function(same){
+                        busy=false;
+                        if (!same || !state.canSavePolicy() || JSON.stringify(edits)!==JSON.stringify(submitted())) {
+                            u.render(); return u.toast('无法确认保存基线或策略已有变化，请重新读取后再预演。');
+                        }
+                        return submit();
+                    });
                 },'primary')]);
+            function submit(){
+                var task={id:requestId('FO'),kind:'policy',at:Date.now()};
+                busy=true;remember(task);
+                data.requestId=task.id;
+                return bridge.saveFailover(data,{requestId:task.id}).then(function(r){
+                    if (!r || r.requestId!==task.id) return unknown();
+                    if (r.ok && r.readbackVerified) {
+                        // Read intent against the old baseline, including an undo while saving.
+                        var intent=edits.map(function(it){return u.get(it.key,it.base);});
+                        Object.keys(data.fields).forEach(function(k){
+                            var db=k.indexOf('fss_')===0 ? u.fss() : u.db();
+                            db[k]=data.fields[k];
+                        });
+                        edits.forEach(function(it,i){
+                            u.revert(it.key);
+                            u.set(it.key,intent[i],Object.assign({},it,{base:it.value}));
+                        });
+                        finish(task,'策略已保存，未切换出口');
+                    } else if (r.writes===0) finish(task,'保存未完成，请核对策略');
+                    else unknown();
+                },unknown);
+            }
         };
         state.guardButton=function(){
             if (blocked) return u.btn('刷新并核对已保存配置',function(){win.location.reload();},'sm');
             if (!probe || !probe.ok) return u.btn('重新核对能力',connect,'sm',{disabled:busy});
-            if (probe.guardState!=='active' || !probe.hasSessionToken || pending) return null;
+            var original=pending;
+            if (probe.guardState!=='active' || !probe.hasSessionToken || probe.legacyLockBusy ||
+                    (original && !original.reconcile)) return null;
             return u.btn('核对保护状态',function(){
                 u.modal('确认核对保护状态',u.note('核对任务、配置与实时 DNS，全部通过后才允许解除保护。不重发原任务。','warn'),
                     [u.cancel(),u.btn('确认核对',function(){
-                        if (busy || pending) return;
+                        if (busy || pending!==original || (original && !original.reconcile)) return;
                         var task={id:requestId('REC'),kind:'reconcile',at:Date.now()};
-                        busy=true;remember(task);u.close();
+                        busy=true;
+                        if (!original) remember(task);
+                        u.close();
                         return bridge.reconcileGuard({requestId:task.id}).then(function(r){
-                            if(r && r.ok && r.requestId===task.id && r.reconciled) {
-                                finish(task,'已核对，正在刷新保护状态'); connect();
-                            } else if (r && r.writes===0) finish(task,'未解除保护');
+                            if (r && r.ok && r.requestId===task.id && r.reconciled===true && r.guardState==='unchanged' &&
+                                    (!original || (Array.isArray(r.clearedTasks) && r.clearedTasks.indexOf(original.id)>=0))) {
+                                if (original) {
+                                    blocked=true;
+                                    record(task,'保护状态已核对');
+                                    finish(original,'已核对保护状态，原任务结果待刷新确认');
+                                    return connect();
+                                } else {
+                                    finish(task,'已核对，正在刷新保护状态'); connect();
+                                }
+                            } else if (!original && r && r.writes===0) finish(task,'未解除保护');
                             else unknown();
                         },unknown);
                     },'primary')]);

@@ -16,6 +16,8 @@ state="$txn/real-state.json"
 IFS= read -r rid || fail INVALID_TASK
 case "$rid" in ''|*[!a-zA-Z0-9_-]*) fail INVALID_TASK ;; esac
 [ "${#rid}" -le 64 ] || fail INVALID_TASK
+# Use the effective UID from procfs on firmware without the id applet.
+reader_uid="$(awk '$1=="Uid:" && $3~/^[0-9]+$/{print $3; exit}' /proc/$$/status)" && [ -n "$reader_uid" ] || fail UNTRUSTED_STAGE
 stage="$txn/update-read/$rid"
 meta="$stage/manifest.json"
 regular() { [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] && [ "$(readlink -f "$1")" = "$1" ]; }
@@ -70,7 +72,7 @@ install_query() {
 	local id version enabled digest phase registration service comm extra first boot live epoch=unknown
 	printf '%s\n' "$rid" | grep -Eq '^[0-9]{1,20}-[0-9]{1,10}$' || fail INVALID_TASK
 	[ "$(readlink -f "$dir")" = "$dir" ] && [ "$(stat -c '%a' "$dir")" = 700 ] &&
-		[ "$(stat -c '%u' "$dir")" = "$(id -u)" ] || fail UNTRUSTED_STAGE
+		[ "$(stat -c '%u' "$dir")" = "$reader_uid" ] || fail UNTRUSTED_STAGE
 	path="$dir/$rid"
 	if [ ! -e "$path" ] && [ ! -L "$path" ]; then path="$dir/latest"; fi
 	regular "$path" && [ "$(size "$path")" -lt 512 ] && [ "$(stat -c '%a' "$path")" = 600 ] || fail TASK_UNKNOWN
@@ -123,7 +125,7 @@ if [ "${1:-}" = install-query ]; then install_query; exit 0; fi
 # Only the transaction owner can provision trust anchors. Never read a manifest from an archive.
 for dir in "$txn" "$txn/update-read" "$stage"; do
 	[ "$(readlink -f "$dir")" = "$dir" ] && [ "$(stat -c '%a' "$dir")" = 700 ] || fail UNTRUSTED_STAGE
-	[ "$(stat -c '%u' "$dir")" = "$(id -u)" ] || fail UNTRUSTED_STAGE
+	[ "$(stat -c '%u' "$dir")" = "$reader_uid" ] || fail UNTRUSTED_STAGE
 done
 for file in "$state" "$meta" "$stage/archive" "$stage/config" "$stage/dependencies"; do
 	regular "$file" || fail FILE_MISSING

@@ -111,7 +111,8 @@ async function test() {
             assert.equal(p.schema,Number(schema));
             assert.equal(p.backupUid,null);
             assert.equal(p.fields.ss_failover_s1,'4');
-            assert.equal(p.fields.ss_basic_interval,'2');
+            assert.deepEqual(Object.keys(p.fields),['ss_failover_s1']);
+            assert.equal(u.get('ss_basic_interval'),'2');
             assert(!('ss_basic_dns_plan' in p.fields));
             assert(!('ss_basic_curl' in p.fields));
             assert(!('ss_failover_s4_3' in p.fields));
