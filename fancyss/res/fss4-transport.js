@@ -983,8 +983,8 @@
 
 		// Retargets do not widen change.confirm. A confirmation uses exactly the
 		// session that issued the short-lived preview. Never replay a lost write.
-		function retarget(action, payload) {
-			var method='shunt.'+action;
+		function scopedAction(scope, action, payload) {
+			var method=scope+'.'+action;
 			if (['preview','confirm','query'].indexOf(action)<0 || !isObj(payload) || !isId(payload.requestId))
 				return Promise.reject(new Error('INVALID_REQUEST'));
 			function send(p) {
@@ -1316,7 +1316,8 @@
 			probe: probe,
 			sampleDns: sampleDns,
 			reconcileGuard: reconcileGuard,
-			retarget: retarget,
+			retarget: function(action,payload){return scopedAction('shunt',action,payload);},
+			nativeAction: function(action,payload){return scopedAction('workspace',action,payload);},
 			saveFailover: saveFailover,
 			refreshRuntimeEvidence: refreshRuntimeEvidence,
 			send: send,

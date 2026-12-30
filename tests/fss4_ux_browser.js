@@ -152,13 +152,13 @@ async function run() {
                         await button('撤回此项','.ux-dialog');
                         // Last undo auto-closes the review modal.
                         assert.equal(await p.$$eval('.ux-dialog',a=>a.length),0);
-                        assert.match(await count(),/已同步/);
+                        assert.match(await count(),/暂无待提交的更改/);
                     } else {
                         assert.match(await modal(),/缺少稳定身份/);
-                        assert.equal(await p.$$eval('.ux-dialog a.ux-compat',a=>a.length),1);
+                        assert.equal(await p.$$eval('.ux-dialog a.ux-compat',a=>a.length),0);
                         await shoot('editor');
                         await p.keyboard.press('Escape');
-                        assert.match(await count(),/已同步/);
+                        assert.match(await count(),/暂无待提交的更改/);
                     }
                     await go('dns');
                     assert.equal(await p.$$eval('select[data-ux-field="ss_basic_dns_plan"]',a=>a.length),1);
@@ -185,7 +185,7 @@ async function run() {
                     }
                     assert.match(await count(),/^1 项/);
                     await button('放弃草稿','.ux-footer');
-                    assert.match(await count(),/已同步/);
+                    assert.match(await count(),/暂无待提交的更改/);
                     assertReadOnly(state.requests);
                     row.previewWrites=0;
                     Object.assign(state,{workspace:false,longName:true});
@@ -197,7 +197,7 @@ async function run() {
                     await p.select('#ux-ss_basic_dns_plan','2');await go('smart');await go('dns');
                     assert.equal(await p.$eval('#ux-ss_basic_dns_plan',e=>e.value),'2');
                     assert.match(await count(),/^1 项/);
-                    await p.select('#ux-ss_basic_dns_plan','1');assert.match(await count(),/已同步/);
+                    await p.select('#ux-ss_basic_dns_plan','1');assert.match(await count(),/暂无待提交的更改/);
                     await go('home');await button('编辑 Netflix');
                     if (schema===2) {
                         assert.equal(await p.$eval('#ux-shunt_rule_target',e=>e.value),'2');
@@ -205,7 +205,7 @@ async function run() {
                         assert.match(await count(),/^1 项/);
                         await button('查看变更','.ux-footer');assert.match(await modal(),/SS-08/);
                         await button('撤回此项','.ux-dialog');
-                        assert.match(await count(),/已同步/);
+                        assert.match(await count(),/暂无待提交的更改/);
                     } else {
                         assert.match(await modal(),/缺少稳定身份/);
                         await p.keyboard.press('Escape');
@@ -220,7 +220,7 @@ async function run() {
                     await p.click('#ux-node-8');
                     assert.match(await modal(),/SS-08/);await shoot('usage');
                     await p.keyboard.press('Escape');
-                    assert.match(await read(),/命中 1\/2/);assert.match(await count(),/已同步/);
+                    assert.match(await read(),/命中 1\/2/);assert.match(await count(),/暂无待提交的更改/);
                     assertReadOnly(state.requests);
                     row.baseline=['dns-return','acl-deeplink','rule-2-to-8','single-filter'];
                     await p.setViewport({width:1280,height:900});await go('home');await shoot('wide');

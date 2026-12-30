@@ -437,7 +437,7 @@
                 if (/^\d+$/.test(base) && options[Number(base)]) base=String(options[Number(base)][0]);
             }
             if (k==='ss_basic_block_webrtc_node' || k==='ss_failover_s4_3') {
-                options = [[ '',k==='ss_basic_block_webrtc_node' ? '跟随系统代理' : '请选择备用节点' ]];
+                options = [[ '',k==='ss_basic_block_webrtc_node' ? '跟随默认出口' : '请选择备用节点' ]];
                 (u.state.nodes ? u.state.nodes() : []).forEach(function(n){
                     options.push([String(n.id),n.name, n.shunt===false && String(u.saved('ss_basic_mode'))==='7']);
                 });
@@ -477,7 +477,7 @@
                 return String(options[Number(v)][1]);
             }
             if (k==='ss_basic_block_webrtc_node') {
-                if (!v) return '跟随系统代理';
+                if (!v) return '跟随默认出口';
                 var hit=(u.state.nodes ? u.state.nodes(true) : []).filter(function(n){return String(n.id)===v;})[0];
                 return hit ? hit.name : '节点 ' + v + '（引用待确认）';
             }
@@ -525,6 +525,12 @@
         u.state.locateField=function(key,body){
             var f=fields.filter(function(x){return x.raw===key || (x.alias || []).indexOf(key)>=0;})[0];
             if (!f) return;
+            // Legacy anchors open the same native editor as the corresponding card.
+            if (f.raw==='ss_basic_enable' && u.state.openPower) return u.focus(u.win.document.querySelector('.ux-status-pill'));
+            if (['ss_basic_mode','ss_basic_shunt_ingress_mode'].indexOf(f.raw)>=0 && u.state.openMode) return u.state.openMode();
+            if (['ssconf_basic_node','shunt_default_target','shunt_default_dialer'].indexOf(f.raw)>=0 && u.state.openExit) return u.state.openExit();
+            if (/^(shunt_rule_|open_new_shunt_rule_editor)/.test(f.raw) && u.state.addRule) return u.state.addRule();
+            if (/^(shunt_custom_|open_shunt_custom_presets_manager)/.test(f.raw) && u.state.editPreset) return u.state.editPreset();
             var control=body.querySelectorAll('[data-ux-field]');
             for(var j=0;j<control.length;j++) {
                 if (control[j].getAttribute('data-ux-field')===f.raw) {u.focus(control[j]);return;}

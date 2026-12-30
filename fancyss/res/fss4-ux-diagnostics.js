@@ -256,7 +256,8 @@
 					tools(b('检查路径',function() { inspect(false); },'primary'),
 						hasRouteDraft ? b('对比草稿预测',function() { inspect(true); },'ghost') : null)),
 				output,
-				box(row(title('系统代理 · ' + nameOf(ctx.system)),link('监控 · ' + (saved(failPrefix + 'enable','1') === '1' ? '只提醒' : '已关闭'),'fail')),
+				box(row(title((ctx.shunt ? (ctx.unified ? '未命中出口' : '内部请求（待迁移）') : '当前节点') + ' · ' +
+					(ctx.direct ? '直连' : nameOf(ctx.system))),link('监控 · ' + (saved(failPrefix + 'enable','1') === '1' ? '只提醒' : '已关闭'),'fail')),
 					row(title('备用节点 · ' + (backup.id ? nameOf(backup.uid) : '未指定')),link('设置','fail'))),
 				tools(link('访问控制','acl'),link('检测设置','checks'),link('DNS 测试','dig',{source:'diag'}),link('运行详情','status')),latest());
 		}
@@ -266,6 +267,9 @@
 			var sc = schema(), kv = Object.assign({},u.db(),u.fss()), edition = u.lite ? 'lite' : 'full';
 			var shunt = String(kv.ss_basic_mode) === '7', current = sc === 2 ? kv.fss_node_current : kv.ssconf_basic_node;
 			var ctx = {schema:sc,kv:kv,shunt:shunt,nodes:[],system:null};
+			ctx.unified = shunt && String(kv.ss_basic_shunt_unified) === '1';
+			if (ctx.unified) current = kv.ss_basic_shunt_default_node;
+			ctx.direct = ctx.unified && current === 'DIRECT';
 			var known = network ? network.extractNodesFromKv(kv,{schema:sc,edition:edition}) : [];
 			var remaining = state.nodes && state.nodes(true);
 			var extras = {}, all = [];
@@ -282,7 +286,8 @@
 				});
 				if (present && item.valid && item.identity && item.uid && !/^local:loc\d+$/.test(item.uid)) {
 					ctx.nodes.push(item);
-					if (String(current) === String(item.locator)) ctx.system = item.uid;
+					if (String(current) === String(item.locator) &&
+						(!ctx.unified || kv.ss_basic_shunt_default_node_identity === item.identity)) ctx.system = item.uid;
 				}
 			});
 			ctx.view = {nodes:all,extras:extras,edition:edition,kv:{ss_basic_mode:kv.ss_basic_mode,ss_basic_proxy_ipv6:kv.ss_basic_proxy_ipv6,
@@ -334,7 +339,7 @@
 				var ch = fo && fo.editBackup(ctx,backup.uid);
 				var key = ctx.schema === 2 ? 'fss_node_failover_backup' : 'ss_failover_s4_3';
 				if (!ch || ch.error || !ch.fields || ch.fields[key] !== backup.id || (backup.uid && !ctx.system)) {
-					errors.push('备用身份、系统代理或前置链无法核对，请重新选择');
+					errors.push('请核对备用节点、默认出口和前置链');
 				} else if (edit) {
 					Object.assign(fields,ch.fields);
 					backupUid = backup.uid;

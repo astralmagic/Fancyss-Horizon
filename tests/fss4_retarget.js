@@ -215,5 +215,12 @@ async function run(){
     }
     console.log('PASS scoped retarget, identity, CAS, duplicate, readback, restore, guard');
 }
-if(require.main===module)run().catch(e=>{console.error(e);process.exitCode=1;});
+if(require.main===module)run().then(()=>{
+    // Run each suite in a clean Node process so that DOM factories and test
+    // router environment overrides cannot leak into another workspace.
+    const {execFileSync}=require('node:child_process');
+    for (const name of ['fss4_ux_native','fss4_workspace','fss4_rule_edit','fss4_ux_preferences','fss4_ux_parity_audit']) {
+        execFileSync(process.execPath,[require.resolve('./'+name)],{stdio:'inherit'});
+    }
+}).catch(e=>{console.error(e);process.exitCode=1;});
 module.exports={fixture,journey};
