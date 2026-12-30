@@ -5645,11 +5645,13 @@ sub_restore_active_nodes_after_rewrite(){
 # 4. 生成写入文件并按需更新 dbus。
 
 set_lock(){
-	exec 233>"${LOCK_FILE}"
+	# The workspace also holds this inode while editing an individual profile.
+	# Process names are not a lock and unlinking it would let a new writer in.
+	exec 7>>"${LOCK_FILE}" || exit 1
 	if [ "${FSS_SUBSCRIBE_LOCK_WAIT}" = "1" ]; then
-		if ! flock -n 233; then
+		if ! flock -n 7; then
 			echo_date "检测到订阅脚本已经在运行，等待当前任务完成..."
-			if ! __timeout_run 120 flock 233; then
+			if ! __timeout_run 120 flock 7; then
 				echo_date "⚠️订阅锁等待超时，可能存在上一次任务残留，请稍后重试。"
 				exit 1
 			fi
@@ -5657,21 +5659,15 @@ set_lock(){
 		fi
 		return 0
 	fi
-	flock -n 233 || {
-		local PID1=$$
-		local PID2=$(ps|grep -w "ss_node_subscribe.sh"|grep -vw "grep"|grep -vw ${PID1})
-		if [ -n "${PID2}" ];then
-			echo_date "订阅脚本已经在运行，请稍候再试！"
-			exit 1			
-		else
-			rm -rf ${LOCK_FILE}
-		fi
+	flock -n 7 || {
+		echo_date "订阅任务或档案编辑正在进行，请稍后再试。"
+		exit 1
 	}
 }
 
 unset_lock(){
-	flock -u 233
-	rm -rf "${LOCK_FILE}"
+	flock -u 7
+	exec 7>&-
 }
 
 count_start(){
@@ -10208,11 +10204,13 @@ case $SH_ARG in
 		''|*[!0-9]*) _sub_day="" ;;
 		esac
 		if [ -n "${_sub_hr}" ] && [ "${_sub_hr}" -ge 0 ] && [ "${_sub_hr}" -le 23 ] && [ -n "${_sub_day}" ] && [ "${_sub_day}" -ge 0 ] && [ "${_sub_day}" -le 7 ]; then
-			if [ "${_sub_day}" = "7" ]; then
+			if [ "${_sub_day}" = "0" ]; then
 				cru a ssnodeupdate "0 ${_sub_hr} * * * /koolshare/scripts/ss_node_subscribe.sh fancyss 3"
 				echo_date "设置自动更新订阅服务在每天 ${_sub_hr} 点。" | tee -a $LOG_FILE
 			else
-				cru a ssnodeupdate "0 ${_sub_hr} * * ${_sub_day} /koolshare/scripts/ss_node_subscribe.sh fancyss 3"
+				_sub_dow="${_sub_day}"
+				[ "$_sub_dow" != 7 ] || _sub_dow=0
+				cru a ssnodeupdate "0 ${_sub_hr} * * ${_sub_dow} /koolshare/scripts/ss_node_subscribe.sh fancyss 3"
 				echo_date "设置自动更新订阅服务在星期 ${_sub_day} 的 ${_sub_hr} 点。" | tee -a $LOG_FILE
 			fi
 		else

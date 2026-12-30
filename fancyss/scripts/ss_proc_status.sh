@@ -269,7 +269,7 @@ GET_RULE_UPDATE(){
 
 GET_SUBS_UPDATE(){
 	if [ "${ss_basic_node_update}" = "1" ]; then
-		if [ "${ss_basic_node_update_day}" = "7" ]; then
+		if [ "${ss_basic_node_update_day}" = "0" ]; then
 			echo "订阅定时更新开启，每天${ss_basic_node_update_hr}:00自动更新订阅。" 
 		else
 			echo "订阅定时更新开启，星期${ss_basic_node_update_day}的${ss_basic_node_update_hr}点自动更新订阅。"
