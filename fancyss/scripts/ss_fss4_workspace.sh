@@ -38,7 +38,7 @@ ux_validate() {
 				elif $a=="power" then keys==["enable","target"] and (.enable|bit) and
 					(if .enable=="0" then .target=="" else .target=="DIRECT" or (.target|node) end)
 				elif $a=="restart" then keys==[] and type=="object"
-				elif $a=="ruleSchedule" then type=="object"
+				elif $a=="ruleSchedule" or $a=="speedSchedule" then type=="object"
 				elif $a=="checks" then
 					type=="object" and length>0 and all(to_entries[];
 						.key as $k | .value |
@@ -152,8 +152,9 @@ ux_configure() {
 		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_profiles.sh" || return 1
 		ux_profile_prepare
 		return $? ;;
-	schedule|performance|subDefaults|ruleSchedule)
+	schedule|performance|subDefaults|ruleSchedule|speedSchedule)
 		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_schedule.sh" || return 1
+		if [ "$action" = speedSchedule ]; then ux_speed_schedule; return $?; fi
 		if [ "$action" = ruleSchedule ]; then ux_rule_schedule; return $?; fi
 		if [ "$action" = subDefaults ]; then ux_sub_defaults; return $?; fi
 		[ "$action" != schedule ] || cron_job=ss_reboot
@@ -646,6 +647,7 @@ fss4_workspace() (
 	case "$action" in
 	preferences) keys="ss_basic_row ss_basic_node_cards ss_basic_noserver ss_basic_qrcode ss_basic_tablet ss_basic_dragable" ;;
 	order) keys=fss_node_order ;;
+	speedSchedule) keys="ss_basic_lt_cru_opts ss_basic_lt_cru_time ss_basic_latency_val ss_basic_enable" ;;
 	ruleSchedule) keys="ss_basic_rule_update ss_basic_rule_update_time ss_basic_gfwlist_update ss_basic_chnlist_update ss_basic_chnroute_update ss_basic_enable" ;;
 	upstreams)
 		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_upstreams.sh" || ux_fault TOOL_UNAVAILABLE

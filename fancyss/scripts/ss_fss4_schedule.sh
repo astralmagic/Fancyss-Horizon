@@ -4,6 +4,21 @@
 ux_schedule_read() {
 	local jobs=""
 	jobs="$(cru l 2>/dev/null)" || return 1
+	if [ "${cron_job:-}" = sslatencyjob ]; then
+		# Only the fixed single-argument invocation in ssconfig is ours.
+		# Reject a second scheduler, even if it uses a different cron name.
+		printf '%s\n' "$jobs" | awk '
+			/sslatencyjob|ss_webtest[.]sh/ {
+				if (++n != 1 || !sub(/[ \t]*#sslatencyjob#[ \t]*$/, "")) exit 1
+				if (NF!=7 || $1!~/^[*]\/([1-9]|[1-5][0-9])$/ ||
+					$2!="*" || $3!="*" || $4!="*" || $5!="*" ||
+					$6!="/koolshare/scripts/ss_webtest.sh" || $7!~/^2$/) exit 1
+				$1=$1
+				print
+			}
+		' > "$1"
+		return $?
+	fi
 	if [ "${cron_job:-}" = ssupdate ]; then
 		printf '%s\n' "$jobs" | awk '
 			/#ssupdate#/ {
@@ -125,6 +140,43 @@ ux_schedule_prepare() {
 	done < "$w/schedule.fields"
 }
 
+ux_speed_idle() {
+	local dir="$root/tmp/fss4-speed-v1"
+	[ ! -e "$root/tmp/webtest.lock" ] && [ ! -L "$root/tmp/webtest.lock" ] &&
+		[ ! -L "$dir" ] && [ ! -L "$dir/runner" ] || return 1
+	[ ! -e "$dir" ] || [ -d "$dir" ] || return 1
+	[ ! -e "$dir/runner" ] || { [ -f "$dir/runner" ] && fss4_br_probe_lock_free "$dir/runner"; }
+}
+
+ux_speed_schedule() {
+	local on="" mins="" enabled="" feature="" script="$root/koolshare/scripts/ss_webtest.sh"
+	"$jq" -e '
+		.params | .=={ss_basic_lt_cru_opts:"0"} or (
+			keys==["ss_basic_lt_cru_opts","ss_basic_lt_cru_time"] and .ss_basic_lt_cru_opts=="1" and
+			(.ss_basic_lt_cru_time|type=="string" and test("\\A([1-9]|[1-5][0-9])\\z")))
+	' "$input" >/dev/null || return 1
+	on="$("$jq" -er .params.ss_basic_lt_cru_opts "$input")" &&
+		enabled="$(rt_value ss_basic_enable)" || return 1
+	case "$enabled" in 1|0|"") ;; *) return 1 ;; esac
+	cron_job=sslatencyjob
+	ux_speed_idle && ux_schedule_read "$w/schedule.before" || return 1
+	: > "$w/schedule.after" || return 1
+	if [ "$on" = 1 ]; then
+		# Older webtest versions force-stop the running batch and rewrite
+		# their own cron job. Refuse to schedule that entry point.
+		[ -f "$script" ] && [ ! -L "$script" ] && [ -x "$script" ] &&
+			grep -Fqx 'wt_run_scheduled_batch() {' "$script" || return 1
+		feature="$(rt_value ss_basic_latency_val)" || return 1
+		[ "${feature:-2}" = 2 ] || return 1
+		mins="$("$jq" -er .params.ss_basic_lt_cru_time "$input")" || return 1
+		if [ "$enabled" = 1 ]; then
+			printf '*/%s * * * * /koolshare/scripts/ss_webtest.sh 2\n' "$mins" > "$w/schedule.after" || return 1
+		fi
+	fi
+	ux_stage ss_basic_lt_cru_opts "$on" || return 1
+	[ "$on" = 0 ] || ux_stage ss_basic_lt_cru_time "$mins"
+}
+
 ux_rule_schedule() {
 	local k="" value="" enabled="" hour=""
 	[ ! -e "$root/tmp/fancyss_rule_update.lock" ] || return 1
@@ -191,7 +243,11 @@ ux_sub_defaults() {
 ux_schedule_apply() {
 	local target="" expected="" current=""
 	[ "$action" = performance ] && return 0
-	case "$action:${cron_job:-ss_reboot}" in schedule:ss_reboot|subDefaults:ssnodeupdate|ruleSchedule:ssupdate) ;; *) return 1 ;; esac
+	case "$action:${cron_job:-ss_reboot}" in
+	schedule:ss_reboot|subDefaults:ssnodeupdate|ruleSchedule:ssupdate) ;;
+	speedSchedule:sslatencyjob) [ "$1" = restore ] || ux_speed_idle || return 1 ;;
+	*) return 1 ;;
+	esac
 	case "$1" in
 	apply) target=after; expected=before ;;
 	restore) target=before; expected=after ;;

@@ -47,11 +47,33 @@ function open() {
         assert(c && !c.disabled,'missing selection '+label);c.checked=true;
         for(const l of c._listeners)if(l.type==='change')l.fn({target:c});
     }
-    return {u,win,calls,click,choose,body:()=>doc.body.textContent,fail(){interrupt=true;},
+    return {u,win,doc,calls,click,choose,body:()=>doc.body.textContent,fail(){interrupt=true;},
         delay(next){delayed=next;},getTask(){return task;},
         finish(){task={...task,state:'done',completed:task.total,results:task.results.map(r=>({...r,status:'ok',ms:27}))};}};
 }
 (async ()=>{
+    const p=open();await flush();
+    let schedule;
+    p.u.state.nativeAction=spec=>{schedule=spec;};
+    p.u.render();
+    p.click('修改测速计划');p.click('取消');
+    assert.equal(schedule,undefined);
+    p.click('修改测速计划');
+    const interval=p.doc.getElementById('ux-ss_basic_lt_cru_time');
+    assert.ok(interval);interval.value='20';
+    for(const l of interval._listeners)if(l.type==='change')l.fn({target:interval});
+    p.click('检查计划');
+    assert.equal(schedule.action,'speedSchedule');
+    assert.deepEqual({...schedule.params},{ss_basic_lt_cru_opts:'1',ss_basic_lt_cru_time:'20'});
+    assert.equal(p.win.db_ss.ss_basic_lt_cru_opts,undefined);
+    assert.deepEqual(p.calls.map(c=>c.op),['query']);
+    p.u.close();
+    Object.assign(p.win.db_ss,{ss_basic_lt_cru_opts:'1',ss_basic_lt_cru_time:'60',ss_basic_enable:'0'});
+    p.u.render();
+    assert.match(p.body(),/间隔无效/);
+    p.click('修改测速计划');p.click('检查计划');
+    assert.deepEqual({...schedule.params},{ss_basic_lt_cru_opts:'0'});
+    assert.equal(p.win.db_ss.ss_basic_lt_cru_time,'60');
     const a=open();await flush();assert.deepEqual(a.calls.map(c=>c.op),['query']);
     a.click('测速 Tokyo');a.click('取消');await flush();assert.equal(a.calls.length,1);
     a.choose('Tokyo');a.choose('Seoul');a.click('批量测速 · 2');

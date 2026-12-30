@@ -25,13 +25,14 @@ ux_stage() {
     jq -cn --arg key "$1" --arg before "$(rt_value "$1")" --arg after "$2" \
         '{key:$key,before:$before,after:$after}' >> "$w/changes"
 }
-iptables() {
+# A real iptables process cannot alter the caller's protocol variable.
+iptables() (
     [ "$1" = -t ] && [ "$3" = -S ] || return 1
     if [ "$4" = SHADOWSOCKS ]; then cat "$w/$2"; return; fi
     if [ -f "$w/$2-hook" ]; then cat "$w/$2-hook"; return; fi
     case "$2" in nat) proto=tcp ;; filter) proto="udp -m udp --dport 443" ;; *) proto=udp ;; esac
     printf '%s\n' "-A $4 -p $proto -j SHADOWSOCKS"
-}
+)
 ip6tables() { return 1; }
 ipset() {
     [ "$1" = save ] || return 1
