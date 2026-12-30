@@ -3559,7 +3559,7 @@ fss4_br_failover_save() (
 	fi
 
 	if [ -n "${backup_loc}" ]; then
-		local unified=0 binding="" actual=""
+		local unified=0 binding="" front_id="" front_binding=""
 		fss4_br_fo_check_read ss_basic_mode || return 0
 		if [ "$FSS4_FO_VALUE" = 7 ]; then
 			fss4_br_fo_check_read ss_basic_shunt_unified || return 0
@@ -3584,22 +3584,17 @@ fss4_br_failover_save() (
 		if [ "$unified" = 1 ]; then
 			fss4_br_fo_check_read ss_basic_shunt_default_node_identity || return 0
 			binding="$FSS4_FO_VALUE"
-			if [ "$schema" = 2 ]; then
-				fss4_br_fo_check_read fss_node_order || return 0
-				case ",$FSS4_FO_VALUE," in
-				*",$sys_loc,"*)
-					fss4_br_fo_check_read "fss_node_$sys_loc" || return 0
-					actual="$(printf '%s' "$FSS4_FO_VALUE" | "$FSS4_BR_JQ" -eRr --arg id "$sys_loc" '
-						@base64d | fromjson | select((._id|tostring)==$id and (._schema|tostring)=="2") |
-						(._identity // .identity) | select(type=="string" and length>0)' 2>/dev/null)" || actual=""
-					;;
-				esac
-			else
-				fss4_br_fo_check_read "ssconf_basic__identity_$sys_loc" || return 0
-				if [ -z "$FSS4_FO_VALUE" ]; then fss4_br_fo_check_read "ssconf_basic_identity_$sys_loc" || return 0; fi
-				actual="$FSS4_FO_VALUE"
-			fi
-			if [ -z "$binding" ] || [ "$actual" != "$binding" ]; then
+			fss4_br_fo_check_read ss_basic_shunt_default_dialer_node || return 0
+			front_id="$FSS4_FO_VALUE"
+			fss4_br_fo_check_read ss_basic_shunt_default_dialer_node_identity || return 0
+			front_binding="$FSS4_FO_VALUE"
+			# Validate inherited hops too. A backup cannot be any hop of its own monitored chain.
+			if ! (
+				w="$FSS4_BR_WORK"; jq="$FSS4_BR_JQ"
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_rule_edit.sh" &&
+				ux_rule_chain "$sys_loc" "$binding" "$front_id" "$front_binding" "$backup_loc"
+			); then
 				fss4_br_emit_fault "$method" INVALID_BACKUP backup repair 0 "$rid" "" "invalid_current"
 				return 0
 			fi
@@ -4136,7 +4131,7 @@ fss4_br_rpc() (
 	umask 077
 	local method="${1:-}"
 	case "${method}" in
-		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query|workspace.preview|workspace.confirm|workspace.query) ;;
+		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query|workspace.preview|workspace.confirm|workspace.query|workspace.recover) ;;
 		speed.start|speed.query|speed.stop|speed.clear) ;;
 		*)
 			fss4_br_emit_rpc_frame "$(fss4_br_static_fault "change.preview" "INVALID_REQUEST" "method" "repair")"
@@ -4273,7 +4268,7 @@ fss4_br_rpc() (
 				fss4_br_emit_fault "$method" UNKNOWN speed query null "" "" "" > "$resp_out"
 			fi
 			;;
-		workspace.preview|workspace.confirm|workspace.query)
+		workspace.preview|workspace.confirm|workspace.query|workspace.recover)
 			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && . "$FSS4_BR_SCRIPT_DIR/ss_fss4_workspace.sh" && fss4_workspace ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
 				fss4_br_emit_fault "$method" UNKNOWN workspace query null "" "" "" > "$resp_out"
 			fi
@@ -4395,7 +4390,7 @@ fss4_br_web_dispatch() (
 		install-query)
 			case "$arg1" in
 				''|*[!0-9-]*) fss4_br_static_fault "install.query" "INVALID_REQUEST" "requestId" "query" > "$out" ;;
-				*) if ! printf '%s\n' "$arg1" | sh "$FSS4_BR_SCRIPT_DIR/ss_fss4_update_read.sh" install-query > "$out" 2>/dev/null; then
+				*) if ! printf '%s\n' "$arg1" | /bin/sh "$FSS4_BR_SCRIPT_DIR/ss_fss4_update_read.sh" install-query > "$out" 2>/dev/null; then
 					fss4_br_static_fault "install.query" "UNKNOWN" "requestId" "query" > "$out"
 				fi ;;
 			esac

@@ -123,7 +123,7 @@ ux_family_capture() {
 			chain="SHADOWSOCKS$suffix"
 			awk -v c="$chain" '$1=="-A" && ($2==c "_WEBRTC" || $NF==c "_WEBRTC" ||
 				($2=="PREROUTING" || $2=="FORWARD") && ($NF==c || $NF==c "_BLOCK") ||
-				$2==c "_BLOCK_ACT" || $2==c "_BLOCK" || $2==c "_SHU" || $2==c "_GLO")' \
+				$2==c "_BLOCK_ACT" || $2==c "_BLOCK" || $2 ~ ("^" c "_(GFW|CHN|GAM|GLO|HOM|SHU)$"))' \
 				"$w/fw-source" > "$dest" || return 1
 			printf '%s %s\n' "$family" "$table" && cat "$dest" || return 1
 		done
@@ -179,6 +179,33 @@ ux_family_firewall() {
 		}
 		END{exit (!bad && hooks==1 && done && ign && (chain!="SHADOWSOCKS6_WEBRTC" || v6==2))?0:1}
 	' "$file"
+}
+
+# ssconfig creates several proxy chains even when only one is selected.
+# Check the configured TCP mode plus every chain reached by an IPv6 ACL.
+# A dormant GLO redirect must not mask an absent or stale SHU redirect.
+ux_family_ports() {
+	local table=""
+	for table in nat mangle; do
+		awk -v mode="$mode" -v table="$table" -v port="$1" '
+			BEGIN {
+				suffix[1]="GFW";suffix[2]="CHN";suffix[3]="GAM";suffix[5]="GLO";suffix[7]="SHU"
+				if(table=="nat")need["SHADOWSOCKS6_" suffix[mode]]=1
+				target=table=="nat"?"REDIRECT":"TPROXY"
+				flag=table=="nat"?"--to-ports":"--on-port"
+				proto=table=="nat"?"tcp":"udp"
+			}
+			FILENAME==ARGV[1] {
+				if($1=="-A" && $2=="SHADOWSOCKS6" && $(NF-1) ~ /^-[jg]$/ && $NF!="RETURN")need[$NF]=1
+				next
+			}
+			$1=="-A" && ($2 in need) && index($0 " "," -j " target " ") {
+				if(!index($0 " "," " flag " " port " ") || !index($0," -p " proto " "))bad=1
+				found[$2]=1
+			}
+			END {for(c in need)if(!found[c])bad=1; exit bad?1:0}
+		' "$w/live-6-$table" "$w/family-6-$table" || return 1
+	done
 }
 
 ux_family_dns() {
@@ -252,7 +279,7 @@ ux_family_verify() {
 	if [ "$want" = tproxy_v6 ]; then port6=3334; dedicated=1; fi
 	case "$want" in
 	tproxy|tproxy_v6)
-		grep -Eq " -j REDIRECT --to-ports $port6( |$)" "$w/family-6-nat" || return 1
+		ux_family_ports "$port6" || return 1
 		! grep -q ' -j SHADOWSOCKS6_BLOCK$' "$w/family-6-filter" || return 1 ;;
 	reject_fw)
 		grep -Eq '^-A FORWARD .* -j SHADOWSOCKS6_BLOCK$' "$w/family-6-filter" &&

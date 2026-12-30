@@ -89,8 +89,13 @@ try {
         assert.deepEqual(read('next-rules').map(r=>r.id),[another,row]);
         db.ss_basic_shunt_rules=run('rule',{op:'edit',id:row,ipv4:null,ipv6:{mode:'node',target:b,front:'NONE'}});
         assert.equal(read('next-rules')[1].dialer_node_id,'2');
-        db.ss_basic_shunt_rules=run('rule',{op:'disable',id:another});
         db.ss_basic_shunt_default_node='DIRECT';
+        // The other active rule rejects traffic. Neither that nor the
+        // explicit IPv6 node on this row can boot a DIRECT fallback.
+        for(const target of ['DIRECT','REJECT'])
+            run('rule',{op:'edit',id:row,ipv4:{target,front:''},ipv6:null},17);
+        for(const op of ['disable','delete']) run('rule',{op,id:row},17);
+        db.ss_basic_shunt_rules=run('rule',{op:'disable',id:another});
         run('rule',{op:'delete',id:row},17);
         db.ss_basic_shunt_default_node='1';
         db.ss_basic_shunt_rules=run('rule',{op:'delete',id:row});

@@ -31,6 +31,7 @@ function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
     doc.body.appendChild(root);
     const u = UX.create(win,root);
     u.state.nativeAction=spec=>calls.push(spec);
+    u.state.profileTransportSecure=()=>true;
     u.render();
     function control(label) {
         return Array.from(doc.querySelectorAll('button')).find(b=>b.textContent===label || b.getAttribute('aria-label')===label);
@@ -59,6 +60,28 @@ function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
         return spec.params;
     }
     return {u,doc,win,calls,control,field,click,set,preview,fss};
+}
+{
+    const {u,click,doc,field,calls}=open({node:vless});
+    u.state.profileTransportSecure=()=>false;
+    click('新增节点');
+    assert.match(doc.body.textContent,/HTTPS.*WSS/);
+    assert.ok(!field('name'));assert.equal(calls.length,0);
+    click('取消');doc.getElementById('ux-node-8').click();click('查看参数');
+    assert.equal(doc.querySelector('a.ux-compat'),null);
+    click('编辑节点');
+    assert.ok(field('xray_uuid').disabled && !field('name').disabled);
+    assert.match(doc.body.textContent,/修改凭据需要/);
+}
+{
+    const {u,doc,set,control,click,calls}=open({route:'imports'});
+    u.state.profileTransportSecure=()=>false;
+    u.render();
+    assert.match(doc.body.textContent,/仅可本地预检.*HTTPS.*WSS/);
+    set(doc.getElementById('ux-submgr_uri_input'),'ss://'+b64('aes-256-gcm:secret-sample')+'@host.invalid:443#Fixture');
+    click('检查链接 / 文件');
+    assert.ok(!control('添加第 1 行'));assert.equal(calls.length,0);
+    assert.equal(doc.querySelector('a.ux-compat'),null);
 }
 {
     const {click,set,preview,calls,doc} = open();
@@ -93,11 +116,17 @@ function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
 }
 for (const opts of [{node:vless,active:true},{node:{...vless,_profile_id:'profile',_source:'subscribe'}},
     {node:{...vless,xray_use_json:'1'}},{node:vless,schema:'1'}]) {
-    const {doc,control,calls}=open(opts);
+    const {doc,control,calls,click}=open(opts);
     if (opts.schema==='1') assert.ok(!control('新增节点'));
     else {
         doc.getElementById('ux-node-8').click();
         assert.ok(!control('编辑节点'));
+        click('查看参数');
+        assert.equal(doc.querySelector('a.ux-compat'),null);
+        assert.ok(!control('编辑节点'));
+        if (opts.active) assert.ok(control('查看方案'));
+        if (opts.node._profile_id) assert.ok(control('订阅档案'));
+        if (opts.node.xray_use_json) assert.ok(control('新增节点'));
     }
     assert.equal(calls.length,0);
 }

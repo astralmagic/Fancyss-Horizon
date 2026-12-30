@@ -22,7 +22,7 @@ ux_validate() {
 		select(keys==["data","kind","method","v"] and .v==1 and .kind=="request") |
 		.method as $m | .data |
 		select(.requestId|type=="string" and test("^UX_[a-zA-Z0-9_-]{5,70}\\z")) |
-		select(if $m=="workspace.query" then keys==["requestId"] else
+		select(if $m=="workspace.query" or $m=="workspace.recover" then keys==["requestId"] else
 			keys==["action","base","params","requestId","schema"] and
 			(.schema==1 or .schema==2) and (.base|hash) and (.action as $a | .params |
 				if $a=="preferences" then
@@ -65,12 +65,27 @@ ux_projection() {
 	local k="" v=""
 	: > "$w/projection" || return 1
 	for k in $keys; do
-		v="$(rt_value "$k")" || return 1
+		if [ "${1:-}" = recover ] && grep -qx "$k" "$w/touched"; then
+			v="$("$jq" -er --arg k "$k" '.[]|select(.key==$k)|.before' "$w/image")" || return 1
+		else
+			v="$(rt_value "$k")" || return 1
+		fi
 		case "$v" in *'
 '*) return 1 ;; esac
 		printf '%s\n' "$v" >> "$w/projection" || return 1
 	done
-	[ "$action" != device ] || ux_acl_projection >> "$w/projection" || return 1
+	if [ "$action" = device ]; then
+		if [ "${1:-}" = recover ]; then
+			ux_acl_projection > "$w/live-acl" && "$jq" -Rrs --slurpfile fields "$w/image" '
+				reduce (split("\n")[]|select(length>0)) as $line
+					({}; ($line|index("=")) as $i | .[$line[:$i]]=$line[$i+1:]) |
+				reduce ($fields[0][]|select(.key|startswith("ss_acl_"))) as $f (.; .[$f.key]=$f.before) |
+				to_entries | sort_by(.key)[] | select(.value!="") | .key+"="+.value
+			' "$w/live-acl" >> "$w/projection" || return 1
+		else
+			ux_acl_projection >> "$w/projection" || return 1
+		fi
+	fi
 	rt_sha < "$w/projection"
 }
 
@@ -239,29 +254,36 @@ ux_configure() {
 	fi
 	if [ "$mode" = 7 ]; then
 		rule_data="$(rt_value ss_basic_shunt_rules)" || return 1
-		printf '%s' "$rule_data" | "$jq" -Re '@base64d|fromjson|type=="array" and any(.[];(.enabled|tostring|IN("0","false")|not) and (.id|type=="string" and length>0))' >/dev/null || ux_fault EMPTY_RULES
+		# DIRECT needs a concrete IPv4 rule target for ss_base initialization.
+		printf '%s' "$rule_data" | "$jq" -Re --arg target "$target" '
+			@base64d | fromjson | type=="array" and any(.[];
+				(.enabled|tostring|IN("0","false")|not) and (.id|type=="string" and length>0) and
+				($target!="DIRECT" or (.target_node_id|tostring|test("^[1-9][0-9]{0,8}\\z"))))
+		' >/dev/null || ux_fault EMPTY_RULES
 	fi
 	return 0
 }
 
 ux_receipt() {
 	"$jq" -cn --arg requestId "$rid" --arg state "$1" --arg owner "$sess_op" --arg digest "$digest" \
-		--arg action "$action" --arg schema "$schema" --arg savedHash "$saved" \
+		--arg action "$action" --arg schema "$schema" --arg savedHash "$saved" --arg journal "$journal" \
 		--arg nodeId "${node_id:-}" --arg nodeHash "${node_hash:-}" --arg profileId "${profile_id:-}" \
-		'{requestId:$requestId,state:$state,owner:$owner,digest:$digest,action:$action,schema:($schema|tonumber),savedHash:$savedHash} +
+		'{requestId:$requestId,state:$state,owner:$owner,digest:$digest,journal:$journal,action:$action,schema:($schema|tonumber),savedHash:$savedHash} +
 		(if $action=="localNode" then {nodeId:$nodeId,nodeHash:$nodeHash}
 		 elif $action=="removeNode" then {nodeId:$nodeId}
 		 elif $action=="profile" then {profileId:$profileId} else {} end)' \
-		> "$w/result" && fss4_br_atomic_copy_json "$task" "$w/result"
+		> "$w/result" && fss4_br_atomic_copy_json "${2:-$task}" "$w/result"
 }
 ux_reply() {
 	local orphan=false
-	if "$jq" -e '.state=="running"' "$task" >/dev/null && [ "$method" = workspace.query ] && fss4_br_probe_lock_free "$lock"; then
+	if [ "$method" = workspace.query ] && fss4_br_probe_lock_free "$lock" &&
+		{ "$jq" -e '.state=="running"' "$task" >/dev/null ||
+			{ [ -f "$active" ] && [ ! -L "$active" ] && "$jq" -e --arg id "$rid" '.requestId==$id' "$active" >/dev/null; }; }; then
 		orphan=true
 	fi
 	"$jq" -ce --arg m "$method" --arg op "$sess_op" --arg rid "$rid" --argjson orphan "$orphan" '
 		select(.owner==$op and .requestId==$rid and (.state|IN("running","saved","applied","restored","protected"))) |
-		if .state=="running" and $orphan then .state="protected" else . end |
+		if $orphan then .state="protected" else . end |
 		{v:1,method:$m,kind:"response",data:({requestId,state,action,schema,savedHash} +
 			(if .action=="localNode" then {nodeId,nodeHash} elif .action=="removeNode" then {nodeId}
 			elif .action=="profile" then {profileId} else {} end))}
@@ -397,17 +419,28 @@ ux_restore() {
 	[ "$(ux_projection)" = "$base" ] && ux_schema
 }
 ux_apply() {
-	local key="" state=protected backup="$txn/recovery/workspace.json" active="$txn/workspace.active"
+	local key="" state=protected
+	[ -f "$w/old-devices" ] || : > "$w/old-devices" || ux_fault DURABILITY_UNAVAILABLE
+	[ -f "$w/family-before" ] || : > "$w/family-before" || ux_fault DURABILITY_UNAVAILABLE
 	"$jq" -rs 'map(.key)|.[]' "$w/changes" > "$w/fields" &&
 		"$jq" -cs . "$w/changes" > "$w/image" &&
 		"$jq" -cn --arg requestId "$rid" --arg base "$base" --arg routes "$old_routes" --slurpfile fields "$w/image" \
-			--rawfile cron "$w/schedule.before" '{requestId:$requestId,base:$base,routes:$routes,fields:$fields[0],cron:$cron}' > "$w/backup" &&
+			--arg boot "$boot_id" --arg op "$profile_op" --arg job "$cron_job" --arg reload "$reload" \
+			--rawfile cron "$w/schedule.before" --rawfile next "$w/schedule.after" \
+			--rawfile device "$w/old-devices" --rawfile family "$w/family-before" \
+			'{requestId:$requestId,base:$base,boot:$boot,routes:$routes,fields:$fields[0],cron:$cron,
+			  next:$next,job:$job,op:$op,reload:$reload,device:$device,family:$family}' > "$w/backup" &&
 		fss4_br_atomic_copy_json "$backup" "$w/backup" &&
-		cmp -s "$backup" "$w/backup" && : > "$w/touched" || ux_fault DURABILITY_UNAVAILABLE
+		cmp -s "$backup" "$w/backup" && journal="$(rt_sha < "$backup")" && [ -n "$journal" ] &&
+		: > "$w/touched" || ux_fault DURABILITY_UNAVAILABLE
 	[ "$(ux_projection)" = "$base" ] && ux_schema || ux_fault STALE_RULES
 	fss4_br_legacy_busy && ux_fault BUSY
-	fss4_br_atomic_copy_json "$active" "$w/plan" || ux_fault DURABILITY_UNAVAILABLE
-	ux_receipt running || { rm -f "$active"; ux_fault DURABILITY_UNAVAILABLE; }
+	# The active marker is itself a private running receipt. If interrupted
+	# before the indexed copy, the original request can still be recovered.
+	ux_receipt running "$active" && fss4_br_atomic_copy_json "$task" "$active" || {
+		fss4_br_emit_fault "$method" UNKNOWN workspace query null "$rid" "" ""
+		return 0
+	}
 	trap '' HUP PIPE
 	if ux_apply_fields && saved="$(ux_projection)" && [ -n "$saved" ] &&
 		{ [ "$action" != localNode ] || { [ -n "$node_hash" ] && [ "$(rt_hash "$(rt_value "fss_node_$node_id")")" = "$node_hash" ]; }; } &&
@@ -423,11 +456,136 @@ ux_apply() {
 		fss4_br_set_guard_and_verify active "$rid" WORKSPACE_FAILED "$w/guard-state"
 	fi
 	if ux_receipt "$state"; then
-		[ "$state" = protected ] || rm -f "$active"
+		[ "$state" = protected ] || { rm -f "$active" && fss4_br_sync_path "$txn"; } || {
+			fss4_br_emit_fault "$method" UNKNOWN workspace query null "$rid" "" ""
+			return 0
+		}
 		ux_reply
 	else
 		fss4_br_emit_fault "$method" UNKNOWN workspace query null "$rid" "" ""
 	fi
+}
+
+# Recovery accepts the original request ID only. Nothing supplied by the
+# caller selects DBus keys, saved values, jobs, commands or snapshot paths.
+ux_recovery_load() {
+	local file="" marker="$w/marker"
+	if [ ! -e "$active" ] && [ ! -L "$active" ]; then
+		[ -f "$task" ] || ux_fault NOT_FOUND
+		ux_reply; exit 0
+	fi
+	for file in "$active" "$backup"; do
+		[ -f "$file" ] && [ ! -L "$file" ] && [ "$(fss4_stat_mode "$file")" = 600 ] || return 1
+	done
+	cp "$active" "$marker" && cp "$backup" "$w/backup" && rt_valid_json "$marker" && rt_valid_json "$w/backup" || return 1
+	journal="$(rt_sha < "$w/backup")" && [ -n "$journal" ] || return 1
+	"$jq" -e --arg rid "$rid" --arg op "$sess_op" --arg hash "$journal" '
+		.requestId==$rid and .owner==$op and .journal==$hash and .state=="running" and
+		(.schema==1 or .schema==2) and (.digest|test("^[0-9a-f]{64}\\z"))' "$marker" >/dev/null || return 1
+	recovering=running
+	if [ -e "$task" ]; then
+		[ -f "$task" ] && [ ! -L "$task" ] && rt_valid_json "$task" || return 1
+		recovering="$("$jq" -er --slurpfile marker "$marker" '
+			select(del(.savedHash,.state,.nodeHash)==($marker[0]|del(.savedHash,.state,.nodeHash))) |
+			.state|select(IN("running","protected","saved","applied","restored"))' "$task")" || return 1
+	fi
+	# Never clear another writer's protection or reconcile it as our own.
+	for file in "$txn/retarget.active" "$txn/inflight.json"; do
+		[ ! -e "$file" ] && [ ! -L "$file" ] || return 1
+	done
+	[ ! -L "$guard" ] || return 1
+	if [ -e "$guard" ]; then
+		[ -f "$guard" ] && rt_valid_json "$guard" && "$jq" -e --arg rid "$rid" '
+			.schema==1 and .requestId==$rid and .reason=="WORKSPACE_FAILED" and .state=="active"
+		' "$guard" >/dev/null && cp "$guard" "$w/own-guard" || return 1
+	fi
+	"$jq" -e --arg rid "$rid" '
+		.requestId==$rid and (.base|test("^[0-9a-f]{64}\\z")) and (.reload|IN("yes","no")) and
+		(.fields|type=="array" and length==(unique_by(.key)|length) and all(.[];
+			(.key|test("^[A-Za-z0-9_]+\\z")) and (.exists|type=="boolean") and
+			(.before|type=="string") and (.after|type=="string") and .before!=.after))
+	' "$w/backup" >/dev/null || return 1
+	digest="$("$jq" -er .digest "$marker")" && schema="$("$jq" -er .schema "$marker")" &&
+		action="$("$jq" -er .action "$marker")" && base="$("$jq" -er .base "$w/backup")" &&
+		reload="$("$jq" -er .reload "$w/backup")" && old_routes="$("$jq" -er .routes "$w/backup")" &&
+		cron_job="$("$jq" -er .job "$w/backup")" || return 1
+	"$jq" -ce --slurpfile m "$marker" '
+		{params:{id:($m[0].nodeId // $m[0].profileId // ""),op:.op}}' "$w/backup" > "$input" &&
+		"$jq" -ce .fields "$w/backup" > "$w/image" &&
+		"$jq" -r '.[].key' "$w/image" > "$w/touched" &&
+		"$jq" -jr .device "$w/backup" > "$w/old-devices" &&
+		"$jq" -jr .family "$w/backup" > "$w/family-before" &&
+		"$jq" -jr .cron "$w/backup" > "$w/schedule.before" &&
+		"$jq" -jr .next "$w/backup" > "$w/schedule.after"
+}
+
+ux_recovery_check() {
+	local key="" now="" current=""
+	if [ "$action" = profile ]; then
+		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_profiles.sh" || return 1
+		# Hold the subscription lock across preflight and compensation.
+		local method=workspace.confirm
+		ux_profile_guard "$profile_id" || return 1
+	fi
+	# Preflight the entire image before the first compensating write. A third
+	# value, changed untouched field or unexpected cron line needs manual repair.
+	while IFS= read -r key; do
+		case " $keys " in
+		*" $key "*) ;;
+		*) case "$action:$key" in
+			device:ss_acl_*) ;;
+			localNode:fss_node_"$node_id"|removeNode:fss_node_"$node_id") ;;
+			*) return 1 ;;
+			esac ;;
+		esac
+		now="$(rt_value "$key")" && printf '%s' "$now" > "$w/current" &&
+			"$jq" -e --arg key "$key" --rawfile v "$w/current" --arg state "$recovering" '
+				.[]|select(.key==$key) |
+				if $state=="applied" or $state=="saved" then .after==$v
+				elif $state=="restored" then .before==$v
+				else .before==$v or .after==$v end
+			' "$w/image" >/dev/null || return 1
+	done < "$w/touched"
+	[ "$(ux_projection recover)" = "$base" ] || return 1
+	if [ -n "$cron_job" ]; then
+		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_schedule.sh" || return 1
+		ux_schedule_read "$w/schedule.recovery" || return 1
+		case "$recovering" in
+		saved|applied) cmp -s "$w/schedule.after" "$w/schedule.recovery" || return 1 ;;
+		restored) cmp -s "$w/schedule.before" "$w/schedule.recovery" || return 1 ;;
+		*) cmp -s "$w/schedule.before" "$w/schedule.recovery" ||
+			cmp -s "$w/schedule.after" "$w/schedule.recovery" || return 1 ;;
+		esac
+		: > "$w/schedule.touched" || return 1
+	fi
+	! fss4_br_legacy_busy
+}
+
+ux_recovery_finish() {
+	ux_recovery_check || ux_fault PROTECTED
+	trap '' HUP PIPE
+	case "$recovering" in
+	running|protected)
+		if ! ux_restore; then
+			ux_receipt protected || { fss4_br_emit_fault "$method" UNKNOWN workspace query null "$rid" "" ""; exit 0; }
+			ux_reply; exit 0
+		fi
+		saved="$base"
+		ux_receipt restored || { fss4_br_emit_fault "$method" UNKNOWN workspace query null "$rid" "" ""; exit 0; } ;;
+	*)
+		# A crash after the terminal receipt must never undo a successful commit.
+		[ "$(ux_projection)" = "$("$jq" -er .savedHash "$task")" ] || ux_fault PROTECTED
+		case "$recovering:$reload" in
+			applied:yes) ux_running before || ux_fault PROTECTED ;;
+			restored:yes) ux_running restore || ux_fault PROTECTED ;;
+		esac ;;
+	esac
+	if [ -f "$w/own-guard" ]; then
+		cmp -s "$w/own-guard" "$guard" && rm -f "$guard" || ux_fault PROTECTED
+	fi
+	[ ! -e "$guard" ] && [ ! -L "$guard" ] && cmp -s "$active" "$w/marker" &&
+		rm -f "$active" && fss4_br_sync_path "$txn" || ux_fault PROTECTED
+	ux_reply; exit 0
 }
 
 fss4_workspace() (
@@ -442,31 +600,41 @@ fss4_workspace() (
 	rid="$("$jq" -er .requestId "$input")" || ux_fault INVALID_REQUEST
 	hash="$(fss4_br_id_key "$rid")" || ux_fault TOOL_UNAVAILABLE
 	task="$txn/recovery/ux-$hash.receipt"
+	active="$txn/workspace.active"; backup="$txn/recovery/workspace.json"; guard="$txn/guard.json"
 	fss4_br_check_dir_path "$txn/recovery" 0 && [ ! -L "$task" ] || ux_fault DURABILITY_UNAVAILABLE
 	FSS4_BR_FLOCK="$(fss4_pick_flock)" || ux_fault TOOL_UNAVAILABLE
 	lock="$(fss4_br_resolve_safe_path "$(fss4_br_writer_lock)")" || ux_fault DURABILITY_UNAVAILABLE
 	[ -n "$lock" ] && [ ! -L "$lock" ] && ! fss4_path_has_symlink "$lock" || ux_fault DURABILITY_UNAVAILABLE
 	if [ "$method" = workspace.query ]; then
-		[ -f "$task" ] || ux_fault NOT_FOUND
+		if [ ! -f "$task" ]; then
+			[ -f "$active" ] && [ ! -L "$active" ] &&
+				"$jq" -e --arg id "$rid" --arg op "$sess_op" '.requestId==$id and .owner==$op' "$active" >/dev/null || ux_fault NOT_FOUND
+			task="$active"
+		fi
 		ux_reply; exit 0
 	fi
 	exec 9>>"$lock" || ux_fault BUSY
 	"$FSS4_BR_FLOCK" -n 9 || ux_fault BUSY
 	FSS4_BR_TXN_ROOT="$txn"
 	[ -f "$sess_file" ] && [ ! -L "$sess_file" ] && [ "$(fss4_br_boot_id)" = "$boot_id" ] || ux_fault UNAUTHORIZED
-	digest="$("$jq" -cS . "$input" | rt_sha)" || ux_fault TOOL_UNAVAILABLE
-	if [ -f "$task" ]; then
-		[ "$method" = workspace.confirm ] && [ "$("$jq" -r .digest "$task")" = "$digest" ] || ux_fault CONFLICT
-		ux_reply; exit 0
+	saved=""; old_routes=""; old_owner=""; node_id=""; node_hash=""; journal=""
+	cron_job=""; profile_id=""; profile_op=""; recovering=""
+	if [ "$method" = workspace.recover ]; then
+		ux_recovery_load || ux_fault PROTECTED
+	else
+		digest="$("$jq" -cS . "$input" | rt_sha)" || ux_fault TOOL_UNAVAILABLE
+		if [ -f "$task" ]; then
+			[ "$method" = workspace.confirm ] && [ "$("$jq" -r .digest "$task")" = "$digest" ] || ux_fault CONFLICT
+			ux_reply; exit 0
+		fi
+		fss4_br_guard_blocks "$txn" && ux_fault PROTECTED
+		schema="$("$jq" -er .schema "$input")"; action="$("$jq" -er .action "$input")"
+		base="$("$jq" -er .base "$input")"
 	fi
-	fss4_br_guard_blocks "$txn" && ux_fault PROTECTED
 	[ ! -e "$txn/inflight.json" ] && [ ! -L "$txn/inflight.json" ] || ux_fault BUSY
 	fss4_br_find_blocker "$txn" >/dev/null && ux_fault BUSY
 	fss4_br_legacy_busy && ux_fault BUSY
 	fss4_br_check_free_space "$txn" || ux_fault DURABILITY_UNAVAILABLE
-	schema="$("$jq" -er .schema "$input")"; action="$("$jq" -er .action "$input")"
-	base="$("$jq" -er .base "$input")"; saved=""; old_routes=""; old_owner=""; node_id=""; node_hash=""
-	cron_job=""; profile_id=""; profile_op=""
 	ux_schema || ux_fault STALE_RULES
 	edition="$(sed -n 's/^var PKG_TYPE="\([a-z]*\)".*/\1/p' "$root/koolshare/webs/Module_shadowsocks.asp")"
 	case "$edition" in full|lite) ;; *) ux_fault TOOL_UNAVAILABLE ;; esac
@@ -485,7 +653,7 @@ fss4_workspace() (
 	checks) keys="ss_basic_status_mode ss_basic_interval ss_failover_s5 ss_basic_furl ss_basic_curl" ;;
 	schedule) keys="ss_reboot_check ss_basic_week ss_basic_day ss_basic_inter_min ss_basic_inter_hour ss_basic_inter_day ss_basic_inter_pre ss_basic_custom ss_basic_time_hour ss_basic_time_min ss_basic_enable" ;;
 	performance) keys="ss_basic_mcore ss_basic_tfo ss_basic_shunt_hot_reload ss_basic_xray_node_hot_switch ss_basic_nonetcheck ss_basic_nochnipcheck ss_basic_nofrnipcheck ss_basic_noruncheck ss_basic_mode ss_basic_shunt_unified" ;;
-	localNode|removeNode) keys="fss_node_order fss_node_next_id"; node_id="$("$jq" -er .params.id "$input")" || ux_fault INVALID_REQUEST ;;
+	localNode|removeNode) keys="fss_node_order fss_node_next_id fss_node_catalog_ts fss_node_config_ts"; node_id="$("$jq" -er .params.id "$input")" || ux_fault INVALID_REQUEST ;;
 	*)
 		keys="ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_shunt_ingress_mode ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_shunt_default_dialer_node ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node"
 		[ "$schema" != 2 ] || keys="$keys fss_node_current fss_node_current_identity fss_node_order"
@@ -502,6 +670,7 @@ fss4_workspace() (
 		esac
 		;;
 	esac
+	[ "$method" != workspace.recover ] || ux_recovery_finish
 	[ "$(ux_projection)" = "$base" ] || ux_fault STALE_RULES
 	: > "$w/schedule.before" && : > "$w/schedule.after" || ux_fault DURABILITY_UNAVAILABLE
 	ux_configure || ux_fault INVALID_REQUEST

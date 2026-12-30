@@ -28,7 +28,8 @@ ux_stage() {
 iptables() {
     [ "$1" = -t ] && [ "$3" = -S ] || return 1
     if [ "$4" = SHADOWSOCKS ]; then cat "$w/$2"; return; fi
-    case "$2" in nat) proto=tcp ;; *) proto=udp ;; esac
+    if [ -f "$w/$2-hook" ]; then cat "$w/$2-hook"; return; fi
+    case "$2" in nat) proto=tcp ;; filter) proto="udp -m udp --dport 443" ;; *) proto=udp ;; esac
     printf '%s\n' "-A $4 -p $proto -j SHADOWSOCKS"
 }
 ip6tables() { return 1; }
@@ -79,8 +80,35 @@ try {
     const add={op:'add',index:1,row:laptop};
     write('nat',tcp+'-A SHADOWSOCKS -p tcp -j RETURN\n');
     write('mangle',q+'RETURN\n'+tcp.replace('tcp','udp')+direct);
-    write('filter',q+'SHADOWSOCKS_SHU\n'+direct.replace('udp','udp -m udp --dport 443'));
+    const filter=q.replace(' -j ',' -g ')+'SHADOWSOCKS_SHU\n'+direct.replace('udp','udp -m udp --dport 443');
+    write('filter',filter);
     assert.equal(run('device',add,d,1).ss_acl_ip_1,laptop.ip);
+    for (const hook of ['-A FORWARD -p udp -j SHADOWSOCKS\n',
+        '-A FORWARD -p udp -m udp --dport 53 -j SHADOWSOCKS\n',
+        '-A FORWARD -p udp --dport 443 -g SHADOWSOCKS\n',
+        '-A FORWARD -p udp --dport 443 -j SHADOWSOCKS\n'.repeat(2)]) {
+        write('filter-hook',hook);
+        run('device',add,d,1,18);
+    }
+    write('filter-hook','-A FORWARD -p udp --dport 443 -j SHADOWSOCKS\n');
+    run('device',add,d,1);
+    for (const table of ['nat','mangle','filter']) {
+        const good=fs.readFileSync(file(table),'utf8');
+        write(table,good.replace(' -g ',' -j '));run('device',add,d,1,19);
+        write(table,good);
+    }
+    // A non-bypass TCP default uses -j while UDP and QUIC use -g.
+    const follow={ss_acl_default_mode:'follow',ss_acl_default_mode_format:'2',
+        ss_acl_default_ports:'all',ss_acl_default_udp:'1',ss_acl_default_quic:'1'};
+    write('nat',tcp+'-A SHADOWSOCKS -p tcp -j SHADOWSOCKS_SHU\n');
+    write('mangle',q+'RETURN\n'+tcp.replace('tcp','udp')+
+        '-A SHADOWSOCKS -p udp -m udp --dport 443 -j RETURN\n-A SHADOWSOCKS -p udp -g SHADOWSOCKS_SHU\n');
+    write('filter',filter.replace(' -j RETURN',' -g SHADOWSOCKS_SHU'));
+    run('device',add,follow,1);
+    write('nat',tcp+'-A SHADOWSOCKS -p tcp -g SHADOWSOCKS_SHU\n');
+    run('device',add,follow,1,19);
+    write('mangle',q+'RETURN\n'+tcp.replace('tcp','udp')+direct);
+    write('filter',filter);
     write('nat',tcp.replace('80,443','443')+'-A SHADOWSOCKS -p tcp -j RETURN\n');
     run('device',add,d,1,19);
     for (const change of [{whiteIp:['10.0.0.1/0']},{blackIp:['2001:::ff']},{whiteDomain:['foo\nbar']},

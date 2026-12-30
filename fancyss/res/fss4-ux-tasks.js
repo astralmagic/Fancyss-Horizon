@@ -102,7 +102,7 @@
             if (pending || dnsEnabled || ['fail','dig','main'].indexOf(u.route())>=0) connect();
         };
         state.receipts=function(){
-            return pending ? [{id:pending.id,title:title(pending.kind),at:pending.at,result:busy?'正在核对':'结果未知，请查询原任务',pending:true}].concat(history) : history.slice();
+            return pending ? [{id:pending.id,title:title(pending.kind),at:pending.at,result:busy?'正在核对':pending.protected?'配置已保护，请核对并恢复':'结果未知，请查询原任务',pending:true}].concat(history) : history.slice();
         };
         function unknown(){
             busy=false;
@@ -353,7 +353,7 @@
                     .concat('ss_basic_udpall ss_wan_white_ip ss_wan_white_domain ss_wan_black_ip ss_wan_black_domain ss_basic_block_quic ss_basic_dns_hijack'.split(' '));
                 if (action==='family') keys=keys.concat('ss_basic_proxy_ipv6_node_identity ss_basic_proxy_ipv6_priority ss_basic_block_webrtc ss_basic_block_webrtc_action ss_basic_block_webrtc_node ss_basic_block_webrtc_node_identity ss_basic_block_webrtc_ports ss_basic_block_webrtc_ipv6'.split(' '));
                 break;
-            case 'localNode':case 'removeNode': keys=['fss_node_order','fss_node_next_id'];break;
+            case 'localNode':case 'removeNode': keys=['fss_node_order','fss_node_next_id','fss_node_catalog_ts','fss_node_config_ts'];break;
             case 'rule':case 'preset':
                 keys=routingKeys.concat(String(fss.fss_data_schema)==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]).concat(['ss_basic_shunt_rule_ts']);break;
             case 'power':case 'exit':case 'mode':case 'restart':
@@ -377,6 +377,24 @@
                 c.close();workspaceResult(task,r);
             },function(){c.close();if (pending===task) unknown();});
         }
+        function recoverWorkspace(task) {
+            if (pending!==task || !task.protected || busy) return;
+            return u.modal('核对未完成的操作',u.note('核验原任务和备份。若写入中断，将尝试恢复之前的配置，服务可能短暂中断。','warn'),
+                [u.cancel(),u.btn('核对并恢复',function(){
+                    if (pending!==task || !task.protected || busy) return;
+                    busy=true;u.close();u.render();
+                    var c=routeClient();
+                    return c.nativeAction('recover',{requestId:task.id}).then(function(r){
+                        c.close();
+                        if (pending!==task) return;
+                        if (r && r.error) {
+                            busy=false;u.render();
+                            return u.toast(r.error==='BUSY'?'设备忙，请稍后再试。':'无法安全恢复，已保留原任务。');
+                        }
+                        workspaceResult(task,r);
+                    },function(){c.close();if (pending===task) queryWorkspace(task);});
+                },'primary')]);
+        }
         function workspaceResult(task,r) {
             if (pending!==task) return;
             if (!r || r.requestId!==task.id || (task.action && r.action!==task.action)) return unknown();
@@ -384,9 +402,13 @@
                 task.polls=(task.polls||0)+1;
                 return win.setTimeout(function(){queryWorkspace(task);},4000);
             }
-            if (r.state==='protected' || r.state==='restored') {
+            if (r.state==='protected') {
+                task.protected=true;busy=false;u.render();
+                return u.toast('写入未完成，请核对并恢复原任务。');
+            }
+            if (r.state==='restored') {
                 blocked=true;
-                return finish(task,r.state==='protected'?'恢复未核实，已保护配置。':'操作失败，已恢复原配置，请重新同步。');
+                return finish(task,'操作失败，已恢复原配置，请重新同步。');
             }
             if ((r.state!=='saved' && r.state!=='applied') || !/^[a-f0-9]{64}$/.test(r.savedHash)) return unknown();
             function stale(){
@@ -422,9 +444,18 @@
                 }});
             },stale);
         }
+        state.nodeFieldSensitive=function(key) {
+            var editor=win.Fss4NodeEditor;
+            if (/pass|uuid|token|secret|key|auth|json|param|tuic|naive_user|short_?id|seed/i.test(key)) return true;
+            return !!(editor && (editor.TABLE_ONLY_FIELDS || []).concat(editor.SYNONYM_FIELDS || []).some(function(field){
+                return field && field.canonical===key && field.sensitive;
+            }));
+        };
         state.nativeAction=function(spec) {
-            var account=spec.action==='profile' && spec.params && spec.params.sslinks;
-            if (account && !state.profileTransportSecure()) return u.toast('保存账号订阅需要同主机的加密连接。');
+            var params=spec.params || {}, fields=params.fields || {};
+            var sensitive=spec.action==='profile' && (params.sslinks || fields.url || fields.ua_custom) ||
+                spec.action==='localNode' && (!params.before || Object.keys(fields).some(state.nodeFieldSensitive));
+            if (sensitive && !state.profileTransportSecure()) return u.toast('提交节点密钥或订阅凭据需要同主机的 HTTPS 和 WSS 连接。');
             if (busy || blocked || pending) {
                 return u.modal('操作暂不可用',u.note(blocked?'请先同步配置。':pending?'请先查询上次操作。':'正在处理其他任务。'),
                     [u.cancel(),blocked?u.btn('同步配置',function(){u.close();syncSavedState();}):
@@ -455,7 +486,7 @@
             }
             function confirm(){
                 if (cancelled || sent || pending) return;
-                if (account && !state.profileTransportSecure()) return fail('TRANSPORT_UNAVAILABLE');
+                if (sensitive && !state.profileTransportSecure()) return fail('TRANSPORT_UNAVAILABLE');
                 if (currentProjection()!==base) return fail('STALE_RULES');
                 sent=true;remember(task);u.close();u.render();
                 return c.nativeAction('confirm',data).then(function(r){
@@ -485,7 +516,7 @@
                 u.modal('暂时无法应用',u.note(text,'warn'),
                     [u.cancel(), blocked ? u.btn('同步最新配置',function(){u.close();syncSavedState();},'primary') :
                         u.btn('重试',function(){state.previewRetarget(key);},'ghost'),
-                        u.compat('rules',null,'去兼容管理编辑','primary')]);
+                        u.btn('返回规则',function(){u.close();u.go('rules');},'ghost')]);
             }
             if (busy || pending || blocked) {
                 return u.modal('暂时无法应用',u.note(blocked?'配置需要同步，请先同步最新配置。':pending?'有任务正在核对，请先查询原任务。':'设备忙，请稍后重试。','warn'),
@@ -632,6 +663,10 @@
                 },'primary')]);
         }
         state.guardButton=function(){
+            if (pending && pending.protected) {
+                var held=pending;
+                return u.btn('核对并恢复原任务',function(){recoverWorkspace(held);},'sm primary',{disabled:busy});
+            }
             if (blocked) return u.btn('同步最新配置',function(){syncSavedState();},'sm primary');
             if (!probe || !probe.ok) return u.btn('重新连接设备',connect,'sm',{disabled:busy});
             var original=pending;
@@ -640,6 +675,7 @@
             return u.btn('核对保护状态',function(){openReconcile(original);},'sm primary');
         };
         state.guardBanner=function(){
+            if (pending && pending.protected) return u.row(u.el('span',{},'上次写入未完成，配置已保护。'),state.guardButton());
             if (blocked) {
                 return u.row(u.el('span',{},'配置状态已变更，请先同步最新配置。'),
                     u.btn('同步最新配置',function(){syncSavedState();},'sm primary',{disabled:busy}));

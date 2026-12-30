@@ -480,6 +480,8 @@
                 muted('恢复、清空与打包暂未开放。'));
         }
 
+        u.state.editCron = editCron;
+        u.state.editCore = editCore;
         u.page('update', update);
         u.page('backup', backup);
         u.page('cron', cron);

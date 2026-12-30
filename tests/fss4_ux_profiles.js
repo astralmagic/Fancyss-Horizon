@@ -30,6 +30,7 @@ function open(extra={}) {
     const root=doc.createElement('div');doc.body.appendChild(root);
     const u=UX.create(win,root);
     u.state.nativeAction=spec=>calls.push(spec);
+    u.state.profileTransportSecure=()=>true;
     u.render();
     gets[0].success({result:[saved]});
     function controls(label){return Array.from(doc.querySelectorAll('button')).filter(b=>b.textContent===label);}
@@ -49,6 +50,17 @@ function open(extra={}) {
         assert.equal(u.items().length,0);
     }
     return {win,u,saved,gets,calls,controls,click,field,set,check,doc};
+}
+{
+    const {click,field,set,calls,u,doc}=open();
+    u.state.profileTransportSecure=()=>false;
+    click('新增档案');
+    assert.match(doc.body.textContent,/HTTPS.*WSS/);
+    assert.ok(!field('url'));assert.equal(calls.length,0);
+    click('取消');click('编辑档案');
+    assert.ok(field('url').disabled && field('ua_custom').disabled);
+    set('name','Renamed');click('核对档案');
+    assert.deepEqual(Object.keys(calls[0].params.fields),['name']);
 }
 {
     const {click,field,set,calls,saved,check,gets}=open();
@@ -85,14 +97,24 @@ function open(extra={}) {
     check();
 }
 {
-    const {click,calls,win,check}=open();
+    const {click,calls,win,check,controls,doc}=open();
     const old=JSON.stringify(win.db_fss);
+    assert.equal(controls('删除档案').length,1);
+    assert.match(doc.body.textContent,/仍有绑定节点/);
     click('删除档案');
     const spec=calls[0];
-    assert.equal(spec.params.id,'a1');assert.equal(spec.params.op,'remove');
+    assert.equal(spec.params.id,'b2');assert.equal(spec.params.op,'remove');
     assert.deepEqual(Object.keys(spec.params.fields),[]);
-    assert.match(spec.details.textContent,/保留节点1 个/);
+    assert.match(spec.details.textContent,/关联节点无/);
     assert.equal(JSON.stringify(win.db_fss),old);check();
+}
+{
+    const {win,u,controls}=open();
+    win.db_fss.fss_node_8=b64({_schema:2,_id:'8',_identity:'unique',_source_scope:'profile_b2',_source:'subscribe',type:'0'});
+    u.render();
+    assert.equal(controls('删除档案').length,1);
+    win.db_fss.fss_data_schema='1';u.render();
+    assert.equal(controls('删除档案').length,0);
 }
 for(const other of [{url:''},{schedule:{enabled:true}},{schedule:{}},{version:2}]) {
     const {controls,click,calls}=open({ss_subprof_a1:b64({...first,...other})});
@@ -127,8 +149,8 @@ fss4_br_resolve_safe_path() { printf '%s' "$1"; }
 fss4_path_has_symlink() { return 1; }
 fss4_br_legacy_busy() { return 1; }
 rt_value() { if [ -f "$w/db-$1" ]; then cat "$w/db-$1"; fi; }
-rt_valid_json() { jq -es 'length==1' "$1" >/dev/null; }
 rt_hash() { printf '%s' "$1" | sha256sum | awk '{print $1}'; }
+rt_valid_json() { jq -es 'length==1' "$1" >/dev/null; }
 fss4_br_dbus_key_exists() { [ -f "$w/db-$1" ]; }
 cru() { [ "$1" = l ] && cat "$w/jobs"; }
 dbus() {
@@ -177,6 +199,21 @@ jq '.params.op="remove"|.params.fields={}' "$w/edit" > "$input"
 printf '#ssnodeprof_123456789abc#\n' > "$w/jobs"
 reject active_job
 : > "$w/jobs"
+schema=1
+reject legacy_unknown_owner
+schema=2
+printf 1 > "$w/db-fss_node_order"
+reject missing_inventory
+for record in '{"_profile_id":"123456789abc"}' '{"_source_scope":"profile_123456789abc"}' '{"_source":"subscribe"}'; do
+    printf '%s' "$record" | jq -r '.+{_id:"1",_schema:2}|tojson|@base64' > "$w/db-fss_node_1"
+    reject bound_or_unresolved
+done
+jq -nr '{_schema:2,_id:"1",_source:"subscribe",_profile_id:"a1"}|tojson|@base64' > "$w/db-fss_node_1"
+printf 123456789abc > "$w/db-ss_subprof_ids"
+mv "$w/db-ss_subprof_a1" "$w/other"
+reject final_with_remaining_subscriptions
+mv "$w/other" "$w/db-ss_subprof_a1"
+printf a1,123456789abc > "$w/db-ss_subprof_ids"
 ux_profile_prepare
 [ "$(cat "$w/change-ss_subprof_ids")" = a1 ]
 [ -f "$w/change-ss_subprof_123456789abc" ] && [ ! -s "$w/change-ss_subprof_123456789abc" ]

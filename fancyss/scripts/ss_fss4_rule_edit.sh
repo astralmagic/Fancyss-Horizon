@@ -17,9 +17,10 @@ ux_rule_read() {
 # Validate the inherited chain even when the action only turns on a saved row.
 # Never call startup getters that could silently repair a dangling reference.
 ux_rule_chain() {
-	local id="$1" identity="$2" front="$3" front_identity="$4" depth=0 seen=, next="" data="" current="" kind="" obfs=""
+	local id="$1" identity="$2" front="$3" front_identity="$4" exclude="${5:-}" depth=0 seen=, next="" data="" current="" kind="" obfs=""
 	while [ -n "$id" ] && [ "$id" != NONE ]; do
 		case "$id" in *[!0-9]*|0*) return 1 ;; esac
+		[ "$id" != "$exclude" ] || return 1
 		case "$seen" in *",$id,"*) return 1 ;; esac
 		seen="$seen$id,"
 		depth=$((depth + 1))
@@ -177,7 +178,9 @@ ux_rule_table() {
 				(.ipv6_mode=="node" and (.ipv6_node_id|tostring|node) and (.ipv6_node_identity|ident) and
 				dialer((.ipv6_dialer_node_id // ""|tostring);(.ipv6_dialer_node_identity // ""))));
 		length<=16 and all(.[]; (active|not) or valid) and
-			($fallback!="DIRECT" or any(.[];active)) and
+			# DIRECT uses the first enabled IPv4 proxy as ss_base runtime
+			# context. A deny, direct or IPv6-only rule cannot supply it.
+			($fallback!="DIRECT" or any(.[];active and (.target_node_id|tostring|node))) and
 			([.[]|select(active)|(.target_node_id, (select(.ipv6_mode=="node") | .ipv6_node_id))|tostring|select(node)]|unique|length<=8)
 	' "$w/next-rules" >/dev/null || return 1
 	"$jq" -r '.[] | select(.enabled|tostring|IN("0","false")|not) |

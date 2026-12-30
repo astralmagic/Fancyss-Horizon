@@ -489,7 +489,7 @@
 				u.top('故障转移','',link('检测设置','checks')),
 				box(title('监控模式'),line(ctx.label,ctx.path),tools(
 					choose('关闭',!enabled,function() { change('enable','0'); }),
-					ctx.paused ? tag('已暂停') : choose('只提醒',enabled,function() { change('enable','1'); },failPrefix+'enable')),
+					ctx.paused ? (enabled ? tag('已暂停') : null) : choose('只提醒',enabled,function() { change('enable','1'); },failPrefix+'enable')),
 					line('自动处理','未授权，不自动切换或重启')),
 				ctx.paused ? null : box(title('触发条件 · 满足任意一项'),
 					row(condition('c1'),tools('达到',setting('s1'),'次')),
