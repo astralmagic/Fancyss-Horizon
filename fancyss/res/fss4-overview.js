@@ -171,6 +171,16 @@
             p.rules > 8192 || p.outbounds > p.rules) return null;
         var view = {owner:p.listenerOwner,order:p.order,rules:p.rules,outbounds:p.outbounds,
             sampledAt:p.sampledAt,clientVerified:false,writes:0}, v=p.traffic, s=p.samples;
+        // A DNS receipt is independently verified by the bridge. Never infer
+        // DNS state from Xray listeners, and never turn a read into authority.
+        var dns=p.dnsReceipt;
+        if (dns && revisionId(dns.savedRevision) && revisionId(dns.loadedRevision) &&
+            dns.loadedRevision <= dns.savedRevision && ['1','2'].indexOf(dns.savedPlan) >= 0 &&
+            ['1','2'].indexOf(dns.loadedPlan) >= 0 &&
+            (dns.savedRevision !== dns.loadedRevision || dns.savedPlan === dns.loadedPlan)) {
+            view.dnsReceipt = {savedRevision:dns.savedRevision,loadedRevision:dns.loadedRevision,
+                savedPlan:dns.savedPlan,loadedPlan:dns.loadedPlan};
+        }
         if (p.listenerOwner && p.metrics && revisionId(p.metrics.uptime) && revisionId(p.metrics.rssKiB)) {
             view.metrics = {uptime:p.metrics.uptime,rssKiB:p.metrics.rssKiB};
         }

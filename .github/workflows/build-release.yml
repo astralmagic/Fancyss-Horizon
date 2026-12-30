@@ -34,6 +34,8 @@ jobs:
         run: |
           set -euo pipefail
           sh -n build.sh
+          sh -n fancyss/scripts/ss_fss4_retarget.sh
+          busybox ash -n fancyss/scripts/ss_fss4_retarget.sh
           sh -n scripts/update_geodata_assets.sh
           sh -n fancyss/scripts/ss_base.sh
           sh -n fancyss/scripts/ss_conf.sh
@@ -326,6 +328,7 @@ jobs:
               "shadowsocks/scripts/ss_fss4_bridge.sh",
               "shadowsocks/scripts/ss_fss4_update_read.sh",
               "shadowsocks/scripts/ss_fss4_runtime.sh",
+              "shadowsocks/scripts/ss_fss4_retarget.sh",
               "shadowsocks/scripts/ss_fss4_status_read.sh",
               "shadowsocks/scripts/ss_fss4_control.sh",
               "shadowsocks/scripts/ss_fss4_dig.sh",
@@ -649,6 +652,7 @@ jobs:
               for suite in tasks paths network nodes maintenance tools diagnostics regression; do
                 node "tests/fss4_ux_$suite.js"
               done
+              node tests/fss4_retarget.js
               node tests/proxy_form_save.js
               node tests/node_edit_save.js
               # puppeteer-core is installed ephemerally outside the repo to drive real headless Chrome
@@ -837,11 +841,11 @@ jobs:
           path: ${{ runner.temp }}/m4-candidate.json
           if-no-files-found: error
           retention-days: 7
-      - name: Prepare the opt-in dev.39 HND Full SSH kit from the verified M4 build
+      - name: Prepare the opt-in dev.40 HND Full SSH kit from the verified M4 build
         id: ssh_kit
         run: |
           set -euo pipefail
-          [[ "$(cat fancyss/ss/version)" == 4.0.0-dev.39 ]] || exit 0
+          [[ "$(cat fancyss/ss/version)" == 4.0.0-dev.40 ]] || exit 0
           if ! command -v busybox >/dev/null || ! command -v jq >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y busybox jq
@@ -851,7 +855,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.ssh_kit.outputs.ready == 'yes'
         with:
-          name: fancyss-4.0.0-dev.39-hnd-full-ssh
+          name: fancyss-4.0.0-dev.40-hnd-full-ssh
           path: ${{ runner.temp }}/ssh-beta/
           if-no-files-found: error
           compression-level: 0

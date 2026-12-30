@@ -24,7 +24,7 @@
 			}
 			return result;
 		}
-		function noModule() { return u.note('缺少必要组件，暂时无法核对这些设置。请检查安装包。', 'warn'); }
+		function noModule() { return u.note('组件缺失，请检查安装包。', 'warn'); }
 		function saved(key, def) {
 			var value = u.saved(key, def);
 			return value == null || value === '' ? def : String(value);
@@ -91,7 +91,7 @@
 			var selected = get(PLAN, '1') === target;
 			var key = 'ss_basic_' + k;
 			return u.stack(
-				u.top(title, selected ? '草稿当前选用此方案。测试只针对已加载版本。' : '参数保留，选用后才生效。', action('返回主方案', 'dns', {field:PLAN})),
+				u.top(title, '', action('返回主方案', 'dns', {field:PLAN})),
 				!selected ? u.row(u.tag('未选用', 'warn'), u.btn('选用此方案', function() { selectPlan(target); }, 'ghost')) : null,
 				block(line('解析策略', '', u.select(strategies, current, function(v) {
 					dnsSet(key, v, title + ' 策略', target === '1' ? 'china' : 'smart', function(vv) {
@@ -132,19 +132,19 @@
 				}
 			}));
 			return u.stack(
-				u.top('DNS 方案', '切换主方案会保留另一套参数。测试只使用已加载设置。',
+				u.top('DNS 方案', '',
 					u.btn('仅保存 / 仅应用 DNS', function() { u.dnsReview(); }, 'sm link')),
-				block(line('选择 DNS 主方案', current !== base ? '草稿与已保存不同' : '参数单独保留',
+				block(line('选择 DNS 主方案', current !== base ? '未保存' : '',
 					u.select(selected, current, selectPlan, field(PLAN, '选择 DNS 主方案', {disabled:invalid}))),
 					e('div', {class:'ux-net-status','aria-live':'polite'},
-						'草稿 ' + planName(current), ' · 已保存' + revision(ev.savedRevision) + ' ' + planName(base),
-						ev.dnsPlan ? ' · 已加载' + revision(ev.loadedRevision) + ' ' + planName(String(ev.dnsPlan)) : ' · 加载待核实')),
+						current !== base ? '草稿 ' + planName(current) + ' · ' : '', '已保存' + revision(ev.savedRevision) + ' ' + planName(base),
+						ev.dnsPlan ? ' · 已加载' + revision(ev.loadedRevision) + ' ' + planName(String(ev.dnsPlan)) : ' · 暂无加载回执')),
 				invalid ? u.note('无法识别已保存的主方案，已保留原值。请核对配置。','warn') : null,
 				block(plans.map(function(item) { return selectionRow(item, current); })),
 				block(option('ss_basic_node_ipv4_only','节点域名仅解析 IPv4',
 						'只影响节点及前置域名，不影响字面地址和业务 AAAA。仅有 IPv6 地址的节点将不可用。'),
 					on('ss_basic_node_ipv4_only') !== (saved('ss_basic_node_ipv4_only','0') === '1') ?
-						u.note(saved('ss_basic_enable','0') === '1' ? '更改需要完整重启，本次主方案操作会排除此项。' : '服务停用，预览不会启动服务。','warn') : null,
+						u.note(saved('ss_basic_enable','0') === '1' ? '需重启插件，主方案切换不含此项。' : '服务停用，预览不会启动服务。','warn') : null,
 					option('ss_basic_block_resov','屏蔽 BlockList 域名解析'),
 					option('ss_basic_dns_serverx','替换 dnsmasq（实验性）','开启时自定义内容只读，关闭后恢复。'),
 					option('ss_basic_dns_hijack','DNS 重定向'),
@@ -636,7 +636,7 @@
 			ensureAcl();
 			var vm = preview(), focus = u.params().field;
 			function add() { rowDraft(vm,null,{focus:focus}); }
-			var top = u.top('访问控制','设备例外优先，未列出的设备使用默认规则。',
+			var top = u.top('访问控制','',
 				u.btn('添加例外',add,'primary',field('addTr','添加例外',{disabled:!vm || !vm.ok})));
 			if (!vm || !vm.ok) return u.stack(top,vm ? noModule() : readStatus());
 			function member(item) {
@@ -656,7 +656,7 @@
 			return u.stack(top,
 				seek ? u.row('先选择要修改的设备，或新增例外。',u.btn('从在线设备选择',add,'sm link',{'data-ux-field':focus,'aria-label':'从在线设备选择'})) : null,
 				vm.scopeSummary.invalidRowCount ? u.note('存在待修记录，请先核对，不能按空范围处理。','warn') :
-					u.note('按列表顺序匹配。首次增加与删除最后一条例外时请核对其余设备。'),
+					null,
 				heading('其余设备'),vm.scopeSummary.invalidRowCount ? null : defaultControls(vm),
 				u.row(heading('指定设备例外 · ' + vm.rows.length),u.btn('重新读取',function() { ensureAcl(true); u.render(); },'sm link')),
 				vm.rows.length ? block(vm.rows.map(member)) : small('尚未设置例外。所有设备跟随当前主模式。'),
@@ -666,7 +666,7 @@
 
 		function devices() {
 			ensureAcl();
-			var vm = preview(), title = u.top('设备与网络','先确认哪些请求进入分流，再判断服务规则。',
+			var vm = preview(), title = u.top('设备与网络','',
 				action('检查访问路径','diag',{source:'devices'}));
 			if (!vm || !vm.ok) return u.stack(title,vm ? noModule() : readStatus());
 			var eff = vm.defaultRow.effective, entry = get(INGRESS,'2'), mode = get('ss_basic_mode','7');
@@ -769,7 +769,7 @@
 			}
 			var editors = fields.map(editor);
 			validate();
-			return u.stack(u.top('黑白名单','保留原行和 # 注释。IPv4 前缀 1–32，IPv6 前缀 1–128。',action('检查入口','devices')),
+			return u.stack(u.top('黑白名单','IPv4 /1–32 · IPv6 /1–128',action('检查入口','devices')),
 				heading('优先直连（原白名单）'),u.grid(editors[0],editors[1]),
 				heading('强制代理（原黑名单）'),u.grid(editors[2],editors[3]),problems,
 				u.row(small('点击错误可定位原行。检查路径不修改名单。'),

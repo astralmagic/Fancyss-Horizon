@@ -58,7 +58,8 @@ function setup(route, db={}, extra={}) {
     t.u.set('unrelated','x',{base:'y',label:'服务路径'});
     assert.equal(t.field('ss_basic_time_hour'),null);
     t.set('ss_reboot_check','1');
-    assert.match(t.text(),/未知 · 未使用本机时区代替/);
+    assert.match(t.text(),/未读取路由器时区/);
+    assert.doesNotMatch(t.text(),/已使用本机时区/);
     t.set('ss_reboot_check','2');
     assert.ok(t.field('ss_basic_week'));
     t.set('ss_reboot_check','3');
@@ -80,7 +81,7 @@ function setup(route, db={}, extra={}) {
     assert.match(t.text(),/不会立即重启/);
     t.click('取消');
     t.click('立即重启'); t.click('再次核对影响');
-    assert.match(t.text(),/未取得同版本、已核验的恢复点/);
+    assert.match(t.text(),/没有可用的同版本恢复点/);
     t.click('取消');
     assert.equal(t.u.get('unrelated'),'x');
     t.check();
@@ -104,6 +105,7 @@ function setup(route, db={}, extra={}) {
     const t=setup('update',{ss_basic_rule_update:'0',chnroute_numbers:'5375',chnroute_ips:'2838111'},
         {fss4_legacy_rule_stats:{gfwlist_numbers:'6,742'}});
     assert.match(t.text(),/6,742 条域名/);
+    assert.doesNotMatch(t.text(),/未知|均待独立核实/);
     assert.match(t.text(),/5375 段 · 2838111 个 IP/);
     assert.equal(t.field('ss_basic_rule_update_time'),null);
     t.set('ss_basic_rule_update','1');

@@ -30,6 +30,22 @@ function snapshot(url,state) {
     if (url==='/_api/fss_data' || url==='/_api/fss_node') return fss;
     return null;
 }
+function assertReadOnly(requests) {
+    const methods=[];
+    for (const r of requests) {
+        if (r.method === 'GET') continue;
+        assert.equal(r.method,'POST');
+        assert.equal(r.url,'/_api/');
+        const body=JSON.parse(r.body);
+        assert.deepEqual(Object.keys(body).sort(),['fields','id','method','params']);
+        assert.equal(body.fields,'');
+        assert.equal(body.method,'ss_fss4_bridge.sh');
+        assert.ok(Array.isArray(body.params) && body.params.length===1);
+        assert.ok(['probe','runtime-read'].includes(body.params[0]));
+        methods.push(body.params[0]);
+    }
+    assert.ok(methods.includes('runtime-read'));
+}
 async function run() {
     const output=process.env.FSS4_UX_EVIDENCE_DIR || fs.mkdtempSync(path.join(require('node:os').tmpdir(),'ux4-'));
     fs.mkdirSync(output,{recursive:true});
@@ -87,6 +103,8 @@ async function run() {
                     assert.equal(await p.$$eval('#FormTitle,#apply_button,.fss4-nav-shell',a=>a.length),0);
                     assert.match(await read(),key.endsWith('_lite') ? /Lite/ : /Full/);
                     assert.match(await read(),/新加坡 03 → 东京 02/);
+                    assert.match(await read(),/Xray 运行中/);
+                    assert.match(await read(),/代理 IPv4 正常/);
                     row.layout=await p.evaluate(()=>{
                         const q=s=>document.querySelector(s),rect=s=>q(s).getBoundingClientRect();
                         const rs=[...document.querySelectorAll('.routes .route:not(.head)')];
@@ -110,6 +128,8 @@ async function run() {
                     assert.match(await read(),/台北 05/);assert.match(await count(),/^1 项/);
                     await button('查看变更','.ux-footer');
                     assert.match(await modal(),/Netflix/);
+                    assert.match(await modal(),schema===2 ? /应用分流/ : /去兼容管理编辑/);
+                    assert.doesNotMatch(await modal(),/确认 1 项变更/);
                     assert.match(await modal(),/IPv6 保持/);
                     assert.match(await modal(),/未命中/);
                     await shoot('compare');
@@ -158,7 +178,7 @@ async function run() {
                     assert.match(await count(),/^1 项/);
                     await button('放弃草稿','.ux-footer');await button('确认放弃','.ux-dialog');
                     assert.match(await count(),/没有/);
-                    assert.equal(state.requests.filter(r=>r.method==='POST' && !r.body.includes('"probe"')).length,0,'no business write');
+                    assertReadOnly(state.requests);
                     row.previewWrites=0;
                     Object.assign(state,{workspace:false,longName:true});
                     await p.goto(base+'?fixture=legacy#acl',{waitUntil:'networkidle0'});
@@ -187,7 +207,7 @@ async function run() {
                     assert.match(await modal(),/SS-08/);await shoot('usage');
                     await p.keyboard.press('Escape');
                     assert.match(await read(),/命中 1\/2/);assert.match(await count(),/没有/);
-                    assert.equal(state.requests.filter(r=>r.method==='POST' && !r.body.includes('"probe"')).length,0);
+                    assertReadOnly(state.requests);
                     row.baseline=['dns-return','acl-deeplink','rule-2-to-8','single-filter'];
                     await p.setViewport({width:1280,height:900});await go('home');await shoot('wide');
                     assert.ok(await p.$eval('.ux-panel',e=>e.offsetWidth<=760));
