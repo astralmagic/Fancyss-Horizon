@@ -646,6 +646,9 @@ jobs:
               ;;
             nav-frontend)
               node tests/fss4_nav.js
+              for suite in tasks paths network nodes maintenance tools diagnostics; do
+                node "tests/fss4_ux_$suite.js"
+              done
               node tests/proxy_form_save.js
               node tests/node_edit_save.js
               # puppeteer-core is installed ephemerally outside the repo to drive real headless Chrome
@@ -663,6 +666,10 @@ jobs:
                 FSS4_BROWSER_STRICT=1 \
                 FSS4_NAV_EVIDENCE_DIR="$RUNNER_TEMP/fss4-nav-evidence" \
                 node tests/fss4_nav_browser.js
+              FSS_PUPPETEER_CORE="$RUNNER_TEMP/fss4-nav-e2e/node_modules/puppeteer-core" \
+                FSS_BROWSER="$browser_bin" \
+                FSS4_UX_EVIDENCE_DIR="$RUNNER_TEMP/fss4-nav-evidence/ux" \
+                node tests/fss4_ux_browser.js
               python3 tests/fss4_m0_index.py --json > "$RUNNER_TEMP/fss4-nav-evidence/requirements.json"
               ;;
             roles)

@@ -176,7 +176,7 @@ function buildPreviewHtml(aspText, pkgKey) {
     return html;
 }
 
-function makeServer(getPackages) {
+function makeServer(getPackages, workspaceFixture) {
     const state = {
         schema: 1, migrationNotice: false, mode: '7', enable: true, zeroNodes: false, longName: true, qrcode: true,
         requests: [], seq: 0, serveHtmlDir: null
@@ -197,6 +197,10 @@ function makeServer(getPackages) {
             let parsed = {};
             try { parsed = JSON.parse(body || '{}'); } catch (_) {}
             return json(res, { result: parsed.id || 1 });
+        }
+        if (workspaceFixture && state.workspace) {
+            const snapshot = workspaceFixture(pathOnly, state);
+            if (snapshot) return json(res, {result:[snapshot]});
         }
         if (pathOnly === '/_api/ss') {
             const pkgKey = u.searchParams.get('pkg') || '';
@@ -373,7 +377,7 @@ async function main() {
                 pkgReport.checks.push({ name, pass: true, detail: detail || null });
             };
             let navSeq = 1;
-            const urlFor = (hash, freshTag) => `http://127.0.0.1:${port}/pkg/${key}/Module_shadowsocks.asp${freshTag ? '?navcase=' + encodeURIComponent(freshTag) + '_' + (navSeq++) : ''}${hash || ''}`;
+            const urlFor = (hash, freshTag) => `http://127.0.0.1:${port}/pkg/${key}/Module_shadowsocks.asp?view=classic${freshTag ? '&navcase=' + encodeURIComponent(freshTag) + '_' + (navSeq++) : ''}${hash || ''}`;
 
             // --- Scenario 1: legacy schema 1 + migration notice flag = 1: real init must produce zero POST/migrations. ---
             await setServerCfg(port, { schema: 1, migrationNotice: true, mode: '7', enable: true, zeroNodes: false, longName: true, qrcode: true });
