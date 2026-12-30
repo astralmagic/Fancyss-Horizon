@@ -241,7 +241,7 @@
             });
             if (compatNeeded) actions.push(compat('rules',null,'去兼容管理编辑','ghost'));
             if (hasFail && state.saveFailoverDirect) actions.push(btn('保存故障策略',function(){ state.saveFailoverDirect(); },'primary'));
-            if (all.some(function(i){ return i.key === 'ss_basic_dns_plan'; })) actions.push(btn('应用 DNS',u.dnsReview,'primary'));
+            if (all.some(function(i){ return i.key === 'ss_basic_dns_plan'; })) actions.push(btn(u.evidence().canWriteDns ? '应用 DNS' : '预览 DNS',u.dnsReview,'primary'));
             modal(all.length ? '待应用修改（' + all.length + ' 项）' : '变更预览',stack(
                 compatNeeded ? note('带兼容标记的变更需在兼容管理中保存。') : null,
                 rows.length ? rows : note('没有待处理的更改'),
@@ -291,7 +291,8 @@
             } else {
                 primaryBtn = btn(current === 'home' ? '管理规则' : '方案总览', function () { go(current === 'home' ? 'rules' : 'home'); }, 'ghost');
             }
-            var titleText = count ? count + (applicableCount > 0 ? ' 项待应用' : ' 项草稿') : '当前配置已同步';
+            var titleText = count ? count + (applicableCount > 0 ? ' 项待应用' : ' 项草稿') : pending ? '结果待核对' :
+                state.syncRequired && state.syncRequired() ? '配置待同步' : '当前配置已同步';
             put(footer,[el('div',{},el('strong',{},titleText),
                 subText ? el('div',{class:'sub'},subText) : null),
                 tools(pending && count && state.queryOriginal ? btn('查询原任务', function () { state.queryOriginal(); }, 'sm ghost') : null,
@@ -418,7 +419,7 @@
             navigate(page ? nav.buildHashForPage(page.id,p || {}) : route,false);
         }
         var u = {
-            win:win, state:state, db:db, fss:fss, saved:saved, lite:lite, get:session.get, set:session.set,
+            win:win, state:state, drawFooter:drawFooter, readSnapshot:readSnapshot, db:db, fss:fss, saved:saved, lite:lite, get:session.get, set:session.set,
             pref:pref, setPref:setPref, hasPrefs:hasPrefs, clearPrefs:clearPrefs,
             revert:revert, items:session.items, review:review, el:el, btn:btn, top:top, row:row, grid:grid, stack:stack,
             tools:tools, box:box, tag:tag, field:field, line:line, note:note, link:link, select:select, toggle:toggle,

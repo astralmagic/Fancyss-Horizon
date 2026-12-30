@@ -191,7 +191,7 @@
                 view.traffic.shared = v.shared;
             }
         }
-        var sampleTtl = s && revisionId(s.maxAge) && s.maxAge >= 10 && s.maxAge <= 180 ? s.maxAge : 10;
+        var sampleTtl = s && revisionId(s.maxAge) && s.maxAge >= 10 && s.maxAge <= 150 ? s.maxAge : 10;
         if (p.listenerOwner && s && ['daemon','serve'].indexOf(s.source) >= 0 && revisionId(s.at) &&
             s.at <= p.sampledAt && p.sampledAt-s.at < sampleTtl) {
             view.samples = {source:s.source,at:s.at};

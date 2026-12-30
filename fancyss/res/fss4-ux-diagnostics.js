@@ -185,10 +185,21 @@
 				line('DNS',p.dns),
 				tools(link('访问控制','acl'),link('管理规则','rules'),link('DNS 测试','dig',{source:'diag'})));
 		}
+		var runtimeSlot;
+		state.refreshDiagnosticRuntime = function () {
+			if (!runtimeSlot || !u.win.document.contains(runtimeSlot)) return;
+			runtimeSlot.textContent = '';
+			runtimeSlot.appendChild(runtimeContent());
+		};
 		function liveRuntimeLine() {
+			runtimeSlot = u.el('div', {'aria-live':'polite'}, runtimeContent());
+			return runtimeSlot;
+		}
+		function runtimeContent() {
 			var rt = state.latestRuntime && state.latestRuntime();
 			if (!rt) return line('实时运行态', row(sub('尚未读取'), link('运行详情', 'status')));
-			var text = !rt.owner ? '未确认 Xray 监听' : (rt.order === 'different' ? 'Xray 运行中 · 路由顺序不一致' : 'Xray 运行中 · 路由一致');
+			var text = !rt.owner ? '未确认 Xray 监听' : (rt.order === 'different' ? 'Xray 运行中 · 路由顺序不一致' :
+				(rt.order === 'matched' ? 'Xray 运行中 · 路由一致' : 'Xray 运行中 · 路由未核实'));
 			return line('实时运行态', text + '（' + new Date(rt.sampledAt * 1000).toLocaleTimeString() + '）');
 		}
 		function keyFor(q) {

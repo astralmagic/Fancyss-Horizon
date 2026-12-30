@@ -66,7 +66,7 @@ function fixture(name,enabled=true,settings={}) {
 async function run(){
     {
         const {u,env,click,select,button,doc}=fixture('ux_disabled',false);
-        select('ss_basic_dns_plan','2');click('保存 / 应用 DNS');
+        select('ss_basic_dns_plan','2');click('预览 DNS');
         assert.match(doc.body.textContent,/当前连接未开放直接写入/);
         assert.ok(doc.querySelector('a.ux-compat'));
         assert.equal(button('仅保存主方案'),undefined);

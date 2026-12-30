@@ -50,9 +50,9 @@ fss4_status_after_start() (
 fss4_status_max_age() (
 	dir="$1"
 	ms="$(tr '\000' '\n' < "$dir/cmdline" | awk '
-		/^--interval-ms=/ { sub(/^--interval-ms=/, ""); val=$0; n++ }
-		$0=="--interval-ms" { if (getline>0) { val=$0; n++ } }
-		END { if (n==1 && val ~ /^[0-9]+$/ && val>=1000 && val<=60000) print val }
+		/^--interval-ms=/ { sub(/^--interval-ms=/, ""); val=$0; n++; next }
+		$0=="--interval-ms" { n++; if (getline>0) val=$0; else val="" }
+		END { if (n==1 && val ~ /^[0-9]+$/ && val+0>=1000 && val+0<=60000) print val+0 }
 	')"
 	if [ -n "$ms" ]; then
 		age=$(( (ms / 1000) * 2 + 10 ))

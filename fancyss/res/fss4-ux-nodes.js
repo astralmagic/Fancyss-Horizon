@@ -35,9 +35,11 @@
 		function nodeSignature() {
 			var db = u.db(), fss = u.fss();
 			if (String(fss.fss_data_schema || db.fss_data_schema) === '2') {
-				var order = text(fss.fss_node_order), ids = order ? order.split(',') : [];
-				var parts = ['2', order, text(db.ss_basic_anytls_udp)];
-				for (var i = 0; i < ids.length; i++) parts.push(ids[i] + ':' + text(fss['fss_node_' + ids[i]]));
+				var parts = ['2', text(fss.fss_node_order), text(db.ss_basic_anytls_udp)];
+				// The library also parses unlisted nodes and trims order tokens.
+				Object.keys(fss).forEach(function (k) {
+					if (/^fss_node_[0-9]{1,9}$/.test(k)) parts.push(k + ':' + text(fss[k]));
+				});
 				return parts.join('|');
 			}
 			var s1 = ['1', text(db.ss_basic_anytls_udp)];
