@@ -101,8 +101,7 @@
 			return u.stack(
 				u.top('DNS 方案', '',
 					u.tools(!ev.canWriteDns || current !== base || (ev.canLoadDns && ev.savedRevision !== ev.loadedRevision) ?
-						u.btn(ev.canWriteDns ? '保存 / 应用 DNS' : '预览 DNS', function() { u.dnsReview(); }, current !== base ? 'primary sm' : 'ghost sm') : null,
-						u.compat('dns', null, '编辑详细参数', 'ghost sm'))),
+						u.btn(ev.canWriteDns ? '保存 / 应用 DNS' : '预览 DNS', function() { u.dnsReview(); }, current !== base ? 'primary sm' : 'ghost sm') : null)),
 				block(line('DNS 主方案', ev.canWriteDns ? (current !== base ? '已修改（未应用）' : '') : '仅预览',
 					u.select(selected, current, selectPlan, field(PLAN, '选择 DNS 主方案', {disabled:invalid}))),
 					statusSlot = e('div', {class:'ux-net-status','aria-live':'polite'}, dnsStatus(ev, current, base))),
