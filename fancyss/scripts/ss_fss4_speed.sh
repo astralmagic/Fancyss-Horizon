@@ -95,10 +95,28 @@ sp_owns() {
 		[ "$(sp_pid_generation "$pid")" = "$start" ]
 }
 sp_finish_child() {
-	[ -n "$child" ] && [ -n "$birth" ] && [ "$(sp_pid_generation "$child")" = "$birth" ] &&
+	local n=0 current=""
+	[ -n "$child" ] || return 0
+	# Without a generation witness the child cannot pass the gate. Let it
+	# exit without signalling an unverified PID.
+	: > "$w/cancel-probe"
+	if [ -z "$birth" ] || [ ! -f "$w/start-probe" ]; then
+		wait "$child" 2>/dev/null || :
+		return 0
+	fi
+	# Stop can race the shell -> Xray exec. Never target the shell or a
+	# recycled PID. Recheck both witnesses immediately before each signal.
+	while [ "$(readlink "$root/proc/$child/exe")" != "$binary" ]; do
+		n=$((n+1))
+		[ "$n" -lt 25 ] && [ -d "$root/proc/$child" ] || return 0
+		current="$(sp_pid_generation "$child")"
+		[ -z "$current" ] || [ "$current" = "$birth" ] || return 0
+		usleep 100000 2>/dev/null || sleep 0.1
+	done
+	[ "$(sp_pid_generation "$child")" = "$birth" ] &&
 		[ "$(readlink "$root/proc/$child/exe")" = "$binary" ] || return 0
 	kill "$child" >/dev/null 2>&1 || return 0
-	usleep 100000
+	usleep 100000 2>/dev/null || sleep 0.1
 	if [ "$(sp_pid_generation "$child")" = "$birth" ] && [ "$(readlink "$root/proc/$child/exe")" = "$binary" ]; then
 		kill -9 "$child" >/dev/null 2>&1 || return 0
 	fi
@@ -117,13 +135,25 @@ sp_measure() (
 	ln -s "$binary" "$w/fss4-probe" || exit 1
 	trap 'sp_finish_child' EXIT
 	trap 'exit 1' INT TERM
-	"$w/fss4-probe" run -c "$w/xray.json" 9>&- </dev/null >/dev/null 2>&1 &
+	(
+		# Close inside the child, before any exec. Never let the runner
+		# or writer lock leak into a long-lived probe.
+		exec 6>&- 9>&-
+		while [ ! -f "$w/start-probe" ]; do
+			tries=$((tries+1))
+			[ "$tries" -lt 25 ] && [ ! -f "$w/cancel-probe" ] || exit 1
+			usleep 100000 2>/dev/null || sleep 0.1
+		done
+		[ ! -f "$w/cancel-probe" ] || exit 1
+		exec "$w/fss4-probe" run -c "$w/xray.json"
+	) </dev/null >/dev/null 2>&1 &
 	child=$!
-	birth="$(sp_pid_generation "$child")" && [ -n "$birth" ] || exit 1
+	birth="$(sp_pid_generation "$child")" && [ -n "$birth" ] && sp_active || exit 1
+	: > "$w/start-probe" || exit 1
 	while ! sp_owns "$child" "$birth" "$port"; do
 		tries=$((tries+1))
 		[ "$tries" -lt 25 ] && [ "$(sp_pid_generation "$child")" = "$birth" ] && sp_active || exit 1
-		usleep 100000
+		usleep 100000 2>/dev/null || sleep 0.1
 	done
 	sp_active && [ "$(sp_epoch)" = "$epoch" ] || exit 1
 	# Ignore user curlrc/proxy bypass, reject redirects and non-204 responses.
@@ -136,9 +166,16 @@ sp_measure() (
 
 # The runner never writes without a compare under the same short state lock
 # as stop/clear. Late callbacks cannot resurrect a tombstone or a newer job.
-sp_active() {
+sp_pending() {
 	"$jq" -e --arg rid "$rid" --arg digest "$digest" \
 		'.requestId==$rid and .digest==$digest and .state=="running"' "$task" >/dev/null
+}
+sp_time_left() {
+	local t=""
+	t="$(fss4_br_now_epoch)" && [ "$t" -ge "$started_at" ] && [ $((t-started_at)) -le 120 ]
+}
+sp_active() {
+	sp_pending && sp_time_left
 }
 sp_control_lock() {
 	local n=0
@@ -151,9 +188,12 @@ sp_control_lock() {
 sp_record() (
 	local key="$1" status="$2" ms="$3"
 	exec 7>>"$dir/control" || exit 1
-	sp_control_lock && sp_active || exit 1
+	sp_control_lock && sp_pending || exit 1
+	# A late success must not resurrect a job reported as timed out.
+	if ! sp_time_left; then key=-1; status=failed; ms=null; fi
 	"$jq" -ce --arg state "$status" --argjson i "$key" --argjson ms "$ms" '
-		if $i<0 then .state=$state | .results=[] | .completed=0
+		if $i<0 and $state=="failed" then .state=$state
+		elif $i<0 then .state=$state | .results=[] | .completed=0
 		else select(.completed==$i and .results[$i].status=="waiting") |
 			.results[$i].status=$state | .results[$i].ms=$ms | .completed+=1 |
 			if .completed==.total then .state=(if any(.results[];.status=="ok") then "done" else "failed" end) else . end
@@ -162,7 +202,8 @@ sp_record() (
 sp_worker() (
 	local i=0 id="" status="" ms="" code="" current="" seed="" w=""
 	trap '' HUP
-	trap 'case "$job" in "$dir"/batch.*) rm -rf "$job" ;; esac' EXIT
+	trap 'if sp_pending; then sp_record -1 failed null; fi
+		case "$job" in "$dir"/batch.*) rm -rf "$job" ;; esac' EXIT
 	while [ "$i" -lt "$total" ]; do
 		sp_active || exit 0
 		w="$job/node-$i"
@@ -310,6 +351,7 @@ fss4_speed() (
 	[ "$usable" = 1 ] || sp_fault TOOL_UNAVAILABLE
 	sp_current || sp_fault BUSY
 	now="$(fss4_br_now_epoch)" || sp_fault TOOL_UNAVAILABLE
+	started_at="$now"
 	"$jq" -cs --arg epoch "$epoch" --arg id "$rid" --arg hash "$digest" --argjson at "$now" --arg url "$url" \
 		'{requestId:$id,digest:$hash,epoch:$epoch,state:"running",at:$at,url:$url,total:length,completed:0,results:.}' \
 		"$w/rows" > "$dir/next" || sp_fault TOOL_UNAVAILABLE
@@ -321,7 +363,13 @@ fss4_speed() (
 	# can retain a duplicate lock descriptor for the lifetime of a function.
 	cp "$task" "$w/accepted" || sp_fault STORAGE_READ_ERROR
 	exec 7>&-
-	sp_worker </dev/null >/dev/null 2>&1 &
+	# Redirect permanently inside the background shell. Redirection on a
+	# shell function can keep saved copies of the RPC pipes until it returns.
+	(
+		exec </dev/null >/dev/null 2>&1
+		trap '' HUP
+		sp_worker
+	) &
 	task="$w/accepted"
 	sp_reply
 )

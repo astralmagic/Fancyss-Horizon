@@ -11,6 +11,9 @@ const source=fs.readFileSync('fancyss/scripts/ss_fss4_speed.sh','utf8');
 assert.doesNotMatch(source,/dbus\s+(?:set|remove)|killall|ss_webtest\.sh|ssconfig\.sh|eval\s|--insecure/);
 assert.match(source,/--socks5-hostname "127\.0\.0\.1:\$port"/);
 assert.match(source,/sp_owns "\$child" "\$birth" "\$port"/);
+assert.match(source,/exec 6>&- 9>&-[\s\S]+exec "\$w\/fss4-probe"/);
+assert.match(source,/exec <\/dev\/null >\/dev\/null 2>&1\s+trap '' HUP\s+sp_worker\s+\) &/);
+assert.match(source,/sp_control_lock && sp_pending[\s\S]+if ! sp_time_left; then key=-1; status=failed/);
 if (process.platform!=='linux') {
     console.log('PASS #294 isolation contract, SKIP Linux jq and flock fixtures');
     process.exit(0);
@@ -31,7 +34,7 @@ method="$(jq -r .method "$FSS4_BR_WORK/env.raw")"
 fss4_br_emit_fault() { jq -cn --arg code "$2" '{error:$code}'; }
 fss4_rt_root() { echo "$fixture"; }
 fss4_br_boot_id() { echo fixture-boot; }
-fss4_br_now_epoch() { date +%s; }
+fss4_br_now_epoch() { if [ -f "$fixture/time" ]; then cat "$fixture/time"; else date +%s; fi; }
 fss4_br_check_dir_path() { mkdir -p "$1"; }
 fss4_pick_flock() { which flock; }
 fss4_br_writer_lock() { echo "$fixture/writer"; }
@@ -48,10 +51,19 @@ sp_epoch() { cat "$fixture/epoch"; }
 sp_measure() {
     echo "$1" >> "$fixture/calls"
     t=0
-    while [ -f "$fixture/pause" ] && [ "$t" -lt 100 ]; do sleep 0.05; t=$((t+1)); done
+    while [ -f "$fixture/pause" ]; do
+        if [ "$t" -ge 180 ]; then : > "$fixture/timed-out"; return 1; fi
+        sleep 0.05; t=$((t+1))
+    done
     case "$1" in 2) echo 42 ;; 8) return 2 ;; *) return 1 ;; esac
 }
-fss4_speed
+if [ -f "$fixture/bridge" ]; then
+    # Match fss4_br_rpc: private response file, then emit the WS response.
+    ( fss4_speed ) > "$FSS4_BR_WORK/response" 2>/dev/null || exit 1
+    cat "$FSS4_BR_WORK/response"
+else
+    fss4_speed
+fi
 `;
 function rpc(op,data) {
     write('request/env.raw',JSON.stringify({v:1,kind:'request',method:'speed.'+op,data}));
@@ -65,7 +77,48 @@ function waitUntil(test) {
     for(let i=0;i<80;i++){if(test())return;pause(75);}
     throw new Error('timed out waiting for isolated speed fixture');
 }
+// Exercise the actual launch gate and EXIT handler with a disposable marker
+// process. No probe socket, network access or signals to real PIDs.
+function childProbe(scenario) {
+    const w=file(scenario);
+    fs.mkdirSync(w);
+    fs.writeFileSync(path.join(w,'fixture-probe'),String.raw`#!/bin/sh
+if [ -e "/proc/$$/fd/6" ] || [ -e "/proc/$$/fd/9" ]; then : > "$w/leaked"; fi
+: > "$w/ran"
+`,{mode:0o700});
+    const script=String.raw`
+. ./fancyss/scripts/ss_fss4_speed.sh
+root="$w"; binary="$w/fixture-probe"; url=gstatic; seed=42
+exec 6>>"$w/runner" 9>>"$w/writer"
+sp_outbound() { return 0; }
+sp_source() { return 0; }
+sp_owns() { return 1; }
+sp_pid_generation() {
+    [ "$scenario" != missing ] && [ ! -f "$w/killed" ] || return 1
+    mkdir -p "$w/proc/$1"
+    if [ "$scenario" = recycled ] && [ -f "$w/retry" ]; then echo 7; else echo 42; fi
+}
+sp_active() {
+    [ ! -f "$w/start-probe" ] && return 0
+    n=0
+    while [ ! -f "$w/ran" ] && [ "$n" -lt 80 ]; do n=$((n+1)); sleep 0.025; done
+    return 1
+}
+readlink() {
+    if [ ! -f "$w/retry" ]; then : > "$w/retry"; echo /bin/sh; else echo "$binary"; fi
+}
+kill() { : > "$w/killed"; }
+sp_measure 2
+`;
+    const r=spawnSync('/bin/sh',['-c',script],{env:{...process.env,w,scenario},encoding:'utf8',timeout:7000});
+    assert.equal(r.status,1,scenario+' '+r.stderr);
+    const exists=name=>fs.existsSync(path.join(w,name));
+    assert.equal(exists('leaked'),false,scenario);
+    assert.equal(exists('ran'),scenario!=='missing',scenario);
+    assert.equal(exists('killed'),scenario==='racing',scenario);
+}
 try {
+    for (const scenario of ['missing','racing','recycled']) childProbe(scenario);
     for(const d of ['tmp','koolshare/bin','koolshare/configs/fancyss/node_json_cache','request','txn']) fs.mkdirSync(file(d),{recursive:true});
     for(const b of ['node-tool','curl-fancyss','xray']){
         const k='koolshare/bin/'+b;write(k,'#!/bin/sh\nexit 99\n');fs.chmodSync(file(k),0o700);
@@ -87,6 +140,7 @@ try {
     write('legacy','1');assert.equal(rpc('start',start).error,'BUSY');fs.unlinkSync(file('legacy'));
     write('pause','1');
     const accepted=rpc('start',start);
+    assert.ok(!fs.existsSync(file('timed-out')),'the start response waited for measurement');
     assert.equal(accepted.state,'running',accepted.error);
     assert.equal(accepted.total,2);
     assert.deepEqual(accepted.results.map(row=>row.id),['2','8']);
@@ -107,7 +161,25 @@ try {
     assert.equal(seen.results[0].binding,sha(JSON.stringify(['2','local:n2','local','n2',nodes[0].blob])));
     assert.equal(rpc('clear',first).error,'NOT_FOUND');
     write('epoch','two');assert.equal(rpc('query',second).state,'stale');
-    write('epoch','one');db.fss_node_2='recycled';write('db',JSON.stringify(db));
-    assert.equal(rpc('query',second).state,'stale');assert.deepEqual(rpc('query',second).results,[]);
+    write('epoch','one');
+    waitUntil(()=>!fs.readdirSync(file('tmp/fss4-speed-v1')).some(p=>p.startsWith('batch.')));
+    const late={requestId:'SP_deadline_0123456789'};
+    write('calls','');write('pause','1');write('time','1800000000');write('bridge','1');
+    assert.equal(rpc('start',{...start,...late}).state,'running');
+    assert.ok(!fs.existsSync(file('timed-out')),'the bridge response waited for measurement');
+    waitUntil(()=>fs.readFileSync(file('calls'),'utf8').trim()==='2');
+    assert.equal(rpc('start',{...start,...late}).state,'running');
+    write('time','1800000121');
+    assert.equal(rpc('query',late).state,'failed');
+    fs.unlinkSync(file('pause'));
+    waitUntil(()=>!fs.readdirSync(file('tmp/fss4-speed-v1')).some(p=>p.startsWith('batch.')));
+    write('time','1800000010'); // a corrected clock must not revive the expired job
+    const failed=rpc('query',late);
+    assert.equal(failed.state,'failed');assert.equal(failed.completed,0);
+    assert.ok(failed.results.every(r=>r.ms===null));
+    assert.equal(fs.readFileSync(file('calls'),'utf8').trim(),'2');
+    assert.equal(rpc('start',{...start,...late}).state,'failed');
+    db.fss_node_2='recycled';write('db',JSON.stringify(db));
+    assert.equal(rpc('query',late).state,'stale');assert.deepEqual(rpc('query',late).results,[]);
     console.log('PASS #294 generation, dedup, stop, tombstones, identity, lock contention and stale WAN');
 } finally {fs.rmSync(root,{recursive:true,force:true});}

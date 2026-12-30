@@ -430,7 +430,7 @@
                 if (task.onSuccess) task.onSuccess(r);
                 finish(task,r.state==='saved'?'配置已保存':'已应用，设备回读通过');
                 if (state.observeRoute) state.observeRoute(u.route());
-                if (bridge || dnsEnabled) connect();
+                if (bridge) connect(); else state.checkTransport(u.route());
             }
             u.readSnapshot(win,function(ss,fss){
                 if (task!==pending) return;
