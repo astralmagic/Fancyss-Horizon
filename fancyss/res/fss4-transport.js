@@ -508,6 +508,36 @@
 		}).catch(function() { return null; });
 	}
 
+	// The workbench may expose DNS writes only on an explicit single-field grant.
+	// Legacy defaults used to render a read-only snapshot cannot supply missing proof.
+	function dnsPlanGrant(d, caps, token, transport) {
+		function uint(n) {
+			return typeof n === 'number' && n >= 0 && n <= 9007199254740991 && Math.floor(n) === n;
+		}
+		var epoch = d.epoch, rt = d.runtimeEvidence;
+		if (!token || transport !== 'ws' || !hasCaps(caps, CAP_KEYS) || d.fallbackQueryTransport !== 'http' ||
+			d.durabilityOk !== true || d.legacyLockBusy !== false || d.externalDrift !== false ||
+			d.guardState !== 'unchanged' || typeof d.serviceEnabled !== 'boolean' ||
+			!uint(d.sessionTtlSec) || d.sessionTtlSec < 1 ||
+			!Array.isArray(d.allowedScopes) || d.allowedScopes.length !== 1 || d.allowedScopes[0] !== REAL_WRITE_SCOPE ||
+			d.realWriteScope !== REAL_WRITE_SCOPE || d.field !== REAL_WRITE_FIELD ||
+			(d.dnsBefore !== '1' && d.dnsBefore !== '2') || !isObj(epoch) ||
+			!uint(d.savedRevision) || !uint(d.runEpoch) || !uint(d.wanEpoch) ||
+			!['bootId','resourceDigest','capabilityDigest'].every(function(k) {
+				return typeof d[k] === 'string' && d[k].length > 0 && epoch[k] === d[k];
+			}) || !['wanEpoch','runEpoch','savedRevision','loadedRevision'].every(function(k) {
+				return epoch[k] === d[k];
+			})) return false;
+		if (d.loadedRevision === null) return d.loadedDns === null && rt === null;
+		return uint(d.loadedRevision) && d.loadedRevision <= d.savedRevision &&
+			(d.loadedDns === '1' || d.loadedDns === '2') &&
+			(d.loadedRevision !== d.savedRevision || d.loadedDns === d.dnsBefore) &&
+			isObj(rt) && rt.verified === true && rt.dnsPlan === d.loadedDns &&
+			rt.loadedRevision === d.loadedRevision && rt.savedRevision === d.loadedRevision &&
+			rt.bootId === d.bootId && rt.wanEpoch === d.wanEpoch && rt.runEpoch === d.runEpoch &&
+			rt.udp === 'verified' && rt.tcp === 'verified' && rt.query === 'verified';
+	}
+
 	function probeRouterTransport(opts) {
 		opts = opts || {};
 		return postBridgeApi(['probe'], opts).then(function(httpRes) {
@@ -597,9 +627,10 @@
 				capabilities: caps,
 				hasSessionToken: Boolean(tok),
 				sessionTtlSec: typeof d.sessionTtlSec === 'number' ? d.sessionTtlSec : 300,
-				allowedScopes: Array.isArray(d.allowedScopes) ? d.allowedScopes.slice() : [REAL_WRITE_SCOPE],
-				realWriteScope: REAL_WRITE_SCOPE,
-				field: REAL_WRITE_FIELD,
+				dnsPlanAuthorized: dnsPlanGrant(d, caps, tok, effTransport),
+				allowedScopes: Array.isArray(d.allowedScopes) ? d.allowedScopes.slice() : [],
+				realWriteScope: d.realWriteScope === REAL_WRITE_SCOPE ? REAL_WRITE_SCOPE : null,
+				field: d.field === REAL_WRITE_FIELD ? REAL_WRITE_FIELD : null,
 				savedRevision: typeof d.savedRevision === 'number' ? d.savedRevision : epoch.savedRevision,
 				loadedRevision: d.loadedRevision === null || typeof d.loadedRevision === 'number' ? d.loadedRevision : epoch.loadedRevision,
 				dnsBefore: (d.dnsBefore === '1' || d.dnsBefore === '2') ? d.dnsBefore : '1',

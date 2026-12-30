@@ -286,7 +286,7 @@
                 primaryBtn = btn('查看变更', review, 'primary');
             } else if (pending && state.queryOriginal) {
                 primaryBtn = btn('查询原任务', function () { state.queryOriginal(); }, 'primary');
-            } else if (!count && ev.canWriteDns && ev.savedRevision != null && ev.savedRevision !== ev.loadedRevision) {
+            } else if (!count && ev.canLoadDns && ev.savedRevision != null && ev.savedRevision !== ev.loadedRevision) {
                 primaryBtn = btn('加载已保存 DNS', u.dnsReview, 'primary');
             } else {
                 primaryBtn = btn(current === 'home' ? '管理规则' : '方案总览', function () { go(current === 'home' ? 'rules' : 'home'); }, 'ghost');

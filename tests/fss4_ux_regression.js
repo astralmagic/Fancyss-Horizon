@@ -46,7 +46,8 @@ function fixture(route, opts={}) {
     Latency:'latency',Imports:'imports',Subscribe:'subscribe'})) win['Fss4'+k]=lib(v);
   const bridge={
     probe:async()=>({ok:true,hasSessionToken:true,guardState:opts.guard||'unchanged',
-      dnsBefore:'1',allowedScopes:['dns.plan'],serviceEnabled:true}),
+      dnsBefore:'1',allowedScopes:['dns.plan'],serviceEnabled:true,dnsPlanAuthorized:true,sessionTtlSec:300,
+      savedRevision:12,loadedRevision:12,tools:{ssconfig:true,listenerCheck:true,dnsclient:true}}),
     createDraftSessionOpts:()=>({}),...opts.bridge
   };
   win.Fss4Transport={createRouterTransport:()=>bridge};
