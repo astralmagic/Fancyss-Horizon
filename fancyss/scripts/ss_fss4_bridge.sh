@@ -767,6 +767,7 @@ fss4_br_dbus_set_dns_plan() {
 }
 
 fss4_br_guard_state() {
+	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || { echo unknown; return 0; }
 	local txn="$1" st=""
 	if [ ! -e "${txn}/guard.json" ] && [ ! -L "${txn}/guard.json" ]; then
 		printf 'unchanged\n'
@@ -782,6 +783,7 @@ fss4_br_guard_state() {
 }
 
 fss4_br_guard_blocks() {
+	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || return 0
 	local txn="$1"
 	[ -e "${txn}/guard.json" ] || [ -L "${txn}/guard.json" ]
 }
@@ -4098,7 +4100,7 @@ fss4_br_rpc() (
 	umask 077
 	local method="${1:-}"
 	case "${method}" in
-		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save) ;;
+		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query) ;;
 		*)
 			fss4_br_emit_rpc_frame "$(fss4_br_static_fault "change.preview" "INVALID_REQUEST" "method" "repair")"
 			return 0
@@ -4228,6 +4230,11 @@ fss4_br_rpc() (
 		change.confirm)   fss4_br_change_confirm   "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 		change.query)     fss4_br_change_query     "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 		change.reconcile) fss4_br_change_reconcile "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
+		shunt.preview|shunt.confirm|shunt.query)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && fss4_retarget ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN retarget query null "" "" "" > "$resp_out"
+			fi
+			;;
 		failover.save)    fss4_br_failover_save    "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 	esac
 	local compact=""

@@ -20,7 +20,7 @@ fss4_rt_owner() (
 			if ($2 !~ /^0100007F:/ || $10 !~ /^[1-9][0-9]*$/) bad=1
 			if ($2 ~ /:2765$/) { api=$10; a++ } else { socks=$10; s++ }
 		}
-		END { if (bad || a!=1 || s!=1 || api==s) exit 1; print api, socks }
+		END { if (bad || a!=1 || s!=1 || api==socks) exit 1; print api, socks }
 	' "$proc/net/tcp" "$proc/net/tcp6")" || exit 1
 	for comm in "$proc"/[0-9]*/comm; do
 		[ -r "$comm" ] && IFS= read -r name < "$comm" && [ "$name" = xray ] || continue
