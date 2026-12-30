@@ -13,6 +13,7 @@ const routes = ('ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_s
     'ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node').split(' ');
 function projection(x,action) {
     const s=x.env.readDbus(), keys=action==='preferences'?prefs:action==='order'?['fss_node_order']:
+        action==='checks'?'ss_basic_status_mode ss_basic_interval ss_failover_s5 ss_basic_furl ss_basic_curl'.split(' '):
         routes.concat(s.fss_data_schema==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]);
     return hash(keys.map(k=>(s[k]||'')+'\n').join(''));
 }
@@ -52,6 +53,13 @@ async function run() {
         x.env.writeDbus({...x.env.readDbus(),ss_basic_row:'19'});
         assert.equal((await race.call('confirm')).error,'STALE_RULES');
         assert.equal(x.env.readDbus().ss_basic_row,'19');
+        const check=op(x,'checks',{ss_basic_interval:'4',ss_basic_furl:'http://cp.cloudflare.com'});
+        await check.preview();
+        assert.equal((await check.call('confirm')).state,'saved');
+        assert.equal(x.env.readDbus().ss_basic_interval,'4');
+        for (const payload of [{ss_basic_enable:'0'},{ss_basic_curl:'http://example.invalid'},{ss_basic_interval:'6'},{}]) {
+            assert.equal((await op(x,'checks',payload).call('preview')).error,'INVALID_REQUEST');
+        }
         if(schema===2){
             const db=x.env.readDbus();
             const binding=hash(['1','2','3'].map(id=>hash(db['fss_node_'+id])).join(','));

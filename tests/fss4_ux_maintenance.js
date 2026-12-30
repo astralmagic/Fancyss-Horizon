@@ -56,27 +56,86 @@ function setup(route, db={}, extra={}) {
 {
     const t=setup('cron',{ss_reboot_check:'1',ss_basic_time_min:'30',ss_basic_time_hour:'4',
         ss_basic_custom:C.encodeCustomHoursField('5,9,23')});
+    let spec;
+    t.u.state.nativeAction=s=>{spec=s;};
     t.u.set('unrelated','x',{base:'y',label:'服务路径'});
-    assert.equal(t.field('ss_reboot_check'),null,'cron must be read-only under Scheme A');
     assert.match(t.text(),/未读取路由器时区/);
-    assert.doesNotMatch(t.text(),/已使用本机时区/);
-    assert.ok(t.doc.querySelector('a.ux-compat'));
+    assert.match(t.text(),/等待插件启用/);
+    assert.doesNotMatch(t.text(),/已使用本机时区|立即重启插件/);
+    assert.equal(t.doc.querySelector('a.ux-compat'),null);
+    t.click('修改计划');
+    t.set('ss_reboot_check','5');
+    assert.equal(t.field('ss_basic_custom').value,'5,9,23');
+    t.set('ss_basic_custom','1,1');
+    t.click('保存计划');
+    assert.equal(spec,undefined);
+    assert.match(t.text(),/重复/);
+    t.set('ss_basic_custom','9,1');
+    t.click('保存计划');
+    assert.equal(spec.action,'schedule');
+    assert.deepEqual({...spec.params},{ss_reboot_check:'5',ss_basic_time_min:'30',ss_basic_custom:'1,9'});
+    assert.match(spec.details.textContent,/插件启用后/);
+    t.click('取消');
     assert.equal(t.u.get('unrelated'),'x');
     t.check();
 }
 {
-    const t=setup('cron',{ss_reboot_check:'1',ss_basic_time_min:'30',ss_basic_time_hour:'4'},{time_zone:'CST-8'});
+    const t=setup('cron',{ss_basic_enable:'1',ss_reboot_check:'1',ss_basic_time_min:'30',ss_basic_time_hour:'4'},{time_zone:'CST-8'});
+    let spec;
+    t.u.state.nativeAction=s=>{spec=s;};
     assert.match(t.text(),/CST-8/);
-    assert.match(t.text(),/下一次执行\d{4}-\d+-\d+ 04:30/);
+    assert.match(t.text(),/预计下次执行\d{4}-\d+-\d+ 04:30/);
+    t.click('立即重启插件');
+    assert.equal(spec.action,'restart');
+    assert.deepEqual({...spec.params},{});
+    t.click('修改计划');
+    t.set('ss_reboot_check','3');
+    t.set('ss_basic_day','31');
+    t.click('保存计划');
+    assert.match(spec.details.textContent,/短月/);
+    assert.equal(C.buildCronExpression(spec.params).expression,'30 4 31 * *');
+    t.set('ss_reboot_check','4');
+    t.set('ss_basic_inter_pre','2');
+    t.set('ss_basic_inter_hour','7');
+    t.click('保存计划');
+    assert.deepEqual({...spec.params},{ss_reboot_check:'4',ss_basic_inter_pre:'2',ss_basic_inter_hour:'7'});
+    t.set('ss_reboot_check','0');
+    t.click('保存计划');
+    assert.deepEqual({...spec.params},{ss_reboot_check:'0'});
     t.check();
 }
 {
-    const t=setup('core',{ss_basic_nonetcheck:'1',ss_basic_shunt_hot_reload:'1'});
-    assert.match(t.text(),/1 \/ 4/);
-    assert.ok(t.doc.querySelector('a.ux-compat'));
-    for (const k of C.INTERNAL_OPT_KEYS) assert.equal(t.field(k),null);
+    const t=setup('core',{ss_basic_nonetcheck:'1',ss_basic_shunt_unified:'1'},{PKG_TYPE:'lite',PKG_ARCH:'hnd'});
+    let spec;
+    t.u.state.nativeAction=s=>{spec=s;};
+    assert.equal(t.doc.querySelector('a.ux-compat'),null);
+    t.click('修改设置');
+    assert.match(t.text(),/统一出口需完整重启/);
+    for (const k of [...C.INTERNAL_OPT_KEYS,'ss_basic_mcore','ss_basic_shunt_hot_reload']) assert.equal(t.field(k),null);
+    t.set('ss_basic_tfo',true);
+    t.set('ss_basic_tfo',false);
+    t.click('保存设置');
+    assert.equal(spec,undefined);
+    t.set('ss_basic_nonetcheck',false);
+    t.set('ss_basic_noruncheck',true);
+    t.click('保存设置');
+    assert.equal(spec.action,'performance');
+    assert.deepEqual({...spec.params},{ss_basic_nonetcheck:'0',ss_basic_noruncheck:'1'});
+    assert.match(spec.details.textContent,/下次启动生效/);
+    assert.match(spec.details.textContent,/延迟发现/);
     assert.equal(t.u.items().length,0);
     t.check();
+}
+{
+    const t=setup('core',{ss_basic_enable:'1'},{PKG_TYPE:'full',PKG_ARCH:'hnd_v8'});
+    t.u.state.nativeAction=()=>assert.fail('stale modal submitted');
+    t.click('修改设置');
+    for (const key of C.CORE_PREF_FIELDS) assert.ok(t.field(key),key);
+    t.set('ss_basic_mcore',true);
+    t.win.db_ss.ss_basic_mode='2';
+    t.click('保存设置');
+    assert.match(t.text(),/配置已变化/);
+    t.click('取消');
 }
 {
     const t=setup('update',{ss_basic_rule_update:'0',chnroute_numbers:'5375',chnroute_ips:'2838111'},
@@ -90,7 +149,7 @@ function setup(route, db={}, extra={}) {
 }
 {
     const t=setup('backup');
-    assert.ok(t.doc.querySelectorAll('a.ux-compat').length>=2,'export and clear should link directly to classic');
+    assert.equal(t.doc.querySelectorAll('a.ux-compat').length,0,'no classic fallback or unverified restore');
     t.file('not a configuration'); t.click('核对备份文件');
     assert.match(t.text(),/无法读取备份/);
     t.click('取消');
@@ -109,7 +168,7 @@ function setup(route, db={}, extra={}) {
     checksum.value='';
     t.click('核对备份文件');
     assert.match(t.text(),/备份文件核对结果/);
-    assert.match(t.text(),/去兼容管理执行恢复/);
+    assert.match(t.text(),/仅本地预检/);
     assert.doesNotMatch(t.text(),/仅建立恢复草稿/);
     assert.equal(t.u.items().length,1,'backup inspection must not create fake restore drafts');
     assert.doesNotMatch(t.text()+JSON.stringify(t.u.items()),new RegExp(testSecret));
@@ -134,4 +193,4 @@ function setup(route, db={}, extra={}) {
     assert.equal(t.u.items().length,0);
     t.check();
 }
-console.log('UX-G4 · read-only maintenance summaries and isolated backup inspector passed · no configuration writes');
+console.log('UX-G4 · native schedule, restart and performance previews, isolated backup inspector passed');

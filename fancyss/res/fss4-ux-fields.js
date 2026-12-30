@@ -415,7 +415,6 @@
                 if (k==='block_webrtc_node' && val('block_webrtc_action')!=='proxy') return '仅转发时选择节点';
             }
             if (p==='defaults' && ['ss_online_links','ss_adv_sub'].indexOf(k)<0) {
-                if (val('ss_adv_sub')!=='1') return '先展开高级订阅设置';
                 if (/^node_update_(day|hr)$/.test(k) && val('node_update')!=='1') return '先开启自动订阅';
             }
             if (p==='fail') {
@@ -452,7 +451,7 @@
             }
             function change(next) {
                 u.set(k,String(next),{base:base,label:f.n,page:f.p,secret:secret,describe:describe});
-                if (f.t==='select' || f.t==='checkbox') u.render();
+                if (f.t==='select' || f.t==='checkbox' || f.p==='defaults') { u.render(); u.focus('ux-'+k); }
             }
             var c;
             if (f.t==='checkbox') {

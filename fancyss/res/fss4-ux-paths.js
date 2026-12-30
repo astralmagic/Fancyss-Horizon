@@ -1051,7 +1051,7 @@
                 return line(sp.name, row(sub(txt),
                     caps.v6 ? btn('更换出口', function () { ruleEditor(r.id); }, 'sm link', {'aria-label': '编辑 ' + sp.name}) : null));
             });
-            return stack(u.top('IPv6', '', u.compat('dual', null, '在兼容管理中修改 IPv6', 'ghost sm')),
+            return stack(u.state.familyPage ? u.state.familyPage('dual') : u.top('IPv6', '', u.compat('dual', null, '在兼容管理中修改 IPv6', 'ghost sm')),
                 box(line('IPv6 代理', enabled ? u.tag('已开启', 'ok') : u.tag('已关闭')),
                     enabled ? line('全局 IPv6 出口', label(globalModes, global.mode) + (global.mode === 'node' ? ' · ' + nodeName(saved, global.node) : '')) : null,
                     enabled && global.mode !== 'follow' ? line('继承分支优先级', label(priorities, saved.policy6)) : null,

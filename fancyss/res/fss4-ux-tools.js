@@ -93,9 +93,36 @@
                     function(v){policy=v;paint();},{'aria-label':'推荐动作'}),u.toggle('只看已用',usedOnly,function(v){usedOnly=v;paint();})),list);
         }
         function defaults() {
-            return u.stack(u.top('订阅默认值','已保存设置',u.compat('defaults',null,'在兼容管理中修改','primary sm')),
-                u.readonlyForm('defaults'),
-                u.tools(u.link('订阅档案','profiles'),u.compat('defaults',null,'同步或批量管理节点','ghost')));
+            var profiles=!!String(u.saved('ss_subprof_ids','')).trim(), omit=['ss_online_links'];
+            var schedule=['ss_basic_node_update','ss_basic_node_update_day','ss_basic_node_update_hr'];
+            if (profiles) omit=omit.concat(schedule);
+            var edits=u.items().filter(function(x){return x.page==='defaults' && omit.indexOf(x.key)===-1;});
+            function reset(){
+                edits.forEach(function(x){if (u.get(x.key)===x.value) u.revert(x.key);});
+            }
+            function save(){
+                var patch={}, rows=[], invalid=false, timed=false;
+                edits.forEach(function(x){
+                    if (/^ss_basic_hy2_(up|dl)_speed$/.test(x.key) && !/^(?:[1-9][0-9]{0,5})?$/.test(x.value))
+                        invalid='速率应留空或填写正整数，最多六位。';
+                    if (/^ss_basic_(include|exclude)$/.test(x.key) &&
+                        (x.value.length>300 || /[\x00-\x1f\x7f]|:\/\//.test(x.value))) invalid='关键词限 300 字，不能包含链接或控制符。';
+                    if (schedule.indexOf(x.key)!==-1) timed=true;
+                    patch[x.key]=x.value;
+                    rows.push(u.line(x.label, (x.describe?x.describe(x.base):x.base)+' → '+(x.describe?x.describe(x.value):x.value)));
+                });
+                if (invalid) return u.toast(invalid);
+                if (timed && u.get(schedule[0],u.saved(schedule[0],'0'))==='1') {
+                    schedule.forEach(function(k,i){patch[k]=String(u.get(k,u.saved(k,['1','6','3'][i])));});
+                }
+                return s.nativeAction({action:'subDefaults',title:'保存订阅默认值',label:'确认保存',params:patch,
+                    details:u.stack(rows,patch.ss_basic_sub_ai==='1'?u.note('允许不安全连接会跳过证书校验。','warn'):null,
+                        u.note(timed?'同时核对订阅计划，不立即更新。':'不覆盖已有档案，不立即更新。')),onSuccess:reset});
+            }
+            return u.stack(u.top('订阅默认值','',u.link('订阅档案','profiles')),
+                u.form('defaults',{omit:omit}),
+                u.row(u.btn('撤销修改',function(){reset();u.render();},'ghost',{disabled:!edits.length}),
+                    u.btn('保存订阅默认值',save,'primary',{disabled:!edits.length || !s.nativeAction})));
         }
         // Browser overrides are independent of the router defaults and of the business order.
         function prefs() {
@@ -150,6 +177,7 @@
                 s.orderControl ? s.orderControl() : null);
         }
         function rtc() {
+            if (s.familyPage) return s.familyPage('rtc');
             var proxy=String(u.saved('ss_basic_block_webrtc_action','reject'))==='proxy';
             var target=String(u.saved('ss_basic_block_webrtc_node',''));
             var enabled=String(u.saved('ss_basic_block_webrtc','0'))==='1';

@@ -1,0 +1,275 @@
+#!/bin/sh
+# Sourced by workspace.preview/confirm under the writer lock. Only stage
+# a complete new local record or a patch against an exact, unused old one.
+# The private work directory is the only place decoded credentials may go.
+ux_local_unreferenced() {
+	local id="$1" key="" value="" identity=""
+	identity="$("$jq" -er ._identity "$w/local-node")" && [ -n "$identity" ] || return 1
+	for key in fss_node_current ssconf_basic_node ss_basic_shunt_default_node \
+		ss_basic_shunt_default_dialer_node ss_basic_proxy_ipv6_node \
+		fss_node_failover_backup ss_failover_s4_3 ss_basic_block_webrtc_node; do
+		value="$(rt_value "$key")" && [ "$value" != "$id" ] || return 1
+	done
+	for key in fss_node_current_identity fss_current_node_identity ss_basic_shunt_default_node_identity \
+		ss_basic_shunt_default_dialer_node_identity ss_basic_proxy_ipv6_node_identity \
+		fss_node_failover_identity fss_failover_node_identity ss_basic_block_webrtc_node_identity; do
+		value="$(rt_value "$key")" && [ "$value" != "$identity" ] || return 1
+	done
+	value="$(rt_value ss_basic_shunt_rules)" || return 1
+	if [ -n "$value" ]; then
+		printf '%s' "$value" | "$jq" -Rjer '@base64d' > "$w/local-rules" 2>/dev/null &&
+			rt_valid_json "$w/local-rules" &&
+			"$jq" -e --arg id "$id" --slurpfile candidate "$w/local-node" 'type=="array" and all(.[];type=="object" and
+				all((.target_node_id,.dialer_node_id,.ipv6_node_id,.ipv6_dialer_node_id); tostring!=$id) and
+				all((.target_node_identity,.dialer_node_identity,.ipv6_node_identity,.ipv6_dialer_node_identity);
+					. != $candidate[0]._identity))' \
+				"$w/local-rules" >/dev/null 2>&1 || return 1
+	fi
+}
+
+ux_local_build() {
+	# Validate the merged document as well as the per-protocol patch.
+	# Server-owned metadata, omitted passwords and unrelated fields survive
+	# edits. A caller cannot provide the identity or a raw node.
+	"$jq" -ceS --arg edition "$edition" --arg identity "$1" --slurpfile old "$w/local-old" '
+		def clean: type=="string" and utf8bytelength<=1024 and (test("[[:cntrl:]]")|not);
+		def nonempty: clean and test("[^[:space:]]");
+		def host: nonempty and length<=253 and test("^[[:alnum:]_.:-]+\\z");
+		def port: clean and test("^[1-9][0-9]{0,4}\\z") and tonumber<=65535;
+		def flag: tostring|IN("","0","1");
+		def uuid: nonempty and test("^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\\z");
+		def allowed($more): ((keys - (["type","name","mode"]+$more))|length)==0;
+		def patch:
+			if .type=="4" then allowed(["server","port","xray_uuid","xray_encryption","xray_flow","xray_network",
+				"xray_headtype_tcp","xray_headtype_kcp","xray_headtype_quic","xray_grpc_mode","xray_grpc_authority",
+				"xray_xhttp_mode","xray_network_host","xray_network_path","xray_kcp_seed","xray_network_security",
+				"xray_network_security_ai","xray_pcs","xray_vcn","xray_network_security_alpn_h3",
+				"xray_network_security_alpn_h2","xray_network_security_alpn_http","xray_fingerprint",
+				"xray_network_security_sni","xray_publickey","xray_shortid","xray_spiderx"])
+			elif .type=="0" then allowed(["server","port","password","method","ss_obfs","ss_obfs_host"])
+			elif .type=="1" then allowed(["server","port","password","method","rss_protocol","rss_protocol_param","rss_obfs","rss_obfs_param"])
+			elif .type=="3" then allowed(["server","port","v2ray_uuid","v2ray_alterid","v2ray_security","v2ray_network",
+				"v2ray_headtype_tcp","v2ray_headtype_kcp","v2ray_headtype_quic","v2ray_grpc_mode","v2ray_grpc_authority",
+				"v2ray_network_host","v2ray_network_path","v2ray_kcp_seed","v2ray_network_security","v2ray_network_security_ai",
+				"v2ray_network_security_alpn_h2","v2ray_network_security_alpn_http","v2ray_network_security_sni",
+				"v2ray_mux_enable","v2ray_mux_concurrency"])
+			elif .type=="5" then allowed(["server","port","trojan_uuid","trojan_ai","trojan_pcs","trojan_vcn","trojan_sni","trojan_tfo"])
+			elif .type=="6" and $edition=="full" then allowed(["naive_prot","naive_server","naive_port","naive_user","naive_pass"])
+			elif .type=="7" and $edition=="full" then allowed(["tuic_server","tuic_uuid","tuic_password","tuic_alpn",
+				"tuic_congestion_control","tuic_udp_relay_mode","tuic_skip_cert_verify"])
+			elif .type=="8" then allowed(["hy2_server","hy2_port","hy2_pass","hy2_up","hy2_dl","hy2_tfo","hy2_obfs",
+				"hy2_obfs_pass","hy2_sni","hy2_ai","hy2_pcs","hy2_vcn","hy2_cg"])
+			elif .type=="9" and $edition=="full" then allowed(["anytls_server","anytls_port","anytls_pass","anytls_sni","anytls_ai"])
+			else false end;
+		def vmess:
+			(.v2ray_uuid|uuid) and (.v2ray_alterid // "0"|test("^[0-9]{1,5}\\z") and tonumber<=65535) and
+			(.v2ray_security|IN("auto","none","aes-128-cfb","aes-128-gcm","chacha20-poly1305","zero")) and
+			(.v2ray_network|IN("tcp","kcp","ws","h2","quic","grpc","httpupgrade")) and
+			(.v2ray_headtype_tcp // ""|IN("","none","http")) and
+			all((.v2ray_headtype_kcp,.v2ray_headtype_quic); .==null or IN("","none","srtp","utp","wechat-video","dtls","wireguard")) and
+			(.v2ray_grpc_mode // ""|IN("","gun","multi")) and (.v2ray_network_security|IN("none","tls")) and
+			(.v2ray_mux_concurrency // ""|test("^(|-1|[1-9][0-9]{0,3})\\z"));
+		def vless:
+			(.xray_uuid|uuid) and
+			(.xray_encryption // "none"|test("^[A-Za-z0-9_.=-]+\\z")) and
+			(.xray_flow // ""|test("^(|xtls-rprx-(vision|origin|direct|splice)(-udp443)?)\\z")) and
+			(.xray_network|IN("tcp","kcp","ws","h2","quic","grpc","httpupgrade","xhttp")) and
+			(.xray_headtype_tcp // ""|IN("","none","http")) and
+			all((.xray_headtype_kcp,.xray_headtype_quic); .==null or IN("","none","srtp","utp","wechat-video","dtls","wireguard")) and
+			(.xray_grpc_mode // ""|IN("","gun","multi")) and
+			(.xray_network!="xhttp" or (.xray_xhttp_mode // "auto"|IN("auto","packet-up","stream-up","stream-one"))) and
+			(.xray_network_security|IN("none","tls","reality")) and
+			(.xray_fingerprint // ""|IN("","chrome","firefox","safari","ios","android","edge","360","qq","random","randomized")) and
+			(.xray_network_security!="reality" or
+				((.xray_publickey|nonempty and test("^[a-zA-Z0-9_-]{43}=?\\z")) and
+				(.xray_shortid // ""|test("^([a-fA-F0-9]{2}){0,8}\\z")))) and
+			((.xray_network_security_alpn_h3|tostring)!="1" or
+				((.xray_network_security_alpn_h2|tostring)!="1" and (.xray_network_security_alpn_http|tostring)!="1"));
+		def ss:
+			(.password|nonempty) and
+			(.method|test("^(none|rc4(-md5(-6)?)?|(aes|camellia)-(128|192|256)-(gcm|cfb|ctr)|(bf|cast5|idea|rc2|seed)-cfb|salsa20|chacha20(-ietf)?|x?chacha20-ietf-poly1305|plain|2022-blake3-(aes-(128|256)-gcm|chacha20-poly1305))\\z")) and
+			(if .type=="0" then (.ss_obfs // "0"|IN("0","http","tls"))
+			else (.rss_protocol|test("^(origin|verify_(simple|sha1)|auth_(sha1(_v[24])?|aes128_(md5|sha1)|chain_[a-f]))\\z")) and
+				(.rss_obfs|IN("plain","http_simple","http_post","tls1.2_ticket_auth")) end);
+		def relay:
+			type=="object" and ((keys-["server","uuid","password","alpn","congestion_control","udp_relay_mode","skip_cert_verify"])|length)==0 and
+			(.server|nonempty and length<=260 and test("^(\\[[a-fA-F0-9:]+\\]|[a-zA-Z0-9_.-]+):[1-9][0-9]{0,4}\\z") and
+				(split(":")|last|port)) and
+			(.uuid|uuid) and (.password|nonempty) and
+			((has("alpn")|not) or (.alpn|type=="array" and length>0 and length<=8 and all(.[];test("^[a-zA-Z0-9./_-]{1,32}\\z")))) and
+			(.congestion_control // "bbr"|IN("bbr","cubic","new_reno")) and
+			(.udp_relay_mode // "native"|IN("native","quic")) and
+			((has("skip_cert_verify")|not) or (.skip_cert_verify|type=="boolean"));
+		def build_tuic($doc):
+			. as $f |
+			(if $doc.tuic_json==null then {} else
+				$doc.tuic_json|fromjson|select(keys==["relay"] and (.relay|relay))|.relay
+			end) as $prior |
+			(reduce ($f|to_entries[]|select(.key|startswith("tuic_"))) as $item ($prior;
+				($item.key|ltrimstr("tuic_")) as $key |
+				if $item.value=="" then del(.[$key])
+				elif $key=="alpn" then .alpn=($item.value|split(","))
+				elif $key=="skip_cert_verify" then .skip_cert_verify=($item.value=="1")
+				else .[$key]=$item.value end)) |
+			select(relay) | . as $r | ($f|with_entries(select(.key|startswith("tuic_")|not))) + {tuic_json:({relay:$r}|tojson)};
+		def valid:
+			(.name|nonempty and length<=128) and (.mode|tostring|IN("1","2","3","5")) and
+			(if .type=="8" then (.hy2_server|host) and (.hy2_port|port) and (.hy2_pass|nonempty) and
+				(.hy2_obfs // "0"|IN("0","1")) and (.hy2_obfs!="1" or (.hy2_obfs_pass|nonempty)) and
+				(.hy2_cg // "brutal"|IN("reno","bbr","brutal","force-brutal")) and
+				all((.hy2_up,.hy2_dl); .==null or test("^[0-9]{0,8}\\z"))
+			elif .type=="9" then (.anytls_server|host) and (.anytls_port|port) and (.anytls_pass|nonempty)
+			elif .type=="6" then (.naive_server|host) and (.naive_port|port) and (.naive_user|nonempty) and
+				(.naive_pass|nonempty) and (.naive_prot|IN("https","quic"))
+			elif .type=="7" then (.tuic_json|fromjson|.relay|relay)
+			else (.server|host) and (.port|port) and
+				(if .type=="4" then vless
+				elif .type=="3" then vmess
+				elif .type=="5" then (.trojan_uuid|nonempty)
+				else ss end) end);
+		.params as $p | $p.fields as $raw | ($p.at|tonumber) as $at |
+		select(($raw|patch) and all($raw[];clean) and
+			all($raw|to_entries[]|select(.key|test("(_uuid|_pass|password|_publickey|_shortid|naive_user|rss_protocol_param)$"));
+				.value|test("^(\\*{3,}|•{3,})\\z|\\[redacted\\]";"i")|not) and
+			all($raw|to_entries[]|select(.key|test("(_ai|_tfo|_mux_enable|_skip_cert_verify|_alpn_(h2|h3|http))$")); .value|flag)) |
+		($raw | if .type=="7" then build_tuic($old[0]) else . end) as $fields |
+		(if $p.before=="" then
+			{_schema:2,_id:$p.id,_rev:1,_identity:$identity,_b64_mode:"raw",_source:"manual",
+				_source_scope:"local",_airport_identity:"local",_source_url_hash:"",_created_at:$at}
+		else $old[0] |
+			select((._schema|tostring)=="2" and (._id|tostring)==$p.id and (._identity|nonempty)
+				and ._b64_mode=="raw" and (._source // ""|IN("","local","manual"))
+				and (._source_scope // "local")=="local" and (._airport_identity // "local")=="local"
+				and (._profile_id // "")=="" and (._source_url_hash // "")==""
+				and (._dialer_proxy // "")=="" and (._clash_dialer_proxy_raw // "")==""
+				and (.xray_use_json|tostring)!="1" and (.xray_xhttp_extra // "")=="" and (.xray_prot // ""|IN("","vless"))
+				and (.v2ray_use_json|tostring)!="1"
+				and (.type|tostring)==$fields.type and .!=(.+$fields)) |
+			._rev=((._rev // 0|tonumber)+1)
+		end) + $fields + {_updated_at:$at} | select(valid) |
+		select($fields.xray_network_security_alpn_h3!="1" or (.xray_network=="xhttp" and .xray_network_security=="tls")) |
+		if .type=="4" then .xray_prot="vless" | .xray_use_json="0"
+		elif .type=="3" then .v2ray_use_json="0" else . end
+	' "$input" > "$w/local-node" 2>/dev/null
+}
+
+ux_local_prepare() {
+	local id="" before="" current="" identity="" order="" next="" item="" blob="" max=0
+	[ "$schema" = 2 ] || return 1
+	"$jq" -e '.params|type=="object" and keys==["at","before","fields","id"] and
+		(.id|type=="string" and test("^[1-9][0-9]{0,8}\\z")) and
+		(.at|type=="string" and test("^[1-9][0-9]{12}\\z")) and
+		(.before|type=="string" and test("^(|[0-9a-f]{64})\\z")) and (.fields|type=="object")' \
+		"$input" >/dev/null 2>&1 || return 1
+	id="$("$jq" -er .params.id "$input")" || return 1
+	before="$("$jq" -er .params.before "$input")" || return 1
+	order="$(rt_value fss_node_order)" && next="$(rt_value fss_node_next_id)" || return 1
+	case "$order" in *[!0-9,]*) return 1 ;; esac
+	[ -z "$order" ] || printf '%s\n' "$order" | "$jq" -Re 'split(",")|length<=512 and length==(unique|length) and
+		all(.[];test("^[1-9][0-9]{0,8}\\z"))' >/dev/null || return 1
+	current="$(rt_value "fss_node_$id")" || return 1
+	if [ -n "$before" ]; then
+		case ",$order," in *",$id,"*) ;; *) return 1 ;; esac
+		[ -n "$current" ] && [ "$(rt_hash "$current")" = "$before" ] || return 1
+		printf '%s' "$current" | "$jq" -Rjer '@base64d' > "$w/local-old" 2>/dev/null &&
+			rt_valid_json "$w/local-old" || return 1
+		if "$jq" -e '(.type|tostring)=="7"' "$w/local-old" >/dev/null; then
+			"$jq" -er '.tuic_json|select(type=="string")' "$w/local-old" > "$w/local-tuic" 2>/dev/null &&
+				rt_valid_json "$w/local-tuic" || return 1
+		fi
+	else
+		[ -z "$current" ] && [ "$id" -lt 999999999 ] || return 1
+		if fss4_br_dbus_key_exists "fss_node_$id"; then return 1; fi
+		for item in $(printf '%s' "$order" | tr ',' ' '); do
+			[ "$item" -le "$max" ] || max="$item"
+		done
+		case "$next" in ""|0) next=$((max + 1)) ;; esac
+		[ "$id" = "$next" ] && [ "$id" -gt "$max" ] || return 1
+		identity="$(rt_hash "$rid:$id")" && [ -n "$identity" ] || return 1
+		identity="local_$identity"
+		printf '{}' > "$w/local-old" || return 1
+	fi
+	ux_local_build "$identity" && ux_local_unreferenced "$id" || return 1
+	# Refuse a collision, a duplicate connection, or a node already used by
+	# another node as its dialer. Never include a raw blob in process argv.
+	: > "$w/local-others" || return 1
+	for item in $(printf '%s' "$order" | tr ',' ' '); do
+		[ "$item" != "$id" ] || continue
+		blob="$(rt_value "fss_node_$item")" && [ -n "$blob" ] || return 1
+		printf '%s %s\n' "$item" "$blob" >> "$w/local-others" || return 1
+	done
+	"$jq" -Rne --slurpfile candidate "$w/local-node" '
+		def connection: if (.type|tostring)=="7" then .tuic_json|fromjson|.relay|[(.server|ascii_downcase),.uuid,.password]
+			else [(.type|tostring),(.naive_server // .hy2_server // .anytls_server // .server|ascii_downcase),
+				(.naive_port // .hy2_port // .anytls_port // .port|tostring),(.naive_user // ""),
+				(.xray_uuid // .v2ray_uuid // .trojan_uuid // .naive_pass // .hy2_pass // .anytls_pass // .password)] end;
+		$candidate[0] as $c | [inputs|split(" ")|.[0] as $id | .[1]|@base64d|fromjson|
+			((._id|tostring)==$id and (._schema|tostring)=="2" and ._identity!=$c._identity and
+				(._dialer_proxy|tostring)!=$c._id and ._dialer_proxy_identity!=$c._identity and
+				((.type|tostring)!=$c.type or connection!=($c|connection)))] |
+		all and (length<512)
+	' "$w/local-others" >/dev/null 2>&1 || return 1
+	blob="$("$jq" -er 'tojson|@base64' "$w/local-node" 2>/dev/null)" || return 1
+	[ "$(rt_value "fss_node_$id")" = "$current" ] || return 1
+	[ -n "$blob" ] && [ "${#blob}" -le 8192 ] && ux_stage "fss_node_$id" "$blob" || return 1
+	if [ -z "$before" ]; then
+		ux_stage fss_node_order "${order:+$order,}$id" && ux_stage fss_node_next_id "$((id + 1))" || return 1
+	fi
+}
+
+# Destructive action. Check the whole inventory, including entries missing
+# from the order, and both sides of every reference before staging anything.
+ux_local_remove_prepare() {
+	local id="" before="" current="" order="" next="" enabled="" active=""
+	[ "$schema" = 2 ] || return 1
+	"$jq" -e '.params|type=="object" and keys==["before","id","identity","uid"] and
+		(.id|type=="string" and test("^[1-9][0-9]{0,8}\\z")) and
+		(.before|type=="string" and test("^[0-9a-f]{64}\\z")) and
+		all((.identity,.uid);type=="string" and length>0 and length<=256 and (test("[[:cntrl:]]")|not))' \
+		"$input" >/dev/null 2>&1 || return 1
+	id="$("$jq" -er .params.id "$input")" || return 1
+	before="$("$jq" -er .params.before "$input")" || return 1
+	current="$(rt_value "fss_node_$id")" && [ -n "$current" ] && [ "$(rt_hash "$current")" = "$before" ] || return 1
+	order="$(rt_value fss_node_order)" &&
+		enabled="$(rt_value ss_basic_enable)" && active="$(rt_value fss_node_current)" || return 1
+	case "$order" in ""|*[!0-9,]*) return 1 ;; esac
+	case "$enabled" in
+	0) ;;
+	1)
+		case "$active" in ""|0*|*[!0-9]*) return 1 ;; esac
+		case ",$order," in *",$active,"*) ;; *) return 1 ;; esac ;;
+	*) return 1 ;;
+	esac
+	printf '%s' "$current" | "$jq" -Rjer '@base64d' > "$w/local-node" 2>/dev/null &&
+		rt_valid_json "$w/local-node" || return 1
+	"$jq" -e --slurpfile request "$input" --arg edition "$edition" '
+		$request[0].params as $p |
+		(._id|tostring)==$p.id and (._schema|tostring)=="2" and ._b64_mode=="raw" and
+		._identity==$p.identity and
+		((._uid // .uid // (if (._identity|contains(":")) then ._identity else "local:"+._identity end))==$p.uid) and
+		(._source|IN("manual","local")) and (._source_scope // "local")=="local" and
+		(._airport_identity // "local")=="local" and (._profile_id // "")=="" and (._source_url_hash // "")=="" and
+		(._dialer_proxy // "")=="" and (._dialer_proxy_identity // "")=="" and (._clash_dialer_proxy_raw // "")=="" and
+		((.type|tostring|IN("0","1","3","4","5","8")) or ($edition=="full" and (.type|tostring|IN("6","7","9"))))
+	' "$w/local-node" >/dev/null 2>&1 && ux_local_unreferenced "$id" || return 1
+	dbus list fss_node_ > "$w/local-inventory" 2>/dev/null || return 1
+	"$jq" -Rne --arg order "$order" --slurpfile request "$input" --slurpfile original "$w/local-node" '
+		$request[0].params as $p | ($order|split(",")) as $ids |
+		[inputs|select(test("^fss_node_[0-9]+=")) |
+			(index("=")) as $sep | {id:.[9:$sep],doc:(.[($sep+1):]|@base64d|fromjson)}] as $rows |
+		($ids|length>1 and length<=512 and length==(unique|length) and all(.[];test("^[1-9][0-9]{0,8}\\z"))) and
+		($ids|index($p.id)!=null) and ($ids|sort)==($rows|map(.id)|sort) and
+		all($rows[]; .id as $id | .doc |
+			(._schema|tostring)=="2" and (._id|tostring)==$id and
+			(if $id==$p.id then .==$original[0] else
+				(._identity // .identity)!=$p.identity and (._uid // .uid // "")!=$p.uid and
+				(._dialer_proxy|tostring)!=$p.id and ._dialer_proxy_identity!=$p.identity and
+				(._clash_dialer_proxy_raw // "")=="" and (._dialer_proxy_unresolved // ""|tostring|IN("","0"))
+			end))
+	' "$w/local-inventory" >/dev/null 2>&1 || return 1
+	next="$(printf '%s' "$order" | "$jq" -Rejr --arg id "$id" 'split(",")-[$id]|join(",")')" || return 1
+	[ -n "$next" ] && [ "$next" != "$order" ] && [ "$(rt_value fss_node_order)" = "$order" ] &&
+		[ "$(rt_value "fss_node_$id")" = "$current" ] || return 1
+	# Ordered so a failed deletion restores the original blob before its slot.
+	ux_stage fss_node_order "$next" && ux_stage "fss_node_$id" ''
+}

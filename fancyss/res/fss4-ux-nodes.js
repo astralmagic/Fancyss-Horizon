@@ -1,5 +1,4 @@
-/* UX-F · Fast read-only node library, subscriptions, import preflight & latency overview.
- * Direct rule exit assignment connects straight to shunt.retarget; node/sub writes link cleanly to classic management. */
+/* UX-F · Node library, local node editing, import, subscriptions & latency. */
 (function () {
 	'use strict';
 
@@ -130,7 +129,55 @@
 				u.render();
 			}, 'sm ghost');
 		}
-		// Single-modal QR share: reveals directly, or offers 1-click inline reveal when privacy mode is on.
+		// Generate only after reveal. Only the visible dialog owns the URI.
+		function shareUri(n) {
+			var d = n._doc || {}, t = n.typeStr, input = n, expected = d, res;
+			if (!imp || d.xray_xhttp_extra || d.trojan_plugin || d.trojan_obfs === 'websocket' ||
+				d.v2ray_mux_enable === '1' || d.v2ray_kcp_seed || d.v2ray_grpc_authority || d.xray_kcp_seed ||
+				(t === '8' && (d.hy2_up || d.hy2_dl || (d.hy2_cg && d.hy2_cg !== 'bbr')))) return '';
+			if (t === '1') {
+				// The shared SSR builder expects encoded password input. Local
+				// schema 2 deliberately stores the original password, including '='.
+				if (d._b64_mode === 'raw') {
+					input = Object.assign({},n,{_doc:Object.assign({},d,{group:'',password:imp.encodeBase64Utf8(d.password)})});
+				} else input = Object.assign({},n,{_doc:Object.assign({},d,{group:''})});
+			}
+			res = lib.buildStandardShareUri(input);
+			if (!res.ok || !res.uri) return '';
+			var uri = res.uri;
+			if (t === '3') {
+				var decoded = JSON.parse(imp.decodeBase64Utf8Once(uri.slice(8))), alpn = [];
+				decoded.scy = d.v2ray_security || 'auto';
+				if (text(d.v2ray_network_security_alpn_h2) === '1') alpn.push('h2');
+				if (text(d.v2ray_network_security_alpn_http) === '1') alpn.push('http/1.1');
+				if (alpn.length) decoded.alpn = alpn.join(',');
+				if (text(d.v2ray_network_security_ai) === '1') decoded.allowInsecure = true;
+				uri = 'vmess://' + imp.encodeBase64Utf8(JSON.stringify(decoded));
+			}
+			if (t === '8' && (d.hy2_vcn || d.hy2_tfo === '1')) {
+				var parts = uri.split('#');
+				parts[0] += (parts[0].indexOf('?') === -1 ? '?' : '&') +
+					[d.hy2_vcn && 'vcn=' + encodeURIComponent(d.hy2_vcn),d.hy2_tfo === '1' && 'tfo=1'].filter(Boolean).join('&');
+				uri = parts.join('#');
+			}
+			var parsed = imp.parseSingleUriLine(uri);
+			if (!parsed || !parsed.ok || !parsed.node || text(parsed.node.type) !== t || !importOptions(parsed,uri)) return '';
+			if (t === '7') {
+				var oldRelay = tuicRelay(d.tuic_json), outRelay = tuicRelay(parsed.node.tuic_json);
+				if (!oldRelay || !outRelay || Object.keys(oldRelay).some(function (key) {
+					return key === 'skip_cert_verify' ? !!oldRelay[key] !== !!outRelay[key] :
+						JSON.stringify(oldRelay[key]) !== JSON.stringify(outRelay[key]);
+				})) return '';
+			} else if (d._b64_mode === 'raw') {
+				var keys = ['name','server','port','password','method','rss_protocol_param','v2ray_uuid','v2ray_security',
+					'xray_uuid','xray_xhttp_mode','xray_network_path','xray_publickey','xray_shortid','xray_pcs','xray_vcn',
+					'trojan_uuid','trojan_pcs','trojan_vcn','naive_user','naive_pass','hy2_pass','hy2_obfs_pass','anytls_pass'];
+				if (keys.some(function (key) {
+					return own(parsed.node,key) && text(expected[key]) && text(expected[key]) !== text(parsed.node[key]);
+				})) return '';
+			}
+			return uri;
+		}
 		function share(n) {
 			if (!prefFlag('ss_basic_qrcode', '1')) return u.toast('已关闭二维码与分享。');
 			if (!valid(n) || n.typeStr === '10') {
@@ -143,13 +190,35 @@
 				if (!prefFlag('ss_basic_qrcode', '1') || savedNodes().indexOf(n) < 0) {
 					u.close(); return u.toast('请重新核对节点和分享偏好。');
 				}
-				var res = lib.buildStandardShareUri(n);
-				if (!res.ok) { u.toast('无法生成分享内容，请检查节点参数。'); return; }
-				var qr = el('div', {class: 'ux-node-qr'}), uri = el('textarea', {readonly: true, 'aria-label': '分享链接', rows: 3}, res.uri);
-				u.modal('二维码与分享 · ' + n.name, stack(qr, uri), [u.cancel(), btn('选中链接', function () { uri.focus(); uri.select(); }, 'primary')]);
+				var value = '';
+				try { value = shareUri(n); } catch (_) { value = ''; }
+				if (!value) return u.modal('无法分享',u.note('当前参数不能完整转换为标准链接。','warn'),[u.cancel()]);
+				var qr = el('div', {class: 'ux-node-qr'}), uri = el('textarea', {readOnly:true,value:value, rows:3,
+					autocomplete:'off',spellcheck:'false','aria-label':'分享链接'}), message = el('span', {role:'status',class:'sub'});
+				function dispose() { value = ''; uri.value = ''; qr.textContent = ''; }
+				function current() {
+					return !!value && win.document.body.contains(qr) && prefFlag('ss_basic_qrcode','1') && savedNodes().indexOf(n) >= 0;
+				}
+				function select() {
+					if (!current()) { dispose(); u.close(); u.toast('节点或分享偏好已变化。'); return false; }
+					uri.focus(); uri.select(); return true;
+				}
+				function copy() {
+					if (!select()) return;
+					function done() { if (current()) message.textContent = '已复制。'; }
+					function manual() { if (current()) message.textContent = '请手动复制已选中的链接。'; }
+					try {
+						var clipboard = win.navigator && win.navigator.clipboard;
+						if (clipboard && clipboard.writeText) return clipboard.writeText(value).then(done,manual);
+						if (win.document.execCommand && win.document.execCommand('copy')) return done();
+					} catch (_) {}
+					manual();
+				}
+				u.modal('二维码与分享 · ' + n.name, stack(qr, uri, message),
+					[u.cancel(),btn('选中链接',select),btn('复制链接',copy,'primary')],dispose);
 				function draw() {
-					if (!win.document.body.contains(qr) || !win.QRCode) return;
-					try { new win.QRCode(qr, {text: res.uri, width: 190, height: 190}); }
+					if (!current() || !win.QRCode) return;
+					try { new win.QRCode(qr, {text:value,width:190,height:190}); }
 					catch (error) { qr.textContent = '无法生成二维码，请直接复制链接。'; }
 				}
 				if (win.QRCode) draw();
@@ -196,8 +265,9 @@
 				quickBox,
 				tools(
 					btn('查看参数', function () { u.close(); u.go('config', {node: text(n.locator)}); }, 'sm ghost'),
+					editControl(n),
 					prefFlag('ss_basic_qrcode', '1') ? btn('二维码与分享', function () { share(n); }, 'sm ghost') : null,
-					u.compat('config', null, '在兼容管理中编辑 / 删除', 'sm ghost'))),
+					localWrite() ? removeControl(n) : u.compat('config', null, '在兼容管理中编辑 / 删除', 'sm ghost'))),
 				[u.cancel(), u.link('订阅档案', 'profiles')]);
 		}
 		// Stage a permutation of the existing identities, never drag a node record or a URI.
@@ -306,7 +376,7 @@
 				if (!matches.length) {
 					list.appendChild(all.length ? row(u.note('没有符合条件的节点。'), btn('清除筛选', function () {
 						filters.text = filters.source = ''; switchFilter('kind', 'all');
-					}, 'link')) : u.note('暂无节点，可前往兼容管理新增或导入。'));
+					}, 'link')) : u.note('暂无节点。'));
 					return;
 				}
 				list.className = 'ux-node-results ' + (cards ? 'grid' : 'stack compact');
@@ -332,7 +402,7 @@
 			results();
 			if (filters.scroll) win.requestAnimationFrame(function () { list.scrollTop = filters.scroll; });
 			return stack(u.top('节点与订阅', all.length + ' 个节点 · ' + all.filter(function (n) { return valid(n) && n.shuntCompatible; }).length + ' 个可用于分流',
-					u.compat('nodes', null, '新增 / 管理节点', 'primary sm')),
+					addControl()),
 				row(tools(u.link('订阅档案', 'profiles'), u.link('导入预检', 'imports'), u.link('显示与排序', 'prefs'), u.state.orderControl()),
 					tools(privacyBtn('hideName', '名称'), privacyBtn('hideServer', '地址'))),
 				el('div', {class: 'ux-node-search'}, search, u.select(sources, known[filters.source] || (filters.source ? 'lost' : ''), function (v) {
@@ -344,7 +414,262 @@
 				list);
 		}
 
-		// Read-only node configuration inspector + protocol capability overview (Scheme A).
+		// The editor owns validation, visibility and protocol defaults. Only changed
+		// local fields cross the bridge on edit. Never reconstruct a node from its
+		// redacted view model or store credentials in the shared draft/history.
+		var localTypes = ['4', '3', '0', '1', '5', '6', '7', '8', '9'];
+		function localWrite() {
+			return !!(editor && u.state.nativeAction && win.Fss4Dualstack && text(u.fss().fss_data_schema) === '2');
+		}
+		function supported(t) {
+			return localTypes.indexOf(text(t)) >= 0 && !(u.lite && editor.PROTOCOLS[t].fullOnly);
+		}
+		function tuicRelay(raw) {
+			try {
+				var obj = JSON.parse(raw), relay = obj.relay;
+				if (Object.keys(obj).length !== 1 || !relay || !relay.server || !relay.uuid || !relay.password ||
+					Object.keys(relay).some(function (key) {
+						return !/^(server|uuid|password|alpn|congestion_control|udp_relay_mode|skip_cert_verify)$/.test(key);
+					}) || (relay.alpn && !Array.isArray(relay.alpn))) return null;
+				return relay;
+			} catch (_) { return null; }
+		}
+		function editable(n) {
+			if (!localWrite() || !valid(n) || n.uidFallback || subscription(n) || !supported(n.typeStr) ||
+				savedNodes().indexOf(n) < 0) return false;
+			var doc = n._doc || {}, id = text(n.locator);
+			if (doc._b64_mode !== 'raw' || text(doc.xray_use_json) === '1' || doc.xray_xhttp_extra || doc._dialer_proxy ||
+				text(doc.v2ray_use_json) === '1' || (n.typeStr === '7' && !tuicRelay(doc.tuic_json)) ||
+				(doc.xray_prot && doc.xray_prot !== 'vless') ||
+				doc._clash_dialer_proxy_raw || doc._profile_id || doc._source_url_hash) return false;
+			return [u.fss().fss_node_current, u.saved('ssconf_basic_node'), u.saved('ss_basic_shunt_default_node'),
+				u.saved('ss_basic_shunt_default_dialer_node'), u.saved('ss_basic_proxy_ipv6_node')].map(text).indexOf(id) < 0 &&
+				!refs(n, savedNodes()).length;
+		}
+		function editControl(n) {
+			return editable(n) ? btn('编辑节点', function () { localEditor(n); }, 'sm primary') : null;
+		}
+		function removeControl(n) {
+			if (!editable(n)) return null;
+			var id = text(n.locator), hash = win.Fss4Dualstack.sha256Hex;
+			var before = hash(u.fss()['fss_node_' + id] || '');
+			return btn('删除节点',function () {
+				var raw = u.fss(), all = savedNodes();
+				function blocked(reason) { u.modal('暂不能删除',u.note(reason,'warn'),[u.cancel()]); }
+				if (u.items().length) return blocked('请先处理未保存的改动。');
+				if (all.length < 2) return blocked('请先保留一个可用节点。');
+				if (!editable(n) || !n.identity || !n.uid || hash(raw['fss_node_' + id] || '') !== before ||
+					text(raw.fss_node_order) !== all.map(function (item) { return item.locator; }).join(',') ||
+					all.some(function (item) { return item !== n && (item.uid === n.uid || item.identity === n.identity ||
+						item.dialerProxyIdentity === n.identity); }))
+					return blocked('请同步节点列表并核对引用。');
+				u.state.nativeAction({action:'removeNode',params:{id:id,identity:n.identity,uid:n.uid,before:before},
+					title:'确认删除节点',label:'确认删除',details:box(u.line('节点',name(n)),u.line('协议',n.protocolName),
+						u.line('当前引用','无'),u.note('将从本地节点库移除。','warn')),
+					onSuccess:function () { selected = ''; filters.scroll = 0; u.go('nodes'); }});
+			},'ghost sm');
+		}
+		function addControl() {
+			return localWrite() ? btn('新增节点', u.state.newNode, 'primary sm') :
+				u.compat('nodes', null, '新增 / 管理节点', 'primary sm');
+		}
+		u.state.newNode = function () {
+			if (!localWrite()) return u.go('config');
+			localEditor(null);
+		};
+		// Retain just the import generation and line in the task callback.
+		// Do not close over the editor, raw file, password fields or URL.
+		function nodeSaved(batch) {
+			return function (reply) {
+				filters.text = filters.source = ''; filters.kind = 'all'; filters.scroll = 0;
+				if (batch && (batch.gen !== fileGeneration || !importState || u.route() !== 'imports')) return;
+				if (batch && batch.more) {
+					importState.done[batch.line] = true;
+					importState.lastId = reply.nodeId;
+					return;
+				}
+				if (batch) newImport('uri');
+				u.go('config', {node:text(reply.nodeId)});
+			};
+		}
+		function localEditor(n, imported, batch) {
+			var source = u.fss(), id = n ? text(n.locator) : text(source.fss_node_next_id);
+			if (!id || id === '0') id = text(text(source.fss_node_order).split(',').reduce(function (max, s) {
+				return Math.max(max, Number(s));
+			}, 0) + 1);
+			if (!localWrite() || !/^[1-9][0-9]{0,8}$/.test(id) || (n ? !editable(n) : own(source, 'fss_node_' + id))) {
+				return u.toast('节点列表已变化，请同步配置。');
+			}
+			var before = n ? win.Fss4Dualstack.sha256Hex(source['fss_node_' + id]) : '';
+			var fields = editor.TABLE_ONLY_FIELDS.concat(editor.SYNONYM_FIELDS).filter(function (f) {
+				return /^(mode|name|server|port|method|password|ss_obfs|ss_obfs_host|(?:xray|trojan|hy2|anytls|rss|v2ray|naive)_.+)$/.test(f.canonical) &&
+					!/^(xray|v2ray)_(use_json|json|show)$/.test(f.canonical);
+			});
+			var type = n ? n.typeStr : imported ? text(imported.type) : '4', changed = Object.create(null), store, relay;
+			function rejectImport() {
+				u.modal('无法完整导入', u.note('此节点包含不支持的参数，未保存。','warn'), [u.cancel()]);
+			}
+			function begin() {
+				store = editor.createNodeEditorStore({kv:kv(), edition:edition});
+				if (!supported(type) || !(n ? store.openEdit({uid:n.uid,locator:n.locator}) : store.openAdd(Number(type))).ok)
+					return u.toast('无法编辑此节点。');
+				if (type === '7') {
+					relay = n || imported ? tuicRelay((n ? n._doc : imported).tuic_json) : {server:''};
+					if (!relay) return rejectImport();
+					if (imported) {
+						changed.tuic_uuid = relay.uuid;
+						changed.tuic_password = relay.password;
+					}
+				}
+				if (imported) {
+					var rejected = Object.keys(imported).some(function (k) {
+						if (k === 'type' || !text(imported[k])) return false;
+						if (type === '7' && /^(tuic_json|_tuic_uuid|_tuic_pass|server|port)$/.test(k)) return false;
+						if (/^(6|8|9)$/.test(type) && /^(server|port)$/.test(k))
+							return text(imported[k]) !== text(imported[({'6':'naive_', '8':'hy2_', '9':'anytls_'})[type] + k]);
+						return !fields.some(function (fd) { return fd.canonical === k; }) || !set(k, text(imported[k]));
+					});
+					var visible = store.getViewModel().visibility.visible;
+					if (rejected || Object.keys(changed).some(function (k) {
+						return !/^tuic_/.test(k) && !visible[k] && !/^(0|none)$/.test(changed[k]);
+					})) return rejectImport();
+				}
+				draw();
+			}
+			function set(k, value) {
+				var applied = store.setField(k, value);
+				if (!applied.ok || applied.maskIgnored) { delete changed[k]; return false; }
+				changed[k] = applied.value == null ? value : text(applied.value);
+				return true;
+			}
+			function tuicControls(controls) {
+				function input(k, label, value, secret) {
+					var attrs = wired('local-' + k);
+					if (secret) {
+						attrs.type = 'password'; attrs.autocomplete = 'new-password';
+						attrs.placeholder = n ? '留空保留原值' : '请输入';
+					}
+					attrs.oninput = function (e) { changed[k] = e.target.value; };
+					controls.push(u.field(label,u.input(own(changed,k) ? changed[k] : value,null,attrs)));
+				}
+				function select(k, label, choices) {
+					var key = 'tuic_' + k;
+					controls.push(u.field(label,u.select(choices,own(changed,key) ? changed[key] : relay[k] || '',
+						function (v) { changed[key] = v; },wired('local-' + key))));
+				}
+				input('tuic_server','服务器（主机:端口）',relay.server);
+				input('tuic_uuid','UUID','',true);
+				input('tuic_password','密码','',true);
+				input('tuic_alpn','ALPN（逗号分隔）',(relay.alpn || []).join(','));
+				select('congestion_control','拥塞控制',[['','默认'],['bbr','BBR'],['cubic','CUBIC'],['new_reno','New Reno']]);
+				select('udp_relay_mode','UDP 中继',[['','默认'],['native','Native'],['quic','QUIC']]);
+				controls.push(u.toggle('跳过证书验证', own(changed,'tuic_skip_cert_verify') ?
+					changed.tuic_skip_cert_verify === '1' : !!relay.skip_cert_verify,
+					function (v) { changed.tuic_skip_cert_verify = v ? '1' : '0'; },wired('local-tuic_skip_cert_verify')));
+			}
+			function tuicPatch(patch) {
+				['server','uuid','password','alpn','congestion_control','udp_relay_mode','skip_cert_verify'].forEach(function (k) {
+					var key = 'tuic_' + k;
+					if (!own(changed,key) && (n || !own(relay,k))) return;
+					var value = own(changed,key) ? changed[key] : k === 'alpn' ? relay.alpn.join(',') :
+						k === 'skip_cert_verify' ? (relay[k] ? '1' : '0') : relay[k];
+					if (n && !value && /^(uuid|password)$/.test(k)) return;
+					patch[key] = value;
+				});
+				if (patch.tuic_server != null || !n) {
+					var parts = /^(\[[0-9a-fA-F:]+\]|[\w.-]+):([1-9]\d{0,4})$/.exec(patch.tuic_server || '');
+					if (!parts || Number(parts[2]) > 65535) return '请填写主机和端口。';
+				}
+				if ((!n || patch.tuic_uuid) && !uuidFormat(patch.tuic_uuid)) return '请填写有效的 UUID。';
+				if ((!n && !patch.tuic_password) || editor.isDisplayMask(patch.tuic_password)) return '请填写 TUIC 密码。';
+				if (patch.tuic_alpn && !/^[A-Za-z0-9./_-]+(,[A-Za-z0-9./_-]+)*$/.test(patch.tuic_alpn)) return '请核对 ALPN。';
+				if (!n) store.setField('tuic_json',JSON.stringify({relay:{server:patch.tuic_server,
+					uuid:patch.tuic_uuid,password:patch.tuic_password}}));
+			}
+			function uuidFormat(value) { return /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || ''); }
+			function draw() {
+				var vm = store.getViewModel(), controls = [];
+				if (!n && !imported) controls.push(u.field('协议', u.select(localTypes.filter(supported).map(function (t) {
+					return [t, editor.PROTOCOLS[t].shortName];
+				}), type, function (v) {
+					if (Object.keys(changed).length) return u.modal('切换协议', u.note('将清空当前输入。'),
+						[btn('返回编辑', draw), btn('切换协议', switchType, 'primary')], draw);
+					switchType();
+					function switchType() { type = v; changed = Object.create(null); begin(); }
+				}, wired('local-type'))));
+				fields.forEach(function (fd) {
+					var k = fd.canonical;
+					if (!vm.visibility.visible[k]) return;
+					var attrs = wired('local-' + k), label = vm.visibility.dynamicLabels[k] || fd.label, value = vm.fields[k];
+					function choose(v) {
+						if (set(k,v)) {
+							draw();
+							u.focus(attrs.id);
+						}
+					}
+					if (fd.kind === 'checkbox') {
+						controls.push(u.toggle(label, value === '1', function (on) { choose(on ? '1' : ''); }, attrs));
+					} else if (fd.kind === 'select') {
+						controls.push(u.field(label, u.select(editor.OPTIONS[fd.optionsKey].map(function (o) {
+							return Array.isArray(o) ? o : [o, o || '默认'];
+						}), value, choose, attrs)));
+					} else {
+						attrs.oninput = function (e) { set(k, e.target.value); };
+						if (fd.sensitive || k === 'naive_user') {
+							attrs.type = 'password'; attrs.autocomplete = 'new-password';
+							attrs.placeholder = fd.sensitive ? vm.secretStatus[k].displayPlaceholder : n ? '留空保留原值' : '请输入';
+							value = '';
+						}
+						controls.push(u.field(label, u.input(own(changed,k) ? changed[k] : value, null, attrs)));
+					}
+				});
+				if (type === '7') tuicControls(controls);
+				u.modal(n ? '编辑节点' : imported ? '导入节点' : '新增节点',
+					el('div', {class:'ux-node-editor'}, controls, el('div', {id:'ux-local-error', role:'alert'})),
+					[u.cancel(), btn('核对节点', review, 'primary')]);
+			}
+			function review() {
+				function error(message) { win.document.getElementById('ux-local-error').textContent = message; }
+				if (batch && (batch.gen !== fileGeneration || !importState || importState.done[batch.line]))
+					return error('内容已变化，请重新检查。');
+				var patch = {type:type}, invalid = type === '7' && tuicPatch(patch);
+				if (invalid) return error(invalid);
+				var validation = store.validate(), vm = store.getViewModel();
+				if (validation.errors.length) return error(validation.errors[0].message);
+				if (n && (!editable(n) || win.Fss4Dualstack.sha256Hex(u.fss()['fss_node_' + id] || '') !== before))
+					return error('节点已变化，请同步后重试。');
+				fields.forEach(function (fd) {
+					var k = fd.canonical;
+					if (!vm.visibility.visible[k]) return;
+					if (fd.sensitive || k === 'naive_user') {
+						if (changed[k]) patch[k] = changed[k];
+					} else if (fd.kind === 'checkbox') {
+						// The editor also clears mutually exclusive ALPN flags.
+						patch[k] = vm.fields[k] === '1' ? '1' : '0';
+					} else if (own(changed,k)) patch[k] = changed[k];
+					else if (!n) patch[k] = text(vm.fields[k]);
+				});
+				if (n && !Object.keys(changed).length) return error('没有改动。');
+				if ((patch.v2ray_uuid && !uuidFormat(patch.v2ray_uuid)) || (patch.xray_uuid && !uuidFormat(patch.xray_uuid)))
+					return error('请填写有效的 UUID。');
+				if (type === '8' && patch.hy2_port && !/^[0-9]+$/.test(patch.hy2_port))
+					return error('当前仅支持单一端口。');
+				var lines = [u.line('协议', editor.PROTOCOLS[type].shortName), u.line('节点', privacy.hideName ? '已隐藏' :
+					vm.fields.name), u.line('位置', n ? '更新本地节点' : '新增至节点库')];
+				if (type === '4') lines.push(u.line('传输', [vm.fields.xray_network,
+					vm.fields.xray_network === 'xhttp' && vm.fields.xray_xhttp_mode, vm.fields.xray_network_security,
+					vm.visibility.visible.xray_network_security_alpn_h3 && vm.fields.xray_network_security_alpn_h3 === '1' && 'h3'].filter(Boolean).join(' · ')));
+				if (patch.tuic_skip_cert_verify === '1' || patch.anytls_ai === '1')
+					lines.push(u.note('已选择跳过证书验证，请确认服务器身份。','warn'));
+				else if (Object.keys(patch).some(function (k) { return /_ai$/.test(k) && patch[k] === '1'; }))
+					lines.push(u.note('内置 Xray 仍会验证证书。自签名证书请设置证书指纹。','warn'));
+				u.state.nativeAction({action:'localNode', params:{id:id,before:before,at:text(Date.now()),fields:patch},
+					title:n ? '确认修改节点' : '确认添加节点', details:box(lines), label:'确认保存',
+					onSuccess:nodeSaved(batch)});
+			}
+			begin();
+		}
+
 		function nodeConfig() {
 			var p = u.params(), requested = p.node || p.locator || '', uid = p.uid;
 			var all = savedNodes(), target = null;
@@ -364,8 +689,8 @@
 						var k = fd.canonical;
 						if (!vm.visibility.visible[k]) return;
 						var labelText = vm.visibility.dynamicLabels[k] || fd.label;
-						var privacyField = (k === 'name' && privacy.hideName) || (/_?server$/.test(k) && hideServer());
-						var val = fd.sensitive || privacyField ? (vm.fields[k] ? '已设置（隐藏）' : '未设置') :
+						var privacyField = k === 'naive_user' || (k === 'name' && privacy.hideName) || (/_?server$/.test(k) && hideServer());
+						var val = fd.sensitive || privacyField ? ((fd.sensitive ? vm.secretStatus[k].present : vm.fields[k]) ? '已设置（隐藏）' : '未设置') :
 							(fd.kind === 'checkbox' ? (text(vm.fields[k]) === '1' ? '开启' : '关闭') : text(vm.fields[k]) || '未设置');
 						rows.push(el('div', {class: 'line', 'data-ux-field': fd.tableId || fd.basicId, id: 'ux-' + (fd.basicId || fd.tableId)},
 							el('span', {class: 'sub'}, labelText), el('div', {}, val)));
@@ -373,7 +698,7 @@
 				}
 				return stack(
 					u.top('节点配置 · ' + name(target), target.protocolName + ' · ' + origin(target),
-						u.tools(u.link('返回节点库', 'nodes'), u.compat('config', null, '在兼容管理中编辑', 'primary sm'))),
+						u.tools(u.link('返回节点库', 'nodes'), editControl(target) || u.compat('config', null, '在兼容管理中编辑', 'primary sm'))),
 					!valid(target) ? u.note(target.capabilities.unsupportedInLite ? '该协议需要 Full 安装包。' : '节点身份待确认。', 'warn') : null,
 					rows.length ? box(rows) : u.note('无法读取参数明细，请在兼容管理查看。'));
 			}
@@ -384,9 +709,8 @@
 			});
 			return stack(
 				u.top('节点配置', '当前安装包支持的协议概览',
-					u.tools(u.link('节点库', 'nodes'), u.compat('config', null, '在兼容管理中新增节点', 'primary sm'))),
-				box(protoCards),
-				u.note('在节点库点击任一节点即可查看参数或快速指定为分流出口；新增与修改连接参数请在兼容管理中操作。'));
+					u.tools(u.link('节点库', 'nodes'), addControl())),
+				box(protoCards));
 		}
 
 		function savedProfiles() {
@@ -440,13 +764,14 @@
 				tools(u.link('导入预检', 'imports'), u.link('订阅默认值', 'defaults'), u.link('订阅日志', 'logs', {tabName: 'subscription'})));
 		}
 
-		// Local read-only import preflight checker (validates URIs / Clash YAML without creating un-saveable drafts).
+		// Local preflight, followed by one explicit confirmation per selected row.
 		function newImport(tab) {
 			fileGeneration++;
-			importState = {tab: tab, text: '', file: '', busy: false, error: '', reading: false, login: null};
+			importState = {tab: tab, text: '', file: '', busy: false, error: '', reading: false, login: null, done:{}};
 		}
 		function readFile(ctx, file) {
 			var gen = ++fileGeneration;
+			ctx.done = {}; ctx.lastId = '';
 			if (!file || !/\.(yaml|yml|txt)$/i.test(file.name) || file.size < 1 || file.size > imp.MAX_FILE_BYTES) {
 				ctx.text = ctx.file = ''; ctx.busy = false; ctx.error = '请选择不超过 4 MB 的 YAML、YML 或 TXT 文件。'; u.render(); return;
 			}
@@ -460,6 +785,76 @@
 			reader.onload = function () { complete(false); }; reader.onerror = function () { complete(true); };
 			reader.readAsText(file);
 		}
+		// The legacy import classifier accepts extensions that the editor cannot
+		// persist. Decline those records rather than silently dropping options.
+		function onlyOptions(obj, keys) {
+			return !obj || Object.keys(obj).every(function (k) {
+				return obj[k] === '' || keys.split(' ').indexOf(k) >= 0;
+			});
+		}
+		function importOptions(parsed, raw, yaml) {
+			var n = parsed.node, t = text(n.type), opts = Object.create(null), extra, line, doc;
+			var tls = ' skip-cert-verify allowInsecure', v = tls + ' uuid network ws-opts grpc-opts tls servername sni alpn';
+			if (yaml) {
+				extra = {
+					'0':'password cipher method plugin plugin-opts',
+					'1':'password cipher method protocol protocol-param obfs obfs-param',
+					'3':'alterId cipher' + v,
+					'4':'flow encryption xhttp-opts splithttp-opts reality-opts pcs fingerprint_sha256 pinned-peer-cert-sha256 vcn client-fingerprint' + v,
+					'5':'password sni servername pcs pinned-peer-cert-sha256 vcn tfo' + tls,
+					'6':'scheme protocol username user password',
+					'7':'password uuid alpn congestion-controller udp-relay-mode' + tls,
+					'8':'password obfs obfs-password sni tfo pcs pin-sha256 fingerprint vcn up down' + tls,
+					'9':'password sni' + tls
+				}[t];
+				if (!onlyOptions(yaml,'type name server port ' + extra) ||
+					(yaml.plugin && !/^(obfs|simple-obfs|obfs-local)$/.test(yaml.plugin)) ||
+					!onlyOptions(yaml['plugin-opts'],'mode host') || !onlyOptions(yaml['grpc-opts'],'grpc-service-name') ||
+					!onlyOptions(yaml['xhttp-opts'],'mode host path') || !onlyOptions(yaml['splithttp-opts'],'mode host path') ||
+					!onlyOptions(yaml['reality-opts'],'public-key short-id') || !onlyOptions(yaml['ws-opts'],'headers path') ||
+					(yaml['ws-opts'] && !onlyOptions(yaml['ws-opts'].headers,'Host'))) return false;
+				opts.udp_relay_mode = yaml['udp-relay-mode'];
+			} else {
+				line = raw.split('#')[0].replace(/^[^:]+:\/\//,'');
+				if (t === '3' && line.indexOf('@') < 0) {
+					try { doc = JSON.parse(imp.decodeBase64Utf8Once(line)); } catch (_) { return false; }
+					return onlyOptions(doc,'v ps name add server port id uuid net tls sni host alpn allowInsecure insecure aid scy security type path') &&
+						(!doc.tls || /^(tls|none)$/.test(doc.tls)) && (!doc.alpn || /^(h2|http\/1\.1)(,(h2|http\/1\.1))*$/.test(doc.alpn));
+				}
+				if (t === '1') line = text(imp.decodeBase64Utf8Once(line));
+				if (line.indexOf('?') < 0) return true;
+				var duplicate = line.slice(line.indexOf('?') + 1).split('&').some(function (pair) {
+					if (!pair) return false;
+					var tokens = pair.split('='), k = imp.uriPercentDecodeOnce(tokens.shift()).toLowerCase();
+					if (own(opts,k)) return true;
+					opts[k] = imp.uriPercentDecodeOnce(tokens.join('='));
+				});
+				tls = ' insecure allowinsecure skip_cert_verify';
+				v = 'type security encryption host path servicename sni alpn' + tls;
+				extra = {
+					'0':'plugin','1':'obfsparam protoparam remarks','3':v + ' alterid',
+					'4':v + ' flow headertype mode authority pcs pinsha256 vcn fp pbk sid spx',
+					'5':'sni peer tfo pcs vcn type security' + tls,'6':'',
+					'7':'uuid id password passwd token alpn congestion_control udp_relay_mode sni allow_insecure' + tls,
+					'8':'obfs obfs-password obfspassword tfo sni pinsha256 pcs vcn' + tls,
+					'9':'password passwd token sni allow_insecure' + tls
+				}[t];
+				if (duplicate || !onlyOptions(opts,extra) ||
+					(t === '0' && opts.plugin && !/^(obfs-local|simple-obfs)(;obfs(-host)?=[^;]+)+;?$/.test(opts.plugin)) ||
+					(t === '5' && ((opts.type && opts.type !== 'tcp') || (opts.security && opts.security !== 'tls'))) ||
+					(t === '7' && opts.sni && opts.sni !== n.server) ||
+					(t === '4' && opts.mode && !/^(xhttp|grpc)$/.test(n.xray_network)) ||
+					(t === '4' && opts.authority && n.xray_network !== 'grpc') ||
+					(t === '3' && opts.alpn && /h3/.test(opts.alpn))) return false;
+			}
+			if (t === '7' && opts.udp_relay_mode) {
+				if (!/^(native|quic)$/.test(opts.udp_relay_mode)) return false;
+				doc = JSON.parse(n.tuic_json);
+				doc.relay.udp_relay_mode = opts.udp_relay_mode;
+				n.tuic_json = JSON.stringify(doc);
+			}
+			return true;
+		}
 		function parseImport(ctx) {
 			var existing = imp.extractExistingNodesFromKv(kv());
 			var options = {edition: edition, existingNodes: existing};
@@ -469,12 +864,44 @@
 			var counts = result.summary;
 			var labels = {added:'可导入',duplicate:'重复',skipped:'跳过',incompatible:'版本不支持',failed:'失败',needs_fix:'待修复'};
 			var preview = stack(), offset = 0, size = 40;
+			// Re-parse only the chosen record. The public preflight result has
+			// masked credentials and must never be used as the data to persist.
+			var original = ctx.text, gen = fileGeneration;
+			function selectable(entry) {
+				return localWrite() && !ctx.done[entry.lineNo] && entry.classification === 'added' && supported(entry.protocolType);
+			}
+			function choose(entry) {
+				if (ctx !== importState || gen !== fileGeneration || original !== ctx.text || ctx.busy || !selectable(entry))
+					return u.toast('内容已变化，请重新检查。');
+				var parsed, proxy, uri;
+				if (result.sourceFormat === 'yaml') {
+					var yaml = imp.parseClashYamlProxies(original);
+					var match = (yaml.proxies || []).filter(function (p) { return p.lineNo === entry.lineNo; });
+					if (match.length === 1) { proxy = match[0].proxy; parsed = imp.mapClashProxyToNode(proxy); }
+				} else {
+					var raw = original.replace(/\r\n?/g,'\n').split('\n');
+					if (/base64_bundle/.test(result.sourceFormat)) {
+						var b64 = raw.map(function (v) { return v.trim(); }).filter(function (v) { return v && v[0] !== '#'; }).join('');
+						raw = text(imp.decodeBase64Utf8Once(b64)).replace(/\r\n?/g,'\n').split('\n');
+					}
+					uri = text(raw[entry.lineNo - 1]).trim();
+					parsed = imp.parseSingleUriLine(uri);
+				}
+				if (!parsed || !parsed.ok || parsed.extraInvalid || !parsed.node || text(parsed.node.type) !== text(entry.protocolType) ||
+					!importOptions(parsed, uri, proxy))
+					return u.modal('无法完整导入',u.note('这条节点包含不支持的参数，未保存。','warn'),[u.cancel()]);
+				localEditor(null, parsed.node, {gen:gen, line:entry.lineNo, more:result.rows.some(function (other) {
+					return other.lineNo !== entry.lineNo && selectable(other);
+				})});
+			}
 			function page(start) {
 				offset = start;
 				preview.textContent = '';
 				var lines = result.rows.slice(offset, offset + size).map(function (entry) {
-					return u.line('第 ' + entry.lineNo + ' 行 · ' + (labels[entry.classification] || '待修复'),
-						[privacy.hideName ? '' : entry.name, entry.protocolShort, entry.classification === 'added' ? '' : entry.reason].filter(Boolean).join(' · '));
+					var desc = [privacy.hideName ? '' : entry.name, entry.protocolShort, entry.classification === 'added' ? '' : entry.reason].filter(Boolean).join(' · ');
+					var status = ctx.done[entry.lineNo] ? '已导入' : labels[entry.classification] || '待修复';
+					return u.line('第 ' + entry.lineNo + ' 行 · ' + status, selectable(entry) ?
+						tools(desc,btn('添加此节点', function () { choose(entry); }, 'primary sm', {'aria-label':'添加第 ' + entry.lineNo + ' 行'})) : desc);
 				});
 				preview.appendChild(box(lines));
 				if (result.rows.length > size) preview.appendChild(row(
@@ -485,8 +912,9 @@
 			page(0);
 			u.modal('导入预检结果', stack(
 				quiet('可导入 ' + counts.added + ' · 重复 ' + counts.duplicate + ' · 跳过 ' + counts.skipped + ' · 不兼容 ' +
-					counts.incompatible + ' · 失败 ' + (counts.failed + counts.needsFix)), preview),
-				[u.cancel(), u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '去兼容管理执行导入', 'primary')]);
+					counts.incompatible + ' · 待修复 ' + counts.needsFix + ' · 失败 ' + counts.failed), preview),
+				[u.cancel(), result.rows.some(function (entry) { return entry.classification === 'added' && (!localWrite() || !supported(entry.protocolType)); }) ?
+					u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '其他协议导入', 'ghost') : null]);
 		}
 		function account(ctx) {
 			if (!ctx.reading && typeof win.fetch_sslinks_login_result === 'function') {
@@ -517,7 +945,7 @@
 			var ctx = importState;
 			var input = ctx.tab === 'uri' ? u.field('分享链接（本地预检）', el('textarea', Object.assign(wired('submgr_uri_input'), {
 				value: ctx.text, rows: 6, autocomplete: 'off', placeholder: '粘贴一条或多条链接检查格式与重复项',
-				oninput: function (e) { ctx.text = e.target.value; }
+				oninput: function (e) { fileGeneration++; ctx.done = {}; ctx.lastId = ''; ctx.text = e.target.value; }
 			}))) : ctx.tab === 'file' ? el('div', {class: 'ux-node-file', ondragover: function (e) { e.preventDefault(); },
 				ondrop: function (e) { e.preventDefault(); readFile(ctx, e.dataTransfer.files[0]); }},
 				bold('拖放或选择本地文件（预检）'), quiet('Clash / Mihomo 或分享链接列表 · YAML、YML、TXT · 上限 4 MB'),
@@ -528,9 +956,10 @@
 				tabs([['uri', '分享链接'], ['file', '本地 YAML'], ['account', 'ssLinks']], ctx.tab, function (t) {
 					if (ctx.tab !== t) { newImport(t); u.render(); }
 				}), input,
-				ctx.tab !== 'account' ? tools(btn('检查链接 / 文件', function () { parseImport(ctx); }, 'ghost', {disabled: ctx.busy}),
+				ctx.tab !== 'account' ? tools(btn(ctx.lastId ? '继续导入' : '检查链接 / 文件', function () { parseImport(ctx); }, 'primary', {disabled: ctx.busy}),
+					ctx.lastId ? u.link('查看新节点', 'config', {node:text(ctx.lastId)}) : null,
 					ctx.text ? btn('清空', function () { newImport(ctx.tab); u.render(); }, 'link') : null,
-					u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '在兼容管理中导入', 'primary')) : null);
+					!localWrite() ? u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '在兼容管理中导入', 'ghost') : null) : null);
 		}
 		function speed() {
 			var list = savedNodes();
