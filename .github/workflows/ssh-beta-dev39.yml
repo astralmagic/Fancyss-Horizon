@@ -1,0 +1,131 @@
+name: Publish verified dev.39 HND Full SSH beta
+on:
+  push:
+    branches: ['beta/ssh-hnd-full-dev39']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: hnd-full-dev39-prerelease
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'astralmagic/Fancyss-Horizon' && github.ref == 'refs/heads/beta/ssh-hnd-full-dev39'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SOURCE: '964d18db921c58287339b2586d9e38df2f50c25e'
+      RUN: '52689871609'
+      KIT: '18215378803'
+      REPORT: '18215643485'
+      TAG: 'beta-4.0.0-dev.39-hnd-full-m4'
+      LTS: 'f967481e3b8ce77f3a6b2b5548dcd01213ec44c3'
+      PKG_SHA: '7681e9a47d9066f1b7e788f0357821dc329e811534abf99af9cde0062cb67d84'
+      LAUNCHER_SHA: 'eae8f8bd0fac1351fcd0caf5dc1f798194b16de3538987c2d0469861df636b45'
+      README_SHA: '584828a26934821ae0145855895f6a066ba1457c50aa86f39c0da9402063e527'
+      SUM_SHA: '9587557e135ddc1f48c8d7f1097d37ae8b01da92e3b07bcc238dcd4415f2631a'
+    steps:
+      - name: Check the integration run and pinned archive digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/git/ref/heads/next/4.0" --jq .object.sha)" = "$SOURCE"
+          gh api "$api/actions/runs/$RUN" | jq -e --arg sha "$SOURCE" '
+            .event=="push" and .head_branch=="next/4.0" and .head_sha==$sha and
+            .path==".github/workflows/build-release.yml" and .conclusion=="success"' >/dev/null
+          gh api "$api/actions/runs/$RUN/artifacts" > inventory.json
+          for id in "$KIT" "$REPORT"; do
+            if [ "$id" = "$KIT" ]; then
+              name='fancyss-4.0.0-dev.39-hnd-full-ssh'
+              digest='837fed17081356d3021d3a15da2c890040b15eec342673293beabcca5c316054'
+            else
+              name='fss4-m4-candidate'
+              digest='754d49e2742038ee2e9b9b6668335d4a9544354ee15b7ce1031a106c0c8fc21d'
+            fi
+            jq -e --argjson id "$id" --arg name "$name" --arg digest "$digest" '
+              any(.artifacts[]; .id==$id and .name==$name and .expired==false and .digest==("sha256:"+$digest))' inventory.json >/dev/null
+            gh api "$api/actions/artifacts/$id/zip" > "$id.zip"
+            echo "$digest  $id.zip" | sha256sum -c -
+          done
+      - name: Bind the upload to M4 and check the dev.38 upgrade path
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, tarfile, zipfile
+          from pathlib import Path
+          env = os.environ
+          with zipfile.ZipFile(env["REPORT"]+".zip") as z:
+              report = json.loads(z.read("m4-candidate.json"))
+          source = report["candidate"]
+          assert report["origin"] == "integration" and report["mode"] == "offline"
+          assert source["commit"] == env["SOURCE"] and source["run"] == env["RUN"]
+          assert source["ref"] == "refs/heads/next/4.0" and source["version"] == "4.0.0-dev.39"
+          assert source["packages"]["hnd_full"] == env["PKG_SHA"]
+          expected = {"fancyss_hnd_full.tar.gz":"PKG_SHA", "upgrade-hnd-full.sh":"LAUNCHER_SHA",
+                      "SHA256SUMS":"SUM_SHA", "README.md":"README_SHA"}
+          with zipfile.ZipFile(env["KIT"]+".zip") as z:
+              assert sorted(z.namelist()) == sorted(expected)
+              for name, key in expected.items():
+                  data = z.read(name)
+                  assert hashlib.sha256(data).hexdigest() == env[key]
+                  Path(name).write_bytes(data)
+          sh = Path("upgrade-hnd-full.sh").read_text()
+          assert "old=4.0.0-dev.38\nversion=4.0.0-dev.39\n" in sh
+          assert "archive_hash="+env["PKG_SHA"]+"\n" in sh
+          assert "/"+env["TAG"]+"/fancyss_hnd_full.tar.gz" in sh
+          assert '/bin/sh "$live/install.sh"' in sh
+          with tarfile.open("fancyss_hnd_full.tar.gz","r:gz") as pkg:
+              def member(name):
+                  return pkg.extractfile("shadowsocks/"+name).read()
+              assert member("ss/version").strip()==b"4.0.0-dev.39"
+              assert member(".valid").strip()==b"hnd"
+              web = member("webs/Module_shadowsocks.asp")
+              assert b'var PKG_TYPE="full"' in web and b'var PKG_ARCH="hnd"' in web
+              for key, filename in [("installer","install.sh"),("service","ss/ssconfig.sh")]:
+                  assert key+"_hash="+hashlib.sha256(member(filename)).hexdigest()+"\n" in sh
+              for key in ("dig","update_read","status_read"):
+                  filename="ss_fss4_"+key+".sh"
+                  Path(filename).write_bytes(member("scripts/"+filename))
+          PY
+          sha256sum --strict -c SHA256SUMS
+          for file in upgrade-hnd-full.sh ss_fss4_*.sh; do sh -n "$file"; done
+      - name: Publish only the independent pre-release against the integrated commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          stable() {
+            test "$(gh api "$api/git/ref/heads/lts" --jq .object.sha)" = "$LTS"
+            test "$(gh api "$api/releases/latest" --jq .id)" = '499775972'
+          }
+          stable
+          test "$(gh api "$api/git/ref/heads/next/4.0" --jq .object.sha)" = "$SOURCE"
+          test "$(gh api "$api/git/matching-refs/tags/$TAG" --jq 'length')" = 0
+          cat > notes.md <<'NOTES'
+          仅供已运行 4.0.0-dev.38 HND Full 的备用设备通过 SSH 测试。LTS 保持 v3.6.13。请勿通过软件中心安装此预发布包。
+
+          保留新版工作台，修复 DNS 查单与任务恢复、故障策略草稿、备用节点引用与双栈节点能力。继承 dev.38 的 BusyBox 兼容处理。
+
+          [源提交](https://github.com/astralmagic/Fancyss-Horizon/commit/964d18db921c58287339b2586d9e38df2f50c25e) · [Linux CI 与 M4 离线验证](https://github.com/astralmagic/Fancyss-Horizon/actions/runs/52689871609) · [PR #272](https://github.com/astralmagic/Fancyss-Horizon/pull/272)
+
+          安装前保留备份、旧包及本地管理通道。下载并核对脚本后在路由器 SSH 中先执行 `/bin/sh ./upgrade-hnd-full.sh check`。通过后单独执行 `/bin/sh ./upgrade-hnd-full.sh install`。安装可能短暂断网。异常先运行 `/bin/sh ./upgrade-hnd-full.sh status`，不要重复安装。实机运行、恢复与稳定性仍待验收。
+
+          SHA-256
+
+          ```text
+          eae8f8bd0fac1351fcd0caf5dc1f798194b16de3538987c2d0469861df636b45  upgrade-hnd-full.sh
+          7681e9a47d9066f1b7e788f0357821dc329e811534abf99af9cde0062cb67d84  fancyss_hnd_full.tar.gz
+          ```
+          NOTES
+          gh release create "$TAG" fancyss_hnd_full.tar.gz upgrade-hnd-full.sh SHA256SUMS README.md \
+            --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --prerelease --latest=false \
+            --title 'Fancyss Horizon 4.0.0-dev.39 · HND Full SSH Beta' --notes-file notes.md
+          gh api "$api/releases/tags/$TAG" | jq -e --arg sha "$PKG_SHA" --arg sh "$LAUNCHER_SHA" '
+            .prerelease==true and .draft==false and (.assets|length)==4 and
+            any(.assets[]; .name=="fancyss_hnd_full.tar.gz" and .digest==("sha256:"+$sha)) and
+            any(.assets[]; .name=="upgrade-hnd-full.sh" and .digest==("sha256:"+$sh))' >/dev/null
+          test "$(gh api "$api/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          stable
