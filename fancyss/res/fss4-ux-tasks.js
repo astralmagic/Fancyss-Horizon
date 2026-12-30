@@ -337,6 +337,7 @@
             switch(action) {
             case 'preferences': keys=prefKeys;break;
             case 'order': keys=['fss_node_order'];break;
+            case 'speedSchedule': keys='ss_basic_lt_cru_opts ss_basic_lt_cru_time ss_basic_latency_val ss_basic_enable'.split(' ');break;
             case 'ruleSchedule': keys='ss_basic_rule_update ss_basic_rule_update_time ss_basic_gfwlist_update ss_basic_chnlist_update ss_basic_chnroute_update ss_basic_enable'.split(' ');break;
             case 'upstreams':
                 if (!win.Fss4DnsConfig || !Array.isArray(win.Fss4DnsConfig.FIELD_KEYS)) return null;

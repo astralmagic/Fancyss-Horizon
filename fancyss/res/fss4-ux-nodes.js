@@ -1300,6 +1300,39 @@
 					ctx.text ? btn('清空', function () { newImport(ctx.tab); u.render(); }, 'link') : null,
 					!schemaTwo() ? u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '在兼容管理中导入', 'ghost') : null) : null);
 		}
+		function speedSchedule(locked) {
+			var enabled=text(u.saved('ss_basic_lt_cru_opts'))==='1', interval=text(u.saved('ss_basic_lt_cru_time'));
+			var live=text(u.saved('ss_basic_enable'))==='1', off=text(u.saved('ss_basic_latency_val') || '2')!=='2';
+			var valid=/^([1-9]|[1-5][0-9])$/.test(interval);
+			function summary(v) {
+				if (!v) return '已关闭';
+				if (60 % Number(v)===0) return '每 '+v+' 分钟';
+				var at=[];
+				for (var minute=0;minute<60;minute+=Number(v)) at.push(minute);
+				return '每小时第 '+at.join('、')+' 分钟';
+			}
+			function edit() {
+				var choices=[['','关闭']], value=enabled && valid ? interval : '';
+				if (!off) {
+					['5','10','15','20','30'].forEach(function(v){choices.push([v,summary(v)]);});
+					if (value && !choices.some(function(opt){return opt[0]===value;})) choices.push([value,summary(value)]);
+				} else value='';
+				var control=u.select(choices,value,function(v){value=v;},wired('ss_basic_lt_cru_time'));
+				u.modal('全节点定时测速',stack(u.field('测试频率',control),
+					off ? u.note('设备已关闭批量延迟检测，只能移除计划。','warn') : null,
+					!live ? u.note('插件已停用。重新启用后执行计划。') : null),
+					[u.cancel(),btn('检查计划',function(){
+						var params={ss_basic_lt_cru_opts:value?'1':'0'};
+						if (value) params.ss_basic_lt_cru_time=value;
+						u.state.nativeAction({action:'speedSchedule',params:params,title:'确认定时测速',label:'保存计划',
+							details:box([u.line('测试范围','全部节点'),u.line('测试频率',summary(value)),
+								u.line('执行时间',value ? (live?'从下次计划开始':'插件重新启用后') : '停止后续任务')])});
+					},'primary')]);
+			}
+			return box(row(stack(el('b',{},'全节点定时测速'),quiet(!enabled ? '已关闭' : off ? '批量检测已停用' :
+				!valid ? '间隔无效，请重新设置' : summary(interval)+(live?'':' · 待启用'))),
+				btn('修改测速计划',edit,'sm ghost',Object.assign(wired('ss_basic_lt_cru_opts'),{disabled:locked || !u.state.nativeAction}))));
+		}
 		function speed() {
 			var list = savedNodes(), D = win.Fss4Dualstack, schema = String(u.fss().fss_data_schema) === '2' ? 2 : 1;
 			var ready = !!(u.state.speedRequest && D && win.crypto && win.crypto.getRandomValues);
@@ -1414,6 +1447,7 @@
 			}
 			return stack(u.top('延迟测试','',tools(u.link('默认出口检测','checks'),u.link('返回节点库','nodes'))),
 				!ready ? u.note('未连接测速服务。','warn') : null,
+				speedSchedule(locked),
 				box(stack(row(u.select(endpoints,s.url,function(v){s.url=v;},{disabled:locked,'aria-label':'测试目标'}),
 					btn('批量测速 · '+count,function(){start(chosen());},'primary sm',{disabled:locked || !count})),
 					row(quiet((s.busy==='start' ? '正在提交' : status[s.status])+(s.total ? ' · '+s.completed+'/'+s.total : '')+
