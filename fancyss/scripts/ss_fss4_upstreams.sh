@@ -70,10 +70,10 @@ ux_upstreams_prepare() {
 				else false end);
 		def smartGroup($group):
 			type=="string" and startswith("j1:") and length<=24576 and
-			(.[3:] as $enc | $enc | @base64d | select((@base64)==$enc) | fromjson |
+			(.[3:] as $enc | $enc | @base64d | (@base64)==$enc and (fromjson |
 				keys==["items","version"] and .version==1 and
 				(.items|type=="array" and length>=1 and length<=16 and all(.[];smartItem($group)) and
-					(length==(unique_by([.proto,.slot,.host,.host_ip,.addr,.port])|length))));
+					(length==(unique_by([.proto,.slot,.host,.host_ip,.addr,.port])|length)))));
 		def strategy($mode):
 			IN("1","2","3") and
 			(($mode=="1" and .=="2" or (($mode=="2" or $mode=="3") and .=="1"))|not);
