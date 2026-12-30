@@ -74,7 +74,7 @@
         }
         function link(text, route, p) { return btn(text, function () { go(route,p); }, 'link sm'); }
         function top(title, subtitle, action) {
-            return el('div',{class:'row ux-top'},el('div',{},el('h2',{},title),el('div',{class:'sub'},subtitle)),action);
+            return el('div',{class:'row ux-top'},el('div',{},el('h2',{},title),subtitle ? el('div',{class:'sub'},subtitle) : null),action);
         }
         function tag(text,kind) { return el('span',{class:'tag '+(kind || '')},text); }
         function note(text,kind) { return el('div',{class:'note '+(kind || '')},text); }
@@ -191,7 +191,15 @@
                     linked.map(function(entry){return el('div',{},entry.label);})),
                     [btn('返回',review),btn('一起撤回',applyUndo,'danger')],review);
             }
+            var actions = [btn('返回',close)], compatNeeded = false;
             var rows = all.map(function (it) {
+                var apply = null;
+                if (it.scope === 'paths') {
+                    if (state.previewRetarget && state.retargetDraft && state.retargetDraft(it.key)) {
+                        apply = btn(all.length === 1 ? '应用分流' : '应用此项',function(){state.previewRetarget(it.key);},'primary');
+                        if (all.length === 1) { actions.push(apply); apply = null; }
+                    } else compatNeeded = true;
+                }
                 return box(stack(row(el('strong',{},it.label || '设置变更'),btn('撤回此项',function(){
                     undo(it);
                 },'sm link',{'aria-label':'撤回此项 · '+(it.label || '设置')})),
@@ -202,13 +210,12 @@
                         close();
                         if (details && details.edit(it)) return;
                         go(it.page);
-                    },'link sm') : null));
+                    },'link sm') : null, apply));
             });
-            var actions = [btn('返回',close)];
-            if (paths) actions.push(compat('rules',null,'去兼容管理编辑','primary'));
+            if (compatNeeded) actions.push(compat('rules',null,'去兼容管理编辑','primary'));
             if (all.some(function(i){ return i.key === 'ss_basic_dns_plan'; })) actions.push(btn('查看 DNS 变更',u.dnsReview,'primary'));
             modal(all.length ? all.length+' 项草稿' : '变更预览',stack(
-                paths ? note('分流仅预览。请在兼容管理中重新编辑，再点“保存&应用”。') : null,
+                compatNeeded ? note('没有应用按钮的分流项需在兼容管理中编辑。') : null,
                 rows.length ? rows : note('没有待处理的更改'),
                 details ? details.kept : null,
                 state.reviewNotes ? state.reviewNotes(all) : null),actions);
@@ -222,12 +229,13 @@
             var edits = session.items(), count = edits.length, ev = u.evidence();
             var ready = count === 1 && ev.canWriteDns && edits[0].key === 'ss_basic_dns_plan';
             var pending = state.receipts && state.receipts().some(function(t){return t.pending;});
-            var message = count && !ready ? '仅预览' : '';
+            var canApply = count === 1 && state.previewRetarget && state.retargetDraft && state.retargetDraft(edits[0].key);
+            var message = count && !ready && !canApply ? '仅预览' : '';
             if (pending) message = '原任务尚待核对';
             else if (ev.savedRevision != null && ev.savedRevision !== ev.loadedRevision && !count) {
                 message = ev.loadedRevision == null ? 'DNS 已保存 · 未核实加载' : 'DNS 已保存 · 尚未加载';
             }
-            put(footer,[el('div',{},el('strong',{}, count ? count+(ready?' 项待应用':' 项草稿') : '没有待应用的修改'),
+            put(footer,[el('div',{},el('strong',{}, count ? count+(ready || canApply?' 项待应用':' 项草稿') : '没有待应用的修改'),
                 message ? el('div',{class:'sub'},message) : null),
                 tools(pending && current!=='main' ? link('查看原任务','main') : null,
                     count ? btn('放弃草稿',discard,'link') : null,

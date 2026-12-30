@@ -128,8 +128,7 @@ async function run() {
                     assert.match(await read(),/台北 05/);assert.match(await count(),/^1 项/);
                     await button('查看变更','.ux-footer');
                     assert.match(await modal(),/Netflix/);
-                    assert.match(await modal(),/分流仅预览/);
-                    assert.match(await modal(),/去兼容管理编辑/);
+                    assert.match(await modal(),schema===2 ? /应用分流/ : /去兼容管理编辑/);
                     assert.doesNotMatch(await modal(),/确认 1 项变更/);
                     assert.match(await modal(),/IPv6 保持/);
                     assert.match(await modal(),/未命中/);

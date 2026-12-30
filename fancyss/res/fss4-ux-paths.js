@@ -264,6 +264,36 @@
             if (v.ipv6_mode === 'node') return chain(m, readRef(v, 'ipv6_node'), readRef(v, 'ipv6_dialer_node'), '6').text;
             return v.ipv6_mode === 'reject' ? '拒绝' : v.ipv6_mode === 'direct' ? '直连' : '继承';
         }
+        // Keep the wire format intentionally smaller than the local rule editor.
+        // Bind candidates to saved nodes, never to unsaved node drafts or ordinals.
+        u.state.retargetDraft = function (key) {
+            var it = first(u.items(), function (i) { return i.key === key; });
+            if (!it || it.scope !== 'paths' || !/\.(ipv4|ipv6)$/.test(key) || !it.base || !it.value) return;
+            var six = /\.ipv6$/.test(key), stem = six ? 'ipv6_node' : 'target_node';
+            if (key !== rowKey(it.objectId) + (six ? 'ipv6' : 'ipv4')) return;
+            var m = snapshot(true), old = findId(m.rules, it.objectId), schema = str(u.fss().fss_data_schema) === '2' ? 2 : 1;
+            if (m.error || m.mode !== '7' || !old || !old.enabled || (six && !m.entry6) ||
+                !/^[a-zA-Z0-9_.:-]{1,96}$/.test(old.id) || /^old_/.test(old.id)) return;
+            var changed = Object.assign({}, old, it.value), target = readRef(it.value, stem);
+            var approved = pick(old, six ? branch6 : branch4);
+            writeRef(approved, stem, target);
+            if (!same(approved, it.value) || !same(pick(old, six ? branch6 : branch4), it.base) ||
+                (six ? old.ipv6_mode !== 'node' : old.action !== 'proxy') || !path(m, changed).valid) return;
+            function identity(r) {
+                var n = lookup(m, r);
+                if (!n || n.temporary || !n.shunt || !n.uid || !n.source || !n.identity || n.id !== r.id) return;
+                var blob = u.fss()['fss_node_' + n.id];
+                if (schema === 2 && !blob) return;
+                return {id:n.id, uid:n.uid, source:n.source, identity:n.identity, blob:schema === 2 ? D.sha256Hex(blob) : ''};
+            }
+            var before = identity(readRef(old, stem)), after = identity(target);
+            if (!before || !after || before.uid === after.uid || before.id === after.id) return;
+            var a = path(m, old), b = path(m, changed), family = six ? 'v6' : 'v4';
+            return {key:key, label:it.label, value:it.value, before:a[family], after:b[family],
+                linked:!six && a.v6 !== b.v6 ? a.v6 + ' → ' + b.v6 : '',
+                payload:{schema:schema, family:six ? 6 : 4, before:before, after:after, rule:old.id,
+                    base:D.sha256Hex(str(u.saved('ss_basic_shunt_rules')))}};
+        };
         function stageRow(m, r, before) {
             var base = findId(m.savedRules, r.id), name = title(m, r);
             if (!base) {
@@ -411,7 +441,6 @@
                         })), before, function (v) { before = v; draw('rule-position'); }, 'rule-position'))),
                     u.grid(target(false), front(false)), u.grid(target(true), front(true)),
                     h3('路径预览'), box(line('IPv4', paths.v4), line('IPv6', paths.configured6 + ' · ' + paths.source + (!m.entry6 ? ' · 当前未启用' : ''))),
-                    sub('此处仅预览，保存请到兼容管理。'),
                     error ? u.note(error, 'warn') : null, overlaps(m, next));
                 body.classList.add('uxp-editor');
                 u.modal(existing ? '编辑 ' + title(m, existing) : '新增规则', body,
@@ -783,7 +812,7 @@
                     else sourceAction(m, p);
                 }, 0);
             }
-            return stack(u.top('分流与出口', '仅预览', u.tools(u.compat('rules'), modeAction(m))),
+            return stack(u.top('分流与出口', '', u.tools(u.compat('rules'), modeAction(m))),
                 box(line('系统代理　' + nodeName(m, m.system), row(sub('内部请求、系统检测与部分 DNS 中继'),
                     btn('更改', function () { systemEditor(m); }, 'sm'))),
                 multi ? line('未命中　' + fallbackText(m, m.fallback), row(sub('仅处理已进入分流且未匹配的流量'),

@@ -981,6 +981,25 @@
 			});
 		}
 
+		// Retargets do not widen change.confirm. A confirmation uses exactly the
+		// session that issued the short-lived preview. Never replay a lost write.
+		function retarget(action, payload) {
+			var method='shunt.'+action;
+			if (['preview','confirm','query'].indexOf(action)<0 || !isObj(payload) || !isId(payload.requestId))
+				return Promise.reject(new Error('INVALID_REQUEST'));
+			function send(p) {
+				if (!p || !p.ok || !p.hasSessionToken || p.transport!=='ws') throw new Error('TRANSPORT_UNAVAILABLE');
+				return sendWsRpcSerialized(method,{v:1,method:method,kind:'request',data:deepClone(payload)}).then(function(r) {
+					if (!r || r.method!==method || r.v!==1 || !r.data || r.data.requestId!==payload.requestId)
+						throw new Error('UNKNOWN');
+					if (r.kind==='error' && r.data.writes===0) return {error:r.data.code};
+					if (r.kind!=='response') throw new Error('UNKNOWN');
+					return r.data;
+				});
+			}
+			return action==='confirm' ? Promise.resolve().then(function(){return send(lastProbe);}) : probe().then(send);
+		}
+
 		function saveFailover(payload, callOpts) {
 			callOpts = isObj(callOpts) ? callOpts : {};
 			if (!isObj(payload)) {
@@ -1297,6 +1316,7 @@
 			probe: probe,
 			sampleDns: sampleDns,
 			reconcileGuard: reconcileGuard,
+			retarget: retarget,
 			saveFailover: saveFailover,
 			refreshRuntimeEvidence: refreshRuntimeEvidence,
 			send: send,
