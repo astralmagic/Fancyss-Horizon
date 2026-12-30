@@ -196,6 +196,14 @@ function makeServer(getPackages, workspaceFixture) {
         if (pathOnly === '/_api/') {
             let parsed = {};
             try { parsed = JSON.parse(body || '{}'); } catch (_) {}
+            if (workspaceFixture && state.workspace && parsed.method === 'ss_fss4_bridge.sh' &&
+                parsed.fields === '' && JSON.stringify(parsed.params) === '["runtime-read"]') {
+                const sampledAt = Math.floor(Date.now() / 1000);
+                return json(res, {id:parsed.id, result:b64Json({v:1, method:'runtime-read', kind:'response',
+                    data:{schema:1, kind:'xray-observation', writes:0, sampledAt, listenerOwner:true,
+                        order:'matched', rules:5, outbounds:3, metrics:{uptime:3600, rssKiB:8192},
+                        samples:{source:'serve', at:sampledAt, china:'ok', foreign4:'ok', foreign6:'unknown'}}})});
+            }
             return json(res, { result: parsed.id || 1 });
         }
         if (workspaceFixture && state.workspace) {

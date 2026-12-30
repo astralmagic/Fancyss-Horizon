@@ -210,9 +210,9 @@
 			var output = checked ? box(row(title(query.target || '设备入口'),tag(query.transport.toUpperCase() + ' ' + query.port + ' · IPv' + query.family)),
 				line('检查时间',when(checked.at)), title(checked.draft ? '配置预测 · 草稿' : '配置预测 · 已保存'), prediction ? displayPrediction(prediction) : sub('已保存入口允许。另有待应用修改，可单独查看草稿预测。'),
 				line('加载证据',current ? '没有同设备、目标和地址族的加载证据' : '加载版本已变化，请重新检查'),
-				line('设备实测','尚无可比样本'),sub('系统探测、节点延迟和隧道连接均不能替代设备访问结果。')) : e('div',{hidden:true});
+				line('设备实测','尚无可比样本')) : e('div',{hidden:true});
 			var ctx = policyContext(), backup = readBackup(ctx);
-			return stack(u.top('路径诊断','加载版本 ' + ver(ev.loadedRevision) + ' · 检查设备入口，再核对服务路径。',link('查看日志','logs')),
+			return stack(u.top('路径诊断','按设备和目标预测出口',link('查看日志','logs')),
 				box(u.grid(choice('设备','device',devices),edit('目标服务或域名','target')),
 					u.grid(edit('端口','port'),tools(choice('协议','transport',[['tcp','TCP'],['udp','UDP']]),
 						choice('地址族','family',[['4','IPv4'],['6','IPv6']]))),
@@ -463,7 +463,7 @@
 					line('上游',pick({cache:'缓存',loopback:'本机',external:'外部上游'},sample.upstream)),
 					line('耗时',sample.elapsedMs == null ? '无耗时记录' : sample.elapsedMs + ' ms'),
 					sub(when(sample.sampledAt < 1e11 ? sample.sampledAt * 1000 : sample.sampledAt) + ' · 解析结果不代表客户端业务访问成功。')) : '尚未查询'));
-			return stack(u.top('DNS 测试','已加载 ' + displayPlan(ev.dnsPlan) + ' · ' + ver(ev.loadedRevision) + '。仅检查当前加载版本。',link('查看日志','logs',{tabName:'dig'})),
+			return stack(u.top('DNS 测试',ev.dnsPlan && ev.loadedRevision != null ? displayPlan(ev.dnsPlan) + ' · ' + ver(ev.loadedRevision) : '暂无 DNS 加载回执',link('查看日志','logs',{tabName:'dig'})),
 				box(e('div',{class:'tools',id:'ux-ss_basic_dig_opt'},Object.keys(digGroups).map(function(k) {
 					return b(digGroups[k],function() { choose(k); },dig.group === k ? 'primary sm' : 'ghost sm',{'aria-pressed':dig.group === k});
 				})),
@@ -589,23 +589,21 @@
 			var events = items(), recent = events[0], ev = u.evidence();
 			var stale = ev.savedRevision != null && ev.loadedRevision != null && ev.savedRevision !== ev.loadedRevision;
 			var guard = state.guardButton ? state.guardButton() : null;
-			return stack(u.top('记录与回退','只核对原任务。结果未知时不重新提交。',link('查看日志','logs')),
-				box(row(title(recent ? recent.title : '最近任务'),tag('保存 ' + ver(ev.savedRevision) + ' · 加载 ' + ver(ev.loadedRevision),stale ? 'warn' : '')),
+			return stack(u.top('记录与回退','本次管理会话',link('查看日志','logs')),
+				box(row(title(recent ? recent.title : '最近任务'),ev.savedRevision != null ? tag('DNS 保存 ' + ver(ev.savedRevision) + (ev.loadedRevision != null ? ' · 加载 ' + ver(ev.loadedRevision) : ''),stale ? 'warn' : '') : null),
 					recent ? line(when(recent.at),recent.result) : sub('尚无任务记录。'),
 					recent && recent.pending ? b('查询原任务',queryOriginal,'primary') :
 						stale ? note('已保存与已加载的版本不同。先核对差异，不能据此推断回退成功。','warn') : null,
-					guard ? tools(guard, sub('仅核对授权、任务和运行证据，对账不会替代回退。')) : null),
+					guard),
 				box(row(title('规则资源'),link('查看影响','update')),
-					sub('检查规则更新对命中顺序、服务合集和现有引用的影响。'),
 					row(title('上次可用配置'),link('备份与恢复','backup')),
-					sub('尚无已核实的恢复点。选择备份后先比较差异，不直接覆盖当前配置。')),
+					sub('暂无已核验的恢复点。')),
 				row(title('操作记录'),tag(events.length + ' 条')),
 				events.length ? events.map(function(x) {
 					return box(row(title(x.title),tag(x.pending ? '待核对' : '已收到回执')),
 						line(when(x.at),x.result),
 						e('details',{},e('summary',{},'查看操作详情'),line('原任务号',x.id),
-							line('来源','本次管理会话'),line('实际状态',x.result),
-							sub('未附带可核验耗时、完整运行证据或恢复点的任务，仅显示已知状态。'),
+							line('实际状态',x.result),
 							tools(link('定位日志','logs',{notice:x.id}),link('复查路径','diag',{source:'main'}))));
 				}) : note('还没有记录。执行、回退与故障事件将在这里显示。'));
 		}
