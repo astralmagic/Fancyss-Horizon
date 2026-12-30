@@ -82,6 +82,8 @@ for(const pkg of ['full','lite']){
     btn('保存订阅默认值').click();
     assert.equal(spec.params.ss_basic_node_update_hr,'3');
     assert.equal(spec.params.ss_basic_node_update_day,'6');
+    const days=Object.fromEntries(u.state.catalog.find(f=>f.raw==='ss_basic_node_update_day').o);
+    assert.equal(days[7],'周日'); assert.equal(days[0],'每天');
     spec.onSuccess();
     u.go('rtc');
     assert.equal(byId('ss_basic_block_webrtc_node'),null);

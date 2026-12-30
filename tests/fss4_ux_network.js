@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {createMiniWindow} = require('./fss4_dom_harness');
 const shell = require('../fancyss/res/fss4-ux');
+vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-fields'),'utf8'), {window:{Fss4UX:shell}});
 const src = fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-network'), 'utf8');
 vm.runInNewContext(src, {window:{Fss4UX:shell}});
 const tv = {
@@ -69,13 +70,13 @@ for (const lite of [false,true]) {
     assert.equal(doc.querySelectorAll('[data-ux-field="ss_basic_dns_plan"]').length,1);
     u.go('china');
     assert.equal(u.get('ss_basic_dns_plan'),'2');
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
     click('切换主方案为此项');
     assert.equal(u.items().length,0);
-    assert.equal(doc.getElementById('ux-ss_basic_chng_china_udp_1_opt'),null,'read-only upstream under Scheme A');
+    assert.ok(u.state.upstreams,'native upstream controls must be installed');
     u.go('smart');
     assert.equal(u.state.dnsCheck('2').ok,true);
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
     u.go('devices');
     assert.equal(reads.length,1);
     assert.equal(u.state.aclPreview(),null);

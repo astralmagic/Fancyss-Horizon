@@ -38,6 +38,7 @@ ux_validate() {
 				elif $a=="power" then keys==["enable","target"] and (.enable|bit) and
 					(if .enable=="0" then .target=="" else .target=="DIRECT" or (.target|node) end)
 				elif $a=="restart" then keys==[] and type=="object"
+				elif $a=="ruleSchedule" then type=="object"
 				elif $a=="checks" then
 					type=="object" and length>0 and all(to_entries[];
 						.key as $k | .value |
@@ -49,7 +50,10 @@ ux_validate() {
 						else false end)
 				elif $a=="rule" or $a=="preset" then type=="object"
 				elif $a=="schedule" or $a=="performance" or $a=="list" or $a=="device" then type=="object"
-				elif $a=="family" or $a=="subDefaults" then type=="object"
+				elif $a=="family" or $a=="subDefaults" or $a=="upstreams" then type=="object"
+				elif $a=="profile" then type=="object" and
+					(.id|type=="string" and test("^[A-Za-z0-9_]{1,32}\\z") and .!="ids" and (endswith("_state")|not)) and
+					(.op|IN("add","edit","remove"))
 				elif $a=="localNode" or $a=="removeNode" then type=="object" and (.id|type=="string" and test("^[1-9][0-9]{0,8}\\z"))
 				else false end)
 			end)
@@ -128,8 +132,14 @@ ux_configure() {
 	: > "$w/changes" || return 1
 	reload=no
 	case "$action" in
-	schedule|performance|subDefaults)
+	upstreams) ux_upstreams_prepare; return $? ;;
+	profile)
+		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_profiles.sh" || return 1
+		ux_profile_prepare
+		return $? ;;
+	schedule|performance|subDefaults|ruleSchedule)
 		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_schedule.sh" || return 1
+		if [ "$action" = ruleSchedule ]; then ux_rule_schedule; return $?; fi
 		if [ "$action" = subDefaults ]; then ux_sub_defaults; return $?; fi
 		[ "$action" != schedule ] || cron_job=ss_reboot
 		ux_schedule_prepare
@@ -237,10 +247,11 @@ ux_configure() {
 ux_receipt() {
 	"$jq" -cn --arg requestId "$rid" --arg state "$1" --arg owner "$sess_op" --arg digest "$digest" \
 		--arg action "$action" --arg schema "$schema" --arg savedHash "$saved" \
-		--arg nodeId "${node_id:-}" --arg nodeHash "${node_hash:-}" \
+		--arg nodeId "${node_id:-}" --arg nodeHash "${node_hash:-}" --arg profileId "${profile_id:-}" \
 		'{requestId:$requestId,state:$state,owner:$owner,digest:$digest,action:$action,schema:($schema|tonumber),savedHash:$savedHash} +
 		(if $action=="localNode" then {nodeId:$nodeId,nodeHash:$nodeHash}
-		 elif $action=="removeNode" then {nodeId:$nodeId} else {} end)' \
+		 elif $action=="removeNode" then {nodeId:$nodeId}
+		 elif $action=="profile" then {profileId:$profileId} else {} end)' \
 		> "$w/result" && fss4_br_atomic_copy_json "$task" "$w/result"
 }
 ux_reply() {
@@ -252,7 +263,8 @@ ux_reply() {
 		select(.owner==$op and .requestId==$rid and (.state|IN("running","saved","applied","restored","protected"))) |
 		if .state=="running" and $orphan then .state="protected" else . end |
 		{v:1,method:$m,kind:"response",data:({requestId,state,action,schema,savedHash} +
-			(if .action=="localNode" then {nodeId,nodeHash} elif .action=="removeNode" then {nodeId} else {} end))}
+			(if .action=="localNode" then {nodeId,nodeHash} elif .action=="removeNode" then {nodeId}
+			elif .action=="profile" then {profileId} else {} end))}
 	' "$task" || ux_fault UNKNOWN
 }
 
@@ -335,8 +347,10 @@ ux_service() {
 # environment and exactly one validated key. No node bytes in process arguments.
 # Unsupported firmware must fail readback, never retry via dbus set.
 ux_write() {
-	if { [ "$action" = localNode ] || [ "$action" = removeNode ]; } && [ "$1" = "fss_node_$node_id" ]; then
-		if [ "$action" = removeNode ] && [ -z "$2" ]; then
+	if { { [ "$action" = localNode ] || [ "$action" = removeNode ]; } && [ "$1" = "fss_node_$node_id" ]; } ||
+		{ [ "$action" = profile ] && { [ "$1" = "ss_subprof_$profile_id" ] || [ "$1" = "ss_subprof_${profile_id}_state" ]; }; }; then
+		if [ -z "$2" ] && [ "${3:-}" != restore ] &&
+			{ [ "$action" = removeNode ] || [ "${profile_op:-}" = remove ]; }; then
 			dbus remove "$1" >/dev/null 2>&1 && ! fss4_br_dbus_key_exists "$1"
 			return $?
 		fi
@@ -371,7 +385,7 @@ ux_restore() {
 		[ "$now" = "$before" ] || [ "$now" = "$after" ] || return 1
 		if [ "$now" = "$before" ] && [ -n "$before" ]; then continue; fi
 		if "$jq" -e --arg k "$key" '.[]|select(.key==$k)|.exists' "$w/image" >/dev/null; then
-			ux_write "$key" "$before" || return 1
+			ux_write "$key" "$before" restore || return 1
 		else
 			dbus remove "$key" >/dev/null 2>&1 || return 1
 			! fss4_br_dbus_key_exists "$key" || return 1
@@ -452,13 +466,21 @@ fss4_workspace() (
 	fss4_br_check_free_space "$txn" || ux_fault DURABILITY_UNAVAILABLE
 	schema="$("$jq" -er .schema "$input")"; action="$("$jq" -er .action "$input")"
 	base="$("$jq" -er .base "$input")"; saved=""; old_routes=""; old_owner=""; node_id=""; node_hash=""
-	cron_job=""
+	cron_job=""; profile_id=""; profile_op=""
 	ux_schema || ux_fault STALE_RULES
 	edition="$(sed -n 's/^var PKG_TYPE="\([a-z]*\)".*/\1/p' "$root/koolshare/webs/Module_shadowsocks.asp")"
 	case "$edition" in full|lite) ;; *) ux_fault TOOL_UNAVAILABLE ;; esac
 	case "$action" in
 	preferences) keys="ss_basic_row ss_basic_node_cards ss_basic_noserver ss_basic_qrcode ss_basic_tablet ss_basic_dragable" ;;
 	order) keys=fss_node_order ;;
+	ruleSchedule) keys="ss_basic_rule_update ss_basic_rule_update_time ss_basic_gfwlist_update ss_basic_chnlist_update ss_basic_chnroute_update ss_basic_enable" ;;
+	upstreams)
+		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_upstreams.sh" || ux_fault TOOL_UNAVAILABLE
+		keys="$(ux_upstreams_keys)" && [ -n "$keys" ] || ux_fault TOOL_UNAVAILABLE ;;
+	profile)
+		profile_id="$("$jq" -er .params.id "$input")" || ux_fault INVALID_REQUEST
+		profile_op="$("$jq" -er .params.op "$input")" || ux_fault INVALID_REQUEST
+		keys="ss_subprof_ids ss_subprof_$profile_id ss_subprof_${profile_id}_state" ;;
 	subDefaults) keys="ssr_subscribe_mode ss_basic_hy2_up_speed ss_basic_hy2_dl_speed ss_basic_hy2_tfo_switch ss_basic_hy2_cg_opt ss_basic_sub_ai ss_basic_sub_node_log ss_basic_sub_keep_info_node ss_basic_online_links_proxy ss_basic_online_ua ss_basic_exclude ss_basic_include ss_adv_sub ss_basic_node_update ss_basic_node_update_day ss_basic_node_update_hr ss_subprof_ids" ;;
 	checks) keys="ss_basic_status_mode ss_basic_interval ss_failover_s5 ss_basic_furl ss_basic_curl" ;;
 	schedule) keys="ss_reboot_check ss_basic_week ss_basic_day ss_basic_inter_min ss_basic_inter_hour ss_basic_inter_day ss_basic_inter_pre ss_basic_custom ss_basic_time_hour ss_basic_time_min ss_basic_enable" ;;

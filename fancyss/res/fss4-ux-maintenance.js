@@ -58,8 +58,22 @@
                 var key = 'ss_basic_' + r[0] + '_update';
                 schedule[key] = savedVal(key, '1');
             });
-            var plan = M.extractSchedule(schedule), enabled = plan.enabled, selected = plan.selected.map(listTitle);
-            return stack(u.top('版本与规则', '', u.compat('update', null, '在兼容管理中更新', 'primary sm')),
+            var keys=Object.keys(schedule), selected={}, dirty=false;
+            keys.forEach(function(k) {
+                selected[k]=String(u.get(k,schedule[k]));
+                if (selected[k]!==schedule[k]) dirty=true;
+            });
+            var plan=M.extractSchedule(selected), dormant=savedVal('ss_basic_enable','0')!=='1';
+            function saveSchedule() {
+                if (plan.enabled && !plan.selected.length) return u.toast('请至少选择一项规则。');
+                var fields=plan.enabled?selected:{ss_basic_rule_update:'0'};
+                return submit({action:'ruleSchedule',params:fields,title:'保存规则更新计划',label:'确认保存',
+                    details:stack(line('自动更新',plan.enabled?'每天 '+plan.hour+' 时':'关闭'),
+                        plan.enabled?line('规则',plan.selected.map(listTitle).join('、')):null,
+                        plan.enabled && dormant?u.note('下次启动插件时启用。'):null),
+                    onSuccess:function(){keys.forEach(function(k){if(u.get(k)===selected[k])u.revert(k);});}});
+            }
+            return stack(u.top('版本与规则'),
                 box(stack(software('Fancyss Horizon', 'ss_basic_version_local', '本机插件',
                     'https://github.com/astralmagic/Fancyss-Horizon/blob/next/4.0/Changelog.txt', 'update_ss()', '更新插件'),
                 software('Xray', 'ss_basic_xray_version', '本机核心',
@@ -68,8 +82,9 @@
                 box(resources.map(function (r) {
                     return line(r[1], ruleInfo(r[0]));
                 }), line('内置分流清单', digest ? safeVersion(u.saved('ss_basic_version_local', '')) + ' · ' + bundledInfo.items.length + ' 组 · ' + digest + '…' : '随包更新 · 暂无清单')),
-                box(line('自动更新规则', enabled ? '每天 ' + plan.hour + ' 时' : '已关闭'),
-                    enabled ? line('更新范围', selected.join('、') || '未选择') : null),
+                u.form('update',{only:keys}),
+                row(btn('撤销修改',function(){keys.forEach(u.revert);u.render();},'ghost',{disabled:!dirty}),
+                    btn('保存规则计划',saveSchedule,'primary',{disabled:!S.nativeAction || !dirty})),
                 u.tools(u.compat('update', 'updatelist(2)', '立即更新规则', 'ghost'),
                     u.link('内置合集', 'library'), taskLink()));
         }

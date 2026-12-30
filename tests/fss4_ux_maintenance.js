@@ -144,7 +144,15 @@ function setup(route, db={}, extra={}) {
     assert.doesNotMatch(t.text(),/未知|均待独立核实/);
     assert.match(t.text(),/5375 段 · 2838111 个 IP/);
     assert.equal(t.field('ss_basic_rule_update_time'),null);
-    assert.ok(t.doc.querySelector('a.ux-compat'));
+    let plan;
+    t.u.state.nativeAction=p=>{plan=p;};
+    t.set('ss_basic_rule_update','1');
+    t.set('ss_basic_rule_update_time','6');
+    t.click('保存规则计划');
+    assert.equal(plan.action,'ruleSchedule');
+    assert.equal(plan.params.ss_basic_rule_update_time,'6');
+    assert.equal(Object.keys(plan.params).length,5);
+    assert.equal('ss_basic_version_local' in plan.params,false);
     t.check();
 }
 {

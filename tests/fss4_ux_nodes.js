@@ -88,7 +88,7 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     assert.match(doc.body.textContent,/香港 02/);
     checkPrivate();
     u.go('speed');
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
     assert.equal(u.items().length,0);
     checkPrivate();
     assert.equal(win.db_ss.ssconf_basic_node,'2');

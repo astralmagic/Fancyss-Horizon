@@ -68,7 +68,7 @@
 		u.state.onNodePageLeave = function (from, to) {
 			if (from === to) return;
 			privacy.revealServer = false;
-			if (from === 'imports') { fileGeneration++; importState = null; }
+			if (from === 'imports') { clearSsLinks(importState); fileGeneration++; importState = null; }
 		};
 		u.state.nodes = function () {
 			return savedNodes().map(function (n) {
@@ -714,12 +714,26 @@
 		}
 
 		function savedProfiles() {
-			profiles = sub.extractProfilesFromKv(profileRead.kv || kv());
+			var raw = profileRead.kv || kv(), order = text(raw.ss_subprof_ids).split(',').filter(Boolean);
+			profiles = sub.extractProfilesFromKv(raw).map(function (p) {
+				// Keep only masked values in the view. An edit supplies a minimal
+				// patch, never an old URL or an implicit credential replacement.
+				delete p._rawUrl;
+				p.hasCustom = !!p.ua_custom;
+				delete p.ua_custom;
+				return p;
+			});
+			profileRead.validIndex = order.length === profiles.length && order.join(',') === text(raw.ss_subprof_ids) &&
+				order.every(function (id,index) { return id === profiles[index].id && order.indexOf(id) === index; });
 			return profiles;
 		}
-		function readProfiles() {
+		function readProfiles(after) {
 			var j = win.jQuery || win.$;
-			if (!j || !j.ajax) { profileRead.status = 'unavailable'; return; }
+			if (!j || !j.ajax) {
+				profileRead.status = 'unavailable';
+				if (typeof after === 'function') after();
+				return;
+			}
 			var gen = ++profileRead.version;
 			profileRead.status = 'loading';
 			function finish(value) {
@@ -728,6 +742,7 @@
 				profileRead.status = ok ? 'ready' : 'error';
 				if (ok) profileRead.kv = value;
 				if (u.route() === 'profiles') u.render();
+				if (typeof after === 'function') after();
 			}
 			j.ajax({url: '/_api/ss_subprof_', type: 'GET', dataType: 'json', cache: false, timeout: 10000,
 				success: function (data) { finish(data && data.result && data.result[0]); }, error: function () { finish(null); }});
@@ -745,27 +760,142 @@
 		}
 		function timestamp(t) { return t && isFinite(Number(t)) ? new Date(Number(t) * 1000).toLocaleString() : '暂无记录'; }
 		function displayUrl(p) { return p && p.urlMasked ? p.urlMasked.replace(/\[redacted\]/g, '•••') : ''; }
+		function profileReady() {
+			return !!(profileRead.status === 'ready' && profileRead.validIndex && profileRead.kv && u.state.nativeAction &&
+				win.Fss4Dualstack && imp && win.crypto && win.crypto.getRandomValues);
+		}
+		function profileEditable(p) {
+			if (!profileReady() || p.schedule_enabled || p.isLocalImport || !/^[A-Za-z0-9_]{1,32}$/.test(p.id) ||
+				p.id === 'ids' || /_state$/.test(p.id)) return false;
+			var snap = profileRead.kv;
+			if (text(snap.ss_subprof_ids).split(',').indexOf(p.id) < 0) return false;
+			try {
+				var obj = JSON.parse(imp.decodeBase64Utf8Once(snap['ss_subprof_' + p.id]));
+				return obj.version === 1 && obj.id === p.id && obj.schedule && obj.schedule.enabled === false;
+			} catch (_) { return false; }
+		}
+		function profileId() {
+			var bytes = new Uint8Array(6);
+			win.crypto.getRandomValues(bytes);
+			return Array.prototype.map.call(bytes,function (v) { return ('0' + v.toString(16)).slice(-2); }).join('');
+		}
+		function profileAction(p, count, op) {
+			if (!profileReady() || (p && !profileEditable(p))) return u.toast('请刷新档案。');
+			var raw = profileRead.kv, version = profileRead.version, id = p ? p.id : profileId();
+			var key = 'ss_subprof_' + id, hash = win.Fss4Dualstack.sha256Hex;
+			if (!p && (own(raw,key) || own(raw,key + '_state'))) return u.toast('档案编号重复，请重试。');
+			var before = raw[key] ? hash(raw[key]) : '', stateBefore = raw[key + '_state'] ? hash(raw[key + '_state']) : '';
+			var changes = Object.create(null), errors = el('div',{class:'sub',role:'alert'});
+			function send(fields, title, label, lines) {
+				if (!profileReady() || raw !== profileRead.kv || version !== profileRead.version ||
+						(raw[key] ? hash(raw[key]) : '') !== before || (raw[key + '_state'] ? hash(raw[key + '_state']) : '') !== stateBefore)
+					return u.modal('档案已变化',u.note('请刷新后重新核对。','warn'),[u.cancel()]);
+				u.state.nativeAction({action:'profile',params:{op:op,id:id,before:before,stateBefore:stateBefore,fields:fields},
+					profileKv:raw,title:title,details:box(lines),label:label,onSuccess:readProfiles});
+			}
+			if (op === 'remove') return send({},'删除订阅档案','确认删除',[
+				u.line('档案',p.name),u.line('编号',id),u.line('保留节点',count + ' 个'),
+				u.note('仅移除订阅和同步记录，节点不再随此档案更新。','warn')]);
+			var defaults = {
+				name:'',enabled:true,subscribe_mode:u.saved('ssr_subscribe_mode','2') || '2',
+				download_policy:({1:'proxy',2:'direct'})[u.saved('ss_basic_online_links_proxy')] || 'auto',
+				ua_mode:'fixed',ua_preset:['default','curl','v2rayn','v2rayng','shadowrocket'][u.saved('ss_basic_online_ua')] || 'default',
+				include:u.saved('ss_basic_include',''),exclude:u.saved('ss_basic_exclude',''),
+				hy2_up:u.saved('ss_basic_hy2_up_speed',''),hy2_dl:u.saved('ss_basic_hy2_dl_speed',''),
+				hy2_tfo_switch:u.saved('ss_basic_hy2_tfo_switch','2') || '2',hy2_cg_opt:u.saved('ss_basic_hy2_cg_opt','bbr') || 'bbr'
+			};
+			if (!p) Object.keys(defaults).forEach(function (k) { changes[k] = defaults[k]; });
+			function fieldValue(k) {
+				if (own(changes,k)) return changes[k];
+				return p && p[k] != null && (p[k] !== 'inherit' || k === 'ua_mode') ? p[k] : defaults[k];
+			}
+			function set(k,value) {
+				if ((p && p[k] === value) || (!value && (k === 'ua_custom' || k === 'url'))) delete changes[k];
+				else changes[k] = value;
+			}
+			function attr(k) { return wired('submgr_profile_' + k); }
+			function input(k,label,secret) {
+				var attrs = attr(k);
+				if (secret) {
+					attrs.type = 'password'; attrs.autocomplete = 'new-password';
+					attrs.placeholder = p && (k === 'url' || p.hasCustom) ? '留空保留原值' : '请输入';
+				}
+				attrs.oninput = function (e) { set(k,e.target.value); };
+				return u.field(label,u.input(secret ? '' : text(fieldValue(k)),null,attrs));
+			}
+			function choose(k,label,opts) {
+				return u.field(label,u.select(opts,fieldValue(k),function (v) { set(k,v); if (k === 'ua_mode') updateUa(); },attr(k)));
+			}
+			var preset = choose('ua_preset','预设 UA',[['default','默认'],['curl','curl'],['v2rayn','v2rayN'],
+				['v2rayng','v2rayNG'],['shadowrocket','Shadowrocket']]);
+			var custom = input('ua_custom','自定义 UA',true);
+			function updateUa() { preset.hidden = fieldValue('ua_mode') !== 'fixed'; custom.hidden = fieldValue('ua_mode') !== 'custom'; }
+			updateUa();
+			function review() {
+				var fields = Object.assign({},changes), mode = fieldValue('ua_mode');
+				function invalid(s) { errors.textContent = s; }
+				if (mode !== 'fixed') delete fields.ua_preset;
+				if (mode !== 'custom') delete fields.ua_custom;
+				if (own(fields,'name')) fields.name = fields.name.trim();
+				if (!text(fieldValue('name')).trim() || text(fieldValue('name')).length > 80) return invalid('请填写 1–80 字的档案名。');
+				if (!p && !fields.url) return invalid('请填写订阅链接。');
+				if (fields.url && (!/^https?:\/\/(?:[A-Za-z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[1-9]\d{0,4})?(?:[/?][^\s#<>"\\]*)?$/.test(fields.url) ||
+					imp.utf8ByteLength(fields.url) > 2048 || /%(?:0a|0d|00)/i.test(fields.url)))
+					return invalid('请填写有效的 HTTP 或 HTTPS 订阅链接。');
+				if (mode === 'custom' && !fields.ua_custom && !(p && p.hasCustom)) return invalid('请填写自定义 UA。');
+				if (fields.ua_custom && !/^[a-zA-Z0-9 ._/():+,-]{1,200}$/.test(fields.ua_custom)) return invalid('请检查 UA 字符或长度。');
+				if (['hy2_up','hy2_dl'].some(function (k) { return own(fields,k) && !/^([1-9]\d{0,5})?$/.test(fields[k]); }))
+					return invalid('HY2 限速请填写正整数或留空。');
+				if (['name','include','exclude'].some(function (k) { return own(fields,k) &&
+					(fields[k].length > 300 || /[\x00-\x1f\x7f]|:\/\/|(?:token|password|authorization|cookie)=/i.test(fields[k])); }))
+					return invalid('请检查名称和过滤条件，不能包含链接或凭据。');
+				if (!Object.keys(fields).length) return invalid('没有改动。');
+				var lines = [u.line('档案',fields.name || p.name),u.line('编号',id),
+					u.line('状态',fieldValue('enabled') ? '已启用' : '停用'),u.line('订阅链接',fields.url ? (p ? '替换' : '新增') : '保持原值')];
+				if (p) lines.push(u.line('保留节点',count + ' 个'));
+				if (fields.url && /^http:/.test(fields.url)) lines.push(u.note('HTTP 链接传输时不加密。','warn'));
+				if (p && fields.url) lines.push(u.note('替换链接会重置该档案的同步记录。','warn'));
+				send(fields,p ? '确认修改订阅' : '确认新增订阅','仅保存',lines);
+			}
+			u.modal(p ? '编辑订阅档案' : '新增订阅档案',stack(
+				u.toggle('启用档案',fieldValue('enabled'),function (on) { set('enabled',on); },attr('enabled')),
+				input('name','档案名称'),p && ssLinksBound(p) ? quiet('ssLinks 账号绑定链接') : input('url','订阅链接',true),
+				choose('download_policy','下载方式',[['auto','自动'],['direct','直连'],['proxy','未命中出口']]),
+				choose('subscribe_mode','节点模式',[['1','GFW 黑名单'],['2','大陆白名单'],['3','游戏模式'],['5','全局代理']]),
+				input('include','只保留'),input('exclude','排除'),
+				choose('ua_mode','User-Agent',[['fixed','预设'],['custom','自定义'],['auto','自动'],['inherit','跟随默认']]),preset,custom,
+				el('details',{},el('summary',{},'HY2 参数'),stack(input('hy2_up','上行速率 (Mbps)'),input('hy2_dl','下行速率 (Mbps)'),
+					choose('hy2_tfo_switch','TCP 快速打开',[['0','关闭'],['1','开启'],['2','跟随订阅']]),
+					choose('hy2_cg_opt','拥塞控制',[['bbr','BBR'],['reno','Reno'],['brutal','Brutal'],['force-brutal','Force Brutal']]))),
+				errors),[u.cancel(),btn('核对档案',review,'primary')]);
+		}
 		function subscriptions() {
 			if (!profileRead.status) readProfiles();
 			var list = savedProfiles(), saved = savedNodes();
 			return stack(
 				u.top('订阅档案', '', u.tools(
 					btn(profileRead.status === 'loading' ? '读取中…' : '刷新档案', readProfiles, 'sm ghost', {disabled: profileRead.status === 'loading'}),
-					u.compat('profiles', 'open_subscription_manager', '在兼容管理中管理 / 同步', 'primary sm'))),
+					profileReady() ? btn('新增档案',function () { profileAction(null,0,'add'); },'primary sm') : null,
+					u.compat('profiles', 'open_subscription_manager', profileReady() ? '同步与计划' : '在兼容管理中管理 / 同步', 'ghost sm'))),
 				profileRead.status === 'loading' && !list.length ? u.note('正在读取已保存的订阅档案…') : null,
 				profileRead.status === 'error' ? row(u.note('档案读取失败。', 'warn'), btn('重试', readProfiles, 'sm')) : null,
+				profileRead.status === 'ready' && !profileRead.validIndex ? u.note('档案编号与列表不一致，已暂停修改。','warn') : null,
 				list.length ? list.map(function (p) {
 					var count = saved.filter(function (n) { return n.source === p.id; }).length;
 					return box(row(bold(p.name), tag(p.enabled ? '已启用' : '已停用', p.enabled ? 'ok' : '')),
 						quiet((displayUrl(p) || '未设置链接') + ' · ' + count + ' 个节点'),
 						u.line('最近同步', p.last_error_ts > p.last_ok_ts ? '失败 · ' + timestamp(p.last_error_ts) : timestamp(p.last_ok_ts)),
-						u.line('定时更新', scheduleInfo(p)));
+						u.line('定时更新', scheduleInfo(p)),
+						profileEditable(p) ? u.tools(btn('编辑档案',function () { profileAction(p,count,'edit'); },'ghost sm'),
+							btn('删除档案',function () { profileAction(p,count,'remove'); },'ghost sm')) :
+							p.schedule_enabled ? quiet('已设定时更新，请先核对计划。') : null);
 				}) : (profileRead.status === 'ready' ? u.note('尚未添加订阅档案。') : null),
 				tools(u.link('导入预检', 'imports'), u.link('订阅默认值', 'defaults'), u.link('订阅日志', 'logs', {tabName: 'subscription'})));
 		}
 
 		// Local preflight, followed by one explicit confirmation per selected row.
 		function newImport(tab) {
+			clearSsLinks(importState);
 			fileGeneration++;
 			importState = {tab: tab, text: '', file: '', busy: false, error: '', reading: false, login: null, done:{}};
 		}
@@ -916,26 +1046,177 @@
 				[u.cancel(), result.rows.some(function (entry) { return entry.classification === 'added' && (!localWrite() || !supported(entry.protocolType)); }) ?
 					u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '其他协议导入', 'ghost') : null]);
 		}
-		function account(ctx) {
-			if (!ctx.reading && typeof win.fetch_sslinks_login_result === 'function') {
-				ctx.reading = true;
-				win.fetch_sslinks_login_result(function (data) {
-					if (ctx !== importState || u.route() !== 'imports') return;
-					if (data && data.ok && data.session_valid) {
-						ctx.login = {name: imp.maskEmailForDisplay(data.email), total: Number(data.transfer_enable) || 0,
-							used: Number(data.transfer_used) || 0, expiry: timestamp(data.expired_at)};
-						u.render();
-					}
+		function ssLinksBound(p) {
+			try {
+				return !!JSON.parse(imp.decodeBase64Utf8Once(profileRead.kv['ss_subprof_' + p.id])).sslinks;
+			} catch (_) { return false; }
+		}
+		var ssLinksOrigin = 'https://ss.mba';
+		function clearSsLinks(ctx) {
+			if (!ctx || ctx.tab !== 'account') return;
+			if (ctx.credentials) ctx.credentials.email = ctx.credentials.password = '';
+			ctx.credentials = null;
+			var controller = ctx.auth;
+			ctx.auth = null;
+			if (controller) controller.abort();
+			win.clearTimeout(ctx.timer);
+			if (ctx.login) ctx.login.url = '';
+			ctx.login = null;
+			ctx.reading = false;
+		}
+		function ssLinksCurrent(ctx) {
+			return ctx === importState && ctx.tab === 'account' && u.route() === 'imports';
+		}
+		function ssLinksSecure() {
+			return win.isSecureContext === true && win.location.protocol === 'https:' && win.fetch && win.AbortController &&
+				win.Fss4Dualstack && win.crypto && win.crypto.getRandomValues;
+		}
+		function profileSecure() {
+			return ssLinksSecure() && u.state.profileTransportSecure && u.state.profileTransportSecure() === true;
+		}
+		function ssLinksUrl(url) {
+			return typeof url === 'string' && /^https:\/\/ss\.mba\/[A-Za-z0-9_./~-]+\?token=[A-Za-z0-9_~.=-]{8,512}$/.test(url) &&
+				!/\/\.\.?\/|\/\/ss\.mba\/\/|[\x00-\x20\x7f]/.test(url);
+		}
+		function ssLinksLogin(ctx) {
+			if (!ssLinksCurrent(ctx) || !ssLinksSecure() || !ctx.credentials || ctx.auth) return;
+			var controller = new win.AbortController(), credentials = ctx.credentials, expected = credentials.email.toLowerCase();
+			ctx.auth = controller;
+			ctx.error = '';
+			function active() { return ssLinksCurrent(ctx) && ctx.auth === controller; }
+			function fail(message) {
+				if (!active()) return;
+				clearSsLinks(ctx); ctx.error = message; u.render();
+			}
+			function request(path, options) {
+				var endpoint = ssLinksOrigin + path;
+				if (!active()) return Promise.reject();
+				return win.fetch(endpoint,Object.assign({
+					mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:controller.signal
+				},options)).then(function (response) {
+					if (!active() || !response.ok || response.status !== 200 || response.redirected || response.url !== endpoint ||
+						!response.headers || !/^application\/json\b/i.test(response.headers.get('content-type') || '') ||
+						Number(response.headers.get('content-length')) > 262144) throw new Error();
+					return response.json();
+				}).then(function (result) {
+					if (!active() || !result || !result.data || typeof result.data !== 'object' || Array.isArray(result.data))
+						throw new Error();
+					return result.data;
 				});
 			}
+			u.close(); u.render();
+			ctx.timer = win.setTimeout(function () { fail('登录超时，请重试。'); },30000);
+			// Each request goes directly to its fixed HTTPS endpoint. A CORS error,
+			// redirect or changed account ends this attempt without a fallback.
+			Promise.resolve().then(function () {
+				if (!active()) throw new Error();
+				var body = JSON.stringify(credentials);
+				credentials.email = credentials.password = ''; ctx.credentials = null;
+				return request('/api/v1/passport/auth/login',{method:'POST',body:body,
+					headers:{'Content-Type':'application/json',Accept:'application/json',ua:'fancyss_sslinks'}});
+			}).then(function (result) {
+				if (!active() || typeof result.auth_data !== 'string' ||
+					!/^[A-Za-z0-9._~+=/-]+( [A-Za-z0-9._~+=/-]+)?$/.test(result.auth_data) ||
+					result.auth_data.length > 4096 || /[\x00-\x1f\x7f]/.test(result.auth_data)) throw new Error();
+				return request('/api/v1/user/getSubscribe',{method:'GET',headers:{
+					Accept:'application/json',ua:'fancyss_sslinks',Authorization:result.auth_data}});
+			}).then(function (data) {
+				if (!active()) return;
+				var url = data.subscribe_url || data.sub_bak_url, now = Math.floor(Date.now()/1000);
+				var expiry = Number(data.expired_at || 0);
+				if (typeof data.email !== 'string' || data.email.trim().toLowerCase() !== expected)
+					return fail('返回账号不匹配，未保存档案。');
+				if (!ssLinksUrl(url)) return fail('服务未返回可验证的 ssLinks 订阅链接。');
+				if (!isFinite(expiry) || expiry < 0 || Math.floor(expiry) !== expiry) return fail('无法核对套餐有效期。');
+				if (expiry && expiry <= now) return fail('套餐已过期，未保存档案。');
+				var hash = win.Fss4Dualstack.sha256Hex, accountHash = hash(expected);
+				var expires = Math.min(expiry || now + 300,now + 300);
+				win.clearTimeout(ctx.timer);
+				ctx.auth = null;
+				ctx.login = {name:imp.maskEmailForDisplay(expected),account:accountHash,binding:hash(accountHash + '\n' + url),
+					total:Number(data.transfer_enable),used:Number(data.u || 0) + Number(data.d || 0),expiry:expiry,expires:expires,url:url};
+				ctx.timer = win.setTimeout(function () {
+					if (!ssLinksCurrent(ctx)) return;
+					clearSsLinks(ctx); ctx.error = '本次登录已过期，请重新登录。'; u.render();
+				},Math.max(0,expires * 1000 - Date.now()));
+				u.render();
+			}).catch(function () { fail('登录失败，请检查账号、密码及服务是否允许跨域访问。'); });
+		}
+		function ssLinksProfile(ctx) {
+			var login = ctx.login;
+			if (!login || ctx.reading || !ssLinksCurrent(ctx)) return;
+			ctx.reading = true; ctx.error = ''; u.render();
+			readProfiles(function () {
+				if (!ssLinksCurrent(ctx) || ctx.login !== login) return;
+				ctx.reading = false;
+				function stop(message) { ctx.error = message; u.render(); }
+				if (Date.now() >= login.expires * 1000) { clearSsLinks(ctx); return stop('本次登录已过期。'); }
+				var all = savedProfiles(), raw = profileRead.kv, matched = [], conflict = false;
+				if (!profileReady()) return stop('未能核对订阅档案，请重试。');
+				all.forEach(function (p) {
+					try {
+						var doc = JSON.parse(imp.decodeBase64Utf8Once(raw['ss_subprof_' + p.id]));
+						if (doc.id !== p.id) { conflict = true; return; }
+						if (doc.sslinks && doc.sslinks.account === login.account) {
+							if (doc.url === login.url && doc.sslinks.binding === login.binding) matched.push(p.id);
+							else conflict = true;
+						} else if (doc.url === login.url) conflict = true;
+					} catch (_) { conflict = true; }
+				});
+				if (conflict || matched.length > 1) return stop('已有档案的归属或链接不一致，未修改。');
+				if (matched.length === 1) { login.savedId = matched[0]; u.render(); return; }
+				if (!profileSecure()) return stop('设备缺少安全写入通道，未发送订阅链接。');
+				var id = profileId();
+				if (own(raw,'ss_subprof_' + id) || own(raw,'ss_subprof_' + id + '_state')) return stop('请重新核对档案编号。');
+				u.render();
+				u.state.nativeAction({action:'profile',profileKv:raw,params:{id:id,op:'add',before:'',stateBefore:'',
+					sslinks:{account:login.account,binding:login.binding,expires:login.expires},
+					fields:{name:'ssLinks',url:login.url,enabled:false,ua_mode:'custom',ua_custom:'fancyss_sslinks'}},
+					title:'新增 ssLinks 订阅',details:box(u.line('账号',login.name),u.line('状态','停用'),
+						u.note('仅保存订阅链接，不下载节点。')),label:'确认保存',
+					onSuccess:function () {
+						if (ssLinksCurrent(ctx) && ctx.login === login) login.savedId = id;
+						readProfiles();
+					}});
+			});
+		}
+		function account(ctx) {
+			if (!ssLinksSecure()) return u.note('请通过 HTTPS 访问管理页，使用支持安全登录的浏览器。','warn');
+			if (ctx.auth) return row(quiet('正在核对 ssLinks 账号…'),btn('取消登录',function () {
+				clearSsLinks(ctx); ctx.error = '已取消登录。'; u.render();
+			}));
 			if (ctx.login) {
 				var ac = ctx.login;
-				return box(u.line('当前账号', ac.name), u.line('流量', (ac.used / 1073741824).toFixed(1) + ' / ' +
-					(ac.total / 1073741824).toFixed(1) + ' GB'), u.line('有效期', ac.expiry),
-					tools(u.link('订阅档案', 'profiles'), u.compat('imports', 'sslinks_sync_profile', '同步或切换账号', 'primary sm')));
+				function logout() { clearSsLinks(ctx); ctx.error = ''; u.close(); u.render(); }
+				return box(u.line('当前账号',ac.name),
+					isFinite(ac.total) && isFinite(ac.used) && ac.total > 0 && ac.used >= 0 ?
+						u.line('流量',(ac.used/1073741824).toFixed(1) + ' / ' + (ac.total/1073741824).toFixed(1) + ' GB') : null,
+					ac.expiry ? u.line('套餐到期',timestamp(ac.expiry)) : null,
+					ac.savedId ? u.line('已关联档案',ac.savedId) : null,
+					ctx.error ? u.note(ctx.error,'warn') : null,
+					tools(ac.savedId ? u.link('查看订阅档案','profiles') :
+						btn(ctx.reading ? '正在核对…' : '核对订阅档案',function () { ssLinksProfile(ctx); },'primary',{disabled:ctx.reading}),
+						btn('切换账号',function () {
+							u.modal('切换账号',u.note('退出当前登录，保留已有订阅和节点。'),[u.cancel(),btn('继续切换',logout,'primary')]);
+						},'ghost',wired('show_sslinks_login_form')),
+						btn('退出本次登录',logout,'ghost')));
 			}
-			return box(bold('ssLinks 登录'), u.note('登录与同步请在兼容管理中完成。'),
-				u.compat('imports', 'sslinks_login_email', '前往兼容管理登录', 'primary'));
+			var email = u.input('',null,Object.assign(wired('sslinks_login_email'),{type:'email',autocomplete:'off',spellcheck:'false'}));
+			var password = u.input('',null,Object.assign(wired('sslinks_login_password'),{type:'password',autocomplete:'new-password'}));
+			var error = el('div',{class:'sub',role:'alert'},ctx.error || '');
+			function confirm() {
+				if (!ssLinksCurrent(ctx) || ctx.auth || ctx.credentials) return;
+				var address = email.value.trim();
+				if (!/^[^@\s]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(address) || address.length > 254 ||
+					!password.value || password.value.length > 1024) { error.textContent = '请核对邮箱和密码。'; return; }
+				ctx.credentials = {email:address,password:password.value}; password.value = ''; email.value = '';
+				u.modal('登录 ssLinks',box(u.line('账号',imp.maskEmailForDisplay(address)),
+					u.note('仅向 ss.mba 验证账号，登录后可单独保存订阅。')),
+					[u.cancel(),btn('确认登录',function () { ssLinksLogin(ctx); },'primary')],
+					function () { clearSsLinks(ctx); });
+			}
+			return box(u.field('登录邮箱',email),u.field('密码',password),error,
+				btn('登录 ssLinks',confirm,'primary',wired('submit_sslinks_login')));
 		}
 		function imports() {
 			if (!importState) {
@@ -962,15 +1243,128 @@
 					!localWrite() ? u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '在兼容管理中导入', 'ghost') : null) : null);
 		}
 		function speed() {
-			var list = savedNodes();
-			return stack(u.top('延迟测试', '已保存节点延迟记录',
-					u.compat('speed', 'test_latency_now', '在兼容管理中测速', 'primary sm')),
-				box(list.length ? list.map(function (n) {
-					return row(stack(bold(name(n)), quiet(delay(n))),
-						tag(n.shortProtocol));
-				}) : u.note('当前没有已保存的节点。')),
-				u.readonlyForm('speed'),
-				tools(u.link('检测设置', 'checks'), u.link('返回节点库', 'nodes')));
+			var list = savedNodes(), D = win.Fss4Dualstack, schema = String(u.fss().fss_data_schema) === '2' ? 2 : 1;
+			var ready = !!(u.state.speedRequest && D && win.crypto && win.crypto.getRandomValues);
+			var s = speed.session || (speed.session={sequence:0,url:'gstatic',selection:Object.create(null),status:'idle',
+				id:'',message:'',busy:'',rows:[],completed:0,total:0,loaded:false,at:0,timer:0});
+			var endpoints = [['gstatic','www.gstatic.com'],['google','www.google.com'],['cloudflare','cp.cloudflare.com']];
+			var status = {idle:'暂无任务',running:'测试中',done:'已完成',failed:'测试失败',stopped:'已停止',cleared:'已清空',stale:'已过期'};
+			var errors = {BUSY:'设备正在执行其他任务。',PROTECTED:'当前配置受保护。',SERVICE_NOT_READY:'服务或 WAN 状态未就绪。',
+				TOOL_UNAVAILABLE:'缺少独立测速组件，或节点缓存未就绪。',IDENTITY_MISMATCH:'节点已变更，请刷新后重新选择。',
+				STALE_RULES:'配置已变更，请刷新。',NOT_FOUND:'未找到该任务。',INVALID_REQUEST:'该节点或目标暂不支持测速。'};
+			function ref(n) {
+				var doc=n._doc || {}, id=text(n.locator), blob=u.fss()['fss_node_'+id];
+				if (!D || !valid(n) || n.uidFallback || !n.uid || !n.identity || !n.source || !n.capabilities.shunt ||
+					!/^([03458])$/.test(n.typeStr) || n.dialerProxyRaw || n.dialerProxyIdentity || (schema===2 && !blob) ||
+					['v2ray_use_json','xray_use_json','ss_obfs','_clash_dialer_proxy_raw'].some(function(k){return !/^(0|)$/.test(text(doc[k]));})) return null;
+				return {id:id,uid:n.uid,source:n.source,identity:n.identity,blob:schema===2 ? D.sha256Hex(blob) : ''};
+			}
+			function key(n) {return n ? D.sha256Hex(JSON.stringify([n.id,n.uid,n.source,n.identity,n.blob])) : '';}
+			function chosen() {
+				return savedNodes().filter(function(n){return !!s.selection[key(ref(n))];});
+			}
+			function redraw() { if (u.route()==='speed') u.render(); }
+			function schedule() {
+				if (s.timer) win.clearTimeout(s.timer);
+				if (s.busy || s.message || !s.rows.length) return;
+				if (s.status!=='running') {
+					s.timer=win.setTimeout(function(){if (u.route()==='speed' && !s.busy) request('query',{requestId:s.id});},60000);
+					return;
+				}
+				s.timer=win.setTimeout(function() {
+					s.timer=0;
+					if (u.route()==='speed' && !s.busy) request('query',{requestId:s.id});
+				},2200);
+			}
+			function request(op,data) {
+				if (s.busy && (s.busy!=='query' || op==='query' || op==='start')) return;
+				var seq=++s.sequence;
+				s.busy=op; s.message=''; s.loaded=true;
+				if (op==='start') {s.id=data.requestId;s.rows=[];s.completed=0;s.total=data.nodes.length;}
+				if (op==='clear') s.rows=[];
+				if (op!=='query') redraw();
+				function fail(code) {
+					if (seq!==s.sequence) return;
+					s.busy='';
+					if (code==='NOT_FOUND' || (op==='start' && own(errors,code))) {s.status='idle';s.id='';}
+					s.message=errors[code] || '未收到有效回执，请查询原任务。';
+					redraw();
+				}
+				return Promise.resolve().then(function(){return u.state.speedRequest(op,data);}).then(function(r){
+					if (seq!==s.sequence) return;
+					if (!r || r.error) return fail(r && r.error);
+					if (!own(status,r.state) || typeof r.requestId!=='string' || (data.requestId && r.requestId!==data.requestId) ||
+						(r.state!=='idle' && !/^SP_[A-Za-z0-9_-]{8,70}$/.test(r.requestId)) || !Array.isArray(r.results) ||
+						!Number.isInteger(r.total) || r.total<0 || r.total>8 || !Number.isInteger(r.completed) || r.completed<0 ||
+						r.completed>r.total || r.results.length>r.total || (op==='clear' && r.state!=='cleared') ||
+						r.results.some(function(item,i){return !item || item.index!==i || !/^[1-9][0-9]{0,8}$/.test(item.id) ||
+							!/^[a-f0-9]{64}$/.test(item.binding) || !/^(ok|failed|unavailable|waiting)$/.test(item.status) ||
+							(item.status==='ok' && (!Number.isInteger(item.ms) || item.ms<=0 || item.ms>5000));})) return fail();
+					s.status=r.state; s.id=r.requestId; s.rows=r.results; s.total=r.total; s.completed=r.completed;
+					s.at=+r.at || 0; s.busy=''; s.resultUrl=r.url;
+					redraw();
+				},function(){fail();});
+			}
+			function start(picked) {
+				if (s.busy || s.status==='running') return;
+				var nodes = picked.map(ref), target=s.url;
+				if (!nodes.length || nodes.length>8 || nodes.some(function(n){return !n;})) return u.toast('请选择 1–8 个可测节点。');
+				var url=endpoints.filter(function(e){return e[0]===target;})[0];
+				if (!url || !ready) return;
+				u.modal('确认延迟测试',stack(u.line('目标',url[1]),u.line('节点',picked.map(name).join('、')),
+					u.note('使用独立连接，当前出口保持不变。')), [u.cancel(),btn('开始测试',function() {
+					if (s.busy || s.status==='running') return;
+					var now=savedNodes().map(function(n){return key(ref(n));});
+					if (nodes.some(function(n){return now.indexOf(key(n))<0;})) return u.toast('节点已变化，请重新选择。');
+					var random=win.crypto.getRandomValues(new Uint8Array(16));
+					var id='SP_'+Array.prototype.map.call(random,function(b){return ('0'+b.toString(16)).slice(-2);}).join('');
+					u.close();request('start',{requestId:id,schema:schema,nodes:nodes,url:target});
+				},'primary')]);
+			}
+			function clear() {
+				var id=s.id;
+				u.modal('清空本次测速',u.note('未完成的测试将停止，已有结果将清空。','warn'),
+					[u.cancel(),btn('确认清空',function(){u.close();if (s.id===id) request('clear',{requestId:id});},'danger')]);
+			}
+			if (!s.bound) {
+				var previousLeave=u.state.onNodePageLeave; s.bound=true;
+				u.state.onNodePageLeave=function(from,to) {
+					if (previousLeave) previousLeave(from,to);
+					if (from==='speed' && to!==from) {
+						if (s.timer) win.clearTimeout(s.timer);
+						s.loaded=false;s.rows=[];s.timer=0;
+					}
+				};
+			}
+			if (ready && !s.loaded) request('query',{requestId:s.id});
+			schedule();
+			var active=s.status==='running', busy=s.busy && s.busy!=='query', paused=!!(s.message && s.id);
+			var locked=!ready || !!s.busy || active || paused, count=chosen().length;
+			var endpoint=endpoints.filter(function(opt){return opt[0]===s.resultUrl;})[0];
+			function member(n) {
+				var r=ref(n), k=key(r), result=s.rows.filter(function(item){return item.binding===k && item.id===text(n.locator);})[0];
+				var desc=!r ? '暂不支持独立测速' : '未测';
+				if (result && s.status!=='stale' && s.status!=='cleared') desc=result.status==='ok' ? result.ms+' ms' :
+					result.status==='failed' ? '探测失败' : result.status==='unavailable' ? '节点不可用' : active ? '等待中' : '无样本';
+				return row(u.toggle(name(n),!!s.selection[k],function(on){
+					if (on && chosen().length>=8) {u.toast('每次最多选择 8 个节点。');redraw();return;}
+					if (on) s.selection[k]=true; else delete s.selection[k];
+					redraw();
+				},{disabled:locked || !r,'aria-label':'选择 '+name(n)}),
+					tools(tag(n.shortProtocol),quiet(desc),btn('测速',function(){start([n]);},'sm link',
+						{disabled:locked || !r,'aria-label':'测速 '+name(n)})));
+			}
+			return stack(u.top('延迟测试','',tools(u.link('默认出口检测','checks'),u.link('返回节点库','nodes'))),
+				!ready ? u.note('未连接测速服务。','warn') : null,
+				box(stack(row(u.select(endpoints,s.url,function(v){s.url=v;},{disabled:locked,'aria-label':'测试目标'}),
+					btn('批量测速 · '+count,function(){start(chosen());},'primary sm',{disabled:locked || !count})),
+					row(quiet((s.busy==='start' ? '正在提交' : status[s.status])+(s.total ? ' · '+s.completed+'/'+s.total : '')+
+						(endpoint && s.total ? ' · '+endpoint[1] : '')),
+						tools(btn('查询任务',function(){request('query',{requestId:s.id});},'sm link',{disabled:!ready || !!s.busy}),
+							active ? btn('停止测试',function(){request('stop',{requestId:s.id});},'sm ghost',{disabled:!!busy}) : null,
+							s.id && s.status!=='cleared' ? btn('清空结果',clear,'sm link',{disabled:!!busy}) : null)),
+					s.message ? u.note(s.message,'warn') : null)),
+				box(list.length ? list.map(member) : u.note('当前没有已保存的节点。')));
 		}
 
 		u.page('nodes', library);

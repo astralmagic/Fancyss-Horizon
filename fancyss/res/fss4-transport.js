@@ -985,12 +985,15 @@
 		// session that issued the short-lived preview. Never replay a lost write.
 		function scopedAction(scope, action, payload) {
 			var method=scope+'.'+action;
-			if (['preview','confirm','query'].indexOf(action)<0 || !isObj(payload) || !isId(payload.requestId))
+			var speed=scope==='speed', last=speed && action==='query' && payload && payload.requestId==='';
+			var methods=speed ? ['start','query','stop','clear'] : ['preview','confirm','query'];
+			if (methods.indexOf(action)<0 || !isObj(payload) || (!last && !isId(payload.requestId)))
 				return Promise.reject(new Error('INVALID_REQUEST'));
 			function send(p) {
 				if (!p || !p.ok || !p.hasSessionToken || p.transport!=='ws') throw new Error('TRANSPORT_UNAVAILABLE');
 				return sendWsRpcSerialized(method,{v:1,method:method,kind:'request',data:deepClone(payload)}).then(function(r) {
-					if (!r || r.method!==method || r.v!==1 || !r.data || r.data.requestId!==payload.requestId)
+					if (!r || r.method!==method || r.v!==1 || !r.data ||
+						(last ? !(r.data.requestId==='' || /^SP_[a-zA-Z0-9_-]{5,70}$/.test(r.data.requestId)) : r.data.requestId!==payload.requestId))
 						throw new Error('UNKNOWN');
 					if (r.kind==='error' && r.data.writes===0) return {error:r.data.code};
 					if (r.kind!=='response') throw new Error('UNKNOWN');
@@ -1318,6 +1321,7 @@
 			reconcileGuard: reconcileGuard,
 			retarget: function(action,payload){return scopedAction('shunt',action,payload);},
 			nativeAction: function(action,payload){return scopedAction('workspace',action,payload);},
+			speed: function(action,payload){return scopedAction('speed',action,payload);},
 			saveFailover: saveFailover,
 			refreshRuntimeEvidence: refreshRuntimeEvidence,
 			send: send,
