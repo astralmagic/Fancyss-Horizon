@@ -66,8 +66,9 @@ function fixture(name,enabled=true,settings={}) {
 async function run(){
     {
         const {u,env,click,select,button,doc}=fixture('ux_disabled',false);
-        select('ss_basic_dns_plan','2');click('仅保存 / 仅应用 DNS');
-        assert.match(doc.body.textContent,/仅预览/);
+        select('ss_basic_dns_plan','2');click('预览 DNS');
+        assert.match(doc.body.textContent,/当前连接未开放直接写入/);
+        assert.ok(doc.querySelector('a.ux-compat'));
         assert.equal(button('仅保存主方案'),undefined);
         assert.equal(env.wsCalls.length+env.httpCalls.length,0);
         assert.equal(u.items().length,1);
@@ -77,11 +78,11 @@ async function run(){
     select('ss_basic_dns_plan','2');
     u.set('ss_basic_node_ipv4_only','1',{base:'0',page:'dns',label:'节点只用 IPv4'});
     u.set('paths.rule.netflix.ipv4','B',{base:'A',page:'rules',label:'Netflix IPv4'});
-    click('仅保存 / 仅应用 DNS');click('仅保存主方案');
+    click('保存 / 应用 DNS');click('仅保存主方案');
     await until(()=>button('确认仅保存主方案'));
     assert.deepEqual(env.dbusSets(),[]);
     click('取消');assert.equal(u.items().length,3);
-    click('仅保存 / 仅应用 DNS');click('仅保存主方案');
+    click('保存 / 应用 DNS');click('仅保存主方案');
     await until(()=>button('确认仅保存主方案'));
     click('确认仅保存主方案');
     await until(()=>u.state.receipts()[0] && !u.state.receipts()[0].pending);
@@ -94,7 +95,7 @@ async function run(){
     assert.equal(u.items().length,2);
     assert.equal(storage.size,0);
     select('ss_basic_dns_plan','1');
-    click('仅保存 / 仅应用 DNS');click('加载已保存方案');
+    click('保存 / 应用 DNS');click('加载已保存方案');
     await until(()=>button('确认加载已保存方案'));
     click('确认加载已保存方案');
     await until(()=>u.state.receipts().length===2 && !u.state.receipts()[0].pending);
@@ -115,7 +116,7 @@ async function run(){
     const once=fixture('ux_direct_apply');
     await until(()=>once.u.evidence().canWriteDns);
     once.select('ss_basic_dns_plan','2');
-    once.click('仅保存 / 仅应用 DNS');once.click('保存并加载主方案');
+    once.click('保存 / 应用 DNS');once.click('保存并加载主方案');
     await until(()=>once.button('确认保存并加载主方案'));
     const confirm=once.button('确认保存并加载主方案');
     confirm.click();confirm.click();
@@ -127,7 +128,7 @@ async function run(){
     const lost=fixture('ux_lost_confirm',true,{dropConfirmReplyOnce:true,dropQueryOnce:true});
     await until(()=>lost.u.evidence().canWriteDns);
     lost.select('ss_basic_dns_plan','2');
-    lost.click('仅保存 / 仅应用 DNS');lost.click('保存并加载主方案');
+    lost.click('保存 / 应用 DNS');lost.click('保存并加载主方案');
     await until(()=>lost.button('确认保存并加载主方案'));
     lost.click('确认保存并加载主方案');
     await until(()=>lost.u.state.receipts()[0] && lost.u.state.receipts()[0].result.includes('结果未知'));

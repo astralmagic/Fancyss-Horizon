@@ -191,9 +191,11 @@
                 view.traffic.shared = v.shared;
             }
         }
+        var sampleTtl = s && revisionId(s.maxAge) && s.maxAge >= 10 && s.maxAge <= 150 ? s.maxAge : 10;
         if (p.listenerOwner && s && ['daemon','serve'].indexOf(s.source) >= 0 && revisionId(s.at) &&
-            s.at <= p.sampledAt && p.sampledAt-s.at < 10) {
+            s.at <= p.sampledAt && p.sampledAt-s.at < sampleTtl) {
             view.samples = {source:s.source,at:s.at};
+            if (sampleTtl > 10) view.samples.maxAge = sampleTtl;
             ['china','foreign4','foreign6'].forEach(function(k) {
                 view.samples[k] = ['ok','failed'].indexOf(s[k]) >= 0 ? s[k] : 'unknown';
             });

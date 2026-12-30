@@ -57,17 +57,32 @@ for(const pkg of ['full','lite']){
     assert.match(mount.textContent,/服务器地址/);
     assert.doesNotMatch(mount.textContent,/ss_basic_server/);
     u.go('prefs');edit('ss_basic_row','12');
-    assert.equal(u.get('ss_basic_row'),'12');
+    assert.equal(u.pref('ss_basic_row'),'12');
+    assert.equal(u.items().length,0,'display preference must not pollute business drafts');
+    assert.equal(u.hasPrefs(),true);
+    btn('恢复默认偏好').click();
+    assert.equal(u.pref('ss_basic_row'),'11');
+    assert.equal(u.hasPrefs(),false);
+    u.go('defaults');
+    assert.ok(doc.querySelector('a.ux-compat'));
     u.go('rtc');
     assert.equal(byId('ss_basic_block_webrtc_node'),null);
     assert.equal(u.saved('ss_basic_block_webrtc_node'),'74');
+    assert.ok(doc.querySelector('a.ux-compat'));
+    // Zero-friction compat link when 0 drafts; warning modal only when business drafts exist.
     u.go('prefs');
-    btn('打开兼容管理').click();
-    assert.match(doc.body.textContent,/草稿不会传入/);
+    const compatLink=doc.querySelector('a.ux-compat');
+    assert.ok(compatLink && compatLink.getAttribute('target')==='_blank');
+    assert.match(compatLink.getAttribute('rel'),/noopener/);
+    compatLink.click();
+    assert.equal(doc.querySelector('.ux-dialog'),null,'0 drafts should open compat in 1 click');
+    u.set('ss_basic_dns_plan','2',{base:'1',page:'dns',label:'DNS 主方案'});
+    doc.querySelector('a.ux-compat').click();
+    assert.match(doc.body.textContent,/不会带入兼容管理/);
     btn('取消').click();
     assert.equal(u.items().length,1);
-    btn('撤销显示修改').click();
+    u.revert('ss_basic_dns_plan');
     assert.equal(u.items().length,0);
     assert.deepEqual(win.db_ss,saved);
 }
-console.log('UX-G PASS 379 catalog records, 40 collections, aliases, preferences, WebRTC, isolated legacy entry');
+console.log('UX-G PASS 379 catalog records, 40 collections, aliases, instant prefs, WebRTC, zero-friction compat');
