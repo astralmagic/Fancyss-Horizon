@@ -116,8 +116,10 @@ status_probe_host() {
 	local host="$1"
 	host="${host#*://}"
 	host="${host%%/*}"
+	host="${host##*@}"
 	host="${host%%:*}"
 	host="${host#www.}"
+	case "$host" in *[!A-Za-z0-9.-]*) return 1 ;; esac
 	printf '%s' "${host}"
 }
 
@@ -142,12 +144,17 @@ status_daemon_state_snapshot() {
 write_status_logs_from_cache() {
 	local cache_payload="$1"
 	# A status read must not repair or fall back to a different current node.
-	local current_name="系统代理" current_id=""
-	case "$(dbus get fss_data_schema)" in
-		2) current_id="$(dbus get fss_node_current)" ;;
-		1|"") current_id="$(dbus get ssconf_basic_node)" ;;
-	esac
-	case "${current_id}" in ""|*[!0-9]*) ;; *) current_name="系统代理 #${current_id}" ;; esac
+	local current_name="当前节点" current_id=""
+	if [ "$(dbus get ss_basic_mode)" = 7 ] && [ "$(dbus get ss_basic_shunt_unified)" = 1 ]; then
+		current_name="未命中出口"
+		current_id="$(dbus get ss_basic_shunt_default_node)"
+	else
+		case "$(dbus get fss_data_schema)" in
+			2) current_id="$(dbus get fss_node_current)" ;;
+			1|"") current_id="$(dbus get ssconf_basic_node)" ;;
+		esac
+	fi
+	case "${current_id}" in ""|0*|*[!0-9]*) current_id="" ;; *) current_name="$current_name #${current_id}" ;; esac
 	local foreign_line="$(status_cache_foreign_line "${cache_payload}")"
 	local china_line="$(status_cache_china_line "${cache_payload}")"
 	local foreign_ms="$(extract_status_ms "${foreign_line}")"
@@ -183,7 +190,9 @@ write_status_logs_from_cache() {
 	[ -n "${china_code}" ] || china_code="$([ "${china_ok}" = "true" ] && echo 200 || echo 000)"
 
 	LOGTIME1=⌚$(TZ=UTC-8 date -R "+%H:%M:%S")
-	if [ "${foreign_ok}" = "true" ]; then
+	if [ -z "$current_id" ]; then
+		: # DIRECT and unresolved bindings have no proxy result.
+	elif [ "${foreign_ok}" = "true" ]; then
 		append_status_log_line "${LOGFILE_F}" "${LOGSTREAM_F}" "${LOGTIME1} ➡️ ${foreign_host} ⏱ ${foreign_ms} ms 🌎 ${foreign_code} OK ✈️ ${current_name} 🧮${loop_count}"
 	else
 		append_status_log_line "${LOGFILE_F}" "${LOGSTREAM_F}" "${LOGTIME1} ➡️ ${foreign_host} ⏱ --- ms 🌎 ${foreign_code} failed ✈️ ${current_name} 🧮${loop_count}"
@@ -445,7 +454,11 @@ failover_action(){
 failover_notify(){
 	[ "${FSS4_NOTIFIED:-0}" = 1 ] && return 0
 	FSS4_NOTIFIED=1
-	LOGM "$LOGTIME1 fancyss：检测到系统代理异常（条件 $1），4.0 Beta 仅提醒，请手动核对。"
+	if [ -n "${FSS4_ALERT_SAMPLE_AT:-}" ]; then
+		[ "$FSS4_ALERT_SAMPLE_AT" -ge "${FSS4_ALERT_NEXT:-0}" ] || return 0
+		FSS4_ALERT_NEXT=$((FSS4_ALERT_SAMPLE_AT + 60))
+	fi
+	LOGM "$LOGTIME1 fancyss：代理出口检测异常（条件 $1），仅提醒，请手动核对。"
 }
 
 failover_check_1(){
@@ -459,7 +472,7 @@ failover_check_1(){
 	local sample="$(sed '/fancyss/d; /^[[:space:]]*$/d' "$LOGFILE_F" | tail -n "$ss_failover_s1")"
 	[ "$(printf '%s\n' "$sample" | grep -c .)" -eq "$ss_failover_s1" ] || return 0
 	local OK_MARK="$(printf '%s\n' "$sample" | grep -Ec '200 OK|204 OK')"
-	if [ "$OK_MARK" == "0" ];then
+	if [ "$OK_MARK" = "0" ];then
 		failover_notify 1
 	fi
 }
@@ -507,41 +520,152 @@ heath_check(){
 
 	local FSS4_NOTIFIED=0
 
-	[ "${ss_failover_c1}" == "1" ] && failover_check_1
-	[ "${ss_failover_c2}" == "1" ] && failover_check_2
-	[ "${ss_failover_c3}" == "1" ] && failover_check_3
+	[ "${ss_failover_c1}" = "1" ] && failover_check_1
+	[ "${ss_failover_c2}" = "1" ] && failover_check_2
+	[ "${ss_failover_c3}" = "1" ] && failover_check_3
+	return 0
+}
+
+# The editable public history is for display only. No legacy recovery mode,
+# backup preference or speed-test result is a grant to change the service.
+status_alert_settings() {
+	ss_failover_enable="$(dbus get ss_failover_enable)" || return 1
+	[ "$ss_failover_enable" = 1 ] || return 1
+	ss_failover_c1="$(dbus get ss_failover_c1)" && ss_failover_s1="$(dbus get ss_failover_s1)" &&
+	ss_failover_c2="$(dbus get ss_failover_c2)" && ss_failover_s2_1="$(dbus get ss_failover_s2_1)" &&
+	ss_failover_s2_2="$(dbus get ss_failover_s2_2)" && ss_failover_c3="$(dbus get ss_failover_c3)" &&
+	ss_failover_s3_1="$(dbus get ss_failover_s3_1)" && ss_failover_s3_2="$(dbus get ss_failover_s3_2)" || return 1
+	: "${ss_failover_c1:=1}" "${ss_failover_s1:=3}" "${ss_failover_c2:=0}" "${ss_failover_s2_1:=10}"
+	: "${ss_failover_s2_2:=3}" "${ss_failover_c3:=0}" "${ss_failover_s3_1:=10}" "${ss_failover_s3_2:=500}"
+	case "$ss_failover_c1:$ss_failover_c2:$ss_failover_c3" in [01]:[01]:[01]) ;; *) return 1 ;; esac
+	case "$ss_failover_s1:$ss_failover_s2_2" in [2-5]:[2-8]) ;; *) return 1 ;; esac
+	case "$ss_failover_s2_1" in 10|15|20) ;; *) return 1 ;; esac
+	case "$ss_failover_s3_1" in 10|15|20) ;; *) return 1 ;; esac
+	case "$ss_failover_s3_2" in [1-4][05]0|500|1000) ;; *) return 1 ;; esac
+}
+
+status_alert_generation() {
+	local unit="" wan="" started="" addr="" routes="" mode="" unified="" id="" identity="" front="" ident="" config="" pid=""
+	unit="$(nvram get wan_unit)" || return 1
+	case "$unit" in ""|0) unit=0 ;; 1) ;; *) return 1 ;; esac
+	wan="$(dbus get fss4_wan_epoch)" && started="$(nvram get "wan${unit}_uptime")" &&
+		addr="$(nvram get "wan${unit}_ipaddr")" || return 1
+	case "$wan" in ""|0|*[!0-9]*) case "$started" in ""|0|*[!0-9]*) return 1 ;; esac ;; esac
+	routes="$(awk 'NR>1 && $2=="00000000" {print $1,$3,$4,$7}' /proc/net/route)" && [ -n "$routes" ] || return 1
+	mode="$(dbus get ss_basic_mode)" && [ -n "$mode" ] || return 1
+	unified="$(dbus get ss_basic_shunt_unified)" || return 1
+	case "$unified" in ""|0|1) ;; *) return 1 ;; esac
+	if [ "$mode" = 7 ] && [ "$unified" = 1 ]; then
+		id="$(dbus get ss_basic_shunt_default_node)" && [ "$id" != DIRECT ] &&
+			identity="$(dbus get ss_basic_shunt_default_node_identity)" &&
+			fss_shunt_unified_identity_matches "$id" "$identity" || return 1
+		front="$(dbus get ss_basic_shunt_default_dialer_node)" && ident="$(dbus get ss_basic_shunt_default_dialer_node_identity)" || return 1
+		case "$front" in
+			''|NONE) [ -z "$ident" ] || return 1 ;;
+			*) [ "$front" != "$id" ] && fss_shunt_unified_identity_matches "$front" "$ident" || return 1 ;;
+		esac
+	else
+		case "$(dbus get fss_data_schema)" in
+			2) id="$(dbus get fss_node_current)" ;;
+			1|"") id="$(dbus get ssconf_basic_node)" ;;
+			*) return 1 ;;
+		esac
+	fi
+	case "$id" in ''|0*|*[!0-9]*) return 1 ;; esac
+	config="$(stat -c %i:%s:%Y /koolshare/ss/xray.json)" && pid="$(pidof xray status-tool)" && [ -n "$pid" ] || return 1
+	printf '%s\n' "$unit" "$wan" "$started" "$addr" "$routes" "$mode" "$id" "$identity" "$front" "$ident" "$config" "$pid" \
+		"$ss_failover_c1:$ss_failover_s1:$ss_failover_c2:$ss_failover_s2_1:$ss_failover_s2_2:$ss_failover_c3:$ss_failover_s3_1:$ss_failover_s3_2"
+}
+
+status_alert_reset() {
+	FSS4_ALERT_GEN=
+	FSS4_ALERT_SAMPLE_AT=
+	FSS4_ALERT_NEXT=0
+	[ -n "${alert_dir:-}" ] && : > "$alert_dir/window"
+}
+
+status_alert_accept() {
+	local generation="$1" at="$2" row="$3" ttl="$4" LOGFILE_F="$alert_dir/window"
+	case "$at" in ''|0*|*[!0-9]*) return 1 ;; esac
+	case "$ttl" in ''|0*|*[!0-9]*) return 1 ;; esac
+	# A newly observed generation has no proof about earlier samples. Wait
+	# for the next cycle to start, even if the current file is still fresh.
+	if [ "$generation" != "$FSS4_ALERT_GEN" ]; then
+		status_alert_reset || return 1
+		FSS4_ALERT_GEN="$generation"
+		FSS4_ALERT_SAMPLE_AT="$(date +%s)" || return 1
+		return 0
+	fi
+	[ "$at" -gt "$FSS4_ALERT_SAMPLE_AT" ] || return 0
+	if [ "$((at - FSS4_ALERT_SAMPLE_AT))" -gt "$ttl" ]; then : > "$LOGFILE_F" || return 1; fi
+	FSS4_ALERT_SAMPLE_AT="$at"
+	tail -n 19 "$LOGFILE_F" > "$alert_dir/next" && printf '%s\n' "$row" >> "$alert_dir/next" &&
+		mv -f "$alert_dir/next" "$LOGFILE_F" || return 1
+	heath_check
+	return 0
+}
+
+status_alert_tick() {
+	local jq_bin="" generation="" info="" row=""
+	[ -n "${alert_dir:-}" ] && jq_bin="$(pick_jq_bin)" && generation="$(status_alert_generation)" || return 1
+	info="$(fss4_status_capture "$alert_dir/input")" || return 1
+	set -- $info
+	case "$1" in daemon|serve) ;; *) return 1 ;; esac
+	row="$("$jq_bin" -er '
+		def one($name): [.results[] | objects | select(.name==$name)] | select(length==1) | .[0];
+		def ok: .ok==true and (.status_code==200 or .status_code==204);
+		select(one("china") | ok) | one("foreign4") |
+		select((.elapsed_ms|type)=="number" and .elapsed_ms>=0 and .elapsed_ms<=999999) |
+		if ok then "204 OK ⏱ \(.elapsed_ms|round) ms"
+		elif .ok==false and .status_code==0 and .elapsed_ms>0 then "failed"
+		else empty end' "$alert_dir/input")" || return 1
+	[ "$generation" = "$(status_alert_generation)" ] && [ "$(dbus get ss_failover_enable)" = 1 ] || return 1
+	status_alert_accept "$generation" "$2" "$row" "${3:-10}"
 }
 
 main(){
+	local alert_dir=""
+	if [ -r /koolshare/scripts/ss_fss4_common.sh ] && [ -r /koolshare/scripts/ss_fss4_runtime.sh ] && [ -r /koolshare/scripts/ss_fss4_status_read.sh ]; then
+		. /koolshare/scripts/ss_fss4_common.sh
+		. /koolshare/scripts/ss_fss4_runtime.sh
+		. /koolshare/scripts/ss_fss4_status_read.sh
+		alert_dir="$(umask 077; fss4_mktemp_dir fss4-alert /tmp)" || alert_dir=""
+	fi
+	if [ -n "$alert_dir" ]; then
+		trap 'rm -f "$alert_dir/input" "$alert_dir/window" "$alert_dir/next"; rmdir "$alert_dir"' EXIT
+		trap 'exit 0' INT TERM HUP
+		status_alert_reset
+	fi
 	while : ; do
 		# sleep 2s first in case of to early detection
 		usleep 2000000
 	
 		# refresh dbus data in every loop
-		eval $(dbus export ss_failover)
-		[ "${ss_failover_enable}" != "1" ] && exit
-		LOG_MAX=${ss_failover_s5}
-		[ -z "${LOG_MAX}" ] && LOG_MAX=2000
+		[ "$(dbus get ss_failover_enable)" = 1 ] || exit 0
+		LOG_MAX="$(dbus get ss_failover_s5)"
+		case "$LOG_MAX" in 1000|2000|3000|4000) ;; *) LOG_MAX=1000 ;; esac
 		
 		# clean clog incase of log grow too big
-		if [ -f "/tmp/upload/ssf_status.txt" ];then
-			clean_f_log
-			clean_c_log
-		fi
+		[ ! -f "$LOGFILE_F" ] || clean_f_log
+		[ ! -f "$LOGFILE_C" ] || clean_c_log
 		
 		# exit loop when fancyss not enabled
 		[ "$(dbus get ss_basic_enable)" != "1" ] && exit
 		
 		if ! ps | grep -E "/koolshare/bin/status-tool daemon" | grep -v grep >/dev/null 2>&1; then
-			sh /koolshare/scripts/ss_status_daemon.sh restart >/dev/null 2>&1
+			status_alert_reset
+			/bin/sh /koolshare/scripts/ss_status_daemon.sh restart >/dev/null 2>&1
 		fi
 
 		if [ "$(ps|grep ssconfig.sh|grep -v grep)" ];then
 			# wait until ssconfig.sh finished running
+			status_alert_reset
 			echo "$LOGTIME1 fancyss：服务正在调整，跳过本轮检测。" >> "$LOGFILE_F"
 		else
-			if refresh_status_cache_files >/dev/null 2>&1; then
-				heath_check >> "${LOGFILE_F}"
+			refresh_status_cache_files >/dev/null 2>&1
+			if [ -n "$alert_dir" ]; then
+				status_alert_settings && status_alert_tick >> "$LOGFILE_F" 2>/dev/null || status_alert_reset
+				rm -f "$alert_dir/input"
 			fi
 		fi
 
