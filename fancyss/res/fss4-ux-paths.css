@@ -1,0 +1,103 @@
+/* UX-E · original continuous header band and compact path rows. */
+.ux4 .uxp-title, .ux4 .uxp-identity {
+    display:flex; align-items:center; gap:8px; min-width:0;
+}
+.ux4 .uxp-title { flex-wrap:wrap; font-size:15px; margin:0; line-height:1.5; }
+.ux4 .uxp-icon {
+    display:block; width:17px; height:17px; flex:none;
+    stroke:currentColor; stroke-width:1.65; fill:none; stroke-linecap:round; stroke-linejoin:round;
+}
+.ux4 .uxp-hero {
+    border:1px solid #38515b; border-radius:11px; padding:12px 16px;
+    background:linear-gradient(110deg,#1b3434,#1c2a38 75%);
+}
+.ux4 .uxp-hero .hero-row {
+    display:grid; grid-template-columns:1fr 1.1fr 1.05fr;
+    align-items:stretch; gap:0;
+}
+.ux4 .uxp-hero .uxp-slot, .ux4 .uxp-mode {
+    text-align:left; display:flex; flex-direction:column; align-items:flex-start;
+    justify-content:center; gap:6px; white-space:normal; min-width:0; line-height:1.5;
+    overflow-wrap:anywhere; padding:6px 12px 6px 0; font-weight:400;
+    background:none; color:#f4fafc; border:0; border-radius:0; font-size:13px;
+}
+.ux4 .uxp-hero .uxp-slot + .uxp-slot {
+    border-left:1px solid #35454f; padding-left:19px;
+}
+.ux4 .uxp-hero .uxp-slot:last-child { padding-right:0; }
+.ux4 .uxp-slot span { font-weight:600; color:#c6d6dd; }
+.ux4 .uxp-slot strong { font-size:16px; }
+.ux4 .uxp-hero .uxp-slot:hover strong { color:#64e2c2; }
+.ux4 .uxp-mode { border:1px solid #354a5e; border-radius:10px; padding:14px; }
+.ux4 .uxp-mode[aria-pressed=true] { background:#193438; border-color:#64e2c2; }
+.ux4 .uxp-hero small, .ux4 .uxp-mode small, .ux4 .uxp-routes small {
+    display:block; font-size:12px; font-weight:400; color:#afc1cf;
+}
+.ux4 .uxp-routes { background:#1b2632; border:1px solid #2f3d4a; border-radius:10px; }
+.ux4 .uxp-routes .route {
+    display:grid; grid-template-columns:minmax(120px,1fr) minmax(140px,1.28fr) minmax(112px,.85fr) 72px;
+    gap:8px; align-items:center; line-height:1.5; padding:10px 15px;
+    font-size:13px; min-height:62px; position:relative; overflow-wrap:anywhere;
+}
+.ux4 .uxp-routes .route + .route { border-top:1px solid #2f3d4a; }
+.ux4 .uxp-routes .route.head { min-height:36px; padding-block:8px; font-size:12px; color:#afc1cf; background:#1e2c39; }
+.ux4 .uxp-edit .route { grid-template-columns:57px 1fr 1.34fr 1fr 70px; padding-inline:12px; }
+.ux4 .uxp-routes .route.uxp-current { background:#1b3339; box-shadow:inset 3px 0 #64e2c2; }
+.ux4 .uxp-routes .route > *, .ux4 .uxp-identity > div { min-width:0; }
+.ux4 .uxp-routes .route > .tools { gap:3px; display:flex; justify-content:flex-start; }
+.ux4 .uxp-routes .route > .tools .sm { padding:4px; min-width:25px; min-height:26px; }
+.ux4 .uxp-identity b { display:block; margin-bottom:2px; }
+.ux4 .uxp-identity button.sm { font-size:12px; padding:0; text-align:left; min-height:22px; white-space:normal; }
+.ux4 .uxp-badge { width:30px; height:30px; display:grid; place-items:center; border-radius:8px; flex:none; }
+.ux4 .uxp-badge.tone0 { background:#382a34; color:#ffbabc; }
+.ux4 .uxp-badge.tone1 { background:#2b2d47; color:#c6c6f5; }
+.ux4 .uxp-badge.tone2 { background:#1d373c; color:#9be4d5; }
+.ux4 .uxp-path { white-space:normal; display:block; overflow-wrap:anywhere; }
+.ux4 .uxp-path small { display:none; }
+@media (max-width:750px), (pointer:coarse) {
+    .ux4 .uxp-routes .route > .tools .sm, .ux4 .uxp-identity button.sm { min-width:44px; min-height:44px; }
+    .ux4 .uxp-routes .route.head { display:none; }
+    .ux4 .uxp-routes .route { grid-template-columns:minmax(90px,1fr) 2fr 56px; padding:10px; }
+    .ux4 .uxp-edit .route { grid-template-columns:48px minmax(84px,1fr) 2fr 48px; }
+    .ux4 .uxp-identity, .ux4 .uxp-routes .route > .tools { grid-row:1 / 3; }
+    .ux4 .uxp-routes .route > .tools:first-child { grid-column:1; }
+    .ux4 .uxp-routes .route > .tools:last-child { grid-column:-2; }
+    .ux4 .uxp-routes .route > .tools { flex-direction:column; }
+    .ux4 .uxp-identity { grid-column:1; }
+    .ux4 .uxp-edit .uxp-identity { grid-column:2; }
+    .ux4 .uxp-path { grid-column:-3; }
+    .ux4 .uxp-path small { display:inline; margin-right:5px; }
+}
+@media (max-width:510px) {
+    .ux4 .uxp-hero .hero-row { grid-template-columns:1fr 1fr; }
+    .ux4 .uxp-hero .uxp-slot:last-child { grid-column:1 / -1; border-left:0; padding-left:0; border-top:1px solid #35454f; margin-top:6px; }
+    .ux4 .uxp-hero .uxp-slot + .uxp-slot:not(:last-child) { padding-left:12px; }
+    .ux4 .uxp-hero .uxp-slot { gap:3px; }
+    .ux4 .uxp-routes .route, .ux4 .uxp-edit .route { grid-template-columns:minmax(0,1fr) auto; gap:6px; }
+    .ux4 .uxp-routes .uxp-identity { grid-column:1; grid-row:1; }
+    .ux4 .uxp-routes .route > .tools:last-child { grid-column:2; grid-row:1; flex-direction:row; flex-wrap:wrap; }
+    .ux4 .uxp-routes .route > .tools:first-child { grid-column:1 / -1; grid-row:4; flex-direction:row; }
+    .ux4 .uxp-routes .uxp-path { grid-column:1 / -1; }
+}
+
+
+.ux4 .uxp-editor .field {grid-template-columns:minmax(0,1fr);gap:6px}
+.ux4 .uxp-editor .field select {height:42px}
+.ux4 .uxp-editor .box {padding:0}
+.ux4 .uxp-editor .line {align-items:flex-start;flex-direction:column;padding:12px 14px;gap:5px}
+.ux4 .uxp-editor .line + .line {border-top:1px solid var(--line)}
+.ux4 .uxp-editor .line>span {color:inherit;font-weight:600}
+.ux4 .uxp-editor .line>div {font-size:12px;color:var(--sub);text-align:left}
+.ux4 .uxp-routes .route .danger {background:transparent;color:#ffbabc;border-color:transparent}
+.ux4 .uxp-routes .route .danger:hover {background:#45282d}
+@container (max-width:570px) {
+    .ux4 .uxp-hero .hero-row {grid-template-columns:1fr 1fr}
+    .ux4 .uxp-hero .uxp-slot:last-child {grid-column:1/-1;border-left:0;padding-left:0;border-top:1px solid #35454f;margin-top:6px}
+    .ux4 .uxp-routes .route.head {display:none}
+    .ux4 .uxp-routes .route, .ux4 .uxp-edit .route {grid-template-columns:minmax(0,1fr) auto;gap:6px}
+    .ux4 .uxp-routes .uxp-identity {grid-column:1;grid-row:1}
+    .ux4 .uxp-routes .route > .tools:last-child {grid-column:2;grid-row:1;flex-direction:row;flex-wrap:wrap}
+    .ux4 .uxp-routes .route > .tools:first-child {grid-column:1/-1;grid-row:4;flex-direction:row}
+    .ux4 .uxp-routes .uxp-path {grid-column:1/-1}
+    .ux4 .uxp-path small {display:inline;margin-right:5px}
+}

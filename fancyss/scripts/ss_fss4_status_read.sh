@@ -51,8 +51,9 @@ fss4_status_capture() (
 	root="$(fss4_rt_root)" || exit 1
 	path="$root/tmp/upload/ss_status_daemon.json"
 	p="$(fss4_status_producer)" && x="$(fss4_rt_owner)" && [ -n "$x" ] || exit 1
+	uid="$(awk '$1=="Uid:" && $3~/^[0-9]+$/{print $3; exit}' /proc/$$/status)" && [ -n "$uid" ] || exit 1
 	[ -f "$path" ] && [ ! -L "$path" ] && [ "$(readlink -f "$path")" = "$path" ] &&
-		[ "$(stat -c %s "$path")" -le 131072 ] && [ "$(stat -c %u "$path")" = "$(id -u)" ] || exit 1
+		[ "$(stat -c %s "$path")" -le 131072 ] && [ "$(stat -c %u "$path")" = "$uid" ] || exit 1
 	case "$(stat -c %a "$path")" in 600|640|644) ;; *) exit 1 ;; esac
 	first="$(stat -c %i:%s:%Y "$path")" && stamp="${first##*:}" || exit 1
 	cp "$path" "$1" && [ -s "$1" ] && cmp -s "$1" "$path" &&

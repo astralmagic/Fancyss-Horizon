@@ -257,7 +257,7 @@ function resolveRoute(rawHash, opts) {
 		page = PAGE_BY_ID[defaultPage] || PAGE_BY_ID["plan-overview"];
 	}
 	var forwardParams = {};
-	var allowedKeys = ["field", "focus", "anchor", "q", "limitation", "return", "notice", "editor", "source"];
+	var allowedKeys = ["field", "focus", "anchor", "q", "limitation", "return", "notice", "editor", "source", "preset", "node", "role", "family", "device", "tabName"];
 	for (var i = 0; i < allowedKeys.length; i++) {
 		var k = allowedKeys[i];
 		if (params[k] !== undefined && params[k] !== "") forwardParams[k] = String(params[k]);
