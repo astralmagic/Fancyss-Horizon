@@ -699,7 +699,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
         self.assertIn("ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh", build_src)
 
         expected_fss4_js = source_asp_js
-        expected_ro_sh = sorted([
+        expected_package_sh = sorted([
             "shadowsocks/scripts/ss_fss4_common.sh",
             "shadowsocks/scripts/ss_fss4_snapshot.sh",
             "shadowsocks/scripts/ss_fss4_refs.sh",
@@ -710,6 +710,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/scripts/ss_fss4_bridge.sh",
             "shadowsocks/scripts/ss_fss4_update_read.sh",
             "shadowsocks/scripts/ss_fss4_runtime.sh",
+            "shadowsocks/scripts/ss_fss4_retarget.sh",
             "shadowsocks/scripts/ss_fss4_status_read.sh",
             "shadowsocks/scripts/ss_fss4_control.sh",
             "shadowsocks/scripts/ss_fss4_dig.sh",
@@ -771,7 +772,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
                         self.assertEqual(fss4_js, expected_fss4_js, f"Phase 1 JS parity mismatch in {platform} {pkgtype}")
                         self.assertIn("shadowsocks/res/fss4-nav.css", names)
                         fss4_sh = sorted(n for n in names if n.startswith("shadowsocks/scripts/ss_fss4_"))
-                        self.assertEqual(fss4_sh, expected_ro_sh, f"Phase 1 read-only shell closure mismatch in {platform} {pkgtype}")
+                        self.assertEqual(fss4_sh, expected_package_sh, f"Controlled shell inventory mismatch in {platform} {pkgtype}")
                         self.assertFalse(forbidden_sh & names, f"mock write executors shipped in {platform} {pkgtype}")
                         mod_bytes = tf.extractfile("shadowsocks/webs/Module_shadowsocks.asp").read()
                         self.assertTrue(mod_bytes.startswith(b"\xef\xbb\xbf"), f"ASP UTF-8 BOM lost in {platform} {pkgtype}")

@@ -312,7 +312,8 @@ async function runtime() {
     assert.equal(field('shunt_rule_target').value,'5');
     click('加入草稿');click('查看变更');
     assert.match(content(),/1 项草稿/);
-    assert.match(content(),/分流仅预览/);
+    assert.match(content(),/请在兼容管理中编辑/);
+    assert.doesNotMatch(content(),/应用分流/);
     assert.doesNotMatch(content(),/确认 1 项变更|预计动作|DNS 主方案单独确认/);
     click('去兼容管理编辑');
     const target=doc.body.getElementsByTagName('a').find(x=>x.textContent==='继续打开');

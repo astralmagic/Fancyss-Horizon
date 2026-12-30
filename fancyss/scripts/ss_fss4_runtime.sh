@@ -42,13 +42,23 @@ fss4_rt_owner() (
 
 # Use the same ordered rule_tag/tag projection as hot_routes_match_runtime.
 # The API cannot verify match conditions, endpoint identities or LAN access.
+fss4_rt_bounded() {
+	# Some firmware images expose only the old BusyBox timeout -t form.
+	if timeout 2 /bin/sh -c ':' >/dev/null 2>&1; then
+		timeout 2 "$@"
+	elif busybox timeout 2 /bin/sh -c ':' >/dev/null 2>&1; then
+		busybox timeout 2 "$@"
+	else
+		busybox timeout -t 2 "$@"
+	fi
+}
 fss4_rt_compare() (
 	root="$(fss4_rt_root)" || exit 1
 	config="$root/koolshare/ss/xray.json"
-	[ -f "$config" ] && [ ! -L "$config" ] && [ "$(stat -c %s "$config")" -le 4194304 ] || exit 1
+	[ -f "$config" ] && [ ! -L "$config" ] && [ "$(wc -c < "$config")" -le 4194304 ] || exit 1
 	tool="$root/koolshare/bin/xapi-tool"
 	[ -x "$tool" ] || exit 1
-	raw="$(timeout 2 "$tool" routing-list-rule --server 127.0.0.1:10085)" || exit 1
+	raw="$(fss4_rt_bounded "$tool" routing-list-rule --server 127.0.0.1:10085)" || exit 1
 	[ "${#raw}" -le 524288 ] || exit 1
 	printf '%s\n' "$raw" | "$1" -ces --slurpfile config "$config" '
 		if length!=1 or ($config|length)!=1 then error("count") else .[0] end |
@@ -66,7 +76,7 @@ fss4_rt_compare() (
 # distinct proxy tags in the live, ordered projection. Never emit a tag.
 fss4_rt_traffic() (
 	jq_bin="$1"; config="$2"; root="$(fss4_rt_root)" || exit 1
-	raw="$(timeout 2 "$root/koolshare/bin/xapi-tool" stats-query --server 127.0.0.1:10085 --pattern 'outbound>>>')" || exit 1
+	raw="$(fss4_rt_bounded "$root/koolshare/bin/xapi-tool" stats-query --server 127.0.0.1:10085 --pattern 'outbound>>>')" || exit 1
 	[ "${#raw}" -le 524288 ] || exit 1
 	printf '%s\n' "$raw" | "$jq_bin" -ces --slurpfile config "$config" '
 		def uint: type=="number" and .>=0 and floor==. and .<=9007199254740991;

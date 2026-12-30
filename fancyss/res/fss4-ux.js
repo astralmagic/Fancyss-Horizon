@@ -215,7 +215,7 @@
             if (compatNeeded) actions.push(compat('rules',null,'去兼容管理编辑','primary'));
             if (all.some(function(i){ return i.key === 'ss_basic_dns_plan'; })) actions.push(btn('查看 DNS 变更',u.dnsReview,'primary'));
             modal(all.length ? all.length+' 项草稿' : '变更预览',stack(
-                compatNeeded ? note('没有应用按钮的分流项需在兼容管理中编辑。') : null,
+                compatNeeded ? note('其余分流项请在兼容管理中编辑。') : null,
                 rows.length ? rows : note('没有待处理的更改'),
                 details ? details.kept : null,
                 state.reviewNotes ? state.reviewNotes(all) : null),actions);
@@ -248,7 +248,7 @@
             modal(enable ? '预览启用方案' : '预览停用服务',stack(
                 line('当前服务',active ? '已设置启用' : '已设置停用'),
                 line('其他草稿',session.items().length+' 项，不会自动提交'),
-                note(possible ? '启停需要独立授权。当前仅可核对影响，服务状态保持不变。' : '请先选择可用的出口并检查设备范围。','warn')),
+                note(possible ? '仅预览，启停请使用兼容管理。' : '请先选择可用的出口并检查设备范围。','warn')),
                 [cancel(),link('核对方案',enable ? 'welcome' : 'status')]);
         }
         var icons = {

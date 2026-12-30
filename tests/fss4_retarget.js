@@ -15,7 +15,7 @@ function fixture(name, schema=2) {
         else {kv['ssconf_basic__identity_'+id]=identity;kv['ssconf_basic_type_'+id]='4';kv['ssconf_basic_name_'+id]='Lab '+id;}
         return {id,uid:'local:'+identity,identity,source:'local',blob:schema===2?hash(blob):''};
     }
-    const before=node('1','a'),after=node('2','b');node('3','c');
+    const before=node('1','a'),after=node('2','b'),six=node('3','c');
     const payload={requestId:'RT_'+name+'_01234567',rule:'netflix',base:hash(kv.ss_basic_shunt_rules),schema,family:4,before,after};
     const env=makeRouterEnv('target-'+name,{kv});
     const root=env.dir;
@@ -30,7 +30,7 @@ function fixture(name, schema=2) {
     put('/proc/net/tcp6','');
     put('/koolshare/webs/Module_shadowsocks.asp','var PKG_TYPE="full"\n');
     put('/koolshare/ss/xray.json',JSON.stringify({outbounds:[1,2,3].map(i=>({tag:'proxy'+i})),
-        routing:{rules:[{ruleTag:'fss_netflix_domain',outboundTag:'proxy1'},{ruleTag:'fss_ai_domain',outboundTag:'proxy2'}]}}));
+        routing:{rules:[{ruleTag:'fss_netflix_domain',outboundTag:'proxy1'},{ruleTag:'fss_ai_domain',outboundTag:'proxy2'},{ruleTag:'fss_netflix_domain_v6',outboundTag:'proxy3'}]}}));
     put('/koolshare/bin/xapi-tool',`#!/bin/sh
 [ "$1" = routing-list-rule ] || exit 1
 jq '{rules:[.routing.rules[]|{rule_tag:.ruleTag,tag:.outboundTag}]}' "$FSS4_TEST_ROOT/koolshare/ss/xray.json"
@@ -43,14 +43,15 @@ echo restart >> restarts
 [ ! -e fail-both ]
 to="$(dbus get ss_basic_shunt_rules|base64 -d|jq -r '.[0].target_node_id')"
 [ "$to" != 2 ] || [ ! -e fail-next ]
-jq --arg target "proxy$to" '.routing.rules[0].outboundTag=$target' koolshare/ss/xray.json > updated
+v6="$(dbus get ss_basic_shunt_rules|base64 -d|jq -r '.[0].ipv6_node_id')"
+jq --arg target "proxy$to" --arg v6 "proxy$v6" '.routing.rules[0].outboundTag=$target | .routing.rules[2].outboundTag=$v6' koolshare/ss/xray.json > updated
 mv updated koolshare/ss/xray.json
 `);
     const opts={httpPost:env.httpPost,wsFactory:env.wsFactory,wsTimeoutMs:30000};
     const client=T.createRouterTransport(opts);
     const call=(action,v=payload)=>client.retarget(action,v);
     const query=()=>call('query',{requestId:payload.requestId});
-    return {env,client,opts,kv,call,put,query,payload,rules};
+    return {env,client,opts,kv,call,put,query,payload,rules,six};
 }
 async function journey() {
     const vm=require('node:vm'), UX=require('../fancyss/res/fss4-ux');
@@ -133,6 +134,14 @@ async function run(){
         assert.equal(fs.statSync(env.txn+'/recovery/retarget.json').mode&511,384);
         for(const op of env.wsCalls)assert.doesNotMatch(op.payload,/hidden.invalid|secret|ss_basic_shunt_rules/);
         assert.equal(env.httpCalls.every(c=>c.fields===''),true);
+    }
+    {
+        const {call,payload,six,env,rules}=fixture('ipv6');
+        const v6={...payload,before:six,family:6};
+        assert.equal((await call('preview',v6)).state,'ready');
+        assert.equal((await call('confirm',v6)).state,'applied');
+        assert.deepEqual(JSON.parse(Buffer.from(env.readDbus().ss_basic_shunt_rules,'base64')),
+            [{...rules[0],ipv6_node_id:'2',ipv6_node_identity:'b'},rules[1]]);
     }
     for(const bad of ['stale','reused','fault','rollback']){
         const {call,put,env,query,kv}=fixture(bad);
