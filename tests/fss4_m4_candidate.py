@@ -114,9 +114,10 @@ def check_assets(path, assets):
     # Hash the actual members, never extract or execute an archive. The scripts
     # run below are the version-controlled copies after exact digest comparison.
     fixed = {'webs/Module_shadowsocks.asp', 'res/dns_servers.json.js',
-             'res/ss-menu.js', 'res/shunt_manifest.json.js', 'res/fss4-nav.css'}
+             'res/ss-menu.js', 'res/shunt_manifest.json.js', 'res/fss4-nav.css',
+             'res/fss4-ux.css', 'res/fss4-ux-paths.css', 'res/fss4-ux-network.css', 'res/fss4-ux-nodes.css'}
     js = {'res/' + p.name for p in (ROOT / 'fancyss/res').glob('fss4-*.js')}
-    require(len(js) == 33 and set(assets) == fixed | js, 'browser asset inventory')
+    require(len(js) == 42 and set(assets) == fixed | js, 'browser asset inventory')
     expected = dict(assets)
     for script in ('common', 'snapshot'):
         name = 'scripts/ss_fss4_' + script + '.sh'

@@ -1,0 +1,211 @@
+// Separate from the historical M4 evidence. No activation flag, mock success or editor injection.
+'use strict';
+const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
+const {stagePackages} = require('./fss4_nav');
+const {makeServer,resolvePuppeteer,resolveBrowser} = require('./fss4_nav_browser');
+const {PAGES} = require('../fancyss/res/fss4-nav');
+const enc = v => Buffer.from(JSON.stringify(v)).toString('base64');
+const canvasHash = '060622be5c35156a5f83f0deb53d06a2ca7d55aef6193a9228dc7e18486b0117';
+function snapshot(url,state) {
+    const schema=String(state.schema);
+    const ss={ss_basic_mode:'7',ss_basic_enable:'1',ss_basic_dns_plan:'1',ss_basic_chng:'3',ss_basic_smrt:'1',
+        ssconf_basic_node:'1',ss_basic_shunt_default_node:'1',ss_basic_shunt_ingress_mode:'2',ss_basic_proxy_ipv6:'1',
+        ss_basic_proxy_ipv6_outbound:'follow',ss_basic_proxy_ipv6_priority:'fallback',ss_basic_shunt_custom_presets:enc([]),
+        ss_basic_shunt_rules:enc([
+            {id:'netflix',preset:'netflix',target_node_id:'2',dialer_node_id:'3',ipv6_mode:'node',ipv6_node_id:'4'},
+            {id:'ai',preset:'ai',target_node_id:'4',ipv6_mode:'inherit'},
+            {id:'youtube',preset:'youtube',target_node_id:'3',ipv6_mode:'inherit'}
+        ])};
+    const fss={fss_data_schema:schema};
+    const names=['香港 01','东京 02','新加坡 03','洛杉矶 04','台北 05'];
+    if (schema==='2') Object.assign(fss,{fss_node_order:'1,2,3,4,5',fss_node_current:'1',fss_node_next_id:'6'});
+    names.forEach((name,index)=>{
+        const id=String(index+1), node={type:'4',name,server:'sample'+id+'.invalid',port:'443',
+            xray_network:'ws',xray_network_security:'tls',xray_uuid:'sample-'+id};
+        if (schema==='1') for (const k of Object.keys(node)) ss['ssconf_basic_'+k+'_'+id]=node[k];
+        else fss['fss_node_'+id]=enc({...node,_id:id,_schema:2,_identity:'sample-'+id,_b64_mode:'raw'});
+    });
+    if (url==='/_api/ss') return ss;
+    if (url==='/_api/fss_data' || url==='/_api/fss_node') return fss;
+    return null;
+}
+async function run() {
+    const output=process.env.FSS4_UX_EVIDENCE_DIR || fs.mkdtempSync(path.join(require('node:os').tmpdir(),'ux4-'));
+    fs.mkdirSync(output,{recursive:true});
+    const report={canvasHash,source:process.env.GITHUB_SHA || 'working-tree',cases:[]};
+    const staged=process.env.FSS4_UX_PACK_DIR ? {dirs:Object.fromEntries(
+        ['hnd_full','hnd_lite','hnd_v8_full','hnd_v8_lite'].map(k=>[k,path.join(process.env.FSS4_UX_PACK_DIR,k,'shadowsocks')]))} : stagePackages();
+    const {server,state,resetLog}=makeServer(()=>staged,snapshot);
+    const puppeteer=resolvePuppeteer();
+    assert.ok(puppeteer && resolveBrowser(),'Install the dependencies listed in fss4_nav_browser.js');
+    const browser=await puppeteer.launch({executablePath:resolveBrowser(),headless:true,
+        args:process.env.CI ? ['--no-sandbox','--disable-dev-shm-usage'] : ['--disable-dev-shm-usage']});
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    try {
+        for(const [key,dir] of Object.entries(staged.dirs)){
+            const skip=process.env.FSS4_BROWSER_PACKAGES;
+            if(skip && !skip.split(',').includes(key)) continue;
+            for(const schema of [1,2]){
+                const p=await browser.newPage(), errors=[];
+                p.setDefaultTimeout(4500);
+                p.on('pageerror',x=>errors.push(x.stack || String(x)));
+                p.on('response',r=>{if(!r.ok() && /\/res\/fss4-/.test(r.url())) errors.push(r.url());});
+                p.on('dialog',async d=>d.accept());
+                const prefix=key+'-s'+schema;
+                const row={key,schema,routes:[],shots:[],assets:{}};
+                for (const file of fs.readdirSync(path.join(dir,'res')).filter(n=>/^fss4-ux.*\.(js|css)$/.test(n))) {
+                    row.assets[file]=createHash('sha256').update(fs.readFileSync(path.join(dir,'res',file))).digest('hex');
+                }
+                assert.equal(Object.keys(row.assets).length,13,'workspace module inventory');
+                const shoot=async name=>{
+                    const file=prefix+'-'+name+'.png';
+                    await p.screenshot({path:path.join(output,file)});
+                    row.shots.push(file);
+                };
+                const read=()=>p.$eval('#fss4-workspace',r=>r.innerText);
+                const count=()=>p.$eval('.ux-footer strong',r=>r.innerText);
+                const modal=()=>p.$eval('.ux-dialog',r=>r.innerText);
+                const button=async (label,scope='.ux4')=>{
+                    const hit=await p.evaluateHandle((label,scope)=>[...document.querySelectorAll(scope+' button')].find(b=>
+                        !b.disabled && b.getClientRects().length && (b.innerText.trim()===label || b.getAttribute('aria-label')===label)),label,scope);
+                    assert.ok(hit.asElement(),prefix+' missing '+label+' in '+scope);
+                    await hit.asElement().click(); await hit.dispose();
+                };
+                async function go(hash) {
+                    await p.evaluate(h=>{location.hash=h;},hash);
+                    await p.waitForSelector('.ux-body[data-page="'+hash+'"]');
+                }
+                const base='http://127.0.0.1:'+server.address().port+'/pkg/'+key+'/Module_shadowsocks.asp';
+                Object.assign(state,{schema,mode:'7',longName:false,enable:true,workspace:true});
+                resetLog();
+                try {
+                    await p.setViewport({width:760,height:880});
+                    await p.goto(base+'#home',{waitUntil:'networkidle0'});
+                    assert.deepEqual(errors,[]);
+                    assert.equal(await p.$$eval('.ux-nav button',a=>a.length),6);
+                    assert.equal(await p.$$eval('#FormTitle,#apply_button,.fss4-nav-shell',a=>a.length),0);
+                    assert.match(await read(),key.endsWith('_lite') ? /Lite/ : /Full/);
+                    assert.match(await read(),/新加坡 03 → 东京 02/);
+                    row.layout=await p.evaluate(()=>{
+                        const q=s=>document.querySelector(s),rect=s=>q(s).getBoundingClientRect();
+                        const rs=[...document.querySelectorAll('.routes .route:not(.head)')];
+                        return {panel:rect('.ux-panel').width,hero:rect('.hero').height,first:rs[0].getBoundingClientRect().top,
+                            count:rs.length,distinctColumns:new Set([...q('.hero-row').children].map(e=>e.offsetLeft)).size,
+                            rowsVisible:rs.every(r=>r.getBoundingClientRect().bottom<=Math.min(innerHeight,rect('.ux-footer').top+1))};
+                    });
+                    assert.equal(row.layout.count,3);assert.equal(row.layout.distinctColumns,3);assert.ok(row.layout.rowsVisible);
+                    await shoot('home');
+                    await button('编辑 Netflix');
+                    assert.match(await modal(),/编辑 Netflix/);
+                    await p.keyboard.press('Tab');
+                    assert.ok(await p.evaluate(()=>document.activeElement.closest('.ux-dialog')!==null));
+                    await p.select('#ux-shunt_rule_target','5');
+                    assert.equal(await p.$eval('#ux-shunt_rule_dialer',e=>e.value),'3');
+                    assert.equal(await p.$eval('#ux-shunt_rule_ipv6_node',e=>e.value),'4');
+                    await shoot('editor');
+                    await button('加入草稿','.ux-dialog');
+                    await p.waitForSelector('.ux-body[data-page=rules]');
+                    await shoot('return');
+                    assert.match(await read(),/台北 05/);assert.match(await count(),/^1 项/);
+                    await button('查看变更','.ux-footer');
+                    assert.match(await modal(),/Netflix/);
+                    assert.match(await modal(),/IPv6 保持/);
+                    assert.match(await modal(),/未命中/);
+                    await shoot('compare');
+                    await button('返回编辑','.ux-dialog');
+                    assert.match(await modal(),/编辑 Netflix/);
+                    assert.equal(await p.$eval('#ux-shunt_rule_target',e=>e.value),'5');
+                    await p.keyboard.press('Escape');
+                    await p.goBack();
+                    await p.waitForSelector('.ux-body[data-page=home]');
+                    assert.match(await count(),/^1 项/);
+                    assert.match(await read(),/新加坡 03 → 东京 02/);
+                    await button('编辑 Netflix');
+                    assert.equal(await p.$eval('#ux-shunt_rule_target',e=>e.value),'5');
+                    await p.keyboard.press('Escape');assert.match(await count(),/^1 项/);
+                    await button('编辑 YouTube');
+                    await p.select('#ux-shunt_rule_target','2');await button('加入草稿','.ux-dialog');
+                    assert.match(await count(),/^2 项/);
+                    await button('查看变更','.ux-footer');
+                    await button('撤回此项','.ux-dialog');assert.match(await count(),/^1 项/);
+                    assert.doesNotMatch(await modal(),/Netflix/);assert.match(await modal(),/YouTube/);
+                    await button('撤回此项','.ux-dialog');await p.keyboard.press('Escape');
+                    assert.match(await count(),/没有/);
+                    await go('dns');
+                    assert.equal(await p.$$eval('select[data-ux-field="ss_basic_dns_plan"]',a=>a.length),1);
+                    await p.select('#ux-ss_basic_dns_plan','2');
+                    await go('smart');await go('dns');
+                    assert.equal(await p.$eval('#ux-ss_basic_dns_plan',e=>e.value),'2');
+                    await button('仅保存 / 仅应用 DNS');assert.match(await modal(),/仅预览/);await shoot('scope');
+                    await p.keyboard.press('Escape');assert.match(await count(),/^1 项/);
+                    await go('acl');await p.waitForFunction(()=>document.querySelector('.ux-body').innerText.includes('TV客厅'));
+                    await go('devices');await go('acl');
+                    assert.match(await read(),/TV客厅/);
+                    for(const {hash} of PAGES){
+                        await go(hash);
+                        const metric=await p.evaluate(()=>{
+                            const content=document.querySelector('.ux-body');
+                            return {hash:content.dataset.page,over:content.scrollWidth-content.clientWidth,
+                                missing:/当前安装缺少页面组件|#\d{2,3}\b|SECRET_TOKEN_999|ss_basic_/.test(content.innerText),
+                                names:document.querySelectorAll('.ux-subnav [aria-current=page]').length};
+                        });
+                        assert.equal(metric.hash,hash);assert.equal(metric.missing,false,prefix+' '+hash+' internal detail or missing page');
+                        assert.equal(metric.names,1);assert.ok(metric.over<=2,prefix+' '+hash+' overflows by '+metric.over);
+                        row.routes.push(hash);
+                        if (key==='hnd_full' && schema===2) await shoot('route-'+hash);
+                    }
+                    assert.match(await count(),/^1 项/);
+                    await button('放弃草稿','.ux-footer');await button('确认放弃','.ux-dialog');
+                    assert.match(await count(),/没有/);
+                    assert.equal(state.requests.filter(r=>r.method==='POST' && !r.body.includes('"probe"')).length,0,'no business write');
+                    row.previewWrites=0;
+                    Object.assign(state,{workspace:false,longName:true});
+                    await p.goto(base+'?fixture=legacy#acl',{waitUntil:'networkidle0'});
+                    // Re-run the exact dev.37 regression data independently of the visual fixture.
+                    await p.waitForFunction(()=>document.querySelector('.ux-body').innerText.includes('TV客厅'));
+                    await go('devices');await go('acl');assert.match(await read(),/TV客厅/);
+                    await go('dns');
+                    await p.select('#ux-ss_basic_dns_plan','2');await go('smart');await go('dns');
+                    assert.equal(await p.$eval('#ux-ss_basic_dns_plan',e=>e.value),'2');
+                    assert.match(await count(),/^1 项/);
+                    await p.select('#ux-ss_basic_dns_plan','1');assert.match(await count(),/没有/);
+                    await go('home');await button('编辑 Netflix');
+                    assert.equal(await p.$eval('#ux-shunt_rule_target',e=>e.value),'2');
+                    await p.select('#ux-shunt_rule_target','8');await button('加入草稿','.ux-dialog');
+                    assert.match(await count(),/^1 项/);
+                    await button('查看变更','.ux-footer');assert.match(await modal(),/SS-08/);
+                    await button('撤回此项','.ux-dialog');await p.keyboard.press('Escape');
+                    await go('nodes');
+                    await p.type('.ux-node-search input','SS-08');
+                    assert.match(await read(),/命中 1\/2/);
+                    await shoot('nodes');
+                    const toggle=await p.$$eval('.ux-body button',buttons=>buttons.find(b=>['列表','卡片'].includes(b.innerText.trim())).innerText.trim());
+                    await button(toggle);
+                    assert.equal(await p.$$eval('[id^="ux-node-"][aria-label$="查看用途"]',ns=>ns.length),1);
+                    await p.click('#ux-node-8');
+                    assert.match(await modal(),/SS-08/);await shoot('usage');
+                    await p.keyboard.press('Escape');
+                    assert.match(await read(),/命中 1\/2/);assert.match(await count(),/没有/);
+                    assert.equal(state.requests.filter(r=>r.method==='POST' && !r.body.includes('"probe"')).length,0);
+                    row.baseline=['dns-return','acl-deeplink','rule-2-to-8','single-filter'];
+                    await p.setViewport({width:1280,height:900});await go('home');await shoot('wide');
+                    assert.ok(await p.$eval('.ux-panel',e=>e.offsetWidth<=760));
+                    await p.setViewport({width:380,height:700});
+                    await go('rules');await shoot('compact');
+                    assert.ok(await p.$eval('.ux-body',e=>e.scrollWidth<=e.clientWidth+2),'narrow layout');
+                    assert.deepEqual(errors,[]);
+                    report.cases.push(row);
+                    console.log('PASS',prefix,row.routes.length,'pages',row.layout);
+                } catch(ex) {
+                    await shoot('failure');
+                    console.error(prefix,await p.url(),errors.slice(0,3),(await p.evaluate(()=>document.body.innerText)).slice(-380));
+                    throw ex;
+                } finally {await p.close();}
+            }
+        }
+        fs.writeFileSync(path.join(output,'ux-evidence.json'),JSON.stringify(report,null,2));
+    } finally {await browser.close();server.close();}
+}
+module.exports={snapshot};
+if(require.main===module)run().catch(e=>{console.error(e);process.exitCode=1;});

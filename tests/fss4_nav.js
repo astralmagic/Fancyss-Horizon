@@ -1005,7 +1005,7 @@ suite('build.sh gen_folder real line pruning keeps fss4-nav only and produces cl
             assert.deepEqual(resFss4, aspFss4Js, key + ' packaged res/fss4-*.js matches ASP script tags');
             assert.ok(resFss4.includes('fss4-nav.js'), key + ' fss4-nav.js remains in res');
             const resFss4Css = fs.readdirSync(path.join(stageDir, 'res')).filter(f => f.indexOf('fss4-') === 0 && f.endsWith('.css'));
-            assert.deepEqual(resFss4Css, ['fss4-nav.css'], key + ' only fss4-nav.css remains in res');
+            assert.deepEqual(resFss4Css.sort(), ['fss4-nav.css', 'fss4-ux-network.css', 'fss4-ux-nodes.css', 'fss4-ux-paths.css', 'fss4-ux.css'], key + ' exact compatibility and workspace styles');
 
             // fss4-nav.js is not mangled by lite seds (protocol metadata preserved for Lite limit hints).
             const navSrc = fs.readFileSync(path.join(stageDir, 'res', 'fss4-nav.js'), 'utf8');

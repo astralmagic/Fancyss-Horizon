@@ -19,6 +19,10 @@
 <link rel="stylesheet" type="text/css" href="/res/softcenter.css">
 <link rel="stylesheet" type="text/css" href="/res/fancyss.css">
 <link rel="stylesheet" type="text/css" href="/res/fss4-nav.css">
+<link rel="stylesheet" type="text/css" href="/res/fss4-ux.css">
+<link rel="stylesheet" type="text/css" href="/res/fss4-ux-paths.css">
+<link rel="stylesheet" type="text/css" href="/res/fss4-ux-network.css">
+<link rel="stylesheet" type="text/css" href="/res/fss4-ux-nodes.css">
 <style type="text/css">
 .shunt-summary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:12px;padding:0 2px;}
 .shunt-summary-card,.shunt-rule-card,.shunt-fallback-card{position:relative;overflow:hidden;border:1px solid rgba(69,93,120,0.28);border-radius:8px;background:linear-gradient(180deg,rgba(22,30,40,0.96),rgba(15,21,30,0.92));box-shadow:0 10px 22px rgba(0,0,0,0.12),inset 0 1px 0 rgba(255,255,255,0.03);transition:all .2s ease;}
@@ -1049,6 +1053,15 @@ body[skin="TS"] select option {
 <script language="JavaScript" type="text/javascript" src="/res/fss4-diagnostics.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-logs.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/fss4-stage3.js"></script>
+<script type="text/javascript" src="/res/fss4-ux.js"></script>
+<script type="text/javascript" src="/res/fss4-ux-fields.js"></script>
+<script type="text/javascript" src="/res/fss4-ux-tasks.js"></script>
+<script type="text/javascript" src="/res/fss4-ux-tools.js"></script>
+<script type="text/javascript" src="/res/fss4-ux-maintenance.js"></script>
+<script type="text/javascript" src="/res/fss4-ux-diagnostics.js"></script>
+<script type="text/javascript" src="/res/fss4-ux-paths.js"></script>
+<script type="text/javascript" src="/res/fss4-ux-network.js"></script>
+<script type="text/javascript" src="/res/fss4-ux-nodes.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/dns_servers.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/shunt_manifest.json.js"></script>
 <script language="JavaScript" type="text/javascript" src="/res/softcenter.js"></script>
@@ -1333,6 +1346,7 @@ function is_fss4_nav_enabled() {
 }
 function init() {
 	show_menu(menu_hook);
+	if (window.Fss4UX && window.Fss4UX.enabled(window) && window.Fss4UX.boot(window)) return;
 	bind_shunt_hint_global_events();
 	try_ws_connect(true);
 	get_dbus_data(function() {
@@ -9294,7 +9308,9 @@ function fss4_draft_enable_real_dns_bridge(opts) {
 }
 if (typeof Fss4Drafts != "undefined") fss4_draft_boot();
 if (typeof Fss4Drafts != "undefined" && typeof Fss4Transport != "undefined" && fss4_draft_root().FSS4_REAL_DNS_TRANSPORT_ENABLED === true) {
-	fss4_draft_enable_real_dns_bridge(fss4_draft_root().FSS4_REAL_DNS_TRANSPORT_OPTS || {}).catch(function() {});
+	if (!fss4_draft_root().Fss4UX || !fss4_draft_root().Fss4UX.enabled(fss4_draft_root())) {
+		fss4_draft_enable_real_dns_bridge(fss4_draft_root().FSS4_REAL_DNS_TRANSPORT_OPTS || {}).catch(function() {});
+	}
 }
 function save() {
 	if (typeof node_table_write_pending == "function" && node_table_write_pending()) return false;
