@@ -24,8 +24,12 @@ UX.register(u => {
     u.state.deviceSummary = () => '跟随主模式';
 });
 vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-paths.js'),'utf8'),{window:{Fss4UX:UX}});
-function setup({nodes=mainNodes,rules=defaults,overrides={}}={}) {
-    const {win,doc,scheduler} = createMiniWindow({hash:'#home'});
+function setup({nodes=mainNodes,rules=defaults,overrides={},observe,hash='#home'}={}) {
+    const {win,doc,scheduler} = createMiniWindow({hash});
+    if (observe) {
+        win.Fss4Transport={observe};
+        win.Fss4Overview=require('../fancyss/res/fss4-overview');
+    }
     win.Fss4Nav=Nav;
     win.Fss4ShuntRules=S;
     win.Fss4Dualstack=D;
@@ -278,4 +282,97 @@ for (const length of [8,9]) {
     assert.equal(u.items().length,0);
     check();
 }
-console.log('UX-E · 7 pages, reversible paths, role picks, custom collections, bounds and no writes passed');
+// Only the controlled observation may run automatically. Exercise the actual API
+// envelope parser and keep the replies pending across re-render and navigation.
+async function runtime() {
+    const transport=require('../fancyss/res/fss4-transport'), requests=[];
+    function observe(method,args) {
+        return transport.observe(method,args,{httpPost:(url,body)=>new Promise(resolve=>{
+            requests.push({url,body,reply:data=>resolve({id:body.id,result:Buffer.from(JSON.stringify({
+                v:1,kind:'response',method,data
+            })).toString('base64url')})});
+        })});
+    }
+    const next=()=>new Promise(resolve=>setImmediate(resolve));
+    const current=()=>Math.floor(Date.now()/1000);
+    const data=()=>({schema:1,kind:'xray-observation',writes:0,sampledAt:current(),listenerOwner:true,
+        order:'matched',rules:5,outbounds:3,traffic:{targets:1,upload:0,download:1048576},
+        metrics:{rssKiB:8192,uptime:3600},samples:{at:current()-1,source:'serve',china:'ok',foreign4:'failed'}});
+    const {u,win,doc,go,click,field,set,check}=setup({observe,overrides:{ss_basic_version_local:'4.0.0-dev.39'}});
+    const content=()=>doc.body.textContent;
+    assert.equal(requests.length,1);
+    assert.match(content(),/4\.0\.0-dev\.39/);
+    assert.doesNotMatch(content(),/运行中|加载待核实|未知/);
+    u.render(); // e.g. the asynchronous ACL read completed
+    click('编辑 Netflix');
+    set('shunt_rule_target','5');
+    requests[0].reply(data());await next();
+    assert.match(content(),/Xray 运行中/);
+    assert.match(content(),/国内 正常.*代理 IPv4 异常/);
+    assert.equal(field('shunt_rule_target').value,'5');
+    click('加入草稿');click('查看变更');
+    assert.match(content(),/1 项草稿/);
+    assert.match(content(),/请在兼容管理中编辑/);
+    assert.doesNotMatch(content(),/应用分流/);
+    assert.doesNotMatch(content(),/确认 1 项变更|预计动作|DNS 主方案单独确认/);
+    click('去兼容管理编辑');
+    const target=doc.body.getElementsByTagName('a').find(x=>x.textContent==='继续打开');
+    assert.equal(target.getAttribute('href'),'/Module_shadowsocks.asp?view=classic#rules');
+    assert.equal(target.getAttribute('target'),'_blank');
+    assert.match(target.getAttribute('rel'),/noopener/);
+    assert.match(content(),/草稿不会传入/);
+    click('取消');assert.equal(u.items().length,1);
+    go('status');assert.equal(requests.length,2);
+    go('flow');assert.equal(requests.length,3);
+    requests[1].reply(data());await next();
+    assert.doesNotMatch(content(),/Xray 运行中/);
+    requests[2].reply(data());await next();
+    assert.match(content(),/8\.0 MiB/);
+    assert.match(content(),/0 B \/ 1\.0 MiB/);
+    assert.match(content(),/1 小时/);
+    win.scheduler.advance(30000);
+    assert.equal(requests.length,4);
+    doc.hidden=true;doc.dispatchEvent({type:'visibilitychange'});
+    requests[3].reply(data());await next();win.scheduler.advance(90000);
+    assert.equal(requests.length,4);assert.doesNotMatch(content(),/Xray 运行中/);
+    doc.hidden=false;doc.dispatchEvent({type:'visibilitychange'});
+    assert.equal(requests.length,5);
+    requests[4].reply({...data(),sampledAt:current()-90});await next();
+    assert.match(content(),/已过期/);assert.doesNotMatch(content(),/Xray 运行中/);
+    click('重新读取');requests[5].reply({...data(),writes:1});await next();
+    assert.match(content(),/未读到运行状态/);
+    click('重新读取');requests[6].reply({...data(),order:'different'});await next();
+    assert.match(content(),/路由顺序不一致/);assert.doesNotMatch(content(),/1\.0 MiB/);
+    go('status');
+    requests[7].reply({...data(),listenerOwner:null,order:'unknown',rules:null,outbounds:null});await next();
+    assert.match(content(),/未确认 Xray 监听/);
+    assert.doesNotMatch(content(),/国内 正常|已加载ChinaDNS|未知/);
+    click('核对运行状态');
+    requests[8].reply({...data(),dnsReceipt:{savedRevision:2,loadedRevision:1,savedPlan:'1',loadedPlan:'2'},samples:{...data().samples,at:current()-22}});await next();
+    assert.match(content(),/暂无近期检测/);
+    assert.match(content(),/DNS 已保存ChinaDNS-NG · v2/);
+    assert.match(content(),/DNS 加载回执SmartDNS · v1/);
+    assert.equal(u.evidence().canWriteDns,false);
+    const result=require('../fancyss/res/fss4-overview').runtimeReadback({...data(),
+        dnsReceipt:{savedRevision:1,loadedRevision:1,savedPlan:'1',loadedPlan:'2'}});
+    assert.equal(result.dnsReceipt,undefined);
+    go('home');requests[9].reply(data());await next();
+    win.scheduler.advance(61000);
+    assert.match(content(),/上次采样已过期/);
+    assert.doesNotMatch(content(),/Xray 运行中/);
+    go('rules');win.scheduler.advance(90000);
+    assert.equal(requests.length,10);assert.equal(u.items().length,1);check();
+    for(const {url,body} of requests) {
+        assert.equal(url,'/_api/');assert.equal(body.method,'ss_fss4_bridge.sh');
+        assert.deepEqual(body.params,['runtime-read']);assert.equal(body.fields,'');
+    }
+    for(const hash of ['#home','#status','#flow']) {
+        const off=setup({hash,observe,overrides:{ss_basic_enable:'0'}});
+        assert.doesNotMatch(off.doc.body.textContent,/Xray 运行中/);
+        off.check();
+    }
+    setup({hash:'#flow',observe,overrides:{ss_basic_mode:'2'}}).check();
+    assert.equal(requests.length,10);
+}
+runtime().then(()=>console.log('UX-E · paths, runtime reads, expiry, races and preview isolation passed'),
+    error=>{ console.error(error);process.exitCode=1; });

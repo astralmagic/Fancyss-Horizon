@@ -20,11 +20,11 @@
 		var conditionNames = {enable:'故障提醒',c1:'连续失败',c2:'窗口内失败',c3:'平均成功耗时',s1:'连续失败次数',
 			s2_1:'失败统计窗口',s2_2:'失败次数阈值',s3_1:'耗时统计窗口',s3_2:'耗时阈值',s4_1:'旧恢复动作',s4_2:'候选选择',s5:'历史上限'};
 		function own(obj,k) { return Object.prototype.hasOwnProperty.call(obj,k); }
-		function pick(obj,k) { return own(obj,k) ? obj[k] : '未知'; }
+		function pick(obj,k) { return own(obj,k) ? obj[k] : '未记录'; }
 		function attrs(key,name) { return {id:'ux-' + key,'data-ux-field':key,'aria-label':name}; }
 		function sub(text) { return e('div',{class:'sub'},text); }
 		function title(text) { return e('h3',{},text); }
-		function when(ms) { return ms && isFinite(Number(ms)) ? new Date(Number(ms)).toLocaleString() : '时间未知'; }
+		function when(ms) { return ms && isFinite(Number(ms)) ? new Date(Number(ms)).toLocaleString() : '未记录时间'; }
 		function items() { return state.receipts ? state.receipts() : []; }
 		function schema() { return String(u.fss().fss_data_schema || u.saved('fss_data_schema','1')) === '2' ? 2 : 1; }
 		function saved(k,d) { return String(u.saved(k,d)); }
@@ -209,10 +209,10 @@
 			}
 			var output = checked ? box(row(title(query.target || '设备入口'),tag(query.transport.toUpperCase() + ' ' + query.port + ' · IPv' + query.family)),
 				line('检查时间',when(checked.at)), title(checked.draft ? '配置预测 · 草稿' : '配置预测 · 已保存'), prediction ? displayPrediction(prediction) : sub('已保存入口允许。另有待应用修改，可单独查看草稿预测。'),
-				line('加载证据',current ? '没有同设备、目标和地址族的加载证据' : '加载版本已变化，请重新检查'),
-				line('设备实测','尚无可比样本'),sub('系统探测、节点延迟和隧道连接均不能替代设备访问结果。')) : e('div',{hidden:true});
+				line('加载证据',current ? '暂无对应实测' : '加载版本已变化，请重新检查'),
+				line('设备实测','尚无可比样本')) : e('div',{hidden:true});
 			var ctx = policyContext(), backup = readBackup(ctx);
-			return stack(u.top('路径诊断','加载版本 ' + ver(ev.loadedRevision) + ' · 检查设备入口，再核对服务路径。',link('查看日志','logs')),
+			return stack(u.top('路径诊断','',link('查看日志','logs')),
 				box(u.grid(choice('设备','device',devices),edit('目标服务或域名','target')),
 					u.grid(edit('端口','port'),tools(choice('协议','transport',[['tcp','TCP'],['udp','UDP']]),
 						choice('地址族','family',[['4','IPv4'],['6','IPv6']]))),
@@ -368,17 +368,16 @@
 			function toggle(v) { auto = false; change('enable',v); }
 			var inherited = u.saved(failPrefix + 's4_1');
 			return stack(
-				u.top('故障转移','系统探测失败只影响系统及明确跟随的出口。',link('检测设置','checks')),
+				u.top('故障转移','',link('检测设置','checks')),
 				box(title('当前策略'),tools(choose('关闭',!auto && !enabled,function() { toggle('0'); }),
 					choose('只提醒',!auto && enabled,function() { toggle('1'); },failPrefix+'enable'),
 					choose('自动处理 · 仅演练',auto,function() { auto = true; u.render(); })),
-					sub('Beta 不执行自动关闭、重启或切换。设置保存与运行情况分开核对。'),
 					inherited != null ? sub('原有意图 · ' + pick({'0':'关闭插件','1':'重启插件','2':'切换出口'},inherited) + '，只保留配置。') : null),
 				box(title('触发条件 · 满足任意一项'),
 					row(condition('c1'),tools('达到',setting('s1'),'次')),
 					row(condition('c2'),tools('最近',setting('s2_1'),'次中超过',setting('s2_2'),'次')),
 					row(condition('c3'),tools('最近',setting('s3_1'),'次中超过',setting('s3_2'),'ms')),
-					sub('预热后才开始统计。最近窗口未满不判断，耗时只计算成功样本。')),
+					sub('窗口未满时不判断。')),
 				box(title('预演影响范围'),
 					u.grid(u.field('已保留动作',setting('s4_1',[['2','只考虑切换'],['0','关闭插件',ctx.shunt],['1','重启插件',ctx.shunt]])),
 						u.field('候选选择',setting('s4_2',[['1','备用节点'],['2','下一个合格节点'],['3','最低延迟']]))),
@@ -400,7 +399,7 @@
 			function choice(k,titleText,options,def) {
 				return u.field(titleText,u.select(options,get(k,def),function(v) { changeSetting(k,v,saved(k,def),titleText,'checks'); },attrs(k,titleText)));
 			}
-			return stack(u.top('检测设置','检测与测速共用目标。修改留作预览，不启动额外探测。',link('故障策略','fail')),
+			return stack(u.top('检测设置','',link('故障策略','fail')),
 				box(choice('ss_basic_status_mode','运行状态检测模式',[['serve','常驻低开销'],['once','按次启动'],['','兼容模式']],'serve'),
 					u.grid(choice(intervalKey,'状态检测时间间隔',intervals,'3'),choice(historyKey,'历史日志上限（行）',pairs(historySizes),defs.s5))),
 				title('检测目标'),u.form('speed',{only:['ss_basic_furl','ss_basic_curl']}),
@@ -462,8 +461,8 @@
 					line('查询结果',pick({ok:'有应答',failed:'解析失败',timeout:'超时',refused:'被拒绝',nxdomain:'域名不存在',empty:'无记录'},sample.result) + ' · ' + sample.count + ' 条'),
 					line('上游',pick({cache:'缓存',loopback:'本机',external:'外部上游'},sample.upstream)),
 					line('耗时',sample.elapsedMs == null ? '无耗时记录' : sample.elapsedMs + ' ms'),
-					sub(when(sample.sampledAt < 1e11 ? sample.sampledAt * 1000 : sample.sampledAt) + ' · 解析结果不代表客户端业务访问成功。')) : '尚未查询'));
-			return stack(u.top('DNS 测试','已加载 ' + displayPlan(ev.dnsPlan) + ' · ' + ver(ev.loadedRevision) + '。仅检查当前加载版本。',link('查看日志','logs',{tabName:'dig'})),
+					sub(when(sample.sampledAt < 1e11 ? sample.sampledAt * 1000 : sample.sampledAt) + '')) : '尚未查询'));
+			return stack(u.top('DNS 测试',ev.dnsPlan && ev.loadedRevision != null ? displayPlan(ev.dnsPlan) + ' · ' + ver(ev.loadedRevision) : '暂无 DNS 加载回执',link('查看日志','logs',{tabName:'dig'})),
 				box(e('div',{class:'tools',id:'ux-ss_basic_dig_opt'},Object.keys(digGroups).map(function(k) {
 					return b(digGroups[k],function() { choose(k); },dig.group === k ? 'primary sm' : 'ghost sm',{'aria-pressed':dig.group === k});
 				})),
@@ -476,7 +475,7 @@
 				},{'aria-label':'记录类型',disabled:dig.running}))),
 				row(sub('不会提交主方案或其他草稿。'),b(dig.running ? '正在查询…' : '执行 DIG',runDig,'primary',{disabled:dig.running})),display),
 				box(title('独立操作'),line('重启 dnsmasq',dormant ? '服务停用' : replaced ? '当前已替换 dnsmasq' : '可能短暂中断解析'),
-					sub('当前没有独立重启授权。检测与修改主方案均不会触发此操作。'),
+					sub('未授权重启。'),
 					tools(link('DNS 方案','dns'),link('解析日志','logs',{tabName:'resolver',preset:dig.group === 'custom' ? 'cdn' : dig.group}),
 						link('路径诊断','diag'))));
 		}
@@ -565,7 +564,7 @@
 			}
 			if (paused[source]) paint();
 			else poll();
-			return stack(u.top('历史与日志','按来源显示可核对的事件。日志正文、账号、订阅链接和密钥不进入下载。',link('返回记录','main')),
+			return stack(u.top('历史与日志','',link('返回记录','main')),
 				e('div',{class:'tabs'},Object.keys(logTitles).map(function(k) {
 					return b(logTitles[k],function() { pickSource(k); },source === k ? 'sm primary' : 'sm ghost',{'aria-pressed':source === k});
 				})),
@@ -589,25 +588,23 @@
 			var events = items(), recent = events[0], ev = u.evidence();
 			var stale = ev.savedRevision != null && ev.loadedRevision != null && ev.savedRevision !== ev.loadedRevision;
 			var guard = state.guardButton ? state.guardButton() : null;
-			return stack(u.top('记录与回退','只核对原任务。结果未知时不重新提交。',link('查看日志','logs')),
-				box(row(title(recent ? recent.title : '最近任务'),tag('保存 ' + ver(ev.savedRevision) + ' · 加载 ' + ver(ev.loadedRevision),stale ? 'warn' : '')),
+			return stack(u.top('记录与回退','本次管理会话',link('查看日志','logs')),
+				box(row(title(recent ? recent.title : '最近任务'),ev.savedRevision != null ? tag('DNS 保存 ' + ver(ev.savedRevision) + (ev.loadedRevision != null ? ' · 加载 ' + ver(ev.loadedRevision) : ''),stale ? 'warn' : '') : null),
 					recent ? line(when(recent.at),recent.result) : sub('尚无任务记录。'),
 					recent && recent.pending ? b('查询原任务',queryOriginal,'primary') :
 						stale ? note('已保存与已加载的版本不同。先核对差异，不能据此推断回退成功。','warn') : null,
-					guard ? tools(guard, sub('仅核对授权、任务和运行证据，对账不会替代回退。')) : null),
+					guard),
 				box(row(title('规则资源'),link('查看影响','update')),
-					sub('检查规则更新对命中顺序、服务合集和现有引用的影响。'),
 					row(title('上次可用配置'),link('备份与恢复','backup')),
-					sub('尚无已核实的恢复点。选择备份后先比较差异，不直接覆盖当前配置。')),
+					sub('暂无已核验的恢复点。')),
 				row(title('操作记录'),tag(events.length + ' 条')),
 				events.length ? events.map(function(x) {
 					return box(row(title(x.title),tag(x.pending ? '待核对' : '已收到回执')),
 						line(when(x.at),x.result),
 						e('details',{},e('summary',{},'查看操作详情'),line('原任务号',x.id),
-							line('来源','本次管理会话'),line('实际状态',x.result),
-							sub('未附带可核验耗时、完整运行证据或恢复点的任务，仅显示已知状态。'),
+							line('实际状态',x.result),
 							tools(link('定位日志','logs',{notice:x.id}),link('复查路径','diag',{source:'main'}))));
-				}) : note('还没有记录。执行、回退与故障事件将在这里显示。'));
+				}) : note('暂无记录'));
 		}
 		u.page('diag',diagPage);
 		u.page('fail',failPage);

@@ -261,7 +261,7 @@
 				if (!matches.length) {
 					list.appendChild(all.length ? row(u.note('没有符合条件的节点。'),btn('清除筛选',function () {
 						filters.text = filters.source = ''; switchFilter('kind','all');
-					},'link')) : u.note('先添加一个可用的节点，服务保持当前状态。'));
+					},'link')) : u.note('暂无节点'));
 					return;
 				}
 				if (filters.sort) {
@@ -359,7 +359,7 @@
 			if (!current(n) || !valid(n)) return;
 			var refsNow = refs(n,projection(false).list);
 			u.modal('删除节点',stack(u.note(name(n) + ' · ' + origin(n),'warn'),refsNow.length ?
-				u.note('请先替换以下引用。系统不会自动选择其他节点。','warn') : '本次只加入删除草稿，取消不改变节点库。',
+				u.note('请先替换以下引用。','warn') : '仅加入删除草稿。',
 				refsNow.map(function (s) { return tag(s); })),[u.cancel(),refsNow.length ? (refsNow.some(function(r) { return r.indexOf('备用') === 0; }) ?
 				u.link('故障策略','fail') : u.link('管理规则','rules')) :
 				btn('加入删除草稿',function () {
@@ -647,7 +647,7 @@
 						ctx.store.applyL3QuickImport(input.value); input.value = ''; u.close(); u.render();
 					},'primary')]);
 			}
-			var page = stack(u.top(node ? '编辑节点' : '新增节点',node ? name(node) + ' · ' + origin(node) : '先选协议，再填写连接参数。',u.link('节点库','nodes')),
+			var page = stack(u.top(node ? '编辑节点' : '新增节点',node ? name(node) + ' · ' + origin(node) : '',u.link('节点库','nodes')),
 				el('div',{class:'tools ux-node-tabs'},protos),
 				row(quiet(vm.visibility.effectiveFields.length + ' 项适用 · ' + (vm.capabilities.shunt ? '可分流' : '仅单节点') + (vm.capabilities.front ? ' · 可作前置' : ' · 不可作前置')),
 					btn(ctx.all ? '只看适用项' : '查看未启用选项',function () {ctx.all = !ctx.all; u.render();},'sm link')),
@@ -740,7 +740,7 @@
 				var result = sub.validateProfileDraft(draft,{originalProfile:original});
 				if (!result.ok) {ctx.issue = result.errors[0].message;resetFocus(result.errors[0].field);return;}
 				var next = scheduleInfo(draft);
-				u.modal(sync ? '保存并同步本档' : '仅保存本档',stack(u.note('仅预览 · 当前版本未开放档案写入，不会下载或启动计划。'),
+				u.modal(sync ? '保存并同步本档' : '仅保存本档',stack(u.note('仅预览，暂不支持写入档案。'),
 					u.line('范围',draft.name),u.line('同步',sync ? (draft.enabled ? '本档 · 更新前核对节点与引用' : '已停用，跳过') : '不下载'),
 					u.line('下次执行',next),u.line('保持', '其他档案、公共默认值和方案草稿')),
 					[u.cancel(),btn('加入草稿',function () {
@@ -809,7 +809,7 @@
 				if (v.draft) list.push(v.draft);
 			});
 			var saved = savedNodes();
-			return stack(u.top('订阅档案','每份档案单独管理来源、过滤和更新时间。',btn('新增档案',function () {startProfile(null);},'primary')),
+			return stack(u.top('订阅档案','',btn('新增档案',function () {startProfile(null);},'primary')),
 				profileRead.status === 'loading' ? u.note('正在读取已保存的订阅档案…') : null,
 				profileRead.status === 'error' ? row(u.note('档案读取失败，不能确定数量。','warn'),btn('重试',readProfiles,'sm')) : null,
 				staleProfiles.map(function (item) {
@@ -907,7 +907,7 @@
 				});
 				newImport('uri');u.close();u.go('nodes');
 			}
-			u.modal('预览导入',stack(u.note('仅加入有效项。现有引用与流量保持不变。'),
+			u.modal('预览导入',stack(u.note('仅导入有效项。'),
 				quiet('新增 ' + counts.added + ' · 重复 ' + counts.duplicate + ' · 跳过 ' + counts.skipped + ' · 不兼容 ' +
 					counts.incompatible + ' · 失败 ' + (counts.failed + counts.needsFix)),preview),
 				[u.cancel(),btn('仅导入有效项',confirm,'primary',{disabled:!counts.added})]);
@@ -950,7 +950,7 @@
 				ctx.error ? u.note(ctx.error,'warn') : null,
 				ctx.text ? u.field('核对内容',el('textarea',{value:ctx.text,rows:6,autocomplete:'off',oninput:function (e) {ctx.text = e.target.value;}})) : null) :
 				account(ctx);
-			return stack(u.top('导入与登录','先解析，再选择是否加入。现有节点不会被直接覆盖。',u.link('管理订阅档案','profiles')),
+			return stack(u.top('导入与登录','',u.link('管理订阅档案','profiles')),
 				tabs([['uri','分享链接'],['file','本地 YAML'],['account','ssLinks']],ctx.tab,function (t) {
 					if (ctx.tab !== t) {newImport(t);u.render();}
 				}),input,ctx.tab !== 'account' ? tools(btn('预览导入',function () {parseImport(ctx);},'primary',{disabled:ctx.busy}),
@@ -1000,14 +1000,14 @@
 			indexSamples(vm.nodes);
 			var list = savedNodes().slice();
 			if (speedSelection) list.sort(function (a,b) {return Number(b.uid === speedSelection) - Number(a.uid === speedSelection);});
-			return stack(u.top('延迟测试','使用已保存的节点与目标。延迟不能代替服务访问结果。',u.link('检测设置','checks')),
+			return stack(u.top('延迟测试','',u.link('检测设置','checks')),
 				row(tools(btn('开始测速',function () {testSpeed(ctrl,null);},'primary',{disabled:activeBatch || !list.length}),
 					btn('停止测试',function () {ctrl.stopBatch();u.render();},'ghost',{disabled:!activeBatch}),
 					btn('清空结果',function () {
 						u.modal('清空测试结果',u.note('只清除当前会话的测速样本。节点和引用保持不变。'),
 							[u.cancel(),btn('清空结果',function () {ctrl.clearCache();u.close();u.render();},'danger')]);
 					},'ghost')),tag('进度 ' + batch.completed + '/' + batch.total)),
-				typeof u.state.latencyRunner === 'function' ? null : u.note('当前仅查看设置。设备测速请使用兼容管理，测试任务不会自动发起。'),
+				typeof u.state.latencyRunner === 'function' ? null : u.note('请在兼容管理中测速。'),
 				box(list.length ? list.map(function (n) {
 					var sample = speedSamples[text(n.locator)];
 					return row(stack(bold(name(n)),quiet(sample ? [sample.displayText,sample.method,sample.targetUrlDisplay,sample.sampledAt].filter(Boolean).join(' · ') : '未测')),

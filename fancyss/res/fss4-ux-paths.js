@@ -13,7 +13,7 @@
         var frontOpts = [['', '继承节点设置'], ['NONE', '禁用前置']];
         var manifest = Array.isArray(u.win.SHUNT_PRESET_MANIFEST) ? u.win.SHUNT_PRESET_MANIFEST : [];
         var catalog = S.normalizeBuiltInManifest(manifest);
-        var sequence = 0, focused = '', inspected = null, sampleSeq = 0;
+        var sequence = 0, focused = '';
         var pins = Object.create(null);
         var orderKey = 'paths.order', addKey = 'paths.add.', presetKey = 'paths.custom.';
         var branch4 = ['action', 'target_node_id', 'target_node_uid', 'target_node_identity',
@@ -264,6 +264,36 @@
             if (v.ipv6_mode === 'node') return chain(m, readRef(v, 'ipv6_node'), readRef(v, 'ipv6_dialer_node'), '6').text;
             return v.ipv6_mode === 'reject' ? '拒绝' : v.ipv6_mode === 'direct' ? '直连' : '继承';
         }
+        // Keep the wire format intentionally smaller than the local rule editor.
+        // Bind candidates to saved nodes, never to unsaved node drafts or ordinals.
+        u.state.retargetDraft = function (key) {
+            var it = first(u.items(), function (i) { return i.key === key; });
+            if (!it || it.scope !== 'paths' || !/\.(ipv4|ipv6)$/.test(key) || !it.base || !it.value) return;
+            var six = /\.ipv6$/.test(key), stem = six ? 'ipv6_node' : 'target_node';
+            if (key !== rowKey(it.objectId) + (six ? 'ipv6' : 'ipv4')) return;
+            var m = snapshot(true), old = findId(m.rules, it.objectId), schema = str(u.fss().fss_data_schema) === '2' ? 2 : 1;
+            if (m.error || m.mode !== '7' || !old || !old.enabled || (six && !m.entry6) ||
+                !/^[a-zA-Z0-9_.:-]{1,96}$/.test(old.id) || /^old_/.test(old.id)) return;
+            var changed = Object.assign({}, old, it.value), target = readRef(it.value, stem);
+            var approved = pick(old, six ? branch6 : branch4);
+            writeRef(approved, stem, target);
+            if (!same(approved, it.value) || !same(pick(old, six ? branch6 : branch4), it.base) ||
+                (six ? old.ipv6_mode !== 'node' : old.action !== 'proxy') || !path(m, changed).valid) return;
+            function identity(r) {
+                var n = lookup(m, r);
+                if (!n || n.temporary || !n.shunt || !n.uid || !n.source || !n.identity || n.id !== r.id) return;
+                var blob = u.fss()['fss_node_' + n.id];
+                if (schema === 2 && !blob) return;
+                return {id:n.id, uid:n.uid, source:n.source, identity:n.identity, blob:schema === 2 ? D.sha256Hex(blob) : ''};
+            }
+            var before = identity(readRef(old, stem)), after = identity(target);
+            if (!before || !after || before.uid === after.uid || before.id === after.id) return;
+            var a = path(m, old), b = path(m, changed), family = six ? 'v6' : 'v4';
+            return {key:key, label:it.label, value:it.value, before:a[family], after:b[family],
+                linked:!six && a.v6 !== b.v6 ? a.v6 + ' → ' + b.v6 : '',
+                payload:{schema:schema, family:six ? 6 : 4, before:before, after:after, rule:old.id,
+                    base:D.sha256Hex(str(u.saved('ss_basic_shunt_rules')))}};
+        };
         function stageRow(m, r, before) {
             var base = findId(m.savedRules, r.id), name = title(m, r);
             if (!base) {
@@ -355,7 +385,7 @@
             var m = snapshot(), existing = id && findId(m.rules, id), spec = choice || {};
             if (m.error) return u.toast(m.error);
             if (m.mode !== '7' || (id && !existing)) return u.modal('检查待应用变更',
-                u.note('此规则已从草稿移除，或分流已暂停。已保存路径保持不变。'),
+                u.note('规则已移除或分流已暂停。'),
                 [u.cancel(), btn('查看差异', function () { u.close(); u.review(); }, 'primary')]);
             if (!existing && m.rules.length >= 16) return u.toast('含停用项最多 16 条，请先移除不用的规则。');
             var sources = m.sources.filter(function (source) {
@@ -411,7 +441,6 @@
                         })), before, function (v) { before = v; draw('rule-position'); }, 'rule-position'))),
                     u.grid(target(false), front(false)), u.grid(target(true), front(true)),
                     h3('路径预览'), box(line('IPv4', paths.v4), line('IPv6', paths.configured6 + ' · ' + paths.source + (!m.entry6 ? ' · 当前未启用' : ''))),
-                    u.note('系统代理 ' + nodeName(m, m.system) + ' 和未命中出口 ' + fallbackText(m, m.fallback) + ' 保持不变。'),
                     error ? u.note(error, 'warn') : null, overlaps(m, next));
                 body.classList.add('uxp-editor');
                 u.modal(existing ? '编辑 ' + title(m, existing) : '新增规则', body,
@@ -424,7 +453,7 @@
                         }
                         stageRow(m, r, before);
                         showRow(r.id);
-                        u.toast('已核对草稿 · 尚未改变流量');
+                        u.toast('已加入草稿');
                     }, 'primary', {disabled: !!error})], spec.cancel);
                 if (focus) u.focus('ux-' + focus);
             }
@@ -490,7 +519,7 @@
                 u.modal('选择使用方式', stack(
                     u.field('使用方式', select(allModes, mode, function (v) { mode = v; draw(); u.focus('ux-ss_basic_mode'); }, 'ss_basic_mode')),
                     mode === '7' ? u.field('分流入口', select(ingress, entry, function (v) { entry = v; }, 'ss_basic_shunt_ingress_mode')) : null,
-                    u.note('切换只改变使用方式。保留分流顺序、前置、停用项和 IPv6 设置。全量引流会影响更多设备流量。')),
+                    u.note('全量引流会扩大代理范围。')),
                 [u.cancel(), btn('加入草稿', function () {
                     setMode(mode);
                     if (mode === '7') stage('ss_basic_shunt_ingress_mode', entry, str(u.saved('ss_basic_shunt_ingress_mode', '2')),
@@ -578,36 +607,130 @@
             return btn((m.mode === '7' ? '分流' : '单节点') + ' · 切换', function () { modeEditor(m); }, 'ghost');
         }
         function deviceSummary(saved) { return u.state.deviceSummary ? u.state.deviceSummary(saved) : '待核实'; }
-        function sample() {
-            var age = inspected ? Date.now() / 1000 - inspected.sampledAt : -1;
-            return age < 0 || age > 60 ? null : inspected;
+        // Only redraw the observation region. A reply must not replace a rule editor,
+        // reset keyboard focus, or depend on a particular ACL render staying mounted.
+        var observed = null, reading = false, problem = '', serial = 0, refreshTimer, expiryTimer;
+        var region, paint, refresh;
+        function active() {
+            var doc = u.win.document, page = u.route();
+            return !doc.hidden && doc.visibilityState !== 'hidden' &&
+                str(u.saved('ss_basic_enable')) === '1' &&
+                (page === 'status' || (page === 'home' && region && u.win.document.contains(region)) ||
+                (page === 'flow' && str(u.saved('ss_basic_mode')) === '7'));
         }
-        function probeText(value) { return value === 'ok' ? '正常' : value === 'failed' ? '异常' : '未知'; }
+        function sample() {
+            var age = observed ? Date.now() - observed.sampledAt * 1000 : -1;
+            return age < 0 || age >= 60000 ? null : observed;
+        }
+        function redraw() {
+            if (!region || !u.win.document.contains(region)) return;
+            region.textContent = '';
+            region.appendChild(paint(sample()));
+            if (refresh && u.win.document.contains(refresh)) {
+                refresh.disabled = reading;
+                refresh.textContent = reading ? '读取中…' : problem ? '重新读取' : '核对运行状态';
+            }
+        }
+        function runtime(view) {
+            paint = view;
+            region = el('div', {'aria-live':'polite'}, view(sample()));
+            return region;
+        }
+        function clearTimers() {
+            u.win.clearTimeout(refreshTimer);
+            u.win.clearTimeout(expiryTimer);
+        }
+        function readRuntime() {
+            if (reading || !active()) return;
+            var api = u.win.Fss4Transport, overview = u.win.Fss4Overview, seq = ++serial;
+            clearTimers();
+            observed = null;
+            problem = '';
+            reading = true;
+            redraw();
+            function accept(result) {
+                if (seq !== serial || !active()) return;
+                reading = false;
+                observed = result;
+                if (!sample()) {
+                    problem = result ? '采样时间异常或已过期，请检查路由器时钟' : '未读到运行状态';
+                    observed = null;
+                } else {
+                    var left = observed.sampledAt * 1000 + 60000 - Date.now();
+                    expiryTimer = u.win.setTimeout(function () {
+                        if (seq !== serial) return;
+                        observed = null;
+                        problem = '上次采样已过期';
+                        redraw();
+                    }, Math.max(0, left));
+                    if (u.route() !== 'home' && observed.owner && left > 30000) {
+                        refreshTimer = u.win.setTimeout(readRuntime, 30000);
+                    }
+                }
+                redraw();
+            }
+            if (!api || !api.observe || !overview || !overview.runtimeReadback) return accept(null);
+            try {
+                api.observe('runtime-read', []).then(function (raw) {
+                    if (seq !== serial) return;
+                    var parsed;
+                    try { parsed = overview.runtimeReadback(raw); } catch (_) { parsed = null; }
+                    accept(parsed);
+                }, function () { accept(null); });
+            } catch (_) { accept(null); }
+        }
+        function observeRoute() {
+            serial++;
+            clearTimers();
+            reading = false;
+            observed = null;
+            problem = '';
+            if (active()) readRuntime();
+            else redraw();
+        }
+        u.state.observeRoute = observeRoute;
+        u.win.document.addEventListener('visibilitychange', observeRoute);
+        function health(s) {
+            if (str(u.saved('ss_basic_enable')) !== '1') return str(u.saved('ss_basic_enable')) === '0' ? '已设为停用' : '未读取开关';
+            if (!s) return problem || (reading ? '正在读取状态…' : '尚未采样');
+            if (!s.owner) return '未确认 Xray 监听';
+            return s.order === 'different' ? 'Xray 运行中 · 路由顺序不一致' : 'Xray 运行中';
+        }
+        function probes(s) {
+            var a = s && s.samples, parts = [];
+            if (a) [['china','国内'],['foreign4','代理 IPv4'],['foreign6','代理 IPv6']].forEach(function (item) {
+                var v = a[item[0]];
+                if (v === 'ok' || v === 'failed') parts.push(item[1] + (v === 'ok' ? ' 正常' : ' 异常'));
+            });
+            return parts.join('　');
+        }
         function home() {
-            var m = snapshot(true), multi = m.mode === '7', enabled = str(u.saved('ss_basic_enable', '0')) === '1';
+            var m = snapshot(true), multi = m.mode === '7';
             if (!m.nodes.length) return welcome();
-            var status = enabled ? '已保存方案，加载待核实' : '已保存配置 · 停用';
             var entry = label(multi ? ingress : modes, multi ? m.entry : m.mode);
             function hero(name, value, hint, fn) {
                 return btn([el('span', {}, name), el('strong', {}, value), el('small', {}, hint)], fn, 'uxp-slot');
             }
-            var observed = sample(), proxy = observed && observed.samples && observed.samples.foreign4;
             return stack(
-                u.top('家庭网络方案', status + ' · ' + (multi ? '按规则分流' : '单节点') + '　/　' + entry + '　/　' + (m.entry6 ? '双栈' : 'IPv4'),
+                u.top('家庭网络方案', (multi ? '按规则分流' : '单节点') + ' · ' + entry + ' · ' + (m.entry6 ? '双栈' : 'IPv4'),
                     btn('编辑方案', function () { u.go('rules'); })),
-                u.items().length ? row(sub('下方为已保存版本，草稿仅用于预览。'), btn('查看差异', u.review, 'sm link')) : null,
+                runtime(function (s) {
+                    var p = probes(s);
+                    return row(u.tools(icon('signal'), u.tag(health(s), s && s.order === 'different' ? 'warn' : ''),
+                        p ? sub(p) : null), u.tools(u.link('运行详情', 'status'), u.link('诊断路径', 'diag')));
+                }),
+                u.items().length ? row(sub('当前显示已保存方案'), btn('查看差异', u.review, 'sm link')) : null,
                 m.error ? u.note(m.error, 'warn') : null,
                 el('div', {class: 'hero uxp-hero'}, el('div', {class: 'hero-row'},
-                    hero('系统代理', nodeName(m, m.system), '内部请求与系统检测', function () { systemEditor(snapshot()); }),
+                    hero('系统代理', nodeName(m, m.system), '', function () { systemEditor(snapshot()); }),
                     hero(multi ? '未命中出口' : '单节点出口', multi ? fallbackText(m, m.fallback) : nodeName(m, m.system),
-                        multi ? '已进入分流的剩余流量' : '分流规则暂存', function () {
+                        '', function () {
                             if (multi) fallbackEditor(snapshot()); else systemEditor(snapshot());
                         }),
                     hero('设备范围', deviceSummary(true), u.state.devicePorts ? u.state.devicePorts(true) : '协议待核实',
                         function () { u.go('devices'); }))),
-                multi ? serviceSummary(m, false) : row(u.note('分流方案已保留，切换回分流后可继续编辑。'), modeAction(snapshot())),
-                multi && !m.error ? routeTable(m, false) : null,
-                row(tools(icon('signal'), sub((enabled ? '系统出口' + probeText(proxy) : '服务已停用') + '　·　业务需单独检测')), u.link('诊断路径', 'diag')));
+                multi ? serviceSummary(m, false) : row(u.note('单节点模式'), modeAction(snapshot())),
+                multi && !m.error ? routeTable(m, false) : null);
         }
         function canEnable(m) {
             var n = lookup(m, m.system);
@@ -627,7 +750,7 @@
                 'uxp-mode', {'aria-pressed': multi === isMulti, disabled: empty});
             }
             return stack(u.top(empty ? '从添加节点开始' : '选择使用方式',
-                empty ? '没有可用节点时保持停用。添加节点后再检查设备和出口。' : '选择或导入节点不会自动启用服务。'),
+                ''),
             box(row(el('b', {}, '添加节点'), tools(u.link('手动添加', 'config', {add: '1'}), u.link('链接或文件', 'imports'), u.link('订阅档案', 'profiles')))),
             empty ? null : u.grid(option(true), option(false)),
             empty ? null : box(
@@ -637,7 +760,7 @@
                 line('设备范围', row(deviceSummary(), u.link('检查端口与例外', 'devices'))),
                 line('业务 IPv6', m.entry6 ? '开启' : '关闭')),
             !empty && !canEnable(m) ? u.note('请先选择兼容的系统节点，确认兜底并修复失效路径。', 'warn') : null,
-            u.note('先核对设备范围、端口和例外。启用将改变这些设备的网络路径，本次仅预览。'),
+            u.note('仅预览，服务保持原状态。'),
             row(u.link('返回概览', 'home'), active ? u.link('检查当前方案', 'rules') : btn('启用并预览', function () {
                 if (!canEnable(snapshot())) return;
                 stage('ss_basic_enable', '1', '0', '启用服务', function (v) { return v === '1' ? '开启' : '停用'; }, 'welcome');
@@ -689,10 +812,10 @@
                     else sourceAction(m, p);
                 }, 0);
             }
-            return stack(u.top('分流与出口', '按地址族分别匹配。下表为当前方案预览。', modeAction(m)),
-                box(line('系统代理　' + nodeName(m, m.system), row(sub('内部请求、系统检测与部分 DNS 中继'),
+            return stack(u.top('分流与出口', '', u.tools(u.compat('rules'), modeAction(m))),
+                box(line('系统代理　' + nodeName(m, m.system), row(
                     btn('更改', function () { systemEditor(m); }, 'sm'))),
-                multi ? line('未命中　' + fallbackText(m, m.fallback), row(sub('仅处理已进入分流且未匹配的流量'),
+                multi ? line('未命中　' + fallbackText(m, m.fallback), row(
                     btn('更改兜底', function () { fallbackEditor(m); }, 'sm'))) : null),
                 multi ? serviceSummary(m, true) : u.note('单节点策略 · ' + label(modes, m.mode) + '。分流规则和前置保留，当前未启用。'),
                 multi ? routeTable(m, true) : null,
@@ -708,57 +831,62 @@
 
 
         function inspectButton() {
-            return btn('核对运行状态', function (e) {
-                var target = e.currentTarget, seq = ++sampleSeq, route = u.route();
-                var api = u.win.Fss4Transport, overview = u.win.Fss4Overview;
-                if (!api || !api.observe || !overview) return u.toast('当前环境无法核对运行数据。');
-                target.disabled = true;
-                target.textContent = '正在核对…';
-                function accept(v) {
-                    if (!target.isConnected || route !== u.route() || seq !== sampleSeq) return;
-                    inspected = v;
-                    u.render();
-                    if (!sample()) u.toast('缺少有效样本，运行结果待核实。');
-                }
-                api.observe('runtime-read', []).then(function (raw) { accept(overview.runtimeReadback(raw)); }, function () { accept(null); });
-            }, 'ghost', fieldId('get_proc_status'));
+            refresh = btn(reading ? '读取中…' : problem ? '重新读取' : '核对运行状态', readRuntime, 'ghost',
+                Object.assign(fieldId('get_proc_status'), {disabled:reading}));
+            return refresh;
         }
-        function stamp(s) { return s ? new Date(s * 1000).toLocaleString() : '未知'; }
-        function count(v, suffix) { return typeof v === 'number' ? v + (suffix || '') : '未知'; }
+        function stamp(s) { return new Date(s * 1000).toLocaleString(); }
+        function size(bytes) {
+            var units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'], i = 0;
+            while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+            return (i ? bytes.toFixed(1) : bytes) + ' ' + units[i];
+        }
+        function duration(seconds) {
+            if (seconds < 60) return seconds + ' 秒';
+            var h = Math.floor(seconds / 3600);
+            return (h ? h + ' 小时 ' : '') + Math.floor(seconds / 60) % 60 + ' 分钟';
+        }
         function status() {
-            var evidence = u.evidence(), sampleData = sample(), samples = sampleData && sampleData.samples;
-            var enabled = u.saved('ss_basic_enable', '0') === '1';
-            var dnsNames = [['1', 'ChinaDNS'], ['2', 'SmartDNS']];
-            return stack(u.top('运行详情', '运行证据与设置分开核对。浏览器检测只代表当前设备。', inspectButton()),
-                box(line('插件版本', str(u.saved('ss_basic_version_local', '未知'))),
-                    line('已保存开关', enabled ? '启用 · 服务状态待核实' : '停用'),
-                    line('DNS 已保存 / 已加载', label(dnsNames, str(u.saved('ss_basic_dns_plan', ''))) + ' / ' + label(dnsNames, str(evidence.dnsPlan))),
-                    line('DNS 版本', count(evidence.savedRevision) + ' / ' + count(evidence.loadedRevision)),
-                    line('国内 / 代理 IPv4 / IPv6', [probeText(samples && samples.china), probeText(samples && samples.foreign4), probeText(samples && samples.foreign6)].join(' / ')),
-                    line('最近采样', stamp(samples && samples.at))),
-                inspected && !sampleData ? u.note('上次回读已过期，状态未知。请重新核对。', 'warn') : null,
-                el('details', {class: 'box'}, el('summary', {}, '进程与分流详情'),
-                    line('Xray 双端口', sampleData && sampleData.owner ? '已核对' : '未知'),
-                    line('路由与出站顺序', sampleData && sampleData.order === 'matched' ? '一致' :
-                        (sampleData && sampleData.order === 'different' ? '不一致' : '未知')),
-                    line('规则 / 出站', count(sampleData && sampleData.rules) + ' / ' + count(sampleData && sampleData.outbounds)),
-                    line('上次读取', stamp(inspected && inspected.sampledAt))),
-                tools(u.link('分流状态', 'flow'), u.link('诊断路径', 'diag'),
+            var version = u.saved('ss_basic_version_local'), dns = str(u.saved('ss_basic_dns_plan'));
+            function dnsName(plan) { return plan === '1' ? 'ChinaDNS-NG' : plan === '2' ? 'SmartDNS' : null; }
+            return stack(u.top('运行详情', version ? '版本 ' + version : '',
+                str(u.saved('ss_basic_enable')) === '1' ? inspectButton() : null),
+                runtime(function (s) {
+                    var p = probes(s);
+                    var receipt = s && s.dnsReceipt;
+                    if (receipt && receipt.savedPlan !== dns) receipt = null;
+                    return stack(box(line('服务', health(s)),
+                        s && s.owner ? line('连通性', p || '暂无近期检测') : null,
+                        p ? line('最近检测', stamp(s.samples.at)) : null,
+                        s && s.order !== 'unknown' ? line('路由与出站顺序', s.order === 'matched' ? '一致' : '不一致') : null,
+                        s && s.rules != null ? line('规则 / 出站', s.rules + ' / ' + s.outbounds) : null,
+                        s ? line('读取时间', stamp(s.sampledAt)) : null),
+                        box(line('DNS 已保存', (dnsName(dns) || '未读取') + (receipt ? ' · v' + receipt.savedRevision : '')),
+                            line('DNS 加载回执', receipt ? dnsName(receipt.loadedPlan) + ' · v' + receipt.loadedRevision :
+                                (reading ? '读取中…' : '暂无可核验的回执'))));
+                }),
+                u.tools(u.link('分流状态', 'flow'), u.link('诊断路径', 'diag'),
                     el('a', {href: 'https://ip.skk.moe/', target: '_blank', rel: 'noopener noreferrer',
                         'data-ux-field': 'ip.skk.moe'}, '分流检测 ↗')));
         }
         function flow() {
-            var m = snapshot(), q = quota(m, m.rules), s = sample(), traffic = s && s.traffic, metrics = s && s.metrics;
-            return stack(u.top('分流状态', '当前方案预览与运行回读分开。共享出口流量不能视为单行规则命中。', inspectButton()),
-                box(line('入口策略', m.mode === '7' ? label(ingress, m.entry) : '当前使用单节点'),
+            var m = snapshot(true), q = quota(m, m.rules), multi = m.mode === '7';
+            return stack(u.top('分流状态', '已保存方案',
+                multi && str(u.saved('ss_basic_enable')) === '1' ? inspectButton() : null),
+                box(line('入口策略', multi ? label(ingress, m.entry) : '当前使用单节点'),
                     line('系统代理', nodeName(m, m.system)), line('启用规则', q.enabledRows + ' / ' + q.storedRows),
-                    line('两族去重目标', q.configuredTargets + ' 个配置 · 预计活动 ' + q.runtimeTargets + ' 个'),
+                    line('出口去重', q.configuredTargets + ' 个配置 · 预计活动 ' + q.runtimeTargets + ' 个'),
                     line('定制规则', u.link('定制规则 · ' + m.customPresets.length + ' 组', 'custom'))),
-                box(line('证据来源', s ? 'Xray · ' + stamp(s.sampledAt) : '未核实或已过期'),
-                    line('延迟', u.link('测量节点', 'speed')),
-                    line('内存', count(metrics && metrics.rssKiB, ' KiB')), line('运行时长', count(metrics && metrics.uptime, ' 秒')),
-                    line('累计上传 / 下载', count(traffic && traffic.upload, ' B') + ' / ' + count(traffic && traffic.download, ' B'))),
-                tools(u.link('管理规则', 'rules'), u.link('路径诊断', 'diag'), u.link('运行详情', 'status')));
+                multi ? runtime(function (s) {
+                    var traffic = s && s.traffic, metrics = s && s.metrics;
+                    return box(line('服务', health(s)),
+                        metrics ? line('内存', size(metrics.rssKiB * 1024)) : null,
+                        metrics ? line('运行时长', duration(metrics.uptime)) : null,
+                        traffic ? line('出口合计 ↑ / ↓', size(traffic.upload) + ' / ' + size(traffic.download)) : null,
+                        s && s.owner && !traffic ? sub('暂无可核对的出口流量') : null,
+                        s ? line('读取时间', stamp(s.sampledAt)) : null);
+                }) : null,
+                u.tools(u.link('管理规则', 'rules'), u.link('测量节点', 'speed'), u.link('路径诊断', 'diag'), u.link('运行详情', 'status')));
         }
         function compiler(m, overrides) {
             var inputs = overrides || (u.state.routeInputs ? u.state.routeInputs() : {});
@@ -797,24 +925,23 @@
                     ruleEditor(r.id);
                 }, 'sm link', {'aria-label': '编辑 ' + p.name})));
             });
-            return stack(u.top('IPv6', '仅影响业务访问。节点域名解析限制在 DNS 中单独控制。', u.link('DNS 设置', 'dns')),
+            return stack(u.top('IPv6', '', u.link('DNS 设置', 'dns')),
                 box(u.toggle('开启 IPv6 代理', enabled, function (v) {
                     update('ss_basic_proxy_ipv6', v ? '1' : '0', '0', 'IPv6 代理', [['0', '关闭'], ['1', '开启']]);
                 }, fieldId('ss_basic_proxy_ipv6')),
                 enabled ? u.field('全局 IPv6 出口', select(globalModes, global.mode, function (v) {
                     update('ss_basic_proxy_ipv6_outbound', v, 'follow', '全局 IPv6 出口', globalModes);
-                }, 'ss_basic_proxy_ipv6_outbound')) : u.note('当前未启用。原有 IPv6 出口与前置将保留。'),
+                }, 'ss_basic_proxy_ipv6_outbound')) : u.note('未启用，保留原配置。'),
                 enabled && global.mode === 'node' ? u.field('指定出口节点',
                     select(nodeOptions(m, 'target'), lookup(m, global.node) ? global.node.id : (global.node.id ? 'invalid' : ''), nodeSetting, 'ss_basic_proxy_ipv6_node')) : null,
                 enabled && global.mode !== 'follow' ? u.field('继承分支的 IPv6 优先级', select(priorities, m.policy6, function (v) {
                     update('ss_basic_proxy_ipv6_priority', v, 'fallback', '继承分支的 IPv6 优先级', priorities);
-                }, 'ss_basic_proxy_ipv6_priority'), '规则显式指定和拒绝始终优先。仅兜底时，其他规则沿用 IPv4 路径。') : null,
+                }, 'ss_basic_proxy_ipv6_priority'), '指定出口或拒绝优先。') : null,
                 line('节点域名仅解析 IPv4', row(u.get('ss_basic_node_ipv4_only') === '1' ? '是' : '否', u.link('前往设置', 'dns')))),
                 m.error ? u.note(m.error, 'warn') : null,
                 enabled && global.mode === 'node' && globalPath(m).error ? u.note(globalPath(m).error, 'warn') : null,
                 row(h3('按规则预览'), u.link('管理规则', 'rules')),
                 m.mode !== '7' ? u.note('分流规则已保留，当前为单节点模式。') : box(entries, line('未命中出口', enabled ? globalPath(m).text : '未启用')),
-                u.note('此处只展示分支配置，同一域名可能被更早的规则匹配。配置预测不代表已加载或设备实测。'),
                 tools(u.link('路径诊断', 'diag'), u.link('DNS 测试', 'dig')));
         }
 
@@ -882,7 +1009,7 @@
                         u.close(); u.render();
                     }, 'danger')]);
             }
-            return stack(u.top('定制规则', '同一合集可在规则表中按优先级分配出口。',
+            return stack(u.top('定制规则', '',
                 btn('新建合集', function () { customEditor(m); }, 'primary', Object.assign(fieldId('open_shunt_custom_presets_manager'), {disabled: list.length >= 24}))),
             u.note(list.length + ' / 24 组 · 全部合集编码 ' + capacity.payloadBytes + ' / 65,515 字节' +
                 (capacity.warn ? ' · 请精简规则' : ''), capacity.warn ? 'warn' : ''),
@@ -893,7 +1020,7 @@
                 tools(btn('编辑合集', function () { customEditor(m, selected.id); }),
                     btn('删除合集', remove, 'danger', fieldId('shunt_custom_delete')),
                     u.link(uses.length ? '查看分流规则' : '添加到分流', 'rules', {preset: selected.id}))) :
-                u.note('还没有定制合集。新建后先检查域名与 IP，再添加到分流。'),
+                u.note('暂无定制合集'),
             u.link('管理规则', 'rules'));
         }
 

@@ -767,6 +767,7 @@ fss4_br_dbus_set_dns_plan() {
 }
 
 fss4_br_guard_state() {
+	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || { echo unknown; return 0; }
 	local txn="$1" st=""
 	if [ ! -e "${txn}/guard.json" ] && [ ! -L "${txn}/guard.json" ]; then
 		printf 'unchanged\n'
@@ -782,6 +783,7 @@ fss4_br_guard_state() {
 }
 
 fss4_br_guard_blocks() {
+	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || return 0
 	local txn="$1"
 	[ -e "${txn}/guard.json" ] || [ -L "${txn}/guard.json" ]
 }
@@ -4098,7 +4100,7 @@ fss4_br_rpc() (
 	umask 077
 	local method="${1:-}"
 	case "${method}" in
-		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save) ;;
+		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query) ;;
 		*)
 			fss4_br_emit_rpc_frame "$(fss4_br_static_fault "change.preview" "INVALID_REQUEST" "method" "repair")"
 			return 0
@@ -4228,6 +4230,11 @@ fss4_br_rpc() (
 		change.confirm)   fss4_br_change_confirm   "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 		change.query)     fss4_br_change_query     "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 		change.reconcile) fss4_br_change_reconcile "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
+		shunt.preview|shunt.confirm|shunt.query)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && fss4_retarget ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN retarget query null "" "" "" > "$resp_out"
+			fi
+			;;
 		failover.save)    fss4_br_failover_save    "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 	esac
 	local compact=""
@@ -4256,6 +4263,26 @@ fss4_br_send_http_b64() {
 	fi
 }
 
+# Project only an existing verified receipt. Unlike transport.probe, a dashboard
+# refresh must not initialize the transaction store or issue/prune sessions.
+fss4_br_observed_dns() (
+	txn="$(fss4_br_resolve_safe_path "$(fss4_br_txn_dir)")" || exit 1
+	fss4_br_check_dir_path "$txn" 0 || exit 1
+	[ -f "$txn/real-state.json" ] && [ -f "$txn/dns-runtime.json" ] || exit 1
+	[ ! -e "$txn/inflight.json" ] && [ ! -L "$txn/inflight.json" ] || exit 1
+	fss4_br_read_live_state "$FSS4_BR_WORK/observed-dns.json" "$txn" || exit 1
+	fss4_br_guard_blocks "$txn" && exit 1
+	[ ! -e "$txn/inflight.json" ] && [ ! -L "$txn/inflight.json" ] || exit 1
+	"$FSS4_BR_JQ" -ce '
+		select(.serviceEnabled == true and .guardState == "unchanged" and .externalDrift == false
+			and .runtimeEvidence.verified == true and .loadedRevision != null
+			and .loadedDns == .runtimeEvidence.dnsPlan and .loadedRevision == .runtimeEvidence.loadedRevision
+			and (.savedRevision | type == "number" and floor == . and . <= 9007199254740991)
+			and .loadedRevision <= .savedRevision and (.loadedRevision != .savedRevision or .loadedDns == .dnsBefore))
+		| {savedRevision,loadedRevision,savedPlan:.dnsBefore,loadedPlan:.loadedDns}
+	' "$FSS4_BR_WORK/observed-dns.json"
+) 2>/dev/null
+
 # Fixed read-only commands. Never forward free text or a browser-selected URL.
 fss4_br_observation() (
 	FSS4_BR_WORK="$1"
@@ -4268,7 +4295,12 @@ fss4_br_observation() (
 		runtime-read)
 			[ "$#" = 1 ] || exit 1
 			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_status_read.sh" || exit 1
-			fss4_runtime_read "$FSS4_BR_JQ" "$FSS4_BR_WORK"
+			fss4_runtime_read "$FSS4_BR_JQ" "$FSS4_BR_WORK" > "$FSS4_BR_WORK/xray-read.json" || exit 1
+			if dns="$(fss4_br_observed_dns)" && [ -n "$dns" ]; then
+				"$FSS4_BR_JQ" -c --argjson dns "$dns" '. + {dnsReceipt:$dns}' "$FSS4_BR_WORK/xray-read.json"
+			else
+				cat "$FSS4_BR_WORK/xray-read.json"
+			fi
 			;;
 		router-control)
 			[ "$#" = 1 ] || exit 1

@@ -13,15 +13,15 @@
         function muted(text) { return el('span', {class: 'sub'}, text); }
         function taskLink() { return u.link('记录与回退', 'main'); }
         function safeVersion(value) {
-            return /^[a-zA-Z0-9.+_ -]{1,64}$/.test(String(value || '')) ? String(value) : '未知';
+            return /^[a-zA-Z0-9.+_ -]{1,64}$/.test(String(value || '')) ? String(value) : '未读取';
         }
         function listTitle(kind) {
             var item = resources.filter(function (r) { return r[0] === kind; })[0];
-            return item ? item[1] : '未知';
+            return item ? item[1] : '';
         }
         function count(value) {
             // Firmware's inline rule counters are formatted with thousands separators.
-            return /^(?:\d{1,12}|\d{1,3}(?:,\d{3}){1,3})$/.test(String(value)) ? String(value) : '未知';
+            return /^(?:\d{1,12}|\d{1,3}(?:,\d{3}){1,3})$/.test(String(value)) ? String(value) : '';
         }
         function value(key, fallback) { return String(u.get(key, u.saved(key, fallback))); }
         function exclusion(keys) {
@@ -30,21 +30,28 @@
         }
         function detached(title, content, keys) {
             u.modal(title, stack(content, exclusion(keys || []),
-                u.note('当前仅预览，未执行此操作。需要独立权限。')),
+                u.note('仅预览')),
             [u.cancel(), taskLink()]);
         }
         function recoveryNotice() {
-            return u.note('未取得同版本、已核验的恢复点，禁止执行。可返回检查任务记录。', 'warn');
+            return u.note('没有可用的同版本恢复点。', 'warn');
         }
         function resourceStats(key, fallback) {
             var legacy = w.fss4_legacy_rule_stats || {};
             return u.saved(key, legacy[key] == null ? fallback : legacy[key]);
         }
-        function ruleSize(kind) {
-            if (kind === 'chnroute') {
-                return count(resourceStats('chnroute_numbers', w.chnl)) + ' 段 · ' + count(resourceStats('chnroute_ips', w.chnn)) + ' 个 IP';
+        function ruleInfo(kind) {
+            var parts = [], version = safeVersion(resourceStats('update_' + kind));
+            if (version !== '未读取') parts.push(version);
+            function add(key, fallback, unit) {
+                var amount = count(resourceStats(key, fallback));
+                if (amount !== '') parts.push(amount + unit);
             }
-            return count(resourceStats(kind + '_numbers', kind === 'gfwlist' ? w.gfwl : w.cdnn)) + ' 条域名';
+            if (kind === 'chnroute') {
+                add('chnroute_numbers', w.chnl, ' 段');
+                add('chnroute_ips', w.chnn, ' 个 IP');
+            } else add(kind + '_numbers', kind === 'gfwlist' ? w.gfwl : w.cdnn, ' 条域名');
+            return parts.length ? parts.join(' · ') : '暂无统计';
         }
         function impacts() {
             var model = S.pathModel ? S.pathModel() : null;
@@ -68,7 +75,7 @@
                 var version = safeVersion(u.saved(key, ''));
                 return stack(row(el('b', {}, name + ' · ' + version),
                     btn(title, function () { updatePreview(title, source, version, arch); }, 'ghost', fieldId(field))),
-                row(muted(source + ' · ' + arch + ' · 可更新版本待核实'),
+                row(muted(source + (arch === '未读取' ? '' : ' · ' + arch)),
                     el('a', {class: 'ghost', href: url, target: '_blank', rel: 'noopener noreferrer'}, '变更记录 ↗')));
             }
             var scheduleKeys = ['ss_basic_rule_update', 'ss_basic_rule_update_time'];
@@ -102,16 +109,15 @@
                         });
                     })), [u.cancel(), next]);
             }
-            return stack(u.top('版本与规则', '插件和规则独立核对。安装或替换核心可能中断连接。', taskLink()),
+            return stack(u.top('版本与规则', '', taskLink()),
                 box(stack(software('Fancyss Horizon', 'ss_basic_version_local', '本机插件',
                     'https://github.com/astralmagic/Fancyss-Horizon/blob/next/4.0/Changelog.txt', 'update_ss()', '更新插件'),
                 software('Xray', 'ss_basic_xray_version', '本机核心',
                     'https://github.com/XTLS/Xray-core/releases', 'xray_binary_update', '更新 Xray'))),
                 row(heading('规则数据'), btn('查看影响', function () { detached('更新影响', impacts()); }, 'sm link')),
                 box(resources.map(function (r) {
-                    return line(r[1], safeVersion(resourceStats('update_' + r[0])) + ' · ' + ruleSize(r[0]));
-                }), line('分流资源', digest ? '随包更新 · ' + safeVersion(u.saved('ss_basic_version_local', '')) + ' · ' + bundledInfo.items.length + ' 组 · 清单摘要 ' + digest + '…' : '随包更新 · 暂无清单'),
-                    line('可获取版本 / 已下载 / 已核验 / 已加载', '均待独立核实')),
+                    return line(r[1], ruleInfo(r[0]));
+                }), line('分流资源', digest ? '随包更新 · ' + safeVersion(u.saved('ss_basic_version_local', '')) + ' · ' + bundledInfo.items.length + ' 组 · 清单摘要 ' + digest + '…' : '随包更新 · 暂无清单')),
                 u.form('update'),
                 invalid ? u.note('请选择 0–23 时和至少一种更新资源，或关闭自动更新。', 'warn') : null,
                 u.tools(btn('保存规则更新计划', planPreview, 'ghost', Object.assign(fieldId('updatelist(1)'), {disabled: invalid})),
@@ -135,8 +141,8 @@
         function summary(p) {
             var v = p.validation, n = p.next;
             return stack(line('计划预览', v.ok ? n.humanSchedule : '时间待修正'),
-                line('路由器时区', n.tzKnown ? n.routerTimezone : '未知 · 未使用本机时区代替'),
-                line('下一次执行', !v.ok ? '待修正' : !n.enabled ? '不执行' : n.nextRun ? n.nextRun.formatted : '时间待核实'),
+                line('路由器时区', n.tzKnown ? n.routerTimezone : '未读取路由器时区'),
+                line('下一次执行', !v.ok ? '待修正' : !n.enabled ? '不执行' : n.nextRun ? n.nextRun.formatted : '暂时无法计算'),
                 v.mode === '3' && Number(p.input.ss_basic_day) > 28 ? u.note('短月没有所选日期时跳过，不提前到月底。') : null,
                 v.errors.map(function (e) { return u.note(e.message, 'warn'); }));
         }
@@ -147,7 +153,7 @@
                 var current = cronSchedule();
                 if (!current.validation.ok) return;
                 detached('核对重启计划', stack(summary(current),
-                    u.note('仅保存定时计划，不会立即重启。隐藏设置保留，不计入本次范围。')),
+                    u.note('仅保存计划，不会立即重启。')),
                 current.validation.visibleFields);
             }, 'ghost', Object.assign(fieldId('set_cron(1)'), {disabled: !view.validation.ok}));
             function hours() {
@@ -172,7 +178,7 @@
                     detached('确认重启影响', stack(line('本次范围', '仅重启插件，不重启路由器'), recoveryNotice()));
                 }, 'danger')]);
             }
-            return stack(u.top('定时重启', '按路由器时区计算。设置计划和立即重启分开处理。', taskLink()),
+            return stack(u.top('定时重启', '路由器时间', taskLink()),
                 u.form('cron', {omit: ['ss_basic_custom']}), custom ? hours() : null,
                 target, u.tools(preview, btn('立即重启', immediate, 'danger'), u.compat('cron')));
         }
@@ -188,14 +194,12 @@
             var reasons = {NON_SHUNT_MODE: '单节点配置不会进行分流热重载。',
                 XRAY_API_UNAVAILABLE: '尚未核实 Xray 控制接口，不能承诺热重载。',
                 DEDICATED_IPV6_INGRESS: '独立 IPv6 路径需要完整重启。'};
-            return stack(u.top('性能与启动', '这些设置影响下次启动。预览不会重启插件。', u.link('检测设置', 'checks')),
-                u.note('多核仅适用于 SSR。TCP Fast Open 适用于 SS、V2Ray 和 Xray，还需服务端支持。'),
+            return stack(u.top('性能与启动', '下次启动生效', u.link('检测设置', 'checks')),
                 u.form('core'),
                 box(line('热重载偏好', enabled ? '已选择 · 预计需完整重启' : '关闭'),
                     enabled ? u.note(reasons[estimate.downgradeCode] || '单节点、独立 IPv6 或辅助进程等场景可能降级到完整重启。', 'warn') : null,
                     line('跳过启动检查', skipped.length + ' / 4'),
                     skipped.length ? u.note('可能无法及时发现网络或出口异常。必要的安全与运行验证仍须执行。', 'warn') : null),
-                u.note('内部优化缺省关闭，升级保留原配置。变更异常时先查任务和恢复点。'),
                 u.tools(taskLink(), u.compat('core')));
         }
 
@@ -217,7 +221,7 @@
                     return losses[k] || '新版本配置';
                 }).join('、') + '。建议使用新版 JSON。', 'warn') : null,
                 !view.exportAllowed && !pkg ? u.note('当前导出条件不满足。请先检查独立恢复点和格式兼容性。', 'warn') : null,
-                u.note('当前仅预览导出范围，实际导出需在独立管理页确认。')),
+                u.note('请在兼容管理中导出。')),
                 [u.cancel(), u.compat('backup', field)]);
         }
         function delta(a, b) { return a + ' → ' + b; }
@@ -248,7 +252,7 @@
                     line('订阅', delta(profile(profiles.before), profile(profiles.after))),
                     line('计划', delta(plans(profiles.before), plans(profiles.after)))),
                 line('节点身份', count(ids.missingCount) + ' 个缺失 · ' + count(ids.conflictCount) + ' 个冲突'),
-                ids.missingCount || ids.conflictCount ? u.note('需要逐项确认身份。不会按名称或编号自动替换引用。', 'warn') : null,
+                ids.missingCount || ids.conflictCount ? u.note('请逐项确认节点身份。', 'warn') : null,
                 p.quarantinedNodeIds.length ? u.note('有 ' + p.quarantinedNodeIds.length + ' 个节点需要隔离和修复。', 'warn') : null,
                 p.losses.length ? u.note('存在 ' + p.losses.length + ' 项不可直接迁移的设置。请检查原版本及目标包能力。', 'warn') : null);
         }
@@ -344,7 +348,7 @@
         }
         function backup() {
             S.purgeBackupDraft();
-            return stack(u.top('备份与恢复', '仅针对已保存配置。恢复前先比较文件和当前设置。', taskLink()),
+            return stack(u.top('备份与恢复', '', taskLink()),
                 heading('导出与打包'), box(stack(u.tools(exportTypes.map(function (item) {
                     var field = 'download_route_file(' + item[2] + ')';
                     return btn(item[1], function () { exportPreview(item[0], field); }, 'ghost', fieldId(field));

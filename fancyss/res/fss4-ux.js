@@ -74,7 +74,7 @@
         }
         function link(text, route, p) { return btn(text, function () { go(route,p); }, 'link sm'); }
         function top(title, subtitle, action) {
-            return el('div',{class:'row ux-top'},el('div',{},el('h2',{},title),el('div',{class:'sub'},subtitle)),action);
+            return el('div',{class:'row ux-top'},el('div',{},el('h2',{},title),subtitle ? el('div',{class:'sub'},subtitle) : null),action);
         }
         function tag(text,kind) { return el('span',{class:'tag '+(kind || '')},text); }
         function note(text,kind) { return el('div',{class:'note '+(kind || '')},text); }
@@ -160,14 +160,14 @@
                 if (nodes.length) nodes[e.shiftKey ? nodes.length-1 : 0].focus();
             }
         }
-        function compat(route, fieldId) {
-            return btn('打开兼容管理',function(){
+        function compat(route, fieldId, label, style) {
+            return btn(label || '打开兼容管理',function(){
                 var href = win.location.pathname + '?view=classic#' + encodeURIComponent(route) +
                     (fieldId ? '?field=' + encodeURIComponent(fieldId) : '');
-                modal('进入兼容管理',stack(note('将在独立页面中读取已保存的设置。这里的草稿不会传入，兼容管理中的操作可能直接影响服务。','warn'),
+                modal('进入兼容管理',stack(note('草稿不会传入新页面。应用时可能短暂断网。','warn'),
                     line('本页保留',session.items().length+' 项草稿')),
                     [cancel(),el('a',{href:href,target:'_blank',rel:'noopener noreferrer',class:'ghost'},'继续打开')]);
-            },'sm link');
+            },style || 'sm link');
         }
         function showValue(item, value) {
             if (item.secret) return value == null || value === '' ? '空' : '已设置（隐藏）';
@@ -191,7 +191,15 @@
                     linked.map(function(entry){return el('div',{},entry.label);})),
                     [btn('返回',review),btn('一起撤回',applyUndo,'danger')],review);
             }
+            var actions = [btn('返回',close)], compatNeeded = false;
             var rows = all.map(function (it) {
+                var apply = null;
+                if (it.scope === 'paths') {
+                    if (state.previewRetarget && state.retargetDraft && state.retargetDraft(it.key)) {
+                        apply = btn(all.length === 1 ? '应用分流' : '应用此项',function(){state.previewRetarget(it.key);},'primary');
+                        if (all.length === 1) { actions.push(apply); apply = null; }
+                    } else compatNeeded = true;
+                }
                 return box(stack(row(el('strong',{},it.label || '设置变更'),btn('撤回此项',function(){
                     undo(it);
                 },'sm link',{'aria-label':'撤回此项 · '+(it.label || '设置')})),
@@ -202,15 +210,14 @@
                         close();
                         if (details && details.edit(it)) return;
                         go(it.page);
-                    },'link sm') : null));
+                    },'link sm') : null, apply));
             });
-            var actions = [btn('返回',close)];
+            if (compatNeeded) actions.push(compat('rules',null,'去兼容管理编辑','primary'));
             if (all.some(function(i){ return i.key === 'ss_basic_dns_plan'; })) actions.push(btn('查看 DNS 变更',u.dnsReview,'primary'));
-            modal('确认 '+all.length+' 项变更',stack(rows.length ? rows : note('没有待处理的更改'),
+            modal(all.length ? all.length+' 项草稿' : '变更预览',stack(
+                compatNeeded ? note('其余分流项请在兼容管理中编辑。') : null,
+                rows.length ? rows : note('没有待处理的更改'),
                 details ? details.kept : null,
-                paths && state.deviceSummary ? line('设备入口',state.deviceSummary(false)) : null,
-                line('影响范围',paths ? '进入分流且命中相应规则的流量，实际路径需加载后核对。' : '仅会话草稿，运行中的设置保持不变。'),
-                line('预计动作','当前比较不写入、不中断服务。DNS 主方案单独确认。'),
                 state.reviewNotes ? state.reviewNotes(all) : null),actions);
         }
         function discard() {
@@ -222,14 +229,14 @@
             var edits = session.items(), count = edits.length, ev = u.evidence();
             var ready = count === 1 && ev.canWriteDns && edits[0].key === 'ss_basic_dns_plan';
             var pending = state.receipts && state.receipts().some(function(t){return t.pending;});
-            var message = count ? '尚未改变流量' : '仅预览';
-            if (!ready && count) message = '仅预览 · ' + message;
+            var canApply = count === 1 && state.previewRetarget && state.retargetDraft && state.retargetDraft(edits[0].key);
+            var message = count && !ready && !canApply ? '仅预览' : '';
             if (pending) message = '原任务尚待核对';
             else if (ev.savedRevision != null && ev.savedRevision !== ev.loadedRevision && !count) {
-                message = ev.loadedRevision == null ? '已保存 · 加载待核实' : '已保存 · 尚未加载';
-            } else if (ev.canWriteDns && !count) message = '仅 DNS 主方案可执行';
-            put(footer,[el('div',{},el('strong',{}, count ? count+(ready?' 项待应用':' 项草稿') : '没有待应用的修改'),
-                el('div',{class:'sub'},message)),
+                message = ev.loadedRevision == null ? 'DNS 已保存 · 未核实加载' : 'DNS 已保存 · 尚未加载';
+            }
+            put(footer,[el('div',{},el('strong',{}, count ? count+(ready || canApply?' 项待应用':' 项草稿') : '没有待应用的修改'),
+                message ? el('div',{class:'sub'},message) : null),
                 tools(pending && current!=='main' ? link('查看原任务','main') : null,
                     count ? btn('放弃草稿',discard,'link') : null,
                     count ? btn(ready?'预览并应用':'查看变更',review,'primary') :
@@ -241,7 +248,7 @@
             modal(enable ? '预览启用方案' : '预览停用服务',stack(
                 line('当前服务',active ? '已设置启用' : '已设置停用'),
                 line('其他草稿',session.items().length+' 项，不会自动提交'),
-                note(possible ? '启停需要独立授权。当前仅可核对影响，服务状态保持不变。' : '请先选择可用的出口并检查设备范围。','warn')),
+                note(possible ? '仅预览，启停请使用兼容管理。' : '请先选择可用的出口并检查设备范围。','warn')),
                 [cancel(),link('核对方案',enable ? 'welcome' : 'status')]);
         }
         var icons = {
@@ -265,11 +272,11 @@
             return svg;
         }
         function drawChrome(page) {
-            var ev = u.evidence(), has = ev.savedRevision != null;
-            var status = has ? '保存 v'+ev.savedRevision+' · '+(ev.loadedRevision != null ? '加载 v'+ev.loadedRevision : '加载未知') : '加载待核实';
-            put(bar,[tools(icon('brand'),el('strong',{class:'ux-brand'},'Fancyss Horizon'),tag('4.0'),tag(lite ? 'Lite' : 'Full')),
-                tools(el('span',{class:'sub'},status),btn([el('span',{class:'ux-track','aria-hidden':'true'}),'启用'],power,'ux-power',
-                    {'aria-label':'查看启停影响','aria-pressed':String(saved('ss_basic_enable','0'))==='1'}))]);
+            var value = String(saved('ss_basic_enable',''));
+            var status = value==='1' ? '已设为启用' : value==='0' ? '已设为停用' : '未读取开关';
+            put(bar,[tools(icon('brand'),el('strong',{class:'ux-brand'},'Fancyss Horizon'),tag(saved('ss_basic_version_local') || '4.0'),tag(lite ? 'Lite' : 'Full')),
+                tools(btn([el('span',{class:'ux-track','aria-hidden':'true'}),status],power,'ux-power',
+                    {'aria-label':'查看启停影响','aria-pressed':value==='1' ? true : value==='0' ? false : 'mixed'}))]);
             function tab(text, selected, route) {
                 return btn(text,function(){go(route);},selected ? 'on' : 'plain',{'aria-current':selected ? 'page' : 'false'});
             }
@@ -315,6 +322,7 @@
                 target(pos.id).focus({preventScroll:true});
             } else if (!startup && !dialog) body.focus({preventScroll:true});
             if (pos && current!==was) win.scrollTo(0,pos.y);
+            if (state.observeRoute) state.observeRoute(next);
             if (!startup && state.checkTransport) state.checkTransport(next);
             startup = false;
         }

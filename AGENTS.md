@@ -30,6 +30,7 @@
 - 写操作统一经过预览、确认和原任务号查询。锁内重验版本、摘要、身份、权限、能力和恢复点；断线重连先查原任务。
 - 保存版与已加载版分别记录。只有组件回读和运行证据完整时才推进 `loadedRevision`；无法确定时返回未知并要求对账。
 - `change.preview`/`change.confirm` 的真实写范围保持为 `dns.plan → ss_basic_dns_plan`（`transport.probe` 的 `allowedScopes` 为 `["dns.plan"]`）；仅保存写一个业务键且不 reload，明确 apply 后才执行 DNS 重载及 UDP/TCP/实际查询验证。受控 WS RPC（`fancyss/ss/websocket` + `ss_fss4_bridge.sh`）另提供 `change.reconcile`（锁内严格校验全部任务文件与在线 DNS 三段验证后才解除 Fail-Closed `guard.json`）与 `failover.save`（锁内按 Schema 1/2 严格隔离、校验 `backupUid`/Lite/L3 D4、落盘 0600 恢复点、回读 DBus 并在补偿失败时开启 Fail-Closed 保护，同时写入可供 `change.query` 查询的脱敏回执）。
+- 独立的 `shunt.preview`、`shunt.confirm`、`shunt.query` 仅允许逐条修改运行中分流规则的已绑定节点出口。必须先核对当前规则、节点身份、双端口归属和有序路由，明确确认后才写入、重启及回读。失败时验证恢复，未核实时保持保护。不得将此入口扩展为整表或任意字段写入。
 - 业务载荷通过受控内部消息传递，禁止经 `dummy_script.sh`、命令行、公开上传目录或普通日志预写。独立更新、测速、诊断和同步只处理自身范围。
 - 恢复、清空、升级、故障切换和热更新必须保留已验证恢复点或 Fail-Closed 保护；补偿按逆序执行并回读结果。
 - PR3 可插拔执行器统一经 `fancyss/scripts/ss_fss4_exec.sh` 注册与分派；插件入口、`evidence.json`/`scopeStateDigest` 证据、checkpoint 原子哈希、存储写入辅助、恢复点与故障夹具契约见 `doc/implementation/fss4-execution-adapters.md`。已创建的分流/DNS/更新插件分别在 `ss_fss4_shunt.sh`/`ss_fss4_dns.sh`/`ss_fss4_update.sh` 中实现各自函数并注册 scope，不改 PR1 `ss_fss4_change.sh` 或自建写锁；未注册 scope 返回 `SCOPE_DENIED`。
