@@ -141,7 +141,7 @@ try {
         write('input.json',JSON.stringify({action:'upstreams',params}));
         write('staged','');
         const result=spawnSync(sh,['run.sh'],{cwd:dir,timeout:15000,encoding:'utf8'});
-        assert.equal(result.status,valid?0:22,params.route+' '+Object.keys(params.fields)+' '+(result.stderr||result.error||''));
+        assert.equal(result.status,valid?0:22,params.route+' '+JSON.stringify(params.fields)+' '+(result.stderr||result.error||''));
         assert.equal(fs.readFileSync(path.join(dir,'keys'),'utf8').trim(),keys.join(' '));
         const staged=fs.readFileSync(path.join(dir,'staged'),'utf8').trimEnd();
         assert.equal(staged,valid?Object.entries(params.fields).map(([k,v])=>k+'='+v).join('\n'):'');

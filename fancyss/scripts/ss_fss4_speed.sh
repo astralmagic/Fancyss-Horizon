@@ -310,7 +310,7 @@ fss4_speed() (
 	[ "$usable" = 1 ] || sp_fault TOOL_UNAVAILABLE
 	sp_current || sp_fault BUSY
 	now="$(fss4_br_now_epoch)" || sp_fault TOOL_UNAVAILABLE
-	"$jq" -cns --arg epoch "$epoch" --arg id "$rid" --arg hash "$digest" --argjson at "$now" --arg url "$url" \
+	"$jq" -cs --arg epoch "$epoch" --arg id "$rid" --arg hash "$digest" --argjson at "$now" --arg url "$url" \
 		'{requestId:$id,digest:$hash,epoch:$epoch,state:"running",at:$at,url:$url,total:length,completed:0,results:.}' \
 		"$w/rows" > "$dir/next" || sp_fault TOOL_UNAVAILABLE
 	src="$(sp_fingerprint "$dir/next")" && [ -n "$src" ] || sp_fault IDENTITY_MISMATCH

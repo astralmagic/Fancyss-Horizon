@@ -127,6 +127,7 @@ fss4_br_resolve_safe_path() { printf '%s' "$1"; }
 fss4_path_has_symlink() { return 1; }
 fss4_br_legacy_busy() { return 1; }
 rt_value() { if [ -f "$w/db-$1" ]; then cat "$w/db-$1"; fi; }
+rt_valid_json() { jq -es 'length==1' "$1" >/dev/null; }
 rt_hash() { printf '%s' "$1" | sha256sum | awk '{print $1}'; }
 fss4_br_dbus_key_exists() { [ -f "$w/db-$1" ]; }
 cru() { [ "$1" = l ] && cat "$w/jobs"; }

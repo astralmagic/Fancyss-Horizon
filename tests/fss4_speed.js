@@ -85,7 +85,11 @@ try {
     assert.equal(rpc('start',{...start,nodes:[nodes[0],nodes[0]]}).error,'INVALID_REQUEST');
     assert.equal(rpc('start',{...start,nodes:[{...nodes[0],identity:'wrong'}]}).error,'IDENTITY_MISMATCH');
     write('legacy','1');assert.equal(rpc('start',start).error,'BUSY');fs.unlinkSync(file('legacy'));
-    write('pause','1');assert.equal(rpc('start',start).state,'running');
+    write('pause','1');
+    const accepted=rpc('start',start);
+    assert.equal(accepted.state,'running',accepted.error);
+    assert.equal(accepted.total,2);
+    assert.deepEqual(accepted.results.map(row=>row.id),['2','8']);
     waitUntil(()=>fs.existsSync(file('calls')));
     assert.equal(rpc('query',{requestId:''}).requestId,first.requestId);
     assert.equal(rpc('start',start).state,'running');
