@@ -119,7 +119,7 @@ rt_reply() {
 rt_restart() {
 	# Do not leak the writer descriptor to a daemon spawned by ssconfig.
 	/bin/sh "$service" restart 9>&- </dev/null >/dev/null 2>&1 &&
-		rt_state && rt_loaded "$1" && [ "$(rt_value ss_basic_shunt_rules)" = "$2" ]
+		rt_state && rt_node "$from" before && rt_node "$to" after && rt_loaded "$1" && [ "$(rt_value ss_basic_shunt_rules)" = "$2" ]
 }
 rt_apply() {
 	# No later operation can overwrite the recovery point until this transaction
@@ -139,7 +139,7 @@ rt_apply() {
 		state=applied
 	else
 		current="$(rt_value ss_basic_shunt_rules)"
-		if [ "$current" = "$next" ] && dbus set "ss_basic_shunt_rules=$raw" >/dev/null 2>&1 &&
+		if [ "$current" = "$next" ] && ! fss4_br_legacy_busy && dbus set "ss_basic_shunt_rules=$raw" >/dev/null 2>&1 &&
 			[ "$(rt_value ss_basic_shunt_rules)" = "$raw" ] && rt_restart "$from" "$raw"; then
 			state=restored
 		elif [ "$current" = "$raw" ] && rt_state && rt_loaded "$from"; then
@@ -184,6 +184,16 @@ fss4_retarget() (
 	[ ! -L "$task" ] || rt_fault DURABILITY_UNAVAILABLE
 	if [ "$method" = shunt.query ]; then
 		[ -f "$task" ] || rt_fault NOT_FOUND
+		# If a reboot interrupted the writer, fail closed instead of polling for ever.
+		if [ "$("$jq" -r .state "$task")" = running ]; then
+			FSS4_BR_FLOCK="$(fss4_pick_flock)" || rt_fault TOOL_UNAVAILABLE
+			lock="$(fss4_br_resolve_safe_path "$(fss4_br_writer_lock)")" || rt_fault DURABILITY_UNAVAILABLE
+			if fss4_br_probe_lock_free "$lock" && "$jq" -e --arg op "$sess_op" --arg id "$rid" \
+				'.state=="running" and .owner==$op and .requestId==$id' "$task" >/dev/null; then
+				"$jq" -cn --arg id "$rid" '{v:1,method:"shunt.query",kind:"response",data:{requestId:$id,state:"protected"}}'
+				exit 0
+			fi
+		fi
 		rt_reply; exit 0
 	fi
 	FSS4_BR_FLOCK="$(fss4_pick_flock)" || rt_fault TOOL_UNAVAILABLE

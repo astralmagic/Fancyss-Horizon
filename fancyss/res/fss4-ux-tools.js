@@ -45,7 +45,7 @@
                     u.note('未找到对应功能，请换用旧名称或清空搜索查看目录。'));
             }
             redraw();
-            return u.stack(u.top('使用帮助','按菜单、旧名称、协议或设置查找功能',u.link('返回概览','home')),
+            return u.stack(u.top('使用帮助','',u.link('返回概览','home')),
                 searchBox(searchText,'查找功能',function(v){searchText=v;helpLimit=30;redraw();}),results,
                 u.box(u.stack(e('h3',{},'系统代理与未命中出口'),
                     e('p',{},'系统代理供插件内部请求和检测使用。设备流量先看入口，进入分流后没有命中规则的流量才走未命中出口。'),
@@ -82,7 +82,7 @@
                 });
             }
             paint();
-            return u.stack(u.top('内置合集','选择合集后在规则编辑器核对出口和顺序',u.link('定制规则','custom')),
+            return u.stack(u.top('内置合集','',u.link('定制规则','custom')),
                 !valid ? u.note('清单不完整，暂停添加。请核对资源版本。','warn') : null,
                 searchBox(libraryText,'搜索名称、别名或说明',function(v){libraryText=v;paint();}),
                 u.grid(u.select([['','全部动作'],['proxy','建议代理'],['direct','建议直连'],['neutral','中性合集']],policy,
@@ -96,7 +96,7 @@
                 [u.cancel(),u.compat(route)]);
         }
         function defaults() {
-            return u.stack(u.top('订阅默认值','档案有单独设置时优先使用档案值，未覆盖的项目使用下列公共设置。',u.link('查看档案','profiles')),
+            return u.stack(u.top('订阅默认值','',u.link('查看档案','profiles')),
                 u.form('defaults'),u.tools(u.btn('仅保存设置',function(){summary('defaults','仅保存设置 · 不下载订阅');}),
                     u.btn('保存并订阅',function(){summary('defaults','检查公共订阅来源和节点变化');})),
                 u.box(u.stack(e('h3',{},'批量删除'),u.note('删除前检查身份及所有引用，未确认前不会更改节点库。','warn'),
@@ -104,7 +104,7 @@
         }
         function prefs() {
             var changed=u.items().filter(function(i){return i.page==='prefs';});
-            return u.stack(u.top('显示与排序','在当前会话预览。不会改变节点用途或当前流量。',u.link('回到节点库','nodes')),
+            return u.stack(u.top('显示与排序','本次会话',u.link('回到节点库','nodes')),
                 u.form('prefs'),u.tools(u.link('预览节点库','nodes'),u.btn('撤销显示修改',function(){
                     changed.forEach(function(i){u.revert(i.key);});u.render();
                 },'ghost',{disabled:!changed.length}),u.compat('prefs')));
@@ -114,7 +114,7 @@
             var target=u.get('ss_basic_block_webrtc_node',u.saved('ss_basic_block_webrtc_node',''));
             var enabled=u.get('ss_basic_block_webrtc',u.saved('ss_basic_block_webrtc','0'))==='1';
             var missing=enabled && proxy && target && !s.nodes().some(function(n){return n.id===target && !n.blocked;});
-            return u.stack(u.top('WebRTC','管理实时通话和浏览器的连接路径',u.link('返回入口概览','devices')),
+            return u.stack(u.top('WebRTC','',u.link('返回入口概览','devices')),
                 u.form('rtc'),missing ? u.note('固定节点已失效，请重新选择。不会自动回退到首个节点。','warn'):null,
                 u.note(!enabled?'当前未启用，保留此前配置。':proxy?'转发可能增加实时通话时延。':'直接拦截可能影响语音或视频连接。','warn'),
                 u.box(u.stack(u.line('常用端口','3478–3481、5349、19302–19309'),u.line('所有端口仍保留','DNS、DHCP、NTP'))));

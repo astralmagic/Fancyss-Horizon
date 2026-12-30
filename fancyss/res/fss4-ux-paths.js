@@ -385,7 +385,7 @@
             var m = snapshot(), existing = id && findId(m.rules, id), spec = choice || {};
             if (m.error) return u.toast(m.error);
             if (m.mode !== '7' || (id && !existing)) return u.modal('检查待应用变更',
-                u.note('此规则已从草稿移除，或分流已暂停。已保存路径保持不变。'),
+                u.note('规则已移除或分流已暂停。'),
                 [u.cancel(), btn('查看差异', function () { u.close(); u.review(); }, 'primary')]);
             if (!existing && m.rules.length >= 16) return u.toast('含停用项最多 16 条，请先移除不用的规则。');
             var sources = m.sources.filter(function (source) {
@@ -453,7 +453,7 @@
                         }
                         stageRow(m, r, before);
                         showRow(r.id);
-                        u.toast('已加入草稿，尚未生效');
+                        u.toast('已加入草稿');
                     }, 'primary', {disabled: !!error})], spec.cancel);
                 if (focus) u.focus('ux-' + focus);
             }
@@ -519,7 +519,7 @@
                 u.modal('选择使用方式', stack(
                     u.field('使用方式', select(allModes, mode, function (v) { mode = v; draw(); u.focus('ux-ss_basic_mode'); }, 'ss_basic_mode')),
                     mode === '7' ? u.field('分流入口', select(ingress, entry, function (v) { entry = v; }, 'ss_basic_shunt_ingress_mode')) : null,
-                    u.note('切换只改变使用方式。保留分流顺序、前置、停用项和 IPv6 设置。全量引流会影响更多设备流量。')),
+                    u.note('全量引流会扩大代理范围。')),
                 [u.cancel(), btn('加入草稿', function () {
                     setMode(mode);
                     if (mode === '7') stage('ss_basic_shunt_ingress_mode', entry, str(u.saved('ss_basic_shunt_ingress_mode', '2')),
@@ -722,14 +722,14 @@
                 u.items().length ? row(sub('当前显示已保存方案'), btn('查看差异', u.review, 'sm link')) : null,
                 m.error ? u.note(m.error, 'warn') : null,
                 el('div', {class: 'hero uxp-hero'}, el('div', {class: 'hero-row'},
-                    hero('系统代理', nodeName(m, m.system), '内部请求与系统检测', function () { systemEditor(snapshot()); }),
+                    hero('系统代理', nodeName(m, m.system), '', function () { systemEditor(snapshot()); }),
                     hero(multi ? '未命中出口' : '单节点出口', multi ? fallbackText(m, m.fallback) : nodeName(m, m.system),
-                        multi ? '已进入分流的剩余流量' : '分流规则暂存', function () {
+                        '', function () {
                             if (multi) fallbackEditor(snapshot()); else systemEditor(snapshot());
                         }),
                     hero('设备范围', deviceSummary(true), u.state.devicePorts ? u.state.devicePorts(true) : '协议待核实',
                         function () { u.go('devices'); }))),
-                multi ? serviceSummary(m, false) : row(u.note('分流方案已保留，切换回分流后可继续编辑。'), modeAction(snapshot())),
+                multi ? serviceSummary(m, false) : row(u.note('单节点模式'), modeAction(snapshot())),
                 multi && !m.error ? routeTable(m, false) : null);
         }
         function canEnable(m) {
@@ -750,7 +750,7 @@
                 'uxp-mode', {'aria-pressed': multi === isMulti, disabled: empty});
             }
             return stack(u.top(empty ? '从添加节点开始' : '选择使用方式',
-                empty ? '没有可用节点时保持停用。添加节点后再检查设备和出口。' : '选择或导入节点不会自动启用服务。'),
+                ''),
             box(row(el('b', {}, '添加节点'), tools(u.link('手动添加', 'config', {add: '1'}), u.link('链接或文件', 'imports'), u.link('订阅档案', 'profiles')))),
             empty ? null : u.grid(option(true), option(false)),
             empty ? null : box(
@@ -760,7 +760,7 @@
                 line('设备范围', row(deviceSummary(), u.link('检查端口与例外', 'devices'))),
                 line('业务 IPv6', m.entry6 ? '开启' : '关闭')),
             !empty && !canEnable(m) ? u.note('请先选择兼容的系统节点，确认兜底并修复失效路径。', 'warn') : null,
-            u.note('先核对设备范围、端口和例外。启用将改变这些设备的网络路径，本次仅预览。'),
+            u.note('仅预览，服务保持原状态。'),
             row(u.link('返回概览', 'home'), active ? u.link('检查当前方案', 'rules') : btn('启用并预览', function () {
                 if (!canEnable(snapshot())) return;
                 stage('ss_basic_enable', '1', '0', '启用服务', function (v) { return v === '1' ? '开启' : '停用'; }, 'welcome');
@@ -813,9 +813,9 @@
                 }, 0);
             }
             return stack(u.top('分流与出口', '', u.tools(u.compat('rules'), modeAction(m))),
-                box(line('系统代理　' + nodeName(m, m.system), row(sub('内部请求、系统检测与部分 DNS 中继'),
+                box(line('系统代理　' + nodeName(m, m.system), row(
                     btn('更改', function () { systemEditor(m); }, 'sm'))),
-                multi ? line('未命中　' + fallbackText(m, m.fallback), row(sub('仅处理已进入分流且未匹配的流量'),
+                multi ? line('未命中　' + fallbackText(m, m.fallback), row(
                     btn('更改兜底', function () { fallbackEditor(m); }, 'sm'))) : null),
                 multi ? serviceSummary(m, true) : u.note('单节点策略 · ' + label(modes, m.mode) + '。分流规则和前置保留，当前未启用。'),
                 multi ? routeTable(m, true) : null,
@@ -925,24 +925,23 @@
                     ruleEditor(r.id);
                 }, 'sm link', {'aria-label': '编辑 ' + p.name})));
             });
-            return stack(u.top('IPv6', '仅影响业务访问。节点域名解析限制在 DNS 中单独控制。', u.link('DNS 设置', 'dns')),
+            return stack(u.top('IPv6', '', u.link('DNS 设置', 'dns')),
                 box(u.toggle('开启 IPv6 代理', enabled, function (v) {
                     update('ss_basic_proxy_ipv6', v ? '1' : '0', '0', 'IPv6 代理', [['0', '关闭'], ['1', '开启']]);
                 }, fieldId('ss_basic_proxy_ipv6')),
                 enabled ? u.field('全局 IPv6 出口', select(globalModes, global.mode, function (v) {
                     update('ss_basic_proxy_ipv6_outbound', v, 'follow', '全局 IPv6 出口', globalModes);
-                }, 'ss_basic_proxy_ipv6_outbound')) : u.note('当前未启用。原有 IPv6 出口与前置将保留。'),
+                }, 'ss_basic_proxy_ipv6_outbound')) : u.note('未启用，保留原配置。'),
                 enabled && global.mode === 'node' ? u.field('指定出口节点',
                     select(nodeOptions(m, 'target'), lookup(m, global.node) ? global.node.id : (global.node.id ? 'invalid' : ''), nodeSetting, 'ss_basic_proxy_ipv6_node')) : null,
                 enabled && global.mode !== 'follow' ? u.field('继承分支的 IPv6 优先级', select(priorities, m.policy6, function (v) {
                     update('ss_basic_proxy_ipv6_priority', v, 'fallback', '继承分支的 IPv6 优先级', priorities);
-                }, 'ss_basic_proxy_ipv6_priority'), '规则显式指定和拒绝始终优先。仅兜底时，其他规则沿用 IPv4 路径。') : null,
+                }, 'ss_basic_proxy_ipv6_priority'), '指定出口或拒绝优先。') : null,
                 line('节点域名仅解析 IPv4', row(u.get('ss_basic_node_ipv4_only') === '1' ? '是' : '否', u.link('前往设置', 'dns')))),
                 m.error ? u.note(m.error, 'warn') : null,
                 enabled && global.mode === 'node' && globalPath(m).error ? u.note(globalPath(m).error, 'warn') : null,
                 row(h3('按规则预览'), u.link('管理规则', 'rules')),
                 m.mode !== '7' ? u.note('分流规则已保留，当前为单节点模式。') : box(entries, line('未命中出口', enabled ? globalPath(m).text : '未启用')),
-                u.note('此处只展示分支配置，同一域名可能被更早的规则匹配。配置预测不代表已加载或设备实测。'),
                 tools(u.link('路径诊断', 'diag'), u.link('DNS 测试', 'dig')));
         }
 
@@ -1010,7 +1009,7 @@
                         u.close(); u.render();
                     }, 'danger')]);
             }
-            return stack(u.top('定制规则', '同一合集可在规则表中按优先级分配出口。',
+            return stack(u.top('定制规则', '',
                 btn('新建合集', function () { customEditor(m); }, 'primary', Object.assign(fieldId('open_shunt_custom_presets_manager'), {disabled: list.length >= 24}))),
             u.note(list.length + ' / 24 组 · 全部合集编码 ' + capacity.payloadBytes + ' / 65,515 字节' +
                 (capacity.warn ? ' · 请精简规则' : ''), capacity.warn ? 'warn' : ''),
@@ -1021,7 +1020,7 @@
                 tools(btn('编辑合集', function () { customEditor(m, selected.id); }),
                     btn('删除合集', remove, 'danger', fieldId('shunt_custom_delete')),
                     u.link(uses.length ? '查看分流规则' : '添加到分流', 'rules', {preset: selected.id}))) :
-                u.note('还没有定制合集。新建后先检查域名与 IP，再添加到分流。'),
+                u.note('暂无定制合集'),
             u.link('管理规则', 'rules'));
         }
 

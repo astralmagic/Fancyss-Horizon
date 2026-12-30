@@ -81,7 +81,7 @@ function setup(route, db={}, extra={}) {
     assert.match(t.text(),/不会立即重启/);
     t.click('取消');
     t.click('立即重启'); t.click('再次核对影响');
-    assert.match(t.text(),/未取得同版本、已核验的恢复点/);
+    assert.match(t.text(),/没有可用的同版本恢复点/);
     t.click('取消');
     assert.equal(t.u.get('unrelated'),'x');
     t.check();

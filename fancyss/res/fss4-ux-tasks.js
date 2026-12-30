@@ -68,7 +68,7 @@
         function unknown(){
             busy=false;
             u.render();
-            u.toast('结果尚未核实，请在记录与回退中查询原任务。');
+            u.toast('请在记录与回退中查询原任务。');
         }
         function finish(task,text) {
             if (!pending || task.id!==pending.id) return;
@@ -190,7 +190,7 @@
                 u.line('仍保留 '+left.length+' 项',left.map(function(i){return i.label;}).join('、') || '没有其他草稿'),
                 u.note('仅处理主方案。加载使用已保存的上游与分组，不包含其他参数，不重启整个插件。'),
                 !check.ok?u.note(check.message,'warn'):null,
-                !ev.canWriteDns ? u.note(pending?'有未核实的任务，请先查询。':'仅预览 · 未获得可验证的主方案写入权限。','warn') :
+                !ev.canWriteDns ? u.note(pending?'有未核实的任务，请先查询。':'仅预览 · 主方案不可写','warn') :
                     !enabled ? u.note('服务停用，只能保存。') : null),actions);
         };
         function requestId(prefix) {

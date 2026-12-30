@@ -1,0 +1,84 @@
+name: Opt-in dev.40 HND Full SSH prerelease
+
+# One explicit publication ref. A PR, a push to next/4.0, a tag or a
+# build alone must never publish anything. No LTS assets or version manifests.
+on:
+  push:
+    branches: [release/dev40-hnd-full-ssh-273]
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository == 'astralmagic/Fancyss-Horizon' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      run: ${{ steps.candidate.outputs.run }}
+    steps:
+      - id: candidate
+        name: Require the exact reviewed merge and successful integration runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/273" |
+            jq -e --arg sha "$GITHUB_SHA" '.merged and .base.ref=="next/4.0" and
+              .head.ref=="feat/4.0-124-rule-target-dev40" and .merge_commit_sha==$sha'
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/next/4.0" |
+            jq -e --arg sha "$GITHUB_SHA" '.object.sha==$sha'
+          for workflow in anytls-runtime.yml build-release.yml; do
+            id="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+              -f event=push -f branch=next/4.0 -f head_sha="$GITHUB_SHA" |
+              jq -er --arg sha "$GITHUB_SHA" '.workflow_runs | max_by(.id) |
+                select(.head_sha==$sha and .head_branch=="next/4.0" and .event=="push" and .conclusion=="success") | .id')"
+            [[ "$id" =~ ^[0-9]+$ ]]
+          done
+          echo "run=$id" >> "$GITHUB_OUTPUT"
+
+  prerelease:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.verify.outputs.run }}
+          name: fancyss-4.0.0-dev.40-hnd-full-ssh
+          path: kit
+      - name: Publish only the checked SSH kit, never set latest
+        working-directory: kit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ needs.verify.outputs.run }}
+        run: |
+          set -euo pipefail
+          tag=beta-4.0.0-dev.40-hnd-full-m4
+          test "$(ls -A | sort)" = "$(printf '%s\n' README.md SHA256SUMS fancyss_hnd_full.tar.gz upgrade-hnd-full.sh | sort)"
+          sha256sum fancyss_hnd_full.tar.gz upgrade-hnd-full.sh README.md | cmp - SHA256SUMS
+          grep -Fx 'version=4.0.0-dev.40' upgrade-hnd-full.sh
+          grep -Fx 'old=4.0.0-dev.39' upgrade-hnd-full.sh
+          grep -Fx "archive_hash=$(sha256sum fancyss_hnd_full.tar.gz | cut -d' ' -f1)" upgrade-hnd-full.sh
+          test "$(tar -xOf fancyss_hnd_full.tar.gz shadowsocks/ss/version)" = 4.0.0-dev.40
+          {
+            echo '仅供已安装 dev.39 的 HND Full 备用设备通过 SSH 升级。请保留备份、旧包和本地管理通道。安装和应用分流时网络会短暂中断。'
+            echo
+            echo '支持逐项确认已启用分流规则的节点出口，并核对运行路由。精简工作台文案，补充运行采样和断线查单。实机验收仍在进行。'
+            echo
+            echo "来源 https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+            echo "验证 https://github.com/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
+            echo
+            sed 's/^/    /' SHA256SUMS
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --notes-file "$RUNNER_TEMP/notes.md" \
+            --title 'Fancyss Horizon 4.0.0-dev.40 · HND Full SSH Beta' \
+            fancyss_hnd_full.tar.gz upgrade-hnd-full.sh SHA256SUMS README.md
