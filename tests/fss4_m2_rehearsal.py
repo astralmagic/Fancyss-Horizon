@@ -16,11 +16,17 @@ CASES = ('RESTORE-104', 'NODE-86-96-99', 'TASK-97-105', 'XP-07', 'XP-08', 'WB-10
 require = intake.builds.require
 
 
-def resources(archive, dest):
-    # No extractall or arbitrary archive paths. Match before running any packaged module.
+def module_sources():
+    """Source inventory shared by M2, M3 and the independent M4 evidence checks."""
     source = ROOT / 'fancyss' / 'res'
     wanted = {p.name: p for p in source.glob('fss4-*.js')}
     wanted['shunt_manifest.json.js'] = source / 'shunt_manifest.json.js'
+    return wanted
+
+
+def resources(archive, dest):
+    # No extractall or arbitrary archive paths. Match before running any packaged module.
+    wanted = module_sources()
     with tarfile.open(archive, 'r:gz') as tar:
         seen = set()
         for member in tar:

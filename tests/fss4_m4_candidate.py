@@ -56,9 +56,10 @@ def check_source(candidate, source, browser):
 def check_replays(packages, candidate, rows):
     match(m1.read(packages / 'm1-intake.json'), m1.template(candidate), 'M1 intake')
     match(m1.read(packages / 'm1-comparison.json'), list(m1.samples(candidate)), 'M1 pairs')
+    module_count = len(m2.module_sources())
     for name, module in [('m2', m2), ('m3', m3)]:
         ids = [r['id'] for r in rows if r['issue'] in module.ISSUES or r['id'] in module.XP]
-        result = dict(matchedModules=34, passedBySchema={s: list(module.CASES) for s in ('1', '2')})
+        result = dict(matchedModules=module_count, passedBySchema={s: list(module.CASES) for s in ('1', '2')})
         if module is m3:
             result['suites'] = list(m3.SUITES)
         expected = dict(candidate=candidate, mode='offline', publish=False, scopeIds=ids,
@@ -114,10 +115,11 @@ def check_assets(path, assets):
     # Hash the actual members, never extract or execute an archive. The scripts
     # run below are the version-controlled copies after exact digest comparison.
     fixed = {'webs/Module_shadowsocks.asp', 'res/dns_servers.json.js',
-             'res/ss-menu.js', 'res/shunt_manifest.json.js', 'res/fss4-nav.css',
+             'res/ss-menu.js', 'res/fss4-nav.css',
              'res/fss4-ux.css', 'res/fss4-ux-paths.css', 'res/fss4-ux-network.css', 'res/fss4-ux-nodes.css'}
-    js = {'res/' + p.name for p in (ROOT / 'fancyss/res').glob('fss4-*.js')}
-    require(len(js) == 42 and set(assets) == fixed | js, 'browser asset inventory')
+    js = {'res/' + name for name in m2.module_sources()}
+    # Retain an independent inventory check: 42 workbench scripts plus the manifest.
+    require(len(js) == 43 and 'res/shunt_manifest.json.js' in js and set(assets) == fixed | js, 'browser asset inventory')
     expected = dict(assets)
     for script in ('common', 'snapshot'):
         name = 'scripts/ss_fss4_' + script + '.sh'
