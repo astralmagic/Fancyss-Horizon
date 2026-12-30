@@ -532,6 +532,9 @@ fss_shunt_rules_json() {
 }
 
 fss_shunt_sync_identity_shadows() {
+	# Unified references are confirmed in the workspace transaction. Startup
+	# must never bind a missing identity to the current occupant of a number.
+	[ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" != 7:1 ] || return 0
 	local json=""
 	local jq_bin=""
 	local default_target=""
@@ -933,7 +936,7 @@ fss_shunt_get_first_rule_target_id() {
 	json="$(fss_shunt_rules_json_resolved)"
 	jq_bin="$(fss_pick_jq_bin)"
 	[ -n "${jq_bin}" ] || return 1
-	printf '%s' "${json}" | "${jq_bin}" -r '.[]? | select((.enabled // 1 | tostring) != "0") | (.target_node_id // "" | tostring)' 2>/dev/null | while IFS= read -r node_id
+	printf '%s' "${json}" | "${jq_bin}" -r '.[]? | select((.enabled | tostring) | IN("0","false") | not) | (.target_node_id // "" | tostring)' 2>/dev/null | while IFS= read -r node_id
 	do
 		[ -n "${node_id}" ] || continue
 		fss_shunt_target_is_proxy_node "${node_id}" || continue
@@ -953,7 +956,7 @@ fss_shunt_get_active_rule_count() {
 		echo "0"
 		return 0
 	}
-	count="$(printf '%s' "${json}" | "${jq_bin}" -r '[.[]? | select((.enabled // 1 | tostring) != "0") | select((.target_node_id // "" | tostring) != "")] | length' 2>/dev/null)"
+	count="$(printf '%s' "${json}" | "${jq_bin}" -r '[.[]? | select((.enabled | tostring) | IN("0","false") | not) | select((.target_node_id // "" | tostring) != "")] | length' 2>/dev/null)"
 	printf '%s\n' "${count:-0}"
 }
 
@@ -977,13 +980,49 @@ fss_shunt_store_default_node() {
 	ss_basic_shunt_default_node="${node_id}"
 }
 
+# Check the stored identity without invoking the legacy getter that can
+# regenerate and persist it. Remapping an id requires another confirmation.
+fss_shunt_unified_identity_matches() {
+	local id="$1" expected="$2" actual="" blob="" order="" schema="" jq_bin=""
+	case "$id" in ''|0*|*[!0-9]*) return 1 ;; esac
+	[ -n "$expected" ] || return 1
+	schema="$(dbus get fss_data_schema)" || return 1
+	case "$schema" in
+	2)
+		order="$(dbus get fss_node_order)" || return 1
+		case ",$order," in *",$id,"*) ;; *) return 1 ;; esac
+		blob="$(dbus get "fss_node_$id")" || return 1
+		jq_bin="$(fss_pick_jq_bin)" || return 1
+		actual="$(printf '%s' "$blob" | "$jq_bin" -eRr --arg id "$id" '
+			@base64d | fromjson | select((._id|tostring)==$id and (._schema|tostring)=="2") |
+			(._identity // .identity) | select(type=="string" and length>0)' 2>/dev/null)" || return 1
+		;;
+	1|"")
+		actual="$(dbus get "ssconf_basic__identity_$id")"
+		[ -n "$actual" ] || actual="$(dbus get "ssconf_basic_identity_$id")"
+		;;
+	*) return 1 ;;
+	esac
+	[ "$actual" = "$expected" ]
+}
+
 fss_shunt_get_configured_default_target() {
 	local target="${ss_basic_shunt_default_node}"
 	local target_identity=""
 	local mapped=""
 
 	[ -n "${target}" ] || target="$(dbus get ${FSS_SHUNT_DEFAULT_NODE_DBUS_KEY})"
-	target_identity="$(dbus get ${FSS_SHUNT_DEFAULT_NODE_IDENTITY_DBUS_KEY})"
+	target_identity="$(dbus get ${FSS_SHUNT_DEFAULT_NODE_IDENTITY_DBUS_KEY})" ||
+		[ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" != 7:1 ] || return 1
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		if [ "$target" = DIRECT ]; then
+			[ -z "$target_identity" ] || return 1
+		else
+			fss_shunt_unified_identity_matches "$target" "$target_identity" || return 1
+		fi
+		printf '%s\n' "$target"
+		return 0
+	fi
 	[ -n "${target}${target_identity}" ] || return 1
 	if fss_shunt_target_is_direct "${target}"; then
 		echo "${FSS_SHUNT_DIRECT_TARGET}"
@@ -1007,6 +1046,17 @@ fss_shunt_get_effective_default_target() {
 	local target="$1"
 	local rule_count=0
 
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		target="$(fss_shunt_get_configured_default_target)" || return 1
+		[ -z "$1" ] || [ "$1" = "$target" ] || return 1
+		if [ "$target" = DIRECT ]; then
+			[ "$(fss_shunt_get_active_rule_count)" -gt 0 ] || return 1
+		else
+			fss_shunt_target_is_proxy_node "$target" || return 1
+		fi
+		printf '%s\n' "$target"
+		return 0
+	fi
 	[ -n "${target}" ] || target="$(fss_shunt_get_configured_default_target 2>/dev/null)"
 	if fss_shunt_target_is_direct "${target}"; then
 		rule_count="$(fss_shunt_get_active_rule_count)"
@@ -1036,9 +1086,23 @@ fss_shunt_get_effective_default_spec() {
 		return 0
 	fi
 	dialer_id="${ss_basic_shunt_default_dialer_node:-}"
-	[ -n "${dialer_id}" ] || dialer_id="$(dbus get "${FSS_SHUNT_DEFAULT_DIALER_NODE_DBUS_KEY}" 2>/dev/null)"
+	[ -n "${dialer_id}" ] || dialer_id="$(dbus get "${FSS_SHUNT_DEFAULT_DIALER_NODE_DBUS_KEY}" 2>/dev/null)" ||
+		[ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" != 7:1 ] || return 1
 	dialer_identity="${ss_basic_shunt_default_dialer_node_identity:-}"
-	[ -n "${dialer_identity}" ] || dialer_identity="$(dbus get "${FSS_SHUNT_DEFAULT_DIALER_NODE_IDENTITY_DBUS_KEY}" 2>/dev/null)"
+	[ -n "${dialer_identity}" ] || dialer_identity="$(dbus get "${FSS_SHUNT_DEFAULT_DIALER_NODE_IDENTITY_DBUS_KEY}" 2>/dev/null)" ||
+		[ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" != 7:1 ] || return 1
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		case "$dialer_id" in
+		""|NONE) [ -z "$dialer_identity" ] || return 1 ;;
+		*)
+			[ "$dialer_id" != "$target" ] || return 1
+			fss_shunt_unified_identity_matches "$dialer_id" "$dialer_identity" || return 1
+			[ "$(fss_shunt_resolve_dialer_override "$dialer_id" "")" = "$dialer_id" ] || return 1
+			;;
+		esac
+		fss_shunt_spec_make "$target" "$dialer_id"
+		return $?
+	fi
 	dialer_ov="$(fss_shunt_resolve_dialer_override "${dialer_id}" "${dialer_identity}")"
 	fss_shunt_spec_make "${target}" "${dialer_ov}"
 }
@@ -1063,6 +1127,18 @@ fss_shunt_resolve_default_node_id() {
 	local node_id="$1"
 	FSS_SHUNT_DEFAULT_NODE_ID_PICK=""
 
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		node_id="$(fss_shunt_get_effective_default_target)" || return 1
+		# ss_base needs a concrete runtime environment even for DIRECT.
+		# Only an existing rule destination may provide it. It is never
+		# selected for SOCKS, DNS, a probe or traffic outside the rules.
+		if [ "$node_id" = DIRECT ]; then
+			node_id="$(fss_shunt_get_first_rule_target_id)" || return 1
+			[ -n "$node_id" ] || return 1
+		fi
+		FSS_SHUNT_DEFAULT_NODE_ID_PICK="$node_id"
+		return 0
+	fi
 	[ -n "${node_id}" ] || node_id="$(fss_shunt_get_current_node_id 2>/dev/null)"
 	if [ -n "${node_id}" ] && fss_shunt_target_is_proxy_node "${node_id}"; then
 		FSS_SHUNT_DEFAULT_NODE_ID_PICK="${node_id}"
@@ -1645,6 +1721,7 @@ fss_shunt_prepare_runtime() {
 }
 
 fss_shunt_emit_dns_relay_route_rule() {
+	local outbound_tag="${2:-proxy$1}"
 	local first=1
 	local relay_port=""
 	local sep="$(printf '\037')"
@@ -1665,7 +1742,7 @@ fss_shunt_emit_dns_relay_route_rule() {
 	$(iter_dns_udp_relay_targets)
 EOF2
 	[ -n "${tags}" ] || return 0
-	printf '        {"type":"field","ruleTag":"fss_in_dns_udp","inboundTag":[%s],"outboundTag":"proxy%s"}' "${tags}" "$1"
+	printf '        {"type":"field","ruleTag":"fss_in_dns_udp","inboundTag":[%s],"outboundTag":"%s"}' "${tags}" "${outbound_tag}"
 }
 
 fss_shunt_get_ipv6_outbound_mode() {
@@ -1920,6 +1997,21 @@ fss_shunt_emit_status_probe_route_rule() {
 	# LAN PREROUTING lands on the ingress interface. Never reserve a hostname.
 	[ "${ss_basic_proxy_ipv6:-0}" = "1" ] || return 0
 	local probe='"network":"tcp","localIP":["127.0.0.1","::1"],"attrs":{":method":"^HEAD$","user-agent":"^status-tool/"}'
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		# Dedicated probes precede all user rules, including IPv6 rules.
+		# Never report a direct path as successful proxy connectivity.
+		[ "$ipv6_only" != 1 ] || return 0
+		local tag="${3:-reject}" tag6=""
+		printf '        {"type":"field","ruleTag":"fss_in_status_probe","inboundTag":["tproxy-in"],%s,"outboundTag":"%s"}' "$probe" "$tag"
+		fss_shunt_needs_ipv6_inbound || return 0
+		case "$(fss_shunt_get_ipv6_outbound_mode)" in
+		follow) tag6="$tag" ;;
+		node) tag6="$(fss_shunt_global_ipv6_outbound_tag)" ;;
+		*) tag6=reject ;;
+		esac
+		printf ',\n        {"type":"field","ruleTag":"fss_in_status_probe_v6","inboundTag":["tproxy-in-v6"],%s,"outboundTag":"%s"}' "$probe" "${tag6:-reject}"
+		return 0
+	fi
 	if [ "${ipv6_only}" != "1" ]; then
 		printf '        {"type":"field","ruleTag":"fss_in_status_probe","inboundTag":["tproxy-in"],%s,"outboundTag":"proxy%s"}' "${probe}" "${current_id}"
 		# Keep explicit per-rule IPv6 policies ahead of the global IPv6 probe.
@@ -1967,7 +2059,15 @@ fss_shunt_emit_webrtc_route_rule() {
 		inbound_tags='["tproxy-in-v6"]'
 	fi
 	target_id="$(fss_shunt_get_webrtc_proxy_target 2>/dev/null)"
-	if [ -n "${target_id}" ]; then
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		if [ -z "${ss_basic_block_webrtc_node:-}" ]; then
+			outbound_tag="${3:-reject}"
+		elif [ -n "$target_id" ] && [ -s "${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}/${target_id}_outbounds.json" ]; then
+			outbound_tag="proxy${target_id}"
+		else
+			outbound_tag=reject
+		fi
+	elif [ -n "${target_id}" ]; then
 		runtime_out="${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}/${target_id}_outbounds.json"
 		if [ ! -s "${runtime_out}" ]; then
 			fss_shunt_log "⚠️WebRTC转发节点[${target_id}]出站配置不可用，已回退至当前主节点[${current_id}]。"
@@ -1976,7 +2076,7 @@ fss_shunt_emit_webrtc_route_rule() {
 	else
 		target_id="${current_id}"
 	fi
-	outbound_tag="proxy${target_id}"
+	[ -n "$outbound_tag" ] || outbound_tag="proxy${target_id}"
 	if [ "${ss_basic_block_webrtc_ports}" = "all" ]; then
 		printf '      {"type":"field","ruleTag":"%s","inboundTag":%s,"network":"udp","outboundTag":"%s"}' "${rule_tag}" "${inbound_tags}" "${outbound_tag}"
 	else
@@ -3087,6 +3187,9 @@ fss_shunt_build_xray_config() {
 	[ -n "${current_id}" ] || return 1
 	fss_shunt_mode_selected || return 1
 	build_started="$(date +%s)"
+	if [ "${ss_basic_shunt_unified:-0}" = 1 ]; then
+		current_id="$(fss_shunt_get_default_node_id)" || return 1
+	fi
 	fss_shunt_validate_current_node "${current_id}" || return 1
 	fss_shunt_prepare_runtime || return 1
 	fss_shunt_prepare_outbound_cache "${current_id}" || return 1
@@ -3099,8 +3202,16 @@ fss_shunt_build_xray_config() {
 	if fss_shunt_target_is_direct "${default_target}"; then
 		default_outbound_tag="direct"
 	else
+		if [ "${ss_basic_shunt_unified:-0}" = 1 ]; then
+			[ "${default_target%%:*}" = "$current_id" ] &&
+				[ -s "${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}/$(fss_shunt_spec_file_key "$default_target")_outbounds.json" ] || return 1
+		fi
 		[ -n "${default_target}" ] || default_target="${current_id}"
 		default_outbound_tag="$(fss_shunt_target_outbound_tag "${default_target}")"
+	fi
+	if [ "${ss_basic_shunt_unified:-0}" = 1 ]; then
+		current_tag="$default_outbound_tag"
+		[ "$current_tag" != direct ] || current_tag=reject
 	fi
 
 	cat > "${tmp_file}" <<-EOF2
@@ -3207,19 +3318,24 @@ EOF2
 	      {"type":"field","ruleTag":"fss_in_socks","inboundTag":["socks-in"],"outboundTag":"${current_tag}"},
 	      {"type":"field","inboundTag":["api-in"],"outboundTag":"api"}
 EOF2
-	dns_rule="$(fss_shunt_emit_dns_relay_route_rule "${current_id}")"
+	dns_rule="$(fss_shunt_emit_dns_relay_route_rule "${current_id}" "$current_tag")"
 	if [ -n "${dns_rule}" ]; then
 		printf ',\n%s\n' "${dns_rule}" >> "${tmp_file}"
 	fi
-	status_rule="$(fss_shunt_emit_status_probe_route_rule "${current_id}")"
+	status_rule="$(fss_shunt_emit_status_probe_route_rule "${current_id}" 0 "$current_tag")"
 	if [ -n "${status_rule}" ]; then
 		printf ',\n%s\n' "${status_rule}" >> "${tmp_file}"
 	fi
-	webrtc_rule="$(fss_shunt_emit_webrtc_route_rule "${current_id}")"
+	webrtc_rule="$(fss_shunt_emit_webrtc_route_rule "${current_id}" 0 "$current_tag")"
 	if [ -n "${webrtc_rule}" ]; then
 		printf ',\n%s\n' "${webrtc_rule}" >> "${tmp_file}"
 	fi
 	fss_shunt_emit_routing_rules_json > "${route_rules_file}" 2>/dev/null
+	if [ "${ss_basic_shunt_unified:-0}" = 1 ] && [ "$default_outbound_tag" = direct ] &&
+		[ ! -s "$route_rules_file" ]; then
+		rm -f "$tmp_file" "$route_rules_file"
+		return 1
+	fi
 	if [ -s "${route_rules_file}" ]; then
 		printf ',\n' >> "${tmp_file}"
 		cat "${route_rules_file}" >> "${tmp_file}"
@@ -3230,7 +3346,7 @@ EOF2
 		if [ -n "${status_rule}" ]; then
 			printf ',\n%s\n' "${status_rule}" >> "${tmp_file}"
 		fi
-		webrtc_rule="$(fss_shunt_emit_webrtc_route_rule "${current_id}" 1)"
+		webrtc_rule="$(fss_shunt_emit_webrtc_route_rule "${current_id}" 1 "$current_tag")"
 		if [ -n "${webrtc_rule}" ]; then
 			printf ',\n%s\n' "${webrtc_rule}" >> "${tmp_file}"
 		fi

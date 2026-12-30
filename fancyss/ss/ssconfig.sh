@@ -8465,7 +8465,9 @@ creat_shunt_json() {
 	local shunt_config="/koolshare/ss/xray.json"
 
 	current_id="$(fss_shunt_get_default_node_id)"
-	[ -n "${current_id}" ] || current_id="${ssconf_basic_node}"
+	if [ "${ss_basic_shunt_unified:-0}" != 1 ]; then
+		[ -n "${current_id}" ] || current_id="${ssconf_basic_node}"
+	fi
 	echo_date "创建xray分流配置文件到${shunt_config}"
 	rm -f /koolshare/ss/start-obfs.sh >/dev/null 2>&1
 	rm -f "${shunt_config}"
@@ -13169,6 +13171,9 @@ detect_ip(){
 	elif [ "${METHOD}" == "1" ];then
 		# 检测代理ip
 		local SOCKS5_OPEN=$(fss_socks5_open_bin 2>/dev/null)
+		if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+			[ -n "$SOCKS5_OPEN" ] && [ "${ss_basic_shunt_default_node:-DIRECT}" != DIRECT ] || return 1
+		fi
 		if [ -n "${SOCKS5_OPEN}" ];then
 			local IP=$(run curl-fancyss ${CURL_IP_FLAG} -s -x socks5h://127.0.0.1:23456 -m ${TIMEOUT} ${SUBJECT} 2>&1 | grep -v "Terminated")
 		else
@@ -13181,6 +13186,11 @@ detect_ip(){
 }
 
 check_frn_public_ip(){
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ] &&
+		[ "${ss_basic_shunt_default_node:-DIRECT}" = DIRECT ]; then
+		echo_date "未命中出口为直连，代理出口检测不可用。"
+		return 0
+	fi
 	echo_date "开始代理出口ip检测..."
 
 	local SOCKS5_OPEN=$(fss_socks5_open_bin 2>/dev/null)
@@ -15215,6 +15225,12 @@ reload_node_only() {
 
 # Run under koolss.lock. Configuration generation reads the candidate locally until recovery succeeds.
 failover_switch() {
+	# The legacy switch commits two independent references and cannot
+	# represent a confirmed unified route. Keep this path notification-only.
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		echo_date "[failover] 统一出口已启用，跳过旧版自动切换。"
+		return 1
+	fi
 	local reason="$1" previous="$2" target="$3"
 	local next_rule_ts="" actual_node=""
 	local FSS_FAILOVER_TARGET_NODE="" default_spec=""
