@@ -7,6 +7,21 @@ const UX=require('../fancyss/res/fss4-ux');
 for(const name of ['tasks','fields','tools','network']){
     vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-'+name),'utf8'),{window:{Fss4UX:UX}});
 }
+async function readStatus(env) {
+    const transport=require('../fancyss/res/fss4-transport'),overview=require('../fancyss/res/fss4-overview');
+    env.env.FSS4_TEST_ROOT=env.dir;
+    const files=fs.readdirSync(env.txn+'/sessions').sort();
+    const before=env.dbusSets(), reloads=env.reloads();
+    const raw=await transport.observe('runtime-read',[],{httpPost:env.httpPost});
+    assert.ok(raw && raw.writes===0);
+    assert.deepEqual(fs.readdirSync(env.txn+'/sessions').sort(),files);
+    assert.deepEqual(env.dbusSets(),before);assert.deepEqual(env.reloads(),reloads);
+    const view=overview.runtimeReadback(raw);
+    assert.ok(view);
+    if (raw.dnsReceipt) assert.deepEqual(Object.keys(raw.dnsReceipt).sort(),
+        ['loadedPlan','loadedRevision','savedPlan','savedRevision']);
+    return view.dnsReceipt;
+}
 async function until(check){
     const start=Date.now();
     while(!check()){
@@ -74,6 +89,7 @@ async function run(){
     assert.deepEqual(env.reloads(),[]);
     assert.equal(u.evidence().savedRevision,1);
     assert.equal(u.evidence().loadedRevision,null);
+    assert.equal(await readStatus(env),undefined);
     assert.equal(u.saved('ss_basic_dns_plan'),'2');
     assert.equal(u.items().length,2);
     assert.equal(storage.size,0);
@@ -90,6 +106,12 @@ async function run(){
     assert.deepEqual(env.dbusSets(),['set ss_basic_dns_plan=2']);
     assert.equal(env.reloads().length,1);
     assert.equal(storage.size,0);
+    assert.deepEqual(await readStatus(env),{savedPlan:'2',loadedPlan:'2',savedRevision:1,loadedRevision:1});
+    env.env.FSS4_WAN_EPOCH='5';
+    assert.equal(await readStatus(env),undefined);
+    env.env.FSS4_WAN_EPOCH='4';
+    fs.writeFileSync(env.txn+'/guard.json','{"state":"active"}');
+    assert.equal(await readStatus(env),undefined);
     const once=fixture('ux_direct_apply');
     await until(()=>once.u.evidence().canWriteDns);
     once.select('ss_basic_dns_plan','2');

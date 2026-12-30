@@ -132,13 +132,13 @@
 				}
 			}));
 			return u.stack(
-				u.top('DNS 方案', '切换主方案会保留另一套参数。测试只使用已加载设置。',
+				u.top('DNS 方案', '切换方案会保留两套参数',
 					u.btn('仅保存 / 仅应用 DNS', function() { u.dnsReview(); }, 'sm link')),
-				block(line('选择 DNS 主方案', current !== base ? '草稿与已保存不同' : '参数单独保留',
+				block(line('选择 DNS 主方案', current !== base ? '未保存' : '',
 					u.select(selected, current, selectPlan, field(PLAN, '选择 DNS 主方案', {disabled:invalid}))),
 					e('div', {class:'ux-net-status','aria-live':'polite'},
-						'草稿 ' + planName(current), ' · 已保存' + revision(ev.savedRevision) + ' ' + planName(base),
-						ev.dnsPlan ? ' · 已加载' + revision(ev.loadedRevision) + ' ' + planName(String(ev.dnsPlan)) : ' · 加载待核实')),
+						current !== base ? '草稿 ' + planName(current) + ' · ' : '', '已保存' + revision(ev.savedRevision) + ' ' + planName(base),
+						ev.dnsPlan ? ' · 已加载' + revision(ev.loadedRevision) + ' ' + planName(String(ev.dnsPlan)) : ' · 暂无加载回执')),
 				invalid ? u.note('无法识别已保存的主方案，已保留原值。请核对配置。','warn') : null,
 				block(plans.map(function(item) { return selectionRow(item, current); })),
 				block(option('ss_basic_node_ipv4_only','节点域名仅解析 IPv4',

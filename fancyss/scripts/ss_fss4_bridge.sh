@@ -4256,6 +4256,26 @@ fss4_br_send_http_b64() {
 	fi
 }
 
+# Project only an existing verified receipt. Unlike transport.probe, a dashboard
+# refresh must not initialize the transaction store or issue/prune sessions.
+fss4_br_observed_dns() (
+	txn="$(fss4_br_resolve_safe_path "$(fss4_br_txn_dir)")" || exit 1
+	fss4_br_check_dir_path "$txn" 0 || exit 1
+	[ -f "$txn/real-state.json" ] && [ -f "$txn/dns-runtime.json" ] || exit 1
+	[ ! -e "$txn/inflight.json" ] && [ ! -L "$txn/inflight.json" ] || exit 1
+	fss4_br_read_live_state "$FSS4_BR_WORK/observed-dns.json" "$txn" || exit 1
+	fss4_br_guard_blocks "$txn" && exit 1
+	[ ! -e "$txn/inflight.json" ] && [ ! -L "$txn/inflight.json" ] || exit 1
+	"$FSS4_BR_JQ" -ce '
+		select(.serviceEnabled == true and .guardState == "unchanged" and .externalDrift == false
+			and .runtimeEvidence.verified == true and .loadedRevision != null
+			and .loadedDns == .runtimeEvidence.dnsPlan and .loadedRevision == .runtimeEvidence.loadedRevision
+			and (.savedRevision | type == "number" and floor == . and . <= 9007199254740991)
+			and .loadedRevision <= .savedRevision and (.loadedRevision != .savedRevision or .loadedDns == .dnsBefore))
+		| {savedRevision,loadedRevision,savedPlan:.dnsBefore,loadedPlan:.loadedDns}
+	' "$FSS4_BR_WORK/observed-dns.json"
+) 2>/dev/null
+
 # Fixed read-only commands. Never forward free text or a browser-selected URL.
 fss4_br_observation() (
 	FSS4_BR_WORK="$1"
@@ -4268,7 +4288,12 @@ fss4_br_observation() (
 		runtime-read)
 			[ "$#" = 1 ] || exit 1
 			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_status_read.sh" || exit 1
-			fss4_runtime_read "$FSS4_BR_JQ" "$FSS4_BR_WORK"
+			fss4_runtime_read "$FSS4_BR_JQ" "$FSS4_BR_WORK" > "$FSS4_BR_WORK/xray-read.json" || exit 1
+			if dns="$(fss4_br_observed_dns)" && [ -n "$dns" ]; then
+				"$FSS4_BR_JQ" -c --argjson dns "$dns" '. + {dnsReceipt:$dns}' "$FSS4_BR_WORK/xray-read.json"
+			else
+				cat "$FSS4_BR_WORK/xray-read.json"
+			fi
 			;;
 		router-control)
 			[ "$#" = 1 ] || exit 1

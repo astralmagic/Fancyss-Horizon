@@ -13,7 +13,7 @@
         function muted(text) { return el('span', {class: 'sub'}, text); }
         function taskLink() { return u.link('记录与回退', 'main'); }
         function safeVersion(value) {
-            return /^[a-zA-Z0-9.+_ -]{1,64}$/.test(String(value || '')) ? String(value) : '未知';
+            return /^[a-zA-Z0-9.+_ -]{1,64}$/.test(String(value || '')) ? String(value) : '未读取';
         }
         function listTitle(kind) {
             var item = resources.filter(function (r) { return r[0] === kind; })[0];
@@ -40,11 +40,18 @@
             var legacy = w.fss4_legacy_rule_stats || {};
             return u.saved(key, legacy[key] == null ? fallback : legacy[key]);
         }
-        function ruleSize(kind) {
-            if (kind === 'chnroute') {
-                return count(resourceStats('chnroute_numbers', w.chnl)) + ' 段 · ' + count(resourceStats('chnroute_ips', w.chnn)) + ' 个 IP';
+        function ruleInfo(kind) {
+            var parts = [], version = safeVersion(resourceStats('update_' + kind));
+            if (version !== '未读取') parts.push(version);
+            function add(key, fallback, unit) {
+                var amount = count(resourceStats(key, fallback));
+                if (amount !== '未知') parts.push(amount + unit);
             }
-            return count(resourceStats(kind + '_numbers', kind === 'gfwlist' ? w.gfwl : w.cdnn)) + ' 条域名';
+            if (kind === 'chnroute') {
+                add('chnroute_numbers', w.chnl, ' 段');
+                add('chnroute_ips', w.chnn, ' 个 IP');
+            } else add(kind + '_numbers', kind === 'gfwlist' ? w.gfwl : w.cdnn, ' 条域名');
+            return parts.length ? parts.join(' · ') : '暂无统计';
         }
         function impacts() {
             var model = S.pathModel ? S.pathModel() : null;
@@ -68,7 +75,7 @@
                 var version = safeVersion(u.saved(key, ''));
                 return stack(row(el('b', {}, name + ' · ' + version),
                     btn(title, function () { updatePreview(title, source, version, arch); }, 'ghost', fieldId(field))),
-                row(muted(source + ' · ' + arch + ' · 可更新版本待核实'),
+                row(muted(source + (arch === '未读取' ? '' : ' · ' + arch)),
                     el('a', {class: 'ghost', href: url, target: '_blank', rel: 'noopener noreferrer'}, '变更记录 ↗')));
             }
             var scheduleKeys = ['ss_basic_rule_update', 'ss_basic_rule_update_time'];
@@ -109,9 +116,8 @@
                     'https://github.com/XTLS/Xray-core/releases', 'xray_binary_update', '更新 Xray'))),
                 row(heading('规则数据'), btn('查看影响', function () { detached('更新影响', impacts()); }, 'sm link')),
                 box(resources.map(function (r) {
-                    return line(r[1], safeVersion(resourceStats('update_' + r[0])) + ' · ' + ruleSize(r[0]));
-                }), line('分流资源', digest ? '随包更新 · ' + safeVersion(u.saved('ss_basic_version_local', '')) + ' · ' + bundledInfo.items.length + ' 组 · 清单摘要 ' + digest + '…' : '随包更新 · 暂无清单'),
-                    line('可获取版本 / 已下载 / 已核验 / 已加载', '均待独立核实')),
+                    return line(r[1], ruleInfo(r[0]));
+                }), line('分流资源', digest ? '随包更新 · ' + safeVersion(u.saved('ss_basic_version_local', '')) + ' · ' + bundledInfo.items.length + ' 组 · 清单摘要 ' + digest + '…' : '随包更新 · 暂无清单')),
                 u.form('update'),
                 invalid ? u.note('请选择 0–23 时和至少一种更新资源，或关闭自动更新。', 'warn') : null,
                 u.tools(btn('保存规则更新计划', planPreview, 'ghost', Object.assign(fieldId('updatelist(1)'), {disabled: invalid})),
@@ -135,8 +141,8 @@
         function summary(p) {
             var v = p.validation, n = p.next;
             return stack(line('计划预览', v.ok ? n.humanSchedule : '时间待修正'),
-                line('路由器时区', n.tzKnown ? n.routerTimezone : '未知 · 未使用本机时区代替'),
-                line('下一次执行', !v.ok ? '待修正' : !n.enabled ? '不执行' : n.nextRun ? n.nextRun.formatted : '时间待核实'),
+                line('路由器时区', n.tzKnown ? n.routerTimezone : '未读取路由器时区'),
+                line('下一次执行', !v.ok ? '待修正' : !n.enabled ? '不执行' : n.nextRun ? n.nextRun.formatted : '暂时无法计算'),
                 v.mode === '3' && Number(p.input.ss_basic_day) > 28 ? u.note('短月没有所选日期时跳过，不提前到月底。') : null,
                 v.errors.map(function (e) { return u.note(e.message, 'warn'); }));
         }
