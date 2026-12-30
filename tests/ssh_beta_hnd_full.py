@@ -20,7 +20,7 @@ with tarfile.open(archive, "r:gz") as payload:
     for m in payload:
         assert (m.name == "shadowsocks" or m.name.startswith("shadowsocks/"))
         assert ".." not in Path(m.name).parts and (m.isdir() or m.isfile())
-    assert payload.extractfile("shadowsocks/ss/version").read().strip() == b"4.0.0-dev.39"
+    assert payload.extractfile("shadowsocks/ss/version").read().strip() == b"4.0.0-dev.40"
     assert payload.extractfile("shadowsocks/.valid").read().strip() == b"hnd"
 
 def executable(path, text):
@@ -36,7 +36,7 @@ def exercise(shell, case):
         for folder in [mock, ks/"webs", ks/"scripts", ks/"ss", ks/"bin", temp]:
             folder.mkdir(parents=True)
         (ks/"scripts/base.sh").touch()
-        (ks/"ss/version").write_text("4.0.0-dev.38\n")
+        (ks/"ss/version").write_text("4.0.0-dev.39\n")
         arch = "hnd_v8" if case=="wrong_arch" else "hnd"
         kind = "lite" if case=="wrong_type" else "full"
         (ks/"webs/Module_shadowsocks.asp").write_text(f'var PKG_ARCH="{arch}"\nvar PKG_TYPE="{kind}"\n')
@@ -104,7 +104,7 @@ exit 1""")
                 if case=="resume_receipt":
                     known = ks/"configs/fancyss/install-v1/latest"
                     known.parent.mkdir(parents=True)
-                    known.write_text("600-12 4.0.0-dev.39 1 hash:boot returned verified restart_returned unchanged\n")
+                    known.write_text("600-12 4.0.0-dev.40 1 hash:boot returned verified restart_returned unchanged\n")
                 if case=="resume_busy":
                     (temp/"fancyss_update.lock").mkdir()
                 if case=="resume":
@@ -116,7 +116,7 @@ sh "$TESTROOT/mock/child" || exit 93
 echo yes >> "$TESTROOT/calls"
 [ "$SCENARIO" != fail ] || exit 7
 [ "$SCENARIO" != lost ] || exit 0
-printf '4.0.0-dev.39\\n' > "$TESTROOT/koolshare/ss/version"
+printf '4.0.0-dev.40\\n' > "$TESTROOT/koolshare/ss/version"
 cp "$TESTROOT/tmp/shadowsocks/ss/ssconfig.sh" "$TESTROOT/koolshare/ss/ssconfig.sh"
 dir="$TESTROOT/koolshare/configs/fancyss/install-v1"
 mkdir -p "$dir"
@@ -124,7 +124,7 @@ service=disabled
 [ "$ENABLED" != 1 ] || service=restart_returned
 sum=040dedb3283d32a52a244768499f40e5
 [ "$SCENARIO" != wrong_receipt ] || sum=deadbeef
-printf '600-12 4.0.0-dev.39 %s %s:abcd returned verified %s unchanged\\n' "$ENABLED" "$sum" "$service" > "$dir/latest"
+printf '600-12 4.0.0-dev.40 %s %s:abcd returned verified %s unchanged\\n' "$ENABLED" "$sum" "$service" > "$dir/latest"
 """)
         local = archive
         if case=="corrupt":
@@ -142,7 +142,7 @@ printf '600-12 4.0.0-dev.39 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
             last.parent.mkdir(parents=True)
             task = "600-12" if case == "stale" else "400-10"
             state = "pending" if case == "unverified" else "verified"
-            old = "4.0.0-dev.37" if case == "mismatched_version" else "4.0.0-dev.38"
+            old = "4.0.0-dev.37" if case == "mismatched_version" else "4.0.0-dev.39"
             last.write_text(f"{task} {old} 1 hash:boot returned {state} restart_returned unchanged\n")
         # Map absolute fixture paths before inserting the temp directory prefix.
         target = src.replace("/tmp", "%TEMP%").replace("/koolshare", "%KS%")
