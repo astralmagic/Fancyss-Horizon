@@ -2053,16 +2053,30 @@ fss_shunt_emit_webrtc_route_rule() {
 	[ "${ss_basic_block_webrtc_action}" = "proxy" ] || return 0
 	if [ "${ipv6_only}" = "1" ]; then
 		[ "${ss_basic_block_webrtc_ipv6:-1}" = "1" ] || return 0
-		[ -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ] && fss_shunt_needs_ipv6_inbound || return 0
-		[ "$(fss_shunt_get_ipv6_outbound_mode)" = "follow" ] || return 0
+		if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+			fss_shunt_needs_ipv6_inbound || return 0
+		else
+			[ -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ] && fss_shunt_needs_ipv6_inbound || return 0
+			[ "$(fss_shunt_get_ipv6_outbound_mode)" = "follow" ] || return 0
+		fi
 		rule_tag="fss_webrtc_v6"
 		inbound_tags='["tproxy-in-v6"]'
 	fi
 	target_id="$(fss_shunt_get_webrtc_proxy_target 2>/dev/null)"
 	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
-		if [ -z "${ss_basic_block_webrtc_node:-}" ]; then
+		if [ -z "${ss_basic_block_webrtc_node:-}" ] && [ -z "${ss_basic_block_webrtc_node_identity:-}" ]; then
 			outbound_tag="${3:-reject}"
-		elif [ -n "$target_id" ] && [ -s "${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}/${target_id}_outbounds.json" ]; then
+			if [ "$ipv6_only" = 1 ]; then
+				case "$(fss_shunt_get_ipv6_outbound_mode)" in
+				follow) ;;
+				node) outbound_tag="$(fss_shunt_global_ipv6_outbound_tag)" || outbound_tag=reject ;;
+				*) outbound_tag=reject ;;
+				esac
+			fi
+			# A forwarding request must never leak through a direct fallback.
+			case "$outbound_tag" in proxy*) ;; *) outbound_tag=reject ;; esac
+		elif [ -n "$target_id" ] && [ -s "${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}/${target_id}_outbounds.json" ] &&
+			fss_shunt_unified_identity_matches "$target_id" "${ss_basic_block_webrtc_node_identity:-}"; then
 			outbound_tag="proxy${target_id}"
 		else
 			outbound_tag=reject
@@ -3330,6 +3344,13 @@ EOF2
 	if [ -n "${webrtc_rule}" ]; then
 		printf ',\n%s\n' "${webrtc_rule}" >> "${tmp_file}"
 	fi
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		# Keep the dedicated protection ahead of service matches on both inbounds.
+		webrtc_rule="$(fss_shunt_emit_webrtc_route_rule "${current_id}" 1 "$current_tag")"
+		if [ -n "${webrtc_rule}" ]; then
+			printf ',\n%s\n' "${webrtc_rule}" >> "${tmp_file}"
+		fi
+	fi
 	fss_shunt_emit_routing_rules_json > "${route_rules_file}" 2>/dev/null
 	if [ "${ss_basic_shunt_unified:-0}" = 1 ] && [ "$default_outbound_tag" = direct ] &&
 		[ ! -s "$route_rules_file" ]; then
@@ -3341,7 +3362,7 @@ EOF2
 		cat "${route_rules_file}" >> "${tmp_file}"
 		printf '\n' >> "${tmp_file}"
 	fi
-	if [ -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ]; then
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" != 7:1 ] && [ -s "${FSS_SHUNT_RUNTIME_IPV6_FILE:-}" ]; then
 		status_rule="$(fss_shunt_emit_status_probe_route_rule "${current_id}" 1)"
 		if [ -n "${status_rule}" ]; then
 			printf ',\n%s\n' "${status_rule}" >> "${tmp_file}"
