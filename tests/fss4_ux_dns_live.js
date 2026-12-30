@@ -157,3 +157,11 @@ async function test() {
     console.log('PASS #290 R12 DNS workbench, scoped grant, save/load, evidence failures, conflict and protection');
 }
 test().catch(e=>{console.error(e);process.exitCode=1;});
+
+{
+    const read=require('node:fs').readFileSync;
+    const src=read(require.resolve('../fancyss/scripts/ss_fss4_bridge.sh'),'utf8');
+    const probe=src.slice(src.indexOf('fss4_br_probe() ('),src.indexOf('rm -f "${tok_json}"',src.indexOf('($live[0]) as $s | {',src.indexOf('fss4_br_probe() ('))));
+    assert.match(probe,/--argjson hasDig "\$\{has_dig\}" \\[\r\n]+\s*--argjson hasNs/);
+    assert.match(probe,/dnsclient: \$hasDc,\s*dig: \$hasDig,\s*nslookup: \$hasNs,/);
+}

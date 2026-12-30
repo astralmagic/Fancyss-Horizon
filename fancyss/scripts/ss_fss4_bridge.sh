@@ -2016,10 +2016,10 @@ fss4_br_probe() (
 	fi
 
 	local has_ssconfig="false" has_dnsclient="false" has_nslookup="false" has_listener="false"
-	local ksroot="${KSROOT:-/koolshare}" ssconfig_path=""
-	ssconfig_path="$(fss4_br_ssconfig_path)"
 	local has_dig=false
 	if fss4_which dig >/dev/null 2>&1; then has_dig=true; fi
+	local ksroot="${KSROOT:-/koolshare}" ssconfig_path=""
+	ssconfig_path="$(fss4_br_ssconfig_path)"
 	[ -f "${ssconfig_path}" ] && [ ! -L "${ssconfig_path}" ] && has_ssconfig="true"
 	if [ -x "${ksroot}/bin/dnsclient" ] || fss4_which dnsclient >/dev/null 2>&1; then has_dnsclient="true"; fi
 	if fss4_which nslookup >/dev/null 2>&1; then has_nslookup="true"; fi
@@ -2035,9 +2035,9 @@ fss4_br_probe() (
 		--argjson ttl "${FSS4_BR_TTL_SEC}" \
 		--argjson hasSs "${has_ssconfig}" \
 		--argjson hasDc "${has_dnsclient}" \
+		--argjson hasDig "${has_dig}" \
 		--argjson hasNs "${has_nslookup}" \
 		--argjson hasLs "${has_listener}" '
-		--argjson hasDig "${has_dig}" \
 		($live[0]) as $s | {
 			v: 1,
 			method: "transport.probe",
@@ -2078,9 +2078,9 @@ fss4_br_probe() (
 				tools: {
 					ssconfig: $hasSs,
 					dnsclient: $hasDc,
+					dig: $hasDig,
 					nslookup: $hasNs,
 					listenerCheck: $hasLs
-					dig: $hasDig,
 				}
 			}
 		}
