@@ -29,17 +29,17 @@ body.ux4-host table.content {max-width:100%}
 .ux4 .tag.ok {background:#1c3d39}
 .ux4 .note {padding:10px 12px;border-radius:9px;color:var(--blue);background:#203046;font-size:13px}
 .ux4 .note.warn {color:var(--amber);background:#392f25}
-.ux4 button,.ux4 a.ghost {display:inline-flex;align-items:center;justify-content:center;gap:5px;
+.ux4 button,.ux4 a.ghost,.ux4 a.primary,.ux4 a.danger,.ux4 a.link,.ux4 a.ux-compat {display:inline-flex;align-items:center;justify-content:center;gap:5px;
     min-height:34px;height:auto;width:auto;max-width:100%;font:inherit;line-height:1.35;border:1px solid #3b5064;
     border-radius:8px;background:#203040;color:inherit;padding:7px 12px;cursor:pointer;white-space:normal;
     text-decoration:none;box-shadow:none;flex-shrink:0;transition:background-color .12s}
-.ux4 button:hover,.ux4 a.ghost:hover {background-color:#2b4052}
-.ux4 button.primary {background:#64e2c2;color:#0d332c;border-color:transparent;font-weight:650}
-.ux4 button.primary:hover {background:#8cf0d7}
-.ux4 button.danger {background:#fbaca5;color:#44140e;border-color:transparent}
-.ux4 button.link {border-color:transparent;background:transparent;color:var(--mint)}
-.ux4 button.link:hover {background:#244143}
-.ux4 button.sm {padding:4px 7px;min-height:26px;font-size:12px}
+.ux4 button:hover,.ux4 a.ghost:hover,.ux4 a.ux-compat:hover {background-color:#2b4052}
+.ux4 button.primary,.ux4 a.primary {background:#64e2c2;color:#0d332c;border-color:transparent;font-weight:650}
+.ux4 button.primary:hover,.ux4 a.primary:hover {background:#8cf0d7}
+.ux4 button.danger,.ux4 a.danger {background:#fbaca5;color:#44140e;border-color:transparent}
+.ux4 button.link,.ux4 a.link {border-color:transparent;background:transparent;color:var(--mint)}
+.ux4 button.link:hover,.ux4 a.link:hover {background:#244143}
+.ux4 button.sm,.ux4 a.sm {padding:4px 7px;min-height:26px;font-size:12px}
 .ux4 button:disabled,.ux4 input:disabled,.ux4 select:disabled {opacity:.57;cursor:not-allowed}
 .ux4 :focus-visible {outline:2px solid #a1d5ff;outline-offset:2px}
 .ux4 :is(button,input,select,textarea,[tabindex]) {scroll-margin-block:14px 90px}
@@ -121,11 +121,13 @@ body.ux4-host table.content {max-width:100%}
 }
 .ux4 .ux-glyph {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round;flex:none}
 .ux4 .ux-bar .ux-glyph {width:22px;height:22px}
-.ux4 .ux-power {background:transparent;padding:2px 0;border:none;font-size:13px;min-height:26px}
-.ux4 .ux-track {height:20px;width:34px;padding:3px;display:block;background:#455769;border-radius:16px}
-.ux4 .ux-track:before {content:"";display:block;width:14px;height:14px;border-radius:50%;background:#e6eef4}
-.ux4 .ux-power[aria-pressed=true] .ux-track {background:var(--mint)}
-.ux4 .ux-power[aria-pressed=true] .ux-track:before {background:#0d332c;transform:translateX(14px)}
+.ux4 .ux-status-pill {background:#1d2e3d;border:1px solid #354c60;border-radius:999px;padding:4px 10px;font-size:12px;min-height:26px}
+.ux4 .ux-status-pill.on {border-color:#2e6b5e;background:#163433;color:#c8fff0}
+.ux4 .ux-status-pill.off {border-color:#485766;color:#adc0ce}
+.ux4 .ux-dot {width:8px;height:8px;border-radius:50%;background:#7c93a8;display:inline-block;flex:none}
+.ux4 .ux-status-pill.on .ux-dot {background:var(--mint)}
+.ux4 .ux-banner {padding:10px 18px;background:#392f25;border-bottom:1px solid #6b5336;color:var(--amber);font-size:13px}
+.ux4 .ux-banner .row {gap:10px}
 .ux4 .ux-body>div:not(:last-child) {margin-bottom:12px}
 .ux4 .ux-nav button:focus-visible {outline-offset:-3px}
 .ux4 .ux-body pre {white-space:pre-wrap;max-height:46vh;overflow:auto}

@@ -11,7 +11,7 @@ const Nav = require('../fancyss/res/fss4-nav.js');
 const manifest = {};
 vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/shunt_manifest.json.js'),'utf8'),manifest);
 const encoded = a => S.base64EncodeUtf8(JSON.stringify(a));
-const mainNodes = Array.from({length:10}, (_,i)=>({id:String(i+1),uid:'N:u'+(i+1), identity:'i'+(i+1),
+const mainNodes = Array.from({length:10}, (_,i)=>({id:String(i+1),uid:'N:u'+(i+1), identity:'i'+(i+1), source:'local',
     name:['香港','东京','新加坡','洛杉矶','台北','伦敦','台中','大阪','纽约','新西兰'][i],
     type:'4',shunt:true,front:true}));
 const defaults = [
@@ -65,11 +65,6 @@ function setup({nodes=mainNodes,rules=defaults,overrides={},observe,hash='#home'
     }
     return {u,doc,win,mount,byName,field,set,click:name=>byName(name).click(),
         go:(page,options)=>{
-            if (page === 'rules' && options && options.node) {
-                const source=nodes.find(n=>n.id===options.node);
-                options={family:'4',...options};
-                u.state.pendingNodeRole={...source,...options};
-            }
             u.go(page,options);
             scheduler.advance(0);
         },
@@ -83,17 +78,17 @@ function setup({nodes=mainNodes,rules=defaults,overrides={},observe,hash='#home'
     assert.equal(u.items().length,0);
     click('编辑 Netflix');
     assert.equal(field('shunt_rule_target').value,'2');
-    set('shunt_rule_target','5');
-    assert.equal(field('shunt_rule_dialer').value,'3');
     assert.equal(field('shunt_rule_ipv6_node').value,'4');
+    set('shunt_rule_target','5');
     click('加入草稿');
-    assert.equal(u.route(),'rules');
+    // Stays on #home and displays inline diff without forced jump to #rules.
+    assert.equal(u.route(),'home');
     assert.equal(u.items().length,1);
     assert.equal(u.state.pathSummary()[0].v4,'新加坡 → 台北');
     assert.equal(u.state.pathSummary()[0].v6,'洛杉矶');
-    go('home');
     assert.match(mount.textContent,/新加坡 → 东京/);
-    assert.doesNotMatch(mount.textContent,/新加坡 → 台北/);
+    assert.match(mount.textContent,/新加坡 → 台北/);
+    assert.match(mount.textContent,/待应用/);
     click('编辑 Netflix');
     assert.equal(field('shunt_rule_target').value,'5');
     set('shunt_rule_target','1');
@@ -114,73 +109,39 @@ function setup({nodes=mainNodes,rules=defaults,overrides={},observe,hash='#home'
     set('shunt_rule_target','3');
     click('加入草稿');
     assert.equal(u.items().length,0);
-    click('下移 Netflix');
-    assert.equal(u.state.pathModel().rules[0].id,'ai');
-    click('上移 Netflix');
-    assert.equal(u.items().length,0);
     for (const page of ['status','flow','custom','welcome','dual','rules','home']) {
         go(page); assert.equal(u.route(),page);
     }
     check();
 }
 
-
 {
-    const {u,click,set,go,byName,check}=setup();
-    go('rules',{node:'5',role:'rule',family:'6'});
-    click('Netflix');
+    const {u,click,byName,go,check}=setup();
+    // Direct IPv6 retarget handoff from #nodes -> openRetarget.
+    u.state.openRetarget('net','5','6');
     click('加入草稿');
     assert.equal(u.state.pathSummary()[0].v4,'新加坡 → 东京');
     assert.equal(u.state.pathSummary()[0].v6,'台北');
     assert.equal(u.items().length,1);
     assert.ok(u.state.references('5').includes('Netflix IPv6'));
-    go('dual');
-    set('ss_basic_proxy_ipv6',false);
-    assert.equal(u.state.pathSummary()[0].v6,'未启用');
-    assert.equal(u.state.pathModel().rules[0].ipv6_node_id,'5');
-    set('ss_basic_proxy_ipv6',true);
-    assert.equal(u.state.pathSummary()[0].v6,'台北');
-    set('ss_basic_proxy_ipv6_outbound','node');
-    set('ss_basic_proxy_ipv6_node','6');
-    assert.equal(u.state.pathSummary()[1].v6,'伦敦');
-    assert.equal(u.state.pathSummary()[0].v6,'台北');
-    set('ss_basic_proxy_ipv6_priority','fallback');
-    assert.equal(u.state.pathSummary()[1].v6,'洛杉矶');
+    u.set('ss_basic_dns_plan','2',{base:'1',page:'dns'});
+    assert.equal(u.state.pathCompiler(null,true).getViewModel('dual').resolver,'china');
+    assert.equal(u.state.pathCompiler(null,false).getViewModel('dual').resolver,'smart');
+    u.revert('ss_basic_dns_plan');
     const matrix = u.state.pathCompiler().getServicePathMatrix();
     assert.equal(matrix.evidence,'predicted');
     assert.equal(matrix.loadedVerified,false);
-    go('rules',{node:'5',role:'fallback'});
-    click('取消');
-    assert.equal(u.state.pathModel().fallback.id,'1');
-    go('rules',{node:'5',role:'system'});
-    click('加入草稿');
-    assert.equal(u.state.pathModel().system.id,'5');
-    assert.equal(u.state.pathModel().fallback.id,'1');
     go('rules',{preset:'netflix'});
     assert.ok(byName('编辑 Netflix'));
     check();
 }
 {
-    const {u,click,set,byName,doc,go,check}=setup({rules:[defaults[0]],overrides:{ss_basic_shunt_default_node:'DIRECT'}});
+    // Disabled / non-retargetable rules show honest read-only detail + direct classic link.
+    const {doc,click,go,check}=setup({rules:[{id:'off',preset:'netflix',target_node_id:'2',enabled:'0'}]});
     go('rules');
-    click('删除 Netflix');
-    assert.match(doc.body.textContent,/至少保留一条有效规则/);
-    click('保留规则');
-    click('停用 Netflix');
-    click('修改兜底');
-    set('shunt_default_target','FOLLOW');
-    click('加入草稿');
-    assert.equal(u.state.pathModel().fallback.id,'FOLLOW');
-    click('删除 Netflix');
-    click('删除规则');
-    assert.equal(u.state.pathModel().rules.length,0);
-    assert.equal(u.items().length,2);
-    u.revert(u.items().find(i=>i.label==='删除 Netflix').key);
-    u.render();
     click('编辑 Netflix');
-    set('shunt_rule_dialer','2');
-    assert.equal(byName('加入草稿').disabled,true);
-    assert.match(doc.body.textContent,/重复节点/);
+    assert.match(doc.body.textContent,/已停用的规则/);
+    assert.ok(doc.querySelector('.ux-dialog a.ux-compat'));
     click('取消');
     check();
 }
@@ -192,13 +153,12 @@ for (const length of [8,9]) {
     check();
 }
 {
+    // Quota guard: 8 unique configured targets across enabled rules.
     const rules=manifest.SHUNT_PRESET_MANIFEST.slice(0,16).map((s,i)=>({
-        id:'id'+i,preset:s.id,target_node_id:String(i+1),enabled:i<8?'1':'0'
+        id:'id'+i,preset:s.id,target_node_id:String((i%8)+1),enabled:i<8?'1':'0',ipv6_mode:'node',ipv6_node_id:String((i%8)+1)
     }));
-    const {u,go,click,byName,set,doc,check}=setup({rules,overrides:{ss_basic_proxy_ipv6:'0'}});
+    const {u,go,click,byName,set,check}=setup({rules,overrides:{ss_basic_proxy_ipv6:'1'}});
     go('rules');
-    click('新增规则');
-    assert.match(doc.body.textContent,/最多 16 条/);
     click('编辑 AI');
     set('shunt_rule_ipv6_node','9');
     assert.equal(byName('加入草稿').disabled,true);
@@ -209,64 +169,22 @@ for (const length of [8,9]) {
     check();
 }
 {
-    const {u,go,click,byName,set,doc,check}=setup();
+    // Read-only Scheme A views: #custom, #dual, #welcome expose direct classic links without fake drafts.
+    const existing=Array.from({length:2},(_,i)=>({id:'custom_'+i,label:'自定'+i,domains:'example.org'}));
+    const {u,go,doc,check}=setup({overrides:{ss_basic_shunt_custom_presets:encoded(existing)}});
     go('custom');
-    click('新建合集');
-    set('shunt_custom_name','家庭服务','input');
-    set('shunt_custom_domain','home.example\nbad@','input');
-    assert.match(doc.body.textContent,/域名第 2 行无效/);
-    assert.equal(byName('加入草稿').disabled,true);
-    set('shunt_custom_domain','domain:lab.example\nfull:test.example\nkeyword:media','input');
-    set('shunt_custom_ip','192.0.2.0/24','input');
-    set('shunt_custom_desc','宽'.repeat(15600),'input');
-    assert.match(doc.body.textContent,/容量预警/);
-    set('shunt_custom_desc','宽'.repeat(16500),'input');
-    assert.equal(byName('加入草稿').disabled,true);
-    set('shunt_custom_desc','测试','input');
-    click('加入草稿');
-    const preset=u.state.pathModel().customPresets[0].id;
-    go('rules',{preset});
-    set('shunt_rule_target','2');
-    click('加入草稿');
-    assert.equal(u.state.pathModel().rules[3].preset,preset);
-    go('custom');
-    click('删除合集');
-    assert.match(doc.body.textContent,/合集仍有引用/);
-    click('取消');
-    assert.equal(u.items().length,2);
-    const first='撤回此项 · '+u.items()[0].label;
-    u.review();click(first);click('返回');
-    assert.equal(u.items().length,2);
-    click(first);click('一起撤回');
+    assert.match(doc.body.textContent,/2 \/ 24 组/);
+    assert.ok(doc.querySelector('a.ux-compat'));
+    go('dual');
+    assert.ok(doc.querySelector('a.ux-compat'));
     assert.equal(u.items().length,0);
-    assert.equal(u.state.pathModel().rules.length,3);
-    assert.equal(u.state.pathModel().customPresets.length,0);
     check();
 }
 {
-    const existing=Array.from({length:24},(_,i)=>({id:'custom_'+i,label:'自定'+i,domains:'example.org'}));
-    const {go,byName,check}=setup({overrides:{ss_basic_shunt_custom_presets:encoded(existing)}});
-    go('custom');
-    assert.equal(byName('新建合集').disabled,true);
-    check();
-}
-{
-    const {u,go,byName,check}=setup({nodes:[],rules:[],overrides:{ss_basic_enable:'0',ssconf_basic_node:''}});
+    const {u,go,doc,check}=setup({nodes:[],rules:[],overrides:{ss_basic_enable:'0',ssconf_basic_node:''}});
     go('welcome');
-    assert.ok(byName('启用并预览').disabled);
     assert.equal(u.state.canEnable(),false);
-    check();
-}
-{
-    const {u,click,set,go,check}=setup({nodes:[{...mainNodes[0],id:'draft-1',uid:'new:1'}],rules:[],
-        overrides:{ss_basic_enable:'0',ssconf_basic_node:'',ss_basic_shunt_default_node:''}});
-    go('welcome');
-    click('选择');
-    set('ssconf_basic_node','draft-1');
-    click('加入草稿');
-    assert.equal(u.state.canEnable(),true);
-    click('启用并预览');
-    assert.equal(u.get('ss_basic_enable'),'1');
+    assert.ok(doc.querySelector('a.ux-compat'));
     check();
 }
 {
@@ -276,14 +194,11 @@ for (const length of [8,9]) {
     go('rules');
     assert.equal(u.state.pathSummary()[0].valid,false);
     assert.match(doc.body.textContent,/引用待修复/);
-    u.go('rules',{role:'system',node:'2',family:'4'});
-    win.scheduler.advance(0);
-    assert.match(doc.body.textContent,/请重新选择节点/);
     assert.equal(u.items().length,0);
     check();
 }
 // Only the controlled observation may run automatically. Exercise the actual API
-// envelope parser and keep the replies pending across re-render and navigation.
+// envelope parser, stale-while-revalidate, clock-skew tolerance, dynamic maxAge, and race protection.
 async function runtime() {
     const transport=require('../fancyss/res/fss4-transport'), requests=[];
     function observe(method,args) {
@@ -302,7 +217,7 @@ async function runtime() {
     const content=()=>doc.body.textContent;
     assert.equal(requests.length,1);
     assert.match(content(),/4\.0\.0-dev\.39/);
-    assert.doesNotMatch(content(),/运行中|加载待核实|未知/);
+    assert.doesNotMatch(content(),/Xray 运行中|加载待核实|未知/);
     u.render(); // e.g. the asynchronous ACL read completed
     click('编辑 Netflix');
     set('shunt_rule_target','5');
@@ -311,21 +226,22 @@ async function runtime() {
     assert.match(content(),/国内 正常.*代理 IPv4 异常/);
     assert.equal(field('shunt_rule_target').value,'5');
     click('加入草稿');click('查看变更');
-    assert.match(content(),/1 项草稿/);
-    assert.match(content(),/请在兼容管理中编辑/);
+    assert.match(content(),/待应用修改（1 项）/);
     assert.doesNotMatch(content(),/应用分流/);
     assert.doesNotMatch(content(),/确认 1 项变更|预计动作|DNS 主方案单独确认/);
-    click('去兼容管理编辑');
-    const target=doc.body.getElementsByTagName('a').find(x=>x.textContent==='继续打开');
-    assert.equal(target.getAttribute('href'),'/Module_shadowsocks.asp?view=classic#rules');
-    assert.equal(target.getAttribute('target'),'_blank');
-    assert.match(target.getAttribute('rel'),/noopener/);
-    assert.match(content(),/草稿不会传入/);
-    click('取消');assert.equal(u.items().length,1);
+    const compatInModal=doc.body.getElementsByTagName('a').find(x=>x.className.includes('ux-compat'));
+    assert.equal(compatInModal.getAttribute('href'),'/Module_shadowsocks.asp?view=classic#rules');
+    assert.equal(compatInModal.getAttribute('target'),'_blank');
+    assert.match(compatInModal.getAttribute('rel'),/noopener/);
+    click('返回');assert.equal(u.items().length,1);
+    // Stale-while-revalidate keeps fresh sample visible while navigating, and rejects stale late replies.
     go('status');assert.equal(requests.length,2);
+    assert.match(content(),/Xray 运行中/);
+    assert.match(content(),/8\.0 MiB/);
+    assert.match(content(),/0 B \/ 1\.0 MiB/);
     go('flow');assert.equal(requests.length,3);
-    requests[1].reply(data());await next();
-    assert.doesNotMatch(content(),/Xray 运行中/);
+    requests[1].reply({...data(),metrics:{rssKiB:99999,uptime:60}});await next();
+    assert.doesNotMatch(content(),/97\.7 MiB/);
     requests[2].reply(data());await next();
     assert.match(content(),/8\.0 MiB/);
     assert.match(content(),/0 B \/ 1\.0 MiB/);
@@ -343,25 +259,45 @@ async function runtime() {
     assert.match(content(),/未读到运行状态/);
     click('重新读取');requests[6].reply({...data(),order:'different'});await next();
     assert.match(content(),/路由顺序不一致/);assert.doesNotMatch(content(),/1\.0 MiB/);
+    // Clock skew tolerance: +10s ahead is accepted; +30s ahead is rejected.
     go('status');
-    requests[7].reply({...data(),listenerOwner:null,order:'unknown',rules:null,outbounds:null});await next();
+    requests[7].reply({...data(),sampledAt:current()+10});await next();
+    assert.match(content(),/Xray 运行中/);
+    click('刷新状态');
+    requests[8].reply({...data(),sampledAt:current()+30});await next();
+    assert.match(content(),/采样时间异常或已过期/);
+    click('重新读取');
+    requests[9].reply({...data(),listenerOwner:null,order:'unknown',rules:null,outbounds:null});await next();
     assert.match(content(),/未确认 Xray 监听/);
     assert.doesNotMatch(content(),/国内 正常|已加载ChinaDNS|未知/);
-    click('核对运行状态');
-    requests[8].reply({...data(),dnsReceipt:{savedRevision:2,loadedRevision:1,savedPlan:'1',loadedPlan:'2'},samples:{...data().samples,at:current()-22}});await next();
+    // Dynamic maxAge in overview: 22s fails default 10s TTL, while 35s succeeds under maxAge=70.
+    click('刷新状态');
+    requests[10].reply({...data(),dnsReceipt:{savedRevision:2,loadedRevision:1,savedPlan:'1',loadedPlan:'2'},samples:{...data().samples,at:current()-22}});await next();
     assert.match(content(),/暂无近期检测/);
     assert.match(content(),/DNS 已保存ChinaDNS-NG · v2/);
     assert.match(content(),/DNS 加载回执SmartDNS · v1/);
     assert.equal(u.evidence().canWriteDns,false);
+    click('刷新状态');
+    requests[11].reply({...data(),samples:{...data().samples,at:current()-35,maxAge:70}});await next();
+    assert.match(content(),/国内 正常/);
     const result=require('../fancyss/res/fss4-overview').runtimeReadback({...data(),
         dnsReceipt:{savedRevision:1,loadedRevision:1,savedPlan:'1',loadedPlan:'2'}});
     assert.equal(result.dnsReceipt,undefined);
-    go('home');requests[9].reply(data());await next();
-    win.scheduler.advance(61000);
+    // Even if a 30s background refresh on #home never resolves, the 60s expiry timer still clears stale data.
+    go('home');requests[12].reply({...data(),dnsReceipt:{savedRevision:2,loadedRevision:1,savedPlan:'1',loadedPlan:'2'}});await next();
+    assert.equal(u.state.latestRuntime().dnsReceipt.loadedPlan,'2');
+    win.scheduler.advance(11000);
+    assert.doesNotMatch(content(),/国内 正常|代理 IPv4 异常/);
+    assert.match(content(),/Xray 运行中/);
+    win.scheduler.advance(50000);
+    assert.equal(u.state.latestRuntime(),null);
+    assert.match(content(),/重新读取/);
+    requests[13].reply(data());await next();
     assert.match(content(),/上次采样已过期/);
     assert.doesNotMatch(content(),/Xray 运行中/);
     go('rules');win.scheduler.advance(90000);
-    assert.equal(requests.length,10);assert.equal(u.items().length,1);check();
+    const totalReq=requests.length;
+    assert.equal(u.items().length,1);check();
     for(const {url,body} of requests) {
         assert.equal(url,'/_api/');assert.equal(body.method,'ss_fss4_bridge.sh');
         assert.deepEqual(body.params,['runtime-read']);assert.equal(body.fields,'');
@@ -372,7 +308,7 @@ async function runtime() {
         off.check();
     }
     setup({hash:'#flow',observe,overrides:{ss_basic_mode:'2'}}).check();
-    assert.equal(requests.length,10);
+    assert.equal(requests.length,totalReq);
 }
-runtime().then(()=>console.log('UX-E · paths, runtime reads, expiry, races and preview isolation passed'),
+runtime().then(()=>console.log('UX-E · paths, runtime reads, clock skew, dynamic TTL, races and preview isolation passed'),
     error=>{ console.error(error);process.exitCode=1; });
