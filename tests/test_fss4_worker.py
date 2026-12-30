@@ -156,6 +156,18 @@ fss4_status_capture "$PWD/private"
         args.write_text(old)
         os.utime(file, (1, time.time()-20))
         self.assertNotEqual(capture().returncode, 0)
+        # Dynamic max_age: --interval-ms 30000 scales TTL to 70s (accepts 25s, rejects 80s).
+        args.write_text(old + "--interval-ms\x0030000\x00")
+        t25 = int(time.time()) - 25
+        file.write_text(json.dumps(dict(results=[], updated_at_ms=t25*1000)))
+        os.utime(file, (1, t25))
+        scaled = capture()
+        self.assertEqual(scaled.returncode, 0, scaled)
+        self.assertEqual(scaled.stdout.strip().split()[-1], "70", scaled.stdout)
+        file.write_text(json.dumps(dict(results=[], updated_at_ms=(now-80)*1000)))
+        os.utime(file, (1, time.time()-80))
+        self.assertNotEqual(capture().returncode, 0)
+        file.write_text(valid)
         file.touch()
         put("proc/88/cmdline", "status-tool\0serve\0")
         self.assertNotEqual(capture().returncode, 0)

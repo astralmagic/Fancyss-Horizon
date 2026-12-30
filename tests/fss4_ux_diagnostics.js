@@ -60,14 +60,17 @@ function fixture(route,db={},schema='2') {
 async function test() {
     {
         const {u,click,control,html}=fixture('diag');
-        const acl={ok:true,entry6:true,mainMode:7,scopeSummary:{invalidRowCount:0},rows:[
-            {id:'tv',name:'TV',valid:true,raw:{},effective:{mode:0}},
-            {id:'phone',name:'Phone',valid:true,raw:{},effective:{mode:7,ports:'443',udp:false,ipv6Applicable:true}}
-        ]};
+        const acl={ok:true,entry6:true,mainMode:7,scopeSummary:{invalidRowCount:0},
+            defaultRow:{id:'default',valid:true,raw:{},effective:{mode:7,ports:'all',udp:true,ipv6Applicable:true}},
+            rows:[
+                {id:'tv',name:'TV',valid:true,raw:{},effective:{mode:0}},
+                {id:'phone',name:'Phone',valid:true,raw:{},overlaps:['tv'],effective:{mode:7,ports:'443',udp:false,ipv6Applicable:true}}
+            ]};
         let hits=0;
         u.state.aclPreview=()=>acl;
         u.state.nodes=()=>[{uid:'A',name:'东京'}];
         u.state.pathSummary=()=>[{id:'movie',name:'电影',v4:'东京',v6:'拒绝',valid:true}];
+        u.state.latestRuntime=()=>({owner:true,order:'matched',sampledAt:Math.floor(Date.now()/1000)});
         u.state.pathCompiler=()=>({traceDualstackDomain(q) {
             hits++;
             assert.equal(q.domain,'video.example');
@@ -75,35 +78,42 @@ async function test() {
             return {ipv4:{family:'4',entered:true,ruleId:'movie',path:['A'],action:'proxy'},
                 ipv6:{family:'4',entered:true,ruleId:'movie',path:['A'],action:'proxy'}};
         }});
+        // Unrelated draft must NOT block saved-path diagnosis.
+        u.set('unrelated','1',{base:'0',page:'fail',label:'策略'});
         u.go('diag',{device:'tv',q:'video.example'});
-        click('查看草稿预测');
+        click('检查路径');
         assert.match(html(),/已绕过，未进入分流/);
         assert.equal(hits,0);
+        // Overlapping ACL warns but still produces prediction instead of aborting.
         control('diag-device','phone');
-        click('查看草稿预测');
+        click('检查路径');
         assert.equal(hits,1);
+        assert.match(html(),/存在重叠设备例外/);
         assert.match(html(),/东京/);
-        assert.match(html(),/尚无可比样本/);
+        assert.match(html(),/Xray 运行中 · 路由一致/);
+        // Default device synthesizes non-matching LAN host without forcing manual IP/MAC.
+        control('diag-device','default');
+        click('检查路径');
+        assert.equal(hits,2);
+        assert.match(html(),/东京/);
         u.go('main'); u.go('diag');
         assert.match(html(),/video\.example/);
         control('diag-family','6');
-        click('查看草稿预测');
+        click('检查路径');
         assert.match(html(),/同一地址族/);
         assert.doesNotMatch(html(),/东京/);
         control('diag-target','电影','input');
-        click('查看草稿预测');
+        click('检查路径');
         assert.match(html(),/拒绝/);
+        u.revert('unrelated');
         assert.equal(u.items().length,0);
     }
     for(const schema of ['1','2']) {
         const {u,doc,click,control,html}=fixture('fail',{},schema);
-        click('预演影响范围');
-        assert.doesNotMatch(html(),/核对并保存策略/);
+        assert.doesNotMatch(html(),/自动处理 · 仅演练/);
         control('演练样本','失败 失败 失败');
         click('计算触发条件');
-        assert.match(html(),/演练命中 连续失败/);
-        click('取消');
-        click('自动处理 · 仅演练');
+        assert.match(html(),/命中：连续失败/);
         u.state.canSavePolicy=()=>true;
         let calls=0;
         u.state.confirmPolicy=p=>{
@@ -112,41 +122,33 @@ async function test() {
             assert.equal(p.backupUid,null);
             assert.equal(p.fields.ss_failover_s1,'4');
             assert.deepEqual(Object.keys(p.fields),['ss_failover_s1']);
-            assert.equal(u.get('ss_basic_interval'),'2');
             assert(!('ss_basic_dns_plan' in p.fields));
             assert(!('ss_basic_curl' in p.fields));
             assert(!('ss_failover_s4_3' in p.fields));
             assert(!('fss_node_failover_backup' in p.fields));
         };
-        click('预演影响范围');
-        assert.doesNotMatch(html(),/核对并保存策略/);
-        click('取消');
-        click('只提醒');
         control('ss_failover_s1','4');
         u.go('checks');
-        control('ss_basic_interval','2');
-        assert(doc.getElementById('ux-ss_basic_furl'));
+        assert.equal(doc.getElementById('ux-ss_basic_interval'),null,'checks is read-only under Scheme A');
+        assert.ok(doc.querySelector('a.ux-compat'));
         u.set('ss_basic_dns_plan','2',{base:'1',page:'dns'});
         u.go('fail');
-        click('预演影响范围');
-        click('核对并保存策略');
+        click('保存故障策略');
         assert.equal(calls,1);
-        click('取消');
         control('ss_failover_c1',false);
-        click('预演影响范围');
         assert.match(html(),/至少一个触发条件/);
-        assert.doesNotMatch(html(),/核对并保存策略/);
+        assert.equal(Array.from(doc.querySelectorAll('button')).find(n=>n.textContent==='保存故障策略').disabled,true);
     }
     {
-        const {u,html,click}=fixture('fail',{ss_failover_s1:'9'});
+        const {u,doc,html}=fixture('fail',{ss_failover_s1:'9'});
         u.state.canSavePolicy=()=>true;
         u.state.confirmPolicy=()=>assert.fail('invalid strategy was accepted');
-        click('预演影响范围');
         assert.match(html(),/连续失败次数超出允许范围/);
-        assert.doesNotMatch(html(),/核对并保存策略/);
+        assert.equal(Array.from(doc.querySelectorAll('button')).find(n=>n.textContent==='保存故障策略').disabled,true);
     }
     {
         const {u,click,control,html}=fixture('dig');
+        assert.doesNotMatch(html(),/未授权/);
         let finish, attempts=0;
         u.evidence=()=>({loadedRevision:12,dnsPlan:'1'});
         u.state.sampleDns=(domain,type)=>{
@@ -207,11 +209,6 @@ async function test() {
             const node=i=>Buffer.from(JSON.stringify({_schema:2,_id:String(i),_identity:'unit'+i,type:'4',name:'Node'+i})).toString('base64');
             Object.assign(win.db_fss,{fss_node_current:'1',fss_node_order:'1,2',fss_node_1:node(1),fss_node_2:node(2)});
         }
-        u.render();
-        const choices=doc.getElementById('ux-ss_failover_s4_3').querySelectorAll('option');
-        assert.equal(choices.length,2);
-        const uid=choices[1].value;
-        control('ss_failover_s4_3',uid);
         let calls=0;
         u.state.canSavePolicy=()=>true;
         u.state.confirmPolicy=p=>{
@@ -223,15 +220,17 @@ async function test() {
             assert.equal(p.backupUid,uid);
             assert(!(schema==='1' ? 'fss_node_failover_backup' in p.fields : 'ss_failover_s4_3' in p.fields));
         };
-        click('预演影响范围');
-        click('核对并保存策略');
+        u.render();
+        const choices=doc.getElementById('ux-ss_failover_s4_3').querySelectorAll('option');
+        assert.equal(choices.length,2);
+        const uid=choices[1].value;
+        control('ss_failover_s4_3',uid);
+        click('保存故障策略');
         assert.equal(calls,1);
-        click('取消');
         if (schema==='1') win.db_ss.ssconf_basic__identity_2='changed';
         else delete win.db_fss.fss_node_2;
         u.render();
-        click('预演影响范围');
-        assert.doesNotMatch(doc.body.textContent,/核对并保存策略/);
+        assert.equal(Array.from(doc.querySelectorAll('button')).find(n=>n.textContent==='保存故障策略').disabled,true);
         assert.equal(calls,1);
     }
     // The real E compiler must receive the D snapshot, including list precedence.
@@ -241,7 +240,7 @@ async function test() {
         const rules=Buffer.from(JSON.stringify([{id:'movie',preset:'netflix',target_node_id:'2'}])).toString('base64');
         const {u,win,click,html}=fixture('diag',{ssconf_basic_node:'1',ss_basic_shunt_default_node:'1',ss_basic_shunt_rules:rules,
             ss_basic_shunt_ingress_mode:'2',ss_basic_proxy_ipv6:'1',ss_wan_white_domain:'video.example'},'1');
-        u.state.nodes=()=>[1,2].map(id=>({id:String(id),uid:'N:u'+id,identity:'i'+id,name:'节点'+id,type:'4',shunt:true,front:true}));
+        u.state.nodes=()=>[1,2].map(id=>({id:String(id),uid:'N:u'+id,identity:'i'+id,source:'local',name:'节点'+id,type:'4',shunt:true,front:true}));
         win.aclRequest.status=200;
         win.aclRequest.responseText=JSON.stringify({result:[{
             ss_acl_default_mode:'follow', ss_acl_ip_1:'192.168.50.10', ss_acl_mac_1:'AA:BB:CC:00:00:01',
@@ -254,7 +253,7 @@ async function test() {
         click('检查路径');
         assert.match(html(),/已绕过，未进入分流/);
         u.go('diag',{device:'acl_2',q:'video.example'});
-        click('查看草稿预测');
+        click('检查路径');
         assert.match(html(),/命中优先直连/);
     }
     console.log('UX-H diagnostics, policy, DIG, logs and query-only recovery passed');

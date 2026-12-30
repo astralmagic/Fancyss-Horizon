@@ -1,4 +1,4 @@
-/* Search, built-in collections, subscriptions and display/network preferences. */
+/* Search, built-in collections, read-only defaults/WebRTC and instant session display preferences. */
 (function () {
     'use strict';
     window.Fss4UX.register(function (u) {
@@ -51,7 +51,8 @@
                     e('p',{},'系统代理供插件内部请求和检测使用。设备流量先看入口，进入分流后没有命中规则的流量才走未命中出口。'),
                     u.row(u.link('查看规则','rules'),u.link('版本与规则','update')))),
                 u.tools(external('版本说明',repo+'/releases'),external('更新日志',repo+'/blob/next/4.0/Changelog.txt'),
-                    external('插件帮助',repo),e('a',{href:'/Module_Softcenter.asp',class:'ghost'},'返回软件中心')));
+                    external('插件帮助',repo),u.compat('home',null,'进入兼容管理','ghost'),
+                    e('a',{href:'/Module_Softcenter.asp',class:'ghost'},'返回软件中心')));
         }
         function library() {
             var api=w.Fss4ShuntRules, raw=w.SHUNT_PRESET_MANIFEST;
@@ -73,9 +74,11 @@
                 if (!matches.length) list.appendChild(u.note('无匹配结果，请清空搜索或调整筛选。'));
                 matches.forEach(function(item){
                     var count=refs(item.id).length;
-                    list.appendChild(u.box(u.stack(u.row(e('strong',{},item.label),u.tag(actions[item.policy]),u.btn(count?'定位规则':'添加规则',
-                        function(){u.go('rules',{preset:item.id});},'sm '+(count?'link':'ghost'),
-                        {id:'ux-library-'+item.id,disabled:!valid && !count,'aria-label':(count?'定位规则 ':'添加规则 ')+item.label})),
+                    var action = count ?
+                        u.btn('定位规则', function(){u.go('rules',{preset:item.id});}, 'sm link',
+                            {id:'ux-library-'+item.id, 'aria-label':'定位规则 '+item.label}) :
+                        u.compat('rules', 'open_new_shunt_rule_editor', '去兼容管理添加', 'sm ghost');
+                    list.appendChild(u.box(u.stack(u.row(e('strong',{},item.label),u.tag(actions[item.policy]),action),
                         e('div',{class:'sub'},item.description),
                         u.row(e('small',{},'域名 '+item.manifestCounts.site+' · IP '+item.manifestCounts.ip+' · 引用 '+count),
                             e('small',{},'随包 · '+(built.version && built.version!=='bundled' ? built.version : u.saved('ss_basic_version_local','当前版本')))))));
@@ -83,41 +86,50 @@
             }
             paint();
             return u.stack(u.top('内置合集','',u.link('定制规则','custom')),
-                !valid ? u.note('清单不完整，暂停添加。请核对资源版本。','warn') : null,
+                !valid ? u.note('清单不完整，请核对资源版本。','warn') : null,
                 searchBox(libraryText,'搜索名称、别名或说明',function(v){libraryText=v;paint();}),
                 u.grid(u.select([['','全部动作'],['proxy','建议代理'],['direct','建议直连'],['neutral','中性合集']],policy,
                     function(v){policy=v;paint();},{'aria-label':'推荐动作'}),u.toggle('只看已用',usedOnly,function(v){usedOnly=v;paint();})),list);
         }
-        function summary(route,label) {
-            var pending=u.items().filter(function(x){return x.page===route;});
-            u.modal(label,u.stack(u.note('仅预览当前范围。独立操作需在兼容管理中核对已保存参数，不携带这里的草稿。'),
-                u.line('本页修改',pending.map(function(i){return i.label;}).join('、') || '无'),
-                u.line('其他页面',u.items().length-pending.length+' 项保持不变')),
-                [u.cancel(),u.compat(route)]);
-        }
         function defaults() {
-            return u.stack(u.top('订阅默认值','',u.link('查看档案','profiles')),
-                u.form('defaults'),u.tools(u.btn('仅保存设置',function(){summary('defaults','仅保存设置 · 不下载订阅');}),
-                    u.btn('保存并订阅',function(){summary('defaults','检查公共订阅来源和节点变化');})),
-                u.box(u.stack(e('h3',{},'批量删除'),u.note('删除前检查身份及所有引用，未确认前不会更改节点库。','warn'),
-                    u.tools(u.btn('删除全部订阅节点',function(){s.bulkNodes(true);}),u.btn('删除全部节点',function(){s.bulkNodes(false);},'danger')))));
+            return u.stack(u.top('订阅默认值','已保存设置',u.compat('defaults',null,'在兼容管理中修改','primary sm')),
+                u.readonlyForm('defaults'),
+                u.tools(u.link('订阅档案','profiles'),u.compat('defaults',null,'同步或批量管理节点','ghost')));
         }
+        // Display preferences apply immediately in this session without polluting business drafts or beforeunload.
         function prefs() {
-            var changed=u.items().filter(function(i){return i.page==='prefs';});
-            return u.stack(u.top('显示与排序','本次会话',u.link('回到节点库','nodes')),
-                u.form('prefs'),u.tools(u.link('预览节点库','nodes'),u.btn('撤销显示修改',function(){
-                    changed.forEach(function(i){u.revert(i.key);});u.render();
-                },'ghost',{disabled:!changed.length}),u.compat('prefs')));
+            function prefToggle(key, title, def) {
+                var on = String(u.pref(key, def)) === '1';
+                return u.toggle(title, on, function (checked) {
+                    u.setPref(key, checked ? '1' : '0');
+                }, {id:'ux-'+key, 'data-ux-field':key, 'aria-label':title});
+            }
+            var rowVal = String(u.pref('ss_basic_row', '15'));
+            var rowOpts = [];
+            for (var n = 10; n <= 27; n++) rowOpts.push([String(n), n + ' 行']);
+            if (!rowOpts.some(function(o){return o[0]===rowVal;})) rowOpts.unshift([rowVal, rowVal + ' 行']);
+            return u.stack(u.top('显示与排序','当前浏览器立即生效',u.link('回到节点库','nodes')),
+                u.box(u.stack(
+                    u.field('节点列表显示行数', u.select(rowOpts, rowVal, function (v) { u.setPref('ss_basic_row', v); },
+                        {id:'ux-ss_basic_row', 'data-ux-field':'ss_basic_row', 'aria-label':'节点列表显示行数'})),
+                    prefToggle('ss_basic_node_cards', '默认使用卡片视图', '1'),
+                    prefToggle('ss_basic_noserver', '隐藏服务器地址', '0'),
+                    prefToggle('ss_basic_qrcode', '允许展示节点二维码', '1'),
+                    prefToggle('ss_basic_tablet', '默认进入节点库首页', '0'))),
+                u.tools(u.link('查看节点库','nodes'),
+                    u.hasPrefs() ? u.btn('恢复默认偏好',function(){u.clearPrefs();u.toast('已恢复为已保存的显示偏好');},'ghost') : null,
+                    u.compat('prefs',null,'在兼容管理中永久保存','ghost')));
         }
         function rtc() {
-            var proxy=u.get('ss_basic_block_webrtc_action',u.saved('ss_basic_block_webrtc_action','reject'))==='proxy';
-            var target=u.get('ss_basic_block_webrtc_node',u.saved('ss_basic_block_webrtc_node',''));
-            var enabled=u.get('ss_basic_block_webrtc',u.saved('ss_basic_block_webrtc','0'))==='1';
-            var missing=enabled && proxy && target && !s.nodes().some(function(n){return n.id===target && !n.blocked;});
-            return u.stack(u.top('WebRTC','',u.link('返回入口概览','devices')),
-                u.form('rtc'),missing ? u.note('固定节点已失效，请重新选择。不会自动回退到首个节点。','warn'):null,
-                u.note(!enabled?'当前未启用，保留此前配置。':proxy?'转发可能增加实时通话时延。':'直接拦截可能影响语音或视频连接。','warn'),
-                u.box(u.stack(u.line('常用端口','3478–3481、5349、19302–19309'),u.line('所有端口仍保留','DNS、DHCP、NTP'))));
+            var proxy=String(u.saved('ss_basic_block_webrtc_action','reject'))==='proxy';
+            var target=String(u.saved('ss_basic_block_webrtc_node',''));
+            var enabled=String(u.saved('ss_basic_block_webrtc','0'))==='1';
+            var missing=enabled && proxy && target && !s.nodes(true).some(function(n){return n.id===target && !n.blocked;});
+            return u.stack(u.top('WebRTC','已保存设置',u.compat('rtc',null,'在兼容管理中修改','primary sm')),
+                u.readonlyForm('rtc'),
+                missing ? u.note('固定节点已失效，请前往兼容管理重新选择。','warn') : null,
+                u.box(u.stack(u.line('常用端口','3478–3481、5349、19302–19309'),u.line('放行端口','DNS、DHCP、NTP'))),
+                u.link('返回入口概览','devices'));
         }
         u.page('help',help);
         u.page('library',library);

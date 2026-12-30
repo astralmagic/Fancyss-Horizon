@@ -40,11 +40,23 @@
 
     function create(win, mount) {
         var doc = win.document, nav = win.Fss4Nav, state = {}, routes = Object.create(null), positions = Object.create(null);
-        var current, params = {}, startup = true, dialog, cancelFn, trigger, toastTimer, body, footer, bar, primary, secondary, message;
+        var current, params = {}, startup = true, dialog, cancelFn, trigger, toastTimer, body, footer, bar, primary, secondary, banner, message;
         var lite = String(win.PKG_TYPE || '').toLowerCase() === 'lite';
+        var localPrefs = Object.create(null);
         function db() { return win.db_ss || {}; }
         function fss() { return win.db_fss || {}; }
         function saved(key, fallback) { return own(db(), key) ? db()[key] : fallback; }
+        function pref(key, fallback) {
+            return own(localPrefs, key) ? localPrefs[key] : saved(key, fallback);
+        }
+        function setPref(key, value) {
+            var base = saved(key);
+            if (equal(base, value)) delete localPrefs[key];
+            else localPrefs[key] = value;
+            render();
+        }
+        function hasPrefs() { return Object.keys(localPrefs).length > 0; }
+        function clearPrefs() { localPrefs = Object.create(null); render(); }
         var session = drafts(saved, drawFooter);
         function purge() { if (state.purgeNodeDrafts) state.purgeNodeDrafts(); if (state.purgeBackupDraft) state.purgeBackupDraft(); }
         function revert(key) { session.revert(key); purge(); }
@@ -160,14 +172,26 @@
                 if (nodes.length) nodes[e.shiftKey ? nodes.length-1 : 0].focus();
             }
         }
+        function compatHref(route, fieldId) {
+            return win.location.pathname + '?view=classic#' + encodeURIComponent(route) +
+                (fieldId ? '?field=' + encodeURIComponent(fieldId) : '');
+        }
+        // Open classic management in one click when there are no pending drafts or when
+        // already inside a modal; only warn when leaving active page drafts behind.
         function compat(route, fieldId, label, style) {
-            return btn(label || '打开兼容管理',function(){
-                var href = win.location.pathname + '?view=classic#' + encodeURIComponent(route) +
-                    (fieldId ? '?field=' + encodeURIComponent(fieldId) : '');
-                modal('进入兼容管理',stack(note('草稿不会传入新页面。应用时可能短暂断网。','warn'),
-                    line('本页保留',session.items().length+' 项草稿')),
-                    [cancel(),el('a',{href:href,target:'_blank',rel:'noopener noreferrer',class:'ghost'},'继续打开')]);
-            },style || 'sm link');
+            var href = compatHref(route, fieldId);
+            var cls = 'ux-compat ' + (style || 'sm link');
+            return el('a', {
+                href: href, target: '_blank', rel: 'noopener noreferrer', class: cls,
+                onclick: function (e) {
+                    if (dialog || !session.items().length) return;
+                    if (e && e.preventDefault) e.preventDefault();
+                    modal('打开兼容管理', stack(
+                        note('当前有 ' + session.items().length + ' 项待应用修改，不会带入兼容管理。', 'warn')),
+                        [cancel(), el('a', {href: href, target: '_blank', rel: 'noopener noreferrer', class: 'primary',
+                            onclick: function () { close(); }}, '继续打开')]);
+                }
+            }, (label || '在兼容管理中编辑') + ' ↗');
         }
         function showValue(item, value) {
             if (item.secret) return value == null || value === '' ? '空' : '已设置（隐藏）';
@@ -184,7 +208,9 @@
                 function applyUndo() {
                     linked.forEach(function(entry){revert(entry.key);});
                     revert(it.key);
-                    render(); review();
+                    render();
+                    if (session.items().length) review();
+                    else close();
                 }
                 if (!linked.length) return applyUndo();
                 modal('同时撤回关联项？',stack(note('以下修改依赖这项草稿，将一起撤回。','warn'),
@@ -192,6 +218,7 @@
                     [btn('返回',review),btn('一起撤回',applyUndo,'danger')],review);
             }
             var actions = [btn('返回',close)], compatNeeded = false;
+            var hasFail = all.some(function(i){ return i.page === 'fail' && i.scope === 'failover.settings'; });
             var rows = all.map(function (it) {
                 var apply = null;
                 if (it.scope === 'paths') {
@@ -204,52 +231,84 @@
                     undo(it);
                 },'sm link',{'aria-label':'撤回此项 · '+(it.label || '设置')})),
                     line('当前',showValue(it,it.base)),
-                    line('草稿',el('strong',{},showValue(it,it.value))),
+                    line('修改为',el('strong',{},showValue(it,it.value))),
                     details ? details.branch(it) : null,
-                    it.page && routes[it.page] ? btn('返回编辑',function(){
+                    tools(it.page && routes[it.page] ? btn('返回编辑',function(){
                         close();
                         if (details && details.edit(it)) return;
                         go(it.page);
-                    },'link sm') : null, apply));
+                    },'link sm') : null, apply)));
             });
-            if (compatNeeded) actions.push(compat('rules',null,'去兼容管理编辑','primary'));
-            if (all.some(function(i){ return i.key === 'ss_basic_dns_plan'; })) actions.push(btn('查看 DNS 变更',u.dnsReview,'primary'));
-            modal(all.length ? all.length+' 项草稿' : '变更预览',stack(
-                compatNeeded ? note('其余分流项请在兼容管理中编辑。') : null,
+            if (compatNeeded) actions.push(compat('rules',null,'去兼容管理编辑','ghost'));
+            if (hasFail && state.saveFailoverDirect) actions.push(btn('保存故障策略',function(){ state.saveFailoverDirect(); },'primary'));
+            if (all.some(function(i){ return i.key === 'ss_basic_dns_plan'; })) actions.push(btn('应用 DNS',u.dnsReview,'primary'));
+            modal(all.length ? '待应用修改（' + all.length + ' 项）' : '变更预览',stack(
+                compatNeeded ? note('带兼容标记的变更需在兼容管理中保存。') : null,
                 rows.length ? rows : note('没有待处理的更改'),
                 details ? details.kept : null,
                 state.reviewNotes ? state.reviewNotes(all) : null),actions);
         }
         function discard() {
-            modal('放弃全部草稿？',note('将撤回 '+session.items().length+' 项修改，已保存和运行中的设置保持不变。','warn'),
-                [cancel(),btn('确认放弃',function(){ close(); session.clear(); purge(); render(); toast('草稿已放弃'); },'danger')]);
+            var total = session.items().length;
+            if (!total) return;
+            session.clear();
+            purge();
+            render();
+            toast('已放弃 ' + total + ' 项草稿');
         }
         function drawFooter() {
             if (!footer) return;
             var edits = session.items(), count = edits.length, ev = u.evidence();
-            var ready = count === 1 && ev.canWriteDns && edits[0].key === 'ss_basic_dns_plan';
             var pending = state.receipts && state.receipts().some(function(t){return t.pending;});
-            var canApply = count === 1 && state.previewRetarget && state.retargetDraft && state.retargetDraft(edits[0].key);
-            var message = count && !ready && !canApply ? '仅预览' : '';
-            if (pending) message = '原任务尚待核对';
-            else if (ev.savedRevision != null && ev.savedRevision !== ev.loadedRevision && !count) {
-                message = ev.loadedRevision == null ? 'DNS 已保存 · 未核实加载' : 'DNS 已保存 · 尚未加载';
+            var retargets = edits.filter(function(it){ return state.previewRetarget && state.retargetDraft && state.retargetDraft(it.key); });
+            var dnsReady = ev.canWriteDns && edits.some(function(it){ return it.key === 'ss_basic_dns_plan'; });
+            var failItems = edits.filter(function(it){ return it.page === 'fail' && it.scope === 'failover.settings'; });
+            var failReady = !!(failItems.length && state.canSavePolicy && state.canSavePolicy() && state.saveFailoverDirect);
+            var singleRetarget = count === 1 && retargets.length === 1;
+            var singleDns = count === 1 && dnsReady;
+            var allFail = count > 0 && failItems.length === count && failReady;
+            var applicableCount = retargets.length + (dnsReady ? 1 : 0) + (failReady ? failItems.length : 0);
+            var subText = '';
+            if (pending) subText = '有任务正在核对结果';
+            else if (count && applicableCount > 0 && applicableCount < count) subText = '含 ' + applicableCount + ' 项可直接应用';
+            else if (count && applicableCount === 0) subText = '尚未应用到路由器';
+            else if (!count && ev.savedRevision != null && ev.savedRevision !== ev.loadedRevision) {
+                subText = ev.loadedRevision == null ? 'DNS 已保存 · 未核实加载' : 'DNS 已保存 · 尚未加载';
             }
-            put(footer,[el('div',{},el('strong',{}, count ? count+(ready || canApply?' 项待应用':' 项草稿') : '没有待应用的修改'),
-                message ? el('div',{class:'sub'},message) : null),
-                tools(pending && current!=='main' ? link('查看原任务','main') : null,
+            var primaryBtn;
+            if (singleRetarget) {
+                primaryBtn = btn('应用分流', function () { state.previewRetarget(edits[0].key); }, 'primary');
+            } else if (singleDns) {
+                primaryBtn = btn('应用 DNS', u.dnsReview, 'primary');
+            } else if (allFail) {
+                primaryBtn = btn('保存故障策略', function () { state.saveFailoverDirect(); }, 'primary');
+            } else if (count) {
+                primaryBtn = btn('查看变更', review, 'primary');
+            } else if (pending && state.queryOriginal) {
+                primaryBtn = btn('查询原任务', function () { state.queryOriginal(); }, 'primary');
+            } else if (!count && ev.canWriteDns && ev.savedRevision != null && ev.savedRevision !== ev.loadedRevision) {
+                primaryBtn = btn('加载已保存 DNS', u.dnsReview, 'primary');
+            } else {
+                primaryBtn = btn(current === 'home' ? '管理规则' : '方案总览', function () { go(current === 'home' ? 'rules' : 'home'); }, 'ghost');
+            }
+            var titleText = count ? count + (applicableCount > 0 ? ' 项待应用' : ' 项草稿') : '当前配置已同步';
+            put(footer,[el('div',{},el('strong',{},titleText),
+                subText ? el('div',{class:'sub'},subText) : null),
+                tools(pending && count && state.queryOriginal ? btn('查询原任务', function () { state.queryOriginal(); }, 'sm ghost') : null,
+                    pending && current !== 'main' ? link('查看记录','main') : null,
                     count ? btn('放弃草稿',discard,'link') : null,
-                    count ? btn(ready?'预览并应用':'查看变更',review,'primary') :
-                        btn('查看方案',function(){go(current==='home'?'rules':'home');},'ghost'))]);
+                    count && (singleRetarget || singleDns || allFail) ? btn('查看变更', review, 'sm link') : null,
+                    primaryBtn)]);
         }
         function power() {
-            var active = String(saved('ss_basic_enable','0'))==='1', enable = !active;
-            var possible = !enable || (state.canEnable && state.canEnable());
-            modal(enable ? '预览启用方案' : '预览停用服务',stack(
-                line('当前服务',active ? '已设置启用' : '已设置停用'),
-                line('其他草稿',session.items().length+' 项，不会自动提交'),
-                note(possible ? '仅预览，启停请使用兼容管理。' : '请先选择可用的出口并检查设备范围。','warn')),
-                [cancel(),link('核对方案',enable ? 'welcome' : 'status')]);
+            var active = String(saved('ss_basic_enable','0'))==='1';
+            var nodes = state.nodes ? state.nodes(true) : [];
+            modal('服务运行开关',stack(
+                line('当前开关',active ? '已设为启用' : '已设为停用'),
+                line('节点数量',nodes.length + ' 个已保存节点'),
+                note('服务启停暂在兼容管理中操作。')),
+                [cancel(), link(active ? '运行详情' : '首次配置', active ? 'status' : 'welcome'),
+                    compat('home', 'ss_basic_enable', active ? '去兼容管理停用' : '去兼容管理启用', 'primary')]);
         }
         var icons = {
             brand:'M6 12h12M8 5h6M10 19h6M8 5a2.5 2.5 0 1 0 0 .1M21 12a2.5 2.5 0 1 0 0 .1M10 19a2.5 2.5 0 1 0 0 .1M14 5l-4 7m4 0-4 7',
@@ -271,23 +330,51 @@
             svg.appendChild(path);
             return svg;
         }
+        // Keep all 33 hash routes registered & deep-linkable while converging the visible
+        // secondary bar to 3-5 primary items per group. Contextual sub-pages appear when active.
+        var primaryTabs = {
+            overview: ['home', 'status', 'help'],
+            shunt: ['rules', 'library', 'custom'],
+            nodes: ['nodes', 'profiles', 'imports', 'speed'],
+            network: ['devices', 'acl', 'wan', 'dns', 'dual'],
+            diag: ['diag', 'fail', 'dig', 'logs'],
+            maint: ['main', 'update', 'backup', 'cron', 'core']
+        };
+        function visibleSubPages(page) {
+            var allowed = (primaryTabs[page.group] || []).slice();
+            if (page.group === 'overview' && state.nodes && !state.nodes(true).length && allowed.indexOf('welcome') < 0) {
+                allowed.splice(1, 0, 'welcome');
+            }
+            return nav.PAGES.filter(function (p) {
+                return p.group === page.group && (allowed.indexOf(p.hash) >= 0 || p.hash === current);
+            });
+        }
         function drawChrome(page) {
             var value = String(saved('ss_basic_enable',''));
-            var status = value==='1' ? '已设为启用' : value==='0' ? '已设为停用' : '未读取开关';
+            var status = value==='1' ? '已启用' : value==='0' ? '已停用' : '未读取开关';
+            var pillCls = 'ux-status-pill ' + (value==='1' ? 'on' : value==='0' ? 'off' : '');
             put(bar,[tools(icon('brand'),el('strong',{class:'ux-brand'},'Fancyss Horizon'),tag(saved('ss_basic_version_local') || '4.0'),tag(lite ? 'Lite' : 'Full')),
-                tools(btn([el('span',{class:'ux-track','aria-hidden':'true'}),status],power,'ux-power',
-                    {'aria-label':'查看启停影响','aria-pressed':value==='1' ? true : value==='0' ? false : 'mixed'}))]);
+                tools(btn([el('span',{class:'ux-dot','aria-hidden':'true'}),status],power,pillCls,
+                    {'aria-label':'服务状态与启停','aria-pressed':value==='1' ? true : value==='0' ? false : 'mixed'}))]);
             function tab(text, selected, route) {
                 return btn(text,function(){go(route);},selected ? 'on' : 'plain',{'aria-current':selected ? 'page' : 'false'});
             }
             put(primary,nav.GROUPS.map(function(g){return tab([icon(g.id),g.title],g.id===page.group,nav.PAGE_BY_ID[g.defaultPage].hash);}));
-            put(secondary,nav.PAGES.filter(function(p){return p.group===page.group;}).map(function(p){return tab(p.title,p.hash===current,p.hash);}));
+            put(secondary,visibleSubPages(page).map(function(p){return tab(p.title,p.hash===current,p.hash);}));
+        }
+        function drawBanner() {
+            if (!banner) return;
+            var node = state.guardBanner ? state.guardBanner() : null;
+            banner.textContent = '';
+            banner.hidden = !node;
+            if (node) banner.appendChild(node);
         }
         function render() {
             if (!current) return;
             var active = doc.activeElement, fieldId = active && (active.id || active.getAttribute('data-ux-field'));
             var page = nav.PAGE_BY_HASH[current];
             drawChrome(page);
+            drawBanner();
             body.setAttribute('data-page',current);
             body.setAttribute('aria-label',page.title);
             put(body,routes[current] ? routes[current]() : stack(top(page.title,'当前安装缺少页面组件'),compat(current)));
@@ -332,9 +419,10 @@
         }
         var u = {
             win:win, state:state, db:db, fss:fss, saved:saved, lite:lite, get:session.get, set:session.set,
+            pref:pref, setPref:setPref, hasPrefs:hasPrefs, clearPrefs:clearPrefs,
             revert:revert, items:session.items, review:review, el:el, btn:btn, top:top, row:row, grid:grid, stack:stack,
             tools:tools, box:box, tag:tag, field:field, line:line, note:note, link:link, select:select, toggle:toggle,
-            input:input, modal:modal, close:close, cancel:cancel, toast:toast, focus:focus, compat:compat,
+            input:input, modal:modal, close:close, cancel:cancel, toast:toast, focus:focus, compat:compat, compatHref:compatHref,
             go:go, params:function(){return params;}, route:function(){return current;}, render:render,
             page:function(k,fn){ if (routes[k]) throw new Error('Duplicate page '+k); routes[k]=fn; },
             evidence:function(){return {savedRevision:null,loadedRevision:null,dnsPlan:null,canWriteDns:false};}
@@ -343,10 +431,11 @@
         bar = el('div',{class:'ux-bar row'});
         primary = el('nav',{class:'ux-nav','aria-label':'一级导航'});
         secondary = el('nav',{class:'ux-subnav','aria-label':'二级导航'});
+        banner = el('div',{class:'ux-banner',hidden:true});
         body = el('main',{class:'ux-body',tabindex:'-1'});
         footer = el('div',{class:'ux-footer row','aria-live':'polite'});
         message = el('div',{class:'ux-toast',role:'status',hidden:true});
-        put(mount,[bar,primary,secondary,body,footer,message]);
+        put(mount,[bar,primary,secondary,banner,body,footer,message]);
         doc.addEventListener('keydown',keydown,true);
         win.addEventListener('hashchange',function(){navigate(win.location.hash,true);});
         win.addEventListener('beforeunload',function(e){
@@ -359,6 +448,41 @@
         return u;
     }
     function enabled(win) { return !/(?:^|[?&])view=classic(?:&|$)/.test(win.location.search); }
+    function readSnapshot(win, onOk, onFail) {
+        var results = {}, left = 3, failed = false;
+        function finish(key, val) {
+            if (failed) return;
+            results[key] = val;
+            if (--left > 0) return;
+            var ss = results.ss, meta = results.meta, nodes = results.nodes;
+            var fss = Object.assign({}, meta, nodes);
+            if (String(meta.fss_data_schema) !== '2' && ss.ss_failover_s4_3) {
+                return fetchOne('/_api/fss_failover_node_identity', function (legacy) {
+                    if (own(legacy, 'fss_failover_node_identity')) fss.fss_failover_node_identity = legacy.fss_failover_node_identity;
+                    onOk(ss, fss);
+                }, function () {
+                    // Do not fail full reload if optional legacy identity key is unavailable.
+                    onOk(ss, fss);
+                });
+            }
+            onOk(ss, fss);
+        }
+        function fetchOne(url, ok, err) {
+            win.$.ajax({type:'GET',url:url,dataType:'json',cache:false,timeout:12000,error:err,success:function(data){
+                var v = data && data.result && data.result[0];
+                if (!v || typeof v !== 'object' || Array.isArray(v)) return err();
+                ok(v);
+            }});
+        }
+        function fail() {
+            if (failed) return;
+            failed = true;
+            onFail();
+        }
+        fetchOne('/_api/ss', function (v) { finish('ss', v); }, fail);
+        fetchOne('/_api/fss_data', function (v) { finish('meta', v); }, fail);
+        fetchOne('/_api/fss_node', function (v) { finish('nodes', v); }, fail);
+    }
     function boot(win) {
         var doc = win.document, host = doc.getElementById('FormTitle');
         if (!host) return false;
@@ -374,33 +498,16 @@
             var b=doc.createElement('button');
             b.type='button'; b.textContent='重新读取'; b.onclick=load; root.appendChild(b);
         }
-        function read(url, cb) {
-            win.$.ajax({type:'GET',url:url,dataType:'json',cache:false,timeout:12000,error:retry,success:function(data){
-                var v = data && data.result && data.result[0];
-                if (!v || typeof v !== 'object' || Array.isArray(v)) return retry();
-                cb(v);
-            }});
-        }
         function load() {
             root.textContent='正在读取网络方案…';
-            read('/_api/ss',function(ss){
-                read('/_api/fss_data',function(meta){
-                    read('/_api/fss_node',function(nodes){
-                        win.db_ss=ss;
-                        win.db_fss=Object.assign({},meta,nodes);
-                        if (String(meta.fss_data_schema) !== '2' && ss.ss_failover_s4_3) {
-                            return read('/_api/fss_failover_node_identity',function(legacy){
-                                if (own(legacy,'fss_failover_node_identity')) win.db_fss.fss_failover_node_identity=legacy.fss_failover_node_identity;
-                                create(win,root);
-                            });
-                        }
-                        create(win,root);
-                    });
-                });
-            });
+            readSnapshot(win, function (ss, fss) {
+                win.db_ss = ss;
+                win.db_fss = fss;
+                create(win, root);
+            }, retry);
         }
         load();
         return true;
     }
-    return {register:function(fn){plugins.push(fn);},drafts:drafts,create:create,enabled:enabled,boot:boot};
+    return {register:function(fn){plugins.push(fn);},drafts:drafts,create:create,enabled:enabled,boot:boot,readSnapshot:readSnapshot};
 });

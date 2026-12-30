@@ -54,6 +54,9 @@
 .ux4 .uxp-badge.tone2 { background:#1d373c; color:#9be4d5; }
 .ux4 .uxp-path { white-space:normal; display:block; overflow-wrap:anywhere; }
 .ux4 .uxp-path small { display:none; }
+.ux4 .uxp-diff { display:flex; flex-direction:column; gap:2px; }
+.ux4 .uxp-diff s { color:var(--sub); font-size:12px; }
+.ux4 .uxp-diff strong { color:var(--mint); font-weight:600; }
 @media (max-width:750px), (pointer:coarse) {
     .ux4 .uxp-routes .route > .tools .sm, .ux4 .uxp-identity button.sm { min-width:44px; min-height:44px; }
     .ux4 .uxp-routes .route.head { display:none; }

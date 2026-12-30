@@ -13,7 +13,7 @@ assert "command -v" not in src and "id -u" not in src
 archive = Path(sys.argv[1]).resolve()
 assert "archive_hash=" + hashlib.sha256(archive.read_bytes()).hexdigest() + "\n" in src
 with tarfile.open(archive, "r:gz") as payload:
-    assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_status_read.sh").read()).hexdigest() == "081e62210e9454e3d31401ffc6896123bb20c60b6919e9a69521dc63ea076039"
+    assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_status_read.sh").read()).hexdigest() == "e4b12ecf654b097f88ccb1416f513ab2d6356ecff82eae988ed63b99e2ef069d"
     assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_dig.sh").read()).hexdigest() == "2f4581d6b1ed56462359312bb05011dd69f157252d95abd0ab0809218ed97563"
     assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_update_read.sh").read()).hexdigest() == "ff1ffe55ce7b39b9eb7713319c1d1ed4545769c52224da645548eb7544baca6f"
     assert hashlib.sha256(payload.extractfile("shadowsocks/ss/version").read()).hexdigest() == "d647c7cb4c0391deee902dae4effcd6d7e236cf5e0291851b5b67332d737d94a"
