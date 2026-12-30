@@ -38,3 +38,6 @@
     .ux4 .ux-net-line > :last-child { justify-self: start; }
     .ux4 .ux-net-line, .ux4 .ux-net-device, .ux4 .ux-net-slot, .ux4 .ux-net-chips { padding: 12px; }
 }
+
+.ux4 .ux-net-device > .tools { grid-column: 1 / -1; justify-content: flex-end; }
+.ux4 textarea[id^="ux-edit-ss_wan_"] { width: 100%; resize: vertical; min-height: 116px; overflow-wrap: anywhere; }

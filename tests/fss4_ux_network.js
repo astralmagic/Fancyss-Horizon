@@ -88,7 +88,7 @@ for (const lite of [false,true]) {
     assert.equal(u.state.deviceSummary(),'其余设备绕过 · 1 条例外');
     u.go('devices'); u.go('acl');
     assert.equal(reads.length,1);
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
     u.state.ensureAcl(true);
     reads[1].finish({});
     assert.equal(u.state.aclPreview().rows.length,0);
@@ -112,8 +112,8 @@ for (const lite of [false,true]) {
     const raw='# keep\n1.1.1.1\n1.1.1.1\n10.0.0.1/0\nfd00::/129';
     const {u,doc,verify}=open('wan',{ss_wan_white_ip:raw,ss_wan_black_ip:'1.1.1.1'});
     assert.match(doc.body.textContent,/1\.1\.1\.1/);
-    assert.ok(doc.querySelector('a.ux-compat'));
-    assert.equal(doc.querySelectorAll('textarea').length,0,'WAN lists are read-only under Scheme A');
+    assert.equal(doc.querySelector('a.ux-compat'),null);
+    assert.equal(doc.querySelectorAll('textarea').length,0,'WAN summary is read-only until the editor opens');
     assert.equal(doc.getElementById('ux-ss_wan_white_ip').tagName,'PRE');
     assert.equal(u.items().length,0);
     verify();
@@ -125,3 +125,69 @@ for (const lite of [false,true]) {
     verify();
 }
 console.log('UX-C / UX-D network controls passed');
+
+// Register just the two route delegates to exercise the real family dialogs.
+shell.register(u=>{
+    u.page('dual',()=>u.state.familyPage('dual'));
+    u.page('rtc',()=>u.state.familyPage('rtc'));
+});
+function family(route,values={},schema=2) {
+    const ctx=open(route,{ss_basic_enable:'1',ss_basic_shunt_unified:'1',...values},schema===1);
+    const {win,u}=ctx, tasks=[];
+    win.Fss4Dualstack=require('../fancyss/res/fss4-dualstack');
+    const nodes=['1','2'].map(id=>({id,name:'Node '+id,uid:'local:n'+id,source:'local',identity:'n'+id,shunt:true}));
+    for (const n of nodes) win.db_fss['fss_node_'+n.id]='fixture'+n.id;
+    u.state.nodes=()=>nodes;
+    u.state.pathModel=()=>({nodes,mode:'7',sources:[{id:'video',label:'Video'}],rules:[
+        {enabled:true,action:'proxy',preset:'video',ipv6_mode:'inherit',target_node_id:'1',target_node_identity:'n1'},
+        {enabled:true,action:'proxy',preset:'video',ipv6_mode:'node',ipv6_node_id:'2',ipv6_node_identity:'n2'}
+    ]});
+    u.state.nativeAction=t=>tasks.push(t);
+    return {...ctx,tasks};
+}
+for (const schema of [1,2]) {
+    {
+        const {click,edit,tasks}=family('dual',{ss_basic_proxy_ipv6_outbound:'follow'},schema);
+        click('修改 IPv6'); edit('ss_basic_proxy_ipv6_outbound','node');
+        edit('ss_basic_proxy_ipv6_node','1');edit('ss_basic_proxy_ipv6_priority','override');click('预览变更');
+        const spec=tasks[0];
+        assert.equal(spec.action,'family');
+        assert.equal(spec.params.target.uid,'local:n1');
+        assert.equal(spec.params.target.blob.length,schema===2 ? 64 : 0);
+        assert.match(spec.details.textContent,/1 · VideoNode 2/);
+        assert.doesNotMatch(spec.details.textContent,/2 · Video/);
+    }
+    {
+        const {click,edit,tasks}=family('dual',{ss_basic_proxy_ipv6_node:'1',ss_basic_proxy_ipv6_node_identity:'different',
+            ss_basic_proxy_ipv6_outbound:'node'},schema);
+        click('修改 IPv6');click('预览变更');assert.equal(tasks.length,0);
+        edit('ss_basic_proxy_ipv6_outbound','reject');edit('ss_basic_proxy_ipv6_priority','fallback');click('预览变更');
+        assert.equal(tasks[0].params.target,'');assert.match(tasks[0].details.textContent,/2 · Video/);
+    }
+    {
+        const {click,edit,tasks}=family('dual',{},schema);
+        click('修改 IPv6');edit('ss_basic_proxy_ipv6','0');click('预览变更');
+        assert.deepEqual({...tasks[0].params},{page:'dual',enabled:'0'});
+    }
+    {
+        const {click,edit,tasks}=family('rtc',{ss_basic_block_webrtc:'1',ss_basic_block_webrtc_action:'proxy'},schema);
+        click('修改 WebRTC');edit('ss_basic_block_webrtc_ipv6','0');
+        edit('ss_basic_block_webrtc_ports','all');edit('ss_basic_block_webrtc_node','2');click('预览变更');
+        assert.equal(tasks[0].params.target.id,'2');
+        assert.equal(tasks[0].params.ports,'all');assert.equal(tasks[0].params.ipv6,'0');
+        assert.doesNotMatch(JSON.stringify(tasks[0].params),/priority|outbound/);
+    }
+    {
+        const {click,edit,tasks}=family('rtc',{ss_basic_block_webrtc:'1',ss_basic_block_webrtc_action:'proxy',
+            ss_basic_block_webrtc_node:'1',ss_basic_block_webrtc_node_identity:'n1'},schema);
+        click('修改 WebRTC');edit('ss_basic_block_webrtc_node','');click('取消');assert.equal(tasks.length,0);
+        click('修改 WebRTC');edit('ss_basic_block_webrtc_node','');click('预览变更');
+        assert.equal(tasks[0].params.target,'');assert.match(tasks[0].details.textContent,/跟随各族默认出口/);
+    }
+    {
+        const {click,edit,tasks}=family('rtc',{ss_basic_block_webrtc:'1',ss_basic_block_webrtc_action:'proxy',ss_basic_proxy_ipv6:'0'},schema);
+        click('修改 WebRTC');click('预览变更');assert.equal(tasks.length,0);
+        edit('ss_basic_block_webrtc','0');click('预览变更');assert.deepEqual({...tasks[0].params},{page:'rtc',enabled:'0'});
+    }
+}
+console.log('PASS #289 IPv6 and WebRTC controls, identity and per-family ordering');

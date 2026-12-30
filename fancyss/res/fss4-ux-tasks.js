@@ -320,16 +320,31 @@
             switch(action) {
             case 'preferences': keys=prefKeys;break;
             case 'order': keys=['fss_node_order'];break;
+            case 'subDefaults': keys='ssr_subscribe_mode ss_basic_hy2_up_speed ss_basic_hy2_dl_speed ss_basic_hy2_tfo_switch ss_basic_hy2_cg_opt ss_basic_sub_ai ss_basic_sub_node_log ss_basic_sub_keep_info_node ss_basic_online_links_proxy ss_basic_online_ua ss_basic_exclude ss_basic_include ss_adv_sub ss_basic_node_update ss_basic_node_update_day ss_basic_node_update_hr ss_subprof_ids'.split(' ');break;
+            case 'checks': keys='ss_basic_status_mode ss_basic_interval ss_failover_s5 ss_basic_furl ss_basic_curl'.split(' ');break;
+            case 'schedule': keys='ss_reboot_check ss_basic_week ss_basic_day ss_basic_inter_min ss_basic_inter_hour ss_basic_inter_day ss_basic_inter_pre ss_basic_custom ss_basic_time_hour ss_basic_time_min ss_basic_enable'.split(' ');break;
+            case 'performance': keys='ss_basic_mcore ss_basic_tfo ss_basic_shunt_hot_reload ss_basic_xray_node_hot_switch ss_basic_nonetcheck ss_basic_nochnipcheck ss_basic_nofrnipcheck ss_basic_noruncheck ss_basic_mode ss_basic_shunt_unified'.split(' ');break;
+            case 'family':case 'device':case 'list':
+                keys=routingKeys.concat(String(fss.fss_data_schema)==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[])
+                    .concat('ss_basic_udpall ss_wan_white_ip ss_wan_white_domain ss_wan_black_ip ss_wan_black_domain ss_basic_block_quic ss_basic_dns_hijack'.split(' '));
+                if (action==='family') keys=keys.concat('ss_basic_proxy_ipv6_node_identity ss_basic_proxy_ipv6_priority ss_basic_block_webrtc ss_basic_block_webrtc_action ss_basic_block_webrtc_node ss_basic_block_webrtc_node_identity ss_basic_block_webrtc_ports ss_basic_block_webrtc_ipv6'.split(' '));
+                break;
+            case 'localNode':case 'removeNode': keys=['fss_node_order','fss_node_next_id'];break;
             case 'rule':case 'preset':
                 keys=routingKeys.concat(String(fss.fss_data_schema)==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]).concat(['ss_basic_shunt_rule_ts']);break;
             case 'power':case 'exit':case 'mode':case 'restart':
                 keys=routingKeys.concat(String(fss.fss_data_schema)==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]);break;
             default:return null;
             }
-            return win.Fss4Dualstack.sha256Hex(keys.map(function(k){
+            var body=keys.map(function(k){
                 var v=(k.indexOf('fss_')===0 ? fss : ss)[k];
                 return String(v==null?'':v)+'\n';
-            }).join(''));
+            }).join('');
+            if (action==='device') Object.keys(ss).sort().forEach(function(k){
+                if (/^ss_acl_(default_(mode|mode_format|ports|udp|quic)|(ip|mac|mode|match|name|port|udp|quic)_[1-9][0-9]*)$/.test(k) &&
+                    ss[k]!=null && String(ss[k])!=='') body+=k+'='+ss[k]+'\n';
+            });
+            return win.Fss4Dualstack.sha256Hex(body);
         }
         function queryWorkspace(task) {
             if (pending!==task) return;
@@ -358,8 +373,14 @@
             u.readSnapshot(win,function(ss,fss){
                 if (task!==pending) return;
                 if (Number(fss.fss_data_schema||1)!==r.schema || projection(r.action,ss,fss)!==r.savedHash) return stale();
+                if (r.action==='localNode' && (!/^[1-9][0-9]{0,8}$/.test(r.nodeId) ||
+                    !fss['fss_node_'+r.nodeId] || win.Fss4Dualstack.sha256Hex(fss['fss_node_'+r.nodeId])!==r.nodeHash)) return stale();
+                if (r.action==='removeNode' && (!/^[1-9][0-9]{0,8}$/.test(r.nodeId) ||
+                    Object.prototype.hasOwnProperty.call(fss,'fss_node_'+r.nodeId) ||
+                    String(fss.fss_node_order||'').split(',').indexOf(r.nodeId)!==-1)) return stale();
                 win.db_ss=ss;win.db_fss=fss;
                 probe=client=null;
+                if (r.action==='device' && state.ensureAcl) state.ensureAcl(true);
                 if (task.onSuccess) task.onSuccess(r);
                 finish(task,r.state==='saved'?'配置已保存':'已应用，设备回读通过');
                 if (state.observeRoute) state.observeRoute(u.route());

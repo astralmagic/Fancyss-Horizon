@@ -219,8 +219,15 @@ if(require.main===module)run().then(()=>{
     // Run each suite in a clean Node process so that DOM factories and test
     // router environment overrides cannot leak into another workspace.
     const {execFileSync}=require('node:child_process');
-    for (const name of ['fss4_ux_native','fss4_workspace','fss4_rule_edit','fss4_ux_preferences','fss4_ux_parity_audit']) {
+    for (const name of ['fss4_ux_native','fss4_workspace','fss4_rule_edit','fss4_ux_preferences','fss4_ux_parity_audit',
+        'fss4_schedule','fss4_ux_archive','fss4_devices','fss4_ux_devices','fss4_family','fss4_ux_local_node','fss4_ux_share']) {
         execFileSync(process.execPath,[require.resolve('./'+name)],{stdio:'inherit'});
     }
+    for (const component of ['workspace','rule_edit','local_node','schedule','devices','family']) {
+        const script='fancyss/scripts/ss_fss4_'+component+'.sh';
+        execFileSync('sh',['-n',script],{stdio:'inherit'});
+        execFileSync('busybox',['ash','-n',script],{stdio:'inherit'});
+    }
+    execFileSync('sh',['tests/fss4_ux_local_node.sh'],{stdio:'inherit'});
 }).catch(e=>{console.error(e);process.exitCode=1;});
 module.exports={fixture,journey};

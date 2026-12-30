@@ -1,0 +1,222 @@
+// #281/#282 real editor + URI/file parser. The bridge captures a preview only.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), vm = require('node:vm');
+const {createHash} = require('node:crypto');
+const {createMiniWindow} = require('./fss4_dom_harness');
+const UX = require('../fancyss/res/fss4-ux');
+for (const part of ['fields','nodes']) {
+    const filename = require.resolve('../fancyss/res/fss4-ux-' + part);
+    vm.runInNewContext(fs.readFileSync(filename,'utf8'),{window:{Fss4UX:UX}},{filename});
+}
+const uuid = '32670453-c6ed-4028-8389-4194126a5118';
+const vless = {type:'4',mode:'2',name:'Fixture',server:'demo.invalid',port:'443',xray_uuid:uuid,
+    xray_network:'xhttp',xray_xhttp_mode:'stream-one',xray_network_security:'tls',xray_network_security_alpn_h3:'1',
+    xray_network_path:'/test',xray_network_security_sni:'example.invalid',xray_encryption:'none'};
+const b64 = value=>Buffer.from(value).toString('base64');
+function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
+    const {win,doc} = createMiniWindow({hash:'#'+route}), calls=[], stored=[];
+    const fss = {fss_data_schema:schema,fss_node_order:node?'8':''};
+    if (node) fss.fss_node_8=b64(JSON.stringify({_id:'8',_schema:2,_b64_mode:'raw',_identity:'fixture-8',
+        _source:'manual',_source_scope:'local',...node}));
+    if (active) fss.fss_node_current='8';
+    Object.assign(win,{Fss4Nav:require('../fancyss/res/fss4-nav'), Fss4Nodes:require('../fancyss/res/fss4-nodes'),
+        Fss4NodeEditor:require('../fancyss/res/fss4-node-editor'), Fss4Imports:require('../fancyss/res/fss4-imports'),
+        Fss4Dualstack:require('../fancyss/res/fss4-dualstack'), db_ss:{ss_basic_mode:'7'}, db_fss:fss,
+        requestAnimationFrame(fn){fn();}, PKG_TYPE:lite?'lite':'full',
+        localStorage:{getItem(){},setItem(k,v){stored.push([k,v]);}},
+        FileReader:class {readAsText(file) {this.result=file.contents; this.onload({target:this});}}});
+    doc.contains = node=>doc.body.contains(node);
+    const root = doc.createElement('div');
+    doc.body.appendChild(root);
+    const u = UX.create(win,root);
+    u.state.nativeAction=spec=>calls.push(spec);
+    u.render();
+    function control(label) {
+        return Array.from(doc.querySelectorAll('button')).find(b=>b.textContent===label || b.getAttribute('aria-label')===label);
+    }
+    function click(label) {
+        const b = control(label);
+        assert.ok(b&&!b.disabled,'missing '+label+' in '+doc.body.textContent.slice(-300));
+        b.click();
+    }
+    function field(k) {return doc.getElementById('ux-local-'+k);}
+    function set(k,v,event='input') {
+        const input = typeof k==='string'?field(k):k;
+        assert.ok(input,'missing '+k);
+        if (typeof v==='boolean') input.checked=v;
+        else input.value=v;
+        input._listeners.find(l=>l.type===event).fn({target:input});
+    }
+    function preview() {
+        click('核对节点');
+        assert.equal(calls.length,1,doc.body.textContent.slice(-260));
+        const spec=calls[0];
+        assert.equal(spec.action,'localNode');
+        assert.match(spec.params.at,/^\d{13}$/);
+        assert.doesNotMatch(doc.body.textContent+spec.details.textContent+win.location.hash+
+            JSON.stringify(stored)+JSON.stringify(u.items()),/32670453|secret-sample|:\/\//);
+        return spec.params;
+    }
+    return {u,doc,win,calls,control,field,click,set,preview,fss};
+}
+{
+    const {click,set,preview,calls,doc} = open();
+    click('新增节点');
+    click('核对节点');
+    assert.ok(doc.getElementById('ux-local-error').textContent);
+    assert.equal(calls.length,0);
+    for (const k of ['name','server','port','xray_uuid']) set(k,vless[k]);
+    for (const k of ['xray_network','xray_xhttp_mode','xray_network_security']) set(k,vless[k],'change');
+    set('xray_network_security_alpn_h2',true,'change');
+    set('xray_network_security_alpn_h3',true,'change');
+    for (const k of ['xray_network_path','xray_network_security_sni']) set(k,vless[k]);
+    const {fields,id,before}=preview();
+    assert.equal(id,'1');
+    assert.equal(before,'');
+    for (const [k,v] of Object.entries(vless)) assert.equal(fields[k],v,k);
+    assert.equal(fields.xray_network_security_alpn_h2,'0');
+}
+{
+    const {doc,click,set,preview,field,fss} = open({node:vless});
+    doc.getElementById('ux-node-8').click();
+    click('编辑节点');
+    assert.equal(field('xray_uuid').value,'');
+    assert.equal(field('xray_xhttp_mode').value,'stream-one');
+    assert.equal(field('xray_network_security_alpn_h3').checked,true);
+    set('name','Updated');
+    const p=preview();
+    assert.equal(p.id,'8');
+    assert.equal(p.before,createHash('sha256').update(fss.fss_node_8).digest('hex'));
+    assert.equal(p.fields.name,'Updated');
+    for (const k of ['_identity','_source','xray_uuid','xray_network_path','xray_xhttp_mode']) assert.ok(!(k in p.fields));
+}
+for (const opts of [{node:vless,active:true},{node:{...vless,_profile_id:'profile',_source:'subscribe'}},
+    {node:{...vless,xray_use_json:'1'}},{node:vless,schema:'1'}]) {
+    const {doc,control,calls}=open(opts);
+    if (opts.schema==='1') assert.ok(!control('新增节点'));
+    else {
+        doc.getElementById('ux-node-8').click();
+        assert.ok(!control('编辑节点'));
+    }
+    assert.equal(calls.length,0);
+}
+const uri='vless://'+uuid+'@demo.invalid:443?type=xhttp&mode=stream-one&security=tls&alpn=h3&path=%2Ftest&sni=example.invalid#Fixture';
+for (const input of [uri,b64(uri),uri+'\n'+uri]) {
+    const {doc,click,set,control,preview}=open({route:'imports'});
+    set(doc.getElementById('ux-submgr_uri_input'),input);
+    click('检查链接 / 文件');
+    assert.ok(!control('添加第 2 行'));
+    click('添加第 1 行');
+    const {fields}=preview();
+    for (const [k,v] of Object.entries(vless)) assert.equal(fields[k],v,k);
+}
+const vmess='vmess://'+b64(JSON.stringify({v:'2',ps:'Fixture',add:'demo.invalid',port:'443',id:uuid,
+    aid:'0',scy:'auto',net:'ws',type:'none',host:'host.invalid',path:'/test',tls:'tls',sni:'peer.invalid'}));
+const ssr='ssr://'+b64('demo.invalid:443:origin:aes-256-cfb:plain:'+b64('secret-sample')+'/?remarks='+b64('Fixture'));
+const tuic='tuic://'+uuid+':secret-sample@demo.invalid:443?congestion_control=bbr&alpn=h3#Fixture';
+for (const [type,values] of [
+    ['0',{server:'host.invalid',port:'443',password:'secret-sample'}],
+    ['1',{server:'host.invalid',port:'443',password:'secret-sample',rss_protocol_param:'secret-sample'}],
+    ['3',{server:'host.invalid',port:'443',v2ray_uuid:uuid}],
+    ['5',{server:'host.invalid',port:'443',trojan_uuid:'secret-sample'}],
+    ['6',{naive_server:'host.invalid',naive_user:'tester',naive_pass:'secret-sample'}],
+    ['7',{tuic_server:'host.invalid:443',tuic_uuid:uuid,tuic_password:'secret-sample'}],
+    ['8',{hy2_server:'host.invalid',hy2_pass:'secret-sample'}],
+    ['9',{anytls_server:'host.invalid',anytls_pass:'secret-sample'}]
+]) {
+    const {click,set,preview}=open();
+    click('新增节点');
+    set('type',type,'change');
+    set('name','Manual');
+    for (const [k,v] of Object.entries(values)) set(k,v);
+    const {fields}=preview();
+    assert.equal(fields.type,type);
+    for (const [k,v] of Object.entries(values)) assert.equal(fields[k],v,k);
+}
+for (const [type,input,secret] of [
+    ['0','ss://'+b64('aes-256-gcm:secret-sample')+'@host.invalid:443#Fixture','password'],
+    ['1',ssr,'password'],
+    ['3',vmess,'v2ray_uuid'],
+    ['5','trojan://secret-sample@host.invalid:443#Fixture','trojan_uuid'],
+    ['6','naive+https://fixture:secret-sample@demo.invalid:443#Fixture','naive_pass'],
+    ['7',tuic.replace('&alpn=','&udp_relay_mode=quic&alpn='),'tuic_password'],
+    ['8','hysteria2://secret-sample@host.invalid:443#Fixture','hy2_pass'],
+    ['9','anytls://secret-sample@host.invalid:443#Fixture','anytls_pass']
+]) {
+    const {doc,click,set,preview}=open({route:'imports'});
+    set(doc.getElementById('ux-submgr_uri_input'),input);
+    click('检查链接 / 文件');
+    click('添加第 1 行');
+    const {fields}=preview();
+    assert.equal(fields.type,type);
+    assert.equal(fields[secret],type==='3'?uuid:'secret-sample');
+    if (type==='3') assert.equal(fields.v2ray_network_path,'/test');
+    if (type==='7') {
+        assert.equal(fields.tuic_server,'demo.invalid:443');
+        assert.equal(fields.tuic_alpn,'h3');
+        assert.equal(fields.tuic_congestion_control,'bbr');
+        assert.equal(fields.tuic_udp_relay_mode,'quic');
+        assert.ok(!fields.tuic_json);
+    }
+}
+for (const raw of [uri.replace('#Fixture','&unknown=ignored#Fixture'),tuic.replace('#Fixture','&udp_relay_mode=invalid#Fixture')]) {
+    const {doc,click,set,control,calls}=open({route:'imports'});
+    set(doc.getElementById('ux-submgr_uri_input'),raw);
+    click('检查链接 / 文件');
+    click('添加第 1 行');
+    assert.ok(!control('核对节点'));
+    assert.match(doc.body.textContent,/无法完整导入/);
+    assert.equal(calls.length,0);
+}
+{
+    const {doc,click,set,control,calls,fss}=open({node:vless});
+    doc.getElementById('ux-node-8').click();
+    click('编辑节点');
+    set('name','New');
+    const originalButton=control('核对节点');
+    // Reusing locator 8 while the user is editing must invalidate the old form.
+    fss.fss_node_8=b64(JSON.stringify({...vless,_id:'8',_identity:'replacement',_schema:2,_b64_mode:'raw'}));
+    originalButton.click();
+    assert.match(doc.getElementById('ux-local-error').textContent,/节点已变化/);
+    assert.equal(calls.length,0);
+}
+{
+    const {doc,click,set,control,preview,u,calls}=open({route:'imports'});
+    set(doc.getElementById('ux-submgr_uri_input'),uri+'\n'+ssr);
+    click('检查链接 / 文件'); click('添加第 1 行'); preview();
+    u.close(); calls[0].onSuccess({nodeId:'1'}); u.render();
+    click('继续导入');
+    assert.ok(!control('添加第 1 行'));
+    assert.ok(control('添加第 2 行'));
+}
+{
+    const {doc,click,set,preview,field}=open({node:{name:'Fixture',type:'7',mode:'2',
+        tuic_json:JSON.stringify({relay:{server:'demo.invalid:443',uuid,password:'secret-sample',alpn:['h3']}})}});
+    doc.getElementById('ux-node-8').click();
+    click('编辑节点');
+    assert.equal(field('tuic_password').value,'');
+    assert.equal(field('tuic_uuid').value,'');
+    set('tuic_server','alternate.invalid:8443');
+    const {fields}=preview();
+    assert.equal(fields.tuic_server,'alternate.invalid:8443');
+    assert.ok(!fields.tuic_json && !fields.tuic_password && !fields.tuic_uuid);
+}
+{
+    const {doc,click,set,control}=open({route:'imports',lite:true});
+    set(doc.getElementById('ux-submgr_uri_input'),'anytls://secret-sample@host.invalid:443#Fixture');
+    click('检查链接 / 文件');
+    assert.ok(!control('添加第 1 行'));
+}
+{
+    const {doc,click,set,preview}=open({route:'imports'});
+    click('本地 YAML');
+    const file=doc.getElementById('ux-submgr_yaml_file');
+    const contents='proxies:\n  - name: Fixture\n    type: trojan\n    server: test.invalid\n    port: 443\n    password: secret-sample\n';
+    file.files=[{name:'local.yml',size:contents.length,contents}];
+    set(file,'','change');
+    click('检查链接 / 文件');
+    click('添加第 2 行');
+    assert.equal(preview().fields.trojan_uuid,'secret-sample');
+}
+console.log('PASS #281/#282 local editor, credential retention, identity guards, nine protocol imports and YAML preview');

@@ -38,7 +38,19 @@ ux_validate() {
 				elif $a=="power" then keys==["enable","target"] and (.enable|bit) and
 					(if .enable=="0" then .target=="" else .target=="DIRECT" or (.target|node) end)
 				elif $a=="restart" then keys==[] and type=="object"
+				elif $a=="checks" then
+					type=="object" and length>0 and all(to_entries[];
+						.key as $k | .value |
+						if $k=="ss_basic_status_mode" then IN("serve","once","")
+						elif $k=="ss_basic_interval" then IN("1","2","3","4","5")
+						elif $k=="ss_failover_s5" then IN("1000","2000","3000","4000")
+						elif $k=="ss_basic_furl" then IN("http://www.google.com/generate_204","http://www.gstatic.com/generate_204","http://developer.google.cn/generate_204","http://connectivitycheck.gstatic.com/generate_204","http://edge.microsoft.com/captiveportal/generate_204","http://cp.cloudflare.com","http://captive.apple.com","http://www.google.com","http://www.google.com.hk","http://www.google.com.tw")
+						elif $k=="ss_basic_curl" then IN("http://www.baidu.com","http://www.sina.com","http://www.weibo.com","http://www.163.com","http://connect.rom.miui.com/generate_204","http://connectivitycheck.platform.hicloud.com/generate_204","http://wifi.vivo.com.cn/generate_204","http://www.apple.com/library/test/success.html","http://www.msftconnecttest.com/connecttest.txt")
+						else false end)
 				elif $a=="rule" or $a=="preset" then type=="object"
+				elif $a=="schedule" or $a=="performance" or $a=="list" or $a=="device" then type=="object"
+				elif $a=="family" or $a=="subDefaults" then type=="object"
+				elif $a=="localNode" or $a=="removeNode" then type=="object" and (.id|type=="string" and test("^[1-9][0-9]{0,8}\\z"))
 				else false end)
 			end)
 	' "$w/env.raw" > "$input"
@@ -54,6 +66,7 @@ ux_projection() {
 '*) return 1 ;; esac
 		printf '%s\n' "$v" >> "$w/projection" || return 1
 	done
+	[ "$action" != device ] || ux_acl_projection >> "$w/projection" || return 1
 	rt_sha < "$w/projection"
 }
 
@@ -61,7 +74,11 @@ ux_stage() {
 	# Only the fixed keys selected below can be staged. Preserve empty vs
 	# absent on rollback. Numbered copies stay inside the private work dir.
 	local k="$1" prior="" exists=false
-	case " $keys " in *" $k "*) ;; *) return 1 ;; esac
+	case " $keys " in
+	*" $k "*) ;;
+	*) { [ "$action" = localNode ] || [ "$action" = removeNode ]; } &&
+		[ -n "$node_id" ] && [ "$k" = "fss_node_$node_id" ] || return 1 ;;
+	esac
 	prior="$(rt_value "$k")" || return 1
 	if [ -n "$prior" ] || fss4_br_dbus_key_exists "$k"; then exists=true; fi
 	[ "$prior" != "$2" ] || return 0
@@ -111,6 +128,25 @@ ux_configure() {
 	: > "$w/changes" || return 1
 	reload=no
 	case "$action" in
+	schedule|performance|subDefaults)
+		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_schedule.sh" || return 1
+		if [ "$action" = subDefaults ]; then ux_sub_defaults; return $?; fi
+		[ "$action" != schedule ] || cron_job=ss_reboot
+		ux_schedule_prepare
+		return $? ;;
+	localNode|removeNode)
+		[ "$schema" = 2 ] || return 1
+		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_local_node.sh" || return 1
+		if [ "$action" = removeNode ]; then ux_local_remove_prepare; return $?; fi
+		ux_local_prepare
+		return $? ;;
+	checks)
+		for k in $keys; do
+			"$jq" -e --arg k "$k" '.params|has($k)' "$input" >/dev/null || continue
+			target="$("$jq" -er --arg k "$k" '.params[$k]' "$input")" || return 1
+			ux_stage "$k" "$target" || return 1
+		done
+		return 0 ;;
 	preferences)
 		for k in $keys; do
 			ux_stage "$k" "$("$jq" -er ".params.${k#ss_basic_}" "$input")" || return 1
@@ -124,6 +160,10 @@ ux_configure() {
 	mode="$(rt_value ss_basic_mode)"
 	enable="$(rt_value ss_basic_enable)"
 	case "$enable" in 1) reload=yes ;; 0|"") enable=0 ;; *) return 1 ;; esac
+	case "$action" in
+	device|list) ux_devices_prepare; return $? ;;
+	family) ux_family_prepare; return $? ;;
+	esac
 	case "$action" in
 	rule|preset)
 		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_rule_edit.sh" || return 1
@@ -197,7 +237,10 @@ ux_configure() {
 ux_receipt() {
 	"$jq" -cn --arg requestId "$rid" --arg state "$1" --arg owner "$sess_op" --arg digest "$digest" \
 		--arg action "$action" --arg schema "$schema" --arg savedHash "$saved" \
-		'{requestId:$requestId,state:$state,owner:$owner,digest:$digest,action:$action,schema:($schema|tonumber),savedHash:$savedHash}' \
+		--arg nodeId "${node_id:-}" --arg nodeHash "${node_hash:-}" \
+		'{requestId:$requestId,state:$state,owner:$owner,digest:$digest,action:$action,schema:($schema|tonumber),savedHash:$savedHash} +
+		(if $action=="localNode" then {nodeId:$nodeId,nodeHash:$nodeHash}
+		 elif $action=="removeNode" then {nodeId:$nodeId} else {} end)' \
 		> "$w/result" && fss4_br_atomic_copy_json "$task" "$w/result"
 }
 ux_reply() {
@@ -208,7 +251,8 @@ ux_reply() {
 	"$jq" -ce --arg m "$method" --arg op "$sess_op" --arg rid "$rid" --argjson orphan "$orphan" '
 		select(.owner==$op and .requestId==$rid and (.state|IN("running","saved","applied","restored","protected"))) |
 		if .state=="running" and $orphan then .state="protected" else . end |
-		{v:1,method:$m,kind:"response",data:{requestId,state,action,schema,savedHash}}
+		{v:1,method:$m,kind:"response",data:({requestId,state,action,schema,savedHash} +
+			(if .action=="localNode" then {nodeId,nodeHash} elif .action=="removeNode" then {nodeId} else {} end))}
 	' "$task" || ux_fault UNKNOWN
 }
 
@@ -231,11 +275,15 @@ ux_running() {
 	if [ "$1" = before ]; then
 		old_routes="$(ux_routes_digest)" || return 1
 		old_owner="$owner"
+		case "$action" in device|list) ux_devices_snapshot before || return 1 ;; esac
+		[ "$action" != family ] || ux_family_snapshot before || return 1
 		return 0
 	fi
 	if [ "$1" = restore ]; then
-		[ -n "$old_routes" ] && [ "$(ux_routes_digest)" = "$old_routes" ]
-		return $?
+		[ -n "$old_routes" ] && [ "$(ux_routes_digest)" = "$old_routes" ] || return 1
+		case "$action" in device|list) ux_devices_snapshot restore || return 1 ;; esac
+		[ "$action" != family ] || ux_family_snapshot restore || return 1
+		return 0
 	fi
 	[ "$owner" != "$old_owner" ] || return 1
 	mode="$(rt_value ss_basic_mode)"
@@ -272,6 +320,8 @@ ux_running() {
 	case "$action" in
 	exit|mode|power) ux_target || return 1 ;;
 	rule|preset) ux_rule_verify || return 1 ;;
+	device|list) ux_devices_verify || return 1 ;;
+	family) ux_family_verify || return 1 ;;
 	esac
 	return 0
 }
@@ -281,6 +331,22 @@ ux_service() {
 	/bin/sh "$service" "$verb" 9>&- </dev/null >/dev/null 2>&1 && ux_running "$1"
 }
 
+# dbus save imports exported names matching its prefix. Use an empty child
+# environment and exactly one validated key. No node bytes in process arguments.
+# Unsupported firmware must fail readback, never retry via dbus set.
+ux_write() {
+	if { [ "$action" = localNode ] || [ "$action" = removeNode ]; } && [ "$1" = "fss_node_$node_id" ]; then
+		if [ "$action" = removeNode ] && [ -z "$2" ]; then
+			dbus remove "$1" >/dev/null 2>&1 && ! fss4_br_dbus_key_exists "$1"
+			return $?
+		fi
+		printf '%s\n' "$2" | env -i PATH="$PATH" /bin/sh -c '
+			IFS= read -r value && export "$1=$value" && exec dbus save "$1"
+		' fss4-node "$1" 9>&- >/dev/null 2>&1
+	else
+		dbus set "$1=$2" >/dev/null 2>&1
+	fi
+}
 ux_apply_fields() {
 	local key="" before="" after=""
 	while IFS= read -r key; do
@@ -288,7 +354,10 @@ ux_apply_fields() {
 		after="$("$jq" -er --arg k "$key" '.[]|select(.key==$k)|.after' "$w/image")" || return 1
 		[ "$(rt_value "$key")" = "$before" ] && ! fss4_br_legacy_busy || return 1
 		printf '%s\n' "$key" >> "$w/touched" || return 1
-		dbus set "$key=$after" >/dev/null 2>&1 && [ "$(rt_value "$key")" = "$after" ] || return 1
+		ux_write "$key" "$after" && [ "$(rt_value "$key")" = "$after" ] || return 1
+		if [ "$action" = localNode ] && [ "$key" = "fss_node_$node_id" ]; then
+			node_hash="$(rt_hash "$after")" || return 1
+		fi
 	done < "$w/fields"
 }
 ux_restore() {
@@ -300,14 +369,16 @@ ux_restore() {
 		after="$("$jq" -er --arg k "$key" '.[]|select(.key==$k)|.after' "$w/image")" || return 1
 		now="$(rt_value "$key")" || return 1
 		[ "$now" = "$before" ] || [ "$now" = "$after" ] || return 1
+		if [ "$now" = "$before" ] && [ -n "$before" ]; then continue; fi
 		if "$jq" -e --arg k "$key" '.[]|select(.key==$k)|.exists' "$w/image" >/dev/null; then
-			dbus set "$key=$before" >/dev/null 2>&1 || return 1
+			ux_write "$key" "$before" || return 1
 		else
 			dbus remove "$key" >/dev/null 2>&1 || return 1
 			! fss4_br_dbus_key_exists "$key" || return 1
 		fi
 		[ "$(rt_value "$key")" = "$before" ] || return 1
 	done < "$w/reverse"
+	[ -z "$cron_job" ] || ux_schedule_apply restore || return 1
 	[ "$reload" = no ] || ux_service restore || return 1
 	[ "$(ux_projection)" = "$base" ] && ux_schema
 }
@@ -316,7 +387,7 @@ ux_apply() {
 	"$jq" -rs 'map(.key)|.[]' "$w/changes" > "$w/fields" &&
 		"$jq" -cs . "$w/changes" > "$w/image" &&
 		"$jq" -cn --arg requestId "$rid" --arg base "$base" --arg routes "$old_routes" --slurpfile fields "$w/image" \
-			'{requestId:$requestId,base:$base,routes:$routes,fields:$fields[0]}' > "$w/backup" &&
+			--rawfile cron "$w/schedule.before" '{requestId:$requestId,base:$base,routes:$routes,fields:$fields[0],cron:$cron}' > "$w/backup" &&
 		fss4_br_atomic_copy_json "$backup" "$w/backup" &&
 		cmp -s "$backup" "$w/backup" && : > "$w/touched" || ux_fault DURABILITY_UNAVAILABLE
 	[ "$(ux_projection)" = "$base" ] && ux_schema || ux_fault STALE_RULES
@@ -325,6 +396,9 @@ ux_apply() {
 	ux_receipt running || { rm -f "$active"; ux_fault DURABILITY_UNAVAILABLE; }
 	trap '' HUP PIPE
 	if ux_apply_fields && saved="$(ux_projection)" && [ -n "$saved" ] &&
+		{ [ "$action" != localNode ] || { [ -n "$node_hash" ] && [ "$(rt_hash "$(rt_value "fss_node_$node_id")")" = "$node_hash" ]; }; } &&
+		{ [ "$action" != removeNode ] || ! fss4_br_dbus_key_exists "fss_node_$node_id"; } &&
+		{ [ -z "$cron_job" ] || ux_schedule_apply apply; } &&
 		{ [ "$reload" = no ] || ux_service apply; } &&
 		ux_schema && [ "$(ux_projection)" = "$saved" ]; then
 		state=saved
@@ -377,27 +451,45 @@ fss4_workspace() (
 	fss4_br_legacy_busy && ux_fault BUSY
 	fss4_br_check_free_space "$txn" || ux_fault DURABILITY_UNAVAILABLE
 	schema="$("$jq" -er .schema "$input")"; action="$("$jq" -er .action "$input")"
-	base="$("$jq" -er .base "$input")"; saved=""; old_routes=""; old_owner=""
+	base="$("$jq" -er .base "$input")"; saved=""; old_routes=""; old_owner=""; node_id=""; node_hash=""
+	cron_job=""
 	ux_schema || ux_fault STALE_RULES
 	edition="$(sed -n 's/^var PKG_TYPE="\([a-z]*\)".*/\1/p' "$root/koolshare/webs/Module_shadowsocks.asp")"
 	case "$edition" in full|lite) ;; *) ux_fault TOOL_UNAVAILABLE ;; esac
 	case "$action" in
 	preferences) keys="ss_basic_row ss_basic_node_cards ss_basic_noserver ss_basic_qrcode ss_basic_tablet ss_basic_dragable" ;;
 	order) keys=fss_node_order ;;
+	subDefaults) keys="ssr_subscribe_mode ss_basic_hy2_up_speed ss_basic_hy2_dl_speed ss_basic_hy2_tfo_switch ss_basic_hy2_cg_opt ss_basic_sub_ai ss_basic_sub_node_log ss_basic_sub_keep_info_node ss_basic_online_links_proxy ss_basic_online_ua ss_basic_exclude ss_basic_include ss_adv_sub ss_basic_node_update ss_basic_node_update_day ss_basic_node_update_hr ss_subprof_ids" ;;
+	checks) keys="ss_basic_status_mode ss_basic_interval ss_failover_s5 ss_basic_furl ss_basic_curl" ;;
+	schedule) keys="ss_reboot_check ss_basic_week ss_basic_day ss_basic_inter_min ss_basic_inter_hour ss_basic_inter_day ss_basic_inter_pre ss_basic_custom ss_basic_time_hour ss_basic_time_min ss_basic_enable" ;;
+	performance) keys="ss_basic_mcore ss_basic_tfo ss_basic_shunt_hot_reload ss_basic_xray_node_hot_switch ss_basic_nonetcheck ss_basic_nochnipcheck ss_basic_nofrnipcheck ss_basic_noruncheck ss_basic_mode ss_basic_shunt_unified" ;;
+	localNode|removeNode) keys="fss_node_order fss_node_next_id"; node_id="$("$jq" -er .params.id "$input")" || ux_fault INVALID_REQUEST ;;
 	*)
 		keys="ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_shunt_ingress_mode ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_shunt_default_dialer_node ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node"
 		[ "$schema" != 2 ] || keys="$keys fss_node_current fss_node_current_identity fss_node_order"
 		case "$action" in rule|preset) keys="$keys ss_basic_shunt_rule_ts" ;; esac
+		case "$action" in
+		device|list|family)
+			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_devices.sh" || ux_fault TOOL_UNAVAILABLE
+			keys="$keys ss_basic_udpall ss_wan_white_ip ss_wan_white_domain ss_wan_black_ip ss_wan_black_domain ss_basic_block_quic ss_basic_dns_hijack"
+			if [ "$action" = family ]; then
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_rule_edit.sh" || ux_fault TOOL_UNAVAILABLE
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_family.sh" || ux_fault TOOL_UNAVAILABLE
+				keys="$keys ss_basic_proxy_ipv6_node_identity ss_basic_proxy_ipv6_priority ss_basic_block_webrtc ss_basic_block_webrtc_action ss_basic_block_webrtc_node ss_basic_block_webrtc_node_identity ss_basic_block_webrtc_ports ss_basic_block_webrtc_ipv6"
+			fi ;;
+		esac
 		;;
 	esac
 	[ "$(ux_projection)" = "$base" ] || ux_fault STALE_RULES
+	: > "$w/schedule.before" && : > "$w/schedule.after" || ux_fault DURABILITY_UNAVAILABLE
 	ux_configure || ux_fault INVALID_REQUEST
-	[ -s "$w/changes" ] || [ "$action" = restart ] || ux_fault REPLAN
+	[ -s "$w/changes" ] || [ "$action" = restart ] ||
+		{ [ -n "$cron_job" ] && ! cmp -s "$w/schedule.before" "$w/schedule.after"; } || ux_fault REPLAN
 	if [ "$reload" = yes ]; then
 		[ -x "$root/koolshare/bin/xapi-tool" ] || ux_fault TOOL_UNAVAILABLE
 		ux_running before || ux_fault BASE_NOT_LOADED
 	fi
-	fingerprint="$({ printf '%s\n' "$tok_hash $boot_id $digest $edition" "$old_routes" "$old_owner"; cat "$w/changes"; } | rt_sha)" || ux_fault TOOL_UNAVAILABLE
+	fingerprint="$({ printf '%s\n' "$tok_hash $boot_id $digest $edition" "$old_routes" "$old_owner"; cat "$w/changes" "$w/schedule.before"; printf '\n'; cat "$w/schedule.after"; } | rt_sha)" || ux_fault TOOL_UNAVAILABLE
 	now="$(fss4_br_now_epoch)" || ux_fault TOOL_UNAVAILABLE
 	plan="$txn/recovery/workspace.plan"
 	if [ "$method" = workspace.preview ]; then

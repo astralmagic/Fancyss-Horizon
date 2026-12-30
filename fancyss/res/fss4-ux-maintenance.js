@@ -1,12 +1,12 @@
-/* UX-G4 · honest read-only maintenance overview + client-side backup inspector.
- * All destructive/system maintenance actions link directly to classic management (no fake two-step previews). */
+/* Maintenance. Schedule, performance and immediate restart are independent
+ * workspace transactions. Never fold a page draft into a restart. */
 (function () {
     'use strict';
     window.Fss4UX.register(function (u) {
         var w = u.win, S = u.state, B = w.Fss4BackupUi, C = w.Fss4CronCore, M = w.Fss4Maintenance;
         var el = u.el, stack = u.stack, row = u.row, box = u.box, line = u.line, btn = u.btn;
         var resources = [['gfwlist', 'GFWList'], ['chnlist', 'CHNList'], ['chnroute', 'CHNRoute']];
-        var exportTypes = [['legacy', '旧版兼容配置', '1'], ['json', '新版 JSON 配置', '12'], ['package', '打包插件', '2']];
+        var exportTypes = [['json', '导出 JSON 配置', '12'], ['legacy', '导出旧版配置', '1']];
         var serial = 0;
         function fieldId(key) { return {'data-ux-field': key, id: 'ux-' + key}; }
         function heading(text) { return el('h3', {}, text); }
@@ -74,38 +74,134 @@
                     u.link('内置合集', 'library'), taskLink()));
         }
 
+        function submit(spec) {
+            if (!S.nativeAction) return u.toast('操作组件未加载，请刷新。');
+            return S.nativeAction(spec);
+        }
+        function restart() {
+            if (savedVal('ss_basic_enable', '0') !== '1') return null;
+            return btn('立即重启插件', function () {
+                submit({action: 'restart', params: {}, title: '重启插件？', label: '确认重启',
+                    details: u.note('使用已保存的配置重新启动，连接会短暂中断。', 'warn')});
+            });
+        }
+        function snapshot(keys) {
+            return JSON.stringify(keys.map(function (key) { return savedVal(key, ''); }));
+        }
         function cronSchedule() {
-            var schedule = {};
-            S.catalog.forEach(function (f) {
-                if (f.p !== 'cron' || !f.k) return;
-                if (f.raw === 'ss_basic_custom') {
-                    schedule[f.raw] = C.decodeCustomHoursField(u.saved(f.raw, ''));
-                } else schedule[f.raw] = savedVal(f.raw, f.v);
+            var schedule = {}, defaults = C.buildFreshInstallDefaults();
+            C.CRON_FIELDS.forEach(function (key) {
+                schedule[key] = key === 'ss_basic_custom' ? C.decodeCustomHoursField(u.saved(key, '')) : savedVal(key, defaults[key]);
             });
             var zone = S.routerTimezone || w.timezone || w.time_zone;
             var tz = typeof zone === 'string' && zone.trim() ? zone.trim() : 'unavailable';
             return {input: schedule, validation: C.validateCronSchedule(schedule), next: C.computeNextRun(Date.now(), tz, schedule)};
         }
+        function calendarNote(sc) {
+            if ((sc.ss_reboot_check === '3' && Number(sc.ss_basic_day) > 28) ||
+                (sc.ss_reboot_check === '4' && sc.ss_basic_inter_pre === '3' && Number(sc.ss_basic_inter_day) > 28))
+                return u.note('短月没有所选日期时跳过。');
+            return null;
+        }
+        function planText(plan) { return plan.enabled ? plan.humanSchedule : '已关闭'; }
+        function editCron() {
+            var keys = C.CRON_FIELDS.concat('ss_basic_enable'), base = snapshot(keys), view = cronSchedule();
+            var sc = Object.assign({}, view.input);
+            var opts = {
+                ss_reboot_check: ['频率', C.CRON_MODES], ss_basic_week: ['星期', C.WEEK_OPTIONS],
+                ss_basic_inter_pre: ['间隔单位', C.INTER_UNITS], ss_basic_day: ['日期', 1, 31],
+                ss_basic_time_hour: ['小时', 0, 23], ss_basic_time_min: ['分钟', 0, 59],
+                ss_basic_inter_min: ['间隔分钟数', 1, 59], ss_basic_inter_hour: ['间隔小时数', 1, 23],
+                ss_basic_inter_day: ['间隔天数', 1, 31]
+            };
+            if (sc.ss_basic_week === '0') sc.ss_basic_week = '7';
+            function control(key) {
+                var spec = opts[key], choices = [], i;
+                function change(v) {
+                    sc[key] = v;
+                    if (key === 'ss_reboot_check' || key === 'ss_basic_inter_pre') draw();
+                }
+                if (key === 'ss_basic_custom')
+                    return u.field('指定小时', u.input(sc[key], change, Object.assign(fieldId(key), {maxlength: 71, placeholder: '0,8,16'})));
+                if (Array.isArray(spec[1])) choices = spec[1].map(function (item) { return [item.value, item.label]; });
+                else {
+                    if (/^0[0-9]$/.test(sc[key])) sc[key] = String(Number(sc[key]));
+                    for (i = spec[1]; i <= spec[2]; i++) choices.push([String(i), String(i)]);
+                }
+                if (!choices.some(function (opt) { return opt[0] === sc[key]; })) choices.unshift([sc[key], '请重新选择', true]);
+                return u.field(spec[0], u.select(choices, sc[key], change, fieldId(key)));
+            }
+            function save() {
+                if (snapshot(keys) !== base) return draw('配置已变化，请重新打开。');
+                var v = C.validateCronSchedule(sc), params = {};
+                if (!v.ok) return draw(v.errors[0].message);
+                v.visibleFields.forEach(function (k) {
+                    params[k] = k === 'ss_basic_custom' ? C.validateCustomHours(sc[k]).hours.join(',') : sc[k];
+                });
+                var plan = C.buildCronExpression(params);
+                submit({action: 'schedule', params: params, title: '确认定时重启', label: '确认保存',
+                    details: stack(box(line('原计划', view.validation.ok ? planText(view.next) : '时间待修正'),
+                        line('新计划', planText(plan))), calendarNote(params),
+                    plan.enabled && savedVal('ss_basic_enable', '0') !== '1' ? u.note('插件启用后按计划执行。') : null)});
+            }
+            function draw(error) {
+                u.modal('修改定时重启', stack(C.getVisibleCronFields(sc).map(control), error ? u.note(error, 'warn') : null),
+                    [u.cancel(), btn('保存计划', save, 'primary')]);
+            }
+            draw();
+        }
         function cron() {
-            var view = cronSchedule(), v = view.validation, n = view.next;
-            return stack(u.top('定时重启', '已保存计划', u.compat('cron', 'set_cron(1)', '在兼容管理中修改', 'primary sm')),
-                box(line('当前计划', v.ok ? n.humanSchedule : '时间待修正'),
+            var view = cronSchedule(), v = view.validation, n = view.next, active = savedVal('ss_basic_enable', '0') === '1';
+            return stack(u.top('定时重启', '', btn('修改计划', editCron, 'primary sm')),
+                box(line('当前计划', v.ok ? planText(n) : '时间待修正'),
                     line('路由器时区', n.tzKnown ? n.routerTimezone : '未读取路由器时区'),
-                    line('下一次执行', !v.ok ? '待修正' : !n.enabled ? '不执行' : n.nextRun ? n.nextRun.formatted : '暂时无法计算'),
-                    v.mode === '3' && Number(view.input.ss_basic_day) > 28 ? u.note('短月没有所选日期时跳过，不提前到月底。') : null,
-                    v.errors.map(function (e) { return u.note(e.message, 'warn'); })),
-                u.tools(u.compat('cron', null, '修改计划或立即重启', 'ghost'), taskLink()));
+                    line('预计下次执行', !v.ok ? '待修正' : !n.enabled ? '不执行' : !active ? '等待插件启用' :
+                        n.nextRun ? n.nextRun.formatted : '暂时无法计算'),
+                    calendarNote(view.input), v.errors.map(function (e) { return u.note(e.message, 'warn'); })),
+                u.tools(restart(), taskLink()));
+        }
+
+        var coreLabels = {
+            ss_basic_mcore: 'SSR 多核心', ss_basic_tfo: 'TCP Fast Open',
+            ss_basic_shunt_hot_reload: '分流规则热重载', ss_basic_xray_node_hot_switch: '非分流节点热切换',
+            ss_basic_nonetcheck: '跳过网络检测', ss_basic_nochnipcheck: '跳过国内出口检测',
+            ss_basic_nofrnipcheck: '跳过代理出口检测', ss_basic_noruncheck: '跳过进程启动检测'
+        };
+        function coreLimit(k) {
+            if (k === 'ss_basic_mcore' && String(w.PKG_TYPE).toLowerCase() === 'lite') return '仅 Full 支持';
+            if ((k === 'ss_basic_mcore' || k === 'ss_basic_tfo') && w.PKG_ARCH && !/^hnd(_v8)?$/.test(w.PKG_ARCH)) return '当前平台不支持';
+            if (k === 'ss_basic_shunt_hot_reload' && savedVal('ss_basic_mode', '') === '7' &&
+                savedVal('ss_basic_shunt_unified', '') === '1') return '统一出口需完整重启';
+            return '';
+        }
+        function editCore() {
+            var keys = C.CORE_PREF_FIELDS.concat('ss_basic_mode', 'ss_basic_shunt_unified'), base = snapshot(keys), params = {};
+            function control(k) {
+                var enabled = savedVal(k, '0') === '1', limit = coreLimit(k);
+                if (limit && !enabled) return line(coreLabels[k], limit);
+                return u.toggle(coreLabels[k] + (limit ? '（' + limit + '）' : ''), enabled, function (value) {
+                    if (value === enabled) delete params[k];
+                    else params[k] = value ? '1' : '0';
+                }, fieldId(k));
+            }
+            function save() {
+                if (snapshot(keys) !== base) return u.toast('配置已变化，请重新打开。');
+                var changes = Object.keys(params);
+                if (!changes.length) return u.toast('未修改任何选项。');
+                var skip = changes.some(function (key) { return C.STARTUP_SKIP_FIELDS.indexOf(key) >= 0 && params[key] === '1'; });
+                submit({action: 'performance', params: params, title: '确认性能与启动设置', label: '仅保存',
+                    details: stack(box(changes.map(function (k) { return line(coreLabels[k], params[k] === '1' ? '开启' : '关闭'); })),
+                        skip ? u.note('跳过检查可能延迟发现启动异常。', 'warn') : null, u.note('下次启动生效。'))});
+            }
+            u.modal('修改性能与启动', stack(box(C.PERF_FIELDS.map(control)), heading('启动检查'), box(C.STARTUP_SKIP_FIELDS.map(control))),
+                [u.cancel(), btn('保存设置', save, 'primary')]);
         }
         function core() {
-            var m = S.pathModel ? S.pathModel(true) : null;
-            var enabled = savedVal('ss_basic_shunt_hot_reload', '0') === '1';
-            var skipped = C.STARTUP_SKIP_FIELDS.filter(function (key) { return savedVal(key, '0') === '1'; });
-            return stack(u.top('性能与启动', '下次启动生效', u.compat('core', null, '在兼容管理中修改', 'primary sm')),
-                u.readonlyForm('core'),
-                box(line('分流热重载', enabled ? '已开启' : '已关闭'),
-                    line('跳过启动检查', skipped.length + ' / 4'),
-                    skipped.length ? u.note('跳过启动检查可能导致网络或出口异常无法及时暴露。', 'warn') : null),
-                u.tools(u.link('检测设置', 'checks'), taskLink()));
+            return stack(u.top('性能与启动', '下次启动生效', btn('修改设置', editCore, 'primary sm')),
+                box(C.PERF_FIELDS.map(function (k) { return line(coreLabels[k], coreLimit(k) || (savedVal(k, '0') === '1' ? '已开启' : '已关闭')); })),
+                heading('启动检查'), box(C.STARTUP_SKIP_FIELDS.map(function (k) {
+                    return line(coreLabels[k].slice(2), savedVal(k, '0') === '1' ? '跳过' : '执行');
+                })), u.tools(restart(), u.link('检测设置', 'checks'), taskLink()));
         }
 
         function savedKv() { return Object.assign({}, u.db(), u.fss(), S.savedAclKv ? S.savedAclKv() || {} : {}); }
@@ -115,7 +211,7 @@
         function delta(a, b) { return a + ' → ' + b; }
         function enabledText(v) { return v === '1' || v === true ? '开启' : '关闭'; }
         function binding(x) {
-            var labels = {empty: '未设', follow: '跟随系统', fixed: '指定节点', inherit: '继承',
+            var labels = {empty: '未设', follow: '旧版跟随', fixed: '指定节点', inherit: '继承',
                 none: '禁用', direct: '直连', reject: '拒绝'};
             return x && Object.prototype.hasOwnProperty.call(labels, x.binding) ? labels[x.binding] : '待确认';
         }
@@ -140,6 +236,12 @@
                     line('订阅', delta(profile(profiles.before), profile(profiles.after))),
                     line('计划', delta(plans(profiles.before), plans(profiles.after)))),
                 line('节点身份', count(ids.missingCount) + ' 个缺失 · ' + count(ids.conflictCount) + ' 个冲突'),
+                p.summary && p.summary.mode === '7' ? u.note(r.fallbackAfter.binding === 'direct' ?
+                    '未命中流量直连，仅限代理的内部请求会被阻止。' : r.fallbackAfter.binding === 'fixed' ?
+                    (p.summary.current !== p.summary.fallback ? '旧版插件出口与未命中出口不同，迁移后统一使用未命中出口。' :
+                        '迁移后插件请求跟随未命中出口。') : '迁移前需确认未命中出口。') : null,
+                p.issues && p.issues.some(function (item) { return item.severity === 'error'; }) ?
+                    u.note('存在无效设置或节点引用，请先修复备份。', 'warn') : null,
                 p.quarantinedNodeIds.length ? u.note('有 ' + p.quarantinedNodeIds.length + ' 个节点在目标环境受限，恢复后需核对。', 'warn') : null,
                 p.losses.length ? u.note('存在 ' + p.losses.length + ' 项不可直接迁移的设置。', 'warn') : null);
         }
@@ -152,8 +254,8 @@
                 return u.modal('备份摘要不一致', u.note('文件 SHA-256 与提供的校验值不匹配，请核对文件来源。', 'warn'), [u.cancel()]);
             }
             u.modal('备份文件核对结果', stack(restoreSummary(p),
-                expected ? u.note('文件摘要与提供的校验值一致。') : null),
-                [u.cancel(), u.compat('backup', 'upload_ss_backup', '去兼容管理执行恢复', 'primary')]);
+                expected ? u.note('文件摘要与提供的校验值一致。') : null,
+                u.note('仅本地预检。设备空间、服务恢复和回滚尚未核实。')), [u.cancel()]);
         }
         function localFilePanel() {
             var file = u.el('input', Object.assign(fieldId('ss_file'), {type: 'file', onchange: reset}));
@@ -194,17 +296,173 @@
             }
             return box(stack(u.field('本地备份文件（预检）', file),
                 u.field('校验 SHA-256', checksum, '仅在浏览器本地比对差异，不会上传。'),
-                message, u.tools(read, u.compat('backup', 'upload_ss_backup', '去兼容管理恢复', 'primary'))));
+                message, u.tools(read)));
+        }
+        // Restrict the export to persistent plugin settings. /_api/ss also
+        // contains transient forms, runtime values and unrelated SSID keys.
+        function archiveKv(ss, fss, acl, kind) {
+            var kv = {}, allowed = {}, legacy = {}, ids = [], schema = String(fss.fss_data_schema || '1');
+            var version = String(ss.ss_basic_version_local || '');
+            function check(ok) { if (!ok) throw new Error('snapshot'); }
+            function add(k, v) {
+                check(typeof v === 'string' && v.indexOf('\0') < 0);
+                kv[k] = v;
+            }
+            function decode(s) {
+                var decoded = B.b64DecodeStrict(s);
+                check(decoded.ok);
+                return decoded.text;
+            }
+            check(/^[12]$/.test(schema) && /^[0-9][a-zA-Z0-9.+_-]{0,63}$/.test(version));
+            check(/^[0-9]+$/.test(ss.ss_basic_mode) && fss.fss_data_migrating !== '1');
+            S.catalog.forEach(function (f) {
+                if (f.p !== 'config' && /^ss_basic_/.test(f.raw)) allowed[f.raw] = true;
+            });
+            C.CORE_PREF_FIELDS.concat(C.CRON_FIELDS, B.OPT_KEYS).forEach(function (k) { allowed[k] = true; });
+            Object.keys(ss).sort().forEach(function (k) {
+                if (k === 'ss_basic_enable' || k === 'ss_basic_anytls_udp' || /^ss_basic_version/.test(k)) return;
+                if (/^ss_acl_/.test(k)) {
+                    check(ss[k] === acl[k]);
+                    return;
+                }
+                if (allowed[k] ||
+                    /^ss_basic_(?:shunt_(?:rules|rule_backend|unified|custom_presets|ingress_mode|default_(?:dialer_)?node(?:_identity)?)|(?:block_webrtc|proxy_ipv6)_node_identity|proxy_ipv6_dialer|block_quic|chng_[a-zA-Z0-9_]+|smrt_[a-zA-Z0-9_]+|node_card_order|smartdns_rule|add_ispdns|sub_insecure|nocdnscheck|nofdnscheck|notimecheck|udp|udpall|udpgpt|udpoff)$/.test(k) ||
+                    /^ss_(?:wan_(?:black|white)_(?:ip|domain)|dnsmasq(?:_cus)?|adv_sub|online_links|online_(?:hash|group)_[0-9]+|subprof_ids|failover_(?:enable|c[1-5]|s[1-5](?:_[1-3])?|node_identity))$/.test(k)) {
+                    if (schema !== '2' || k !== 'ss_failover_s4_3') add(k, ss[k]);
+                    return;
+                }
+                if (schema === '2') return;
+                if (k === 'ssconf_basic_node') return add(k, ss[k]);
+                var m = /^ssconf_basic_([a-zA-Z][a-zA-Z0-9_]*)_([1-9][0-9]{0,8})$/.exec(k);
+                if (!m || /^(?:server_ip|latency|ping|session|token|grant)$/.test(m[1])) return;
+                var val = ss[k];
+                if (val && kind === 'json' && /^(?:password|naive_pass|v2ray_json|xray_json|tuic_json|l3_finalmask_json|wg_secret_key|wg_preshared_key|wg_fm_pass|masque_pass|masque_warp_privkey)$/.test(m[1]))
+                    val = decode(val);
+                add(k, val);
+                legacy[m[2]] = true;
+            });
+            if (kv.ss_subprof_ids) kv.ss_subprof_ids.split(',').forEach(function (id) {
+                check(/^[A-Za-z0-9_]+$/.test(id) && id !== 'ids' && !/_state$/.test(id));
+                var k = 'ss_subprof_' + id;
+                check(!!ss[k]);
+                add(k, ss[k]);
+            });
+            Object.keys(acl).sort().forEach(function (k) {
+                if (/^ss_acl_(?:default_(?:mode|mode_format|ports?|udp|quic)|(?:match|ip|mac|name|mode|port|udp|quic)_[1-9][0-9]*)$/.test(k)) add(k, acl[k]);
+                else if (/^ss_acl_/.test(k) && acl[k]) check(false);
+            });
+            if (kv.ss_acl_default_port && !kv.ss_acl_default_ports) kv.ss_acl_default_ports = kv.ss_acl_default_port;
+            delete kv.ss_acl_default_port;
+            if (kind === 'legacy' && kv.ss_acl_default_ports) kv.ss_acl_default_port = kv.ss_acl_default_ports;
+            var blobs = Object.keys(fss).filter(function (key) { return /^fss_node_[0-9]+$/.test(key); });
+            if (schema === '2') {
+                add('fss_data_schema', schema);
+                add('fss_node_order', fss.fss_node_order || '');
+                ids = kv.fss_node_order ? kv.fss_node_order.split(',') : [];
+                check(ids.length === blobs.length && ids.length <= B.MAX_NODES);
+                ['fss_node_current','fss_node_failover_backup','fss_node_next_id'].forEach(function (k) {
+                    if (fss[k]) add(k, fss[k]);
+                });
+                ids.forEach(function (id) {
+                    var k = 'fss_node_' + id;
+                    check(/^[1-9][0-9]{0,8}$/.test(id) && !kv[k] && !!fss[k]);
+                    var node = JSON.parse(decode(fss[k]));
+                    check(String(node._id) === id && node.name && node.type != null &&
+                        (node._schema == null || String(node._schema) === '2'));
+                    ['server_ip','latency','ping','_schema','_rev','_updated_at','_migrated_from','_created_at'].forEach(function (field) {
+                        delete node[field];
+                    });
+                    check(!Object.keys(node).some(function (field) { return /^(?:__proto__|constructor|prototype|_?(?:token|session|grant|authorization))$/i.test(field); }));
+                    add(k, B.b64EncodeUtf8(JSON.stringify(node)));
+                });
+            } else {
+                ids = Object.keys(legacy);
+                check(!blobs.length && ids.length <= B.MAX_NODES);
+                ids.forEach(function (id) { check(!!kv['ssconf_basic_name_' + id]); });
+            }
+            var current = kv.fss_node_current || kv.ssconf_basic_node || '';
+            var failover = kv.fss_node_failover_backup || kv.ss_failover_s4_3 || '';
+            check((!ids.length && !current || ids.indexOf(current) >= 0) && (!failover || ids.indexOf(failover) >= 0));
+            check(kv.ss_basic_mode && (schema === '1' || !ss.ssconf_basic_node || ss.ssconf_basic_node === current));
+            return {kv: kv, version: version, count: ids.length, schema: Number(schema)};
+        }
+        function readArchive(kind, onReady, onFail) {
+            u.readSnapshot(w, function (ss, fss) {
+                w.$.ajax({type: 'GET', url: '/_api/ss_acl', dataType: 'json', cache: false, timeout: 12000, error: onFail,
+                    success: function (data) {
+                        try {
+                            var acl = data && data.result && data.result[0];
+                            if (!acl || typeof acl !== 'object' || Array.isArray(acl)) return onFail();
+                            onReady(archiveKv(ss, fss, acl, kind));
+                        } catch (ignore) { onFail(); }
+                    }});
+            }, onFail);
+        }
+        function exportArchive(kind) {
+            var ticket = ++serial, legacy = kind === 'legacy', fileName = legacy ? 'ssconf_backup.sh' : 'ssconf_backup_v2.json';
+            var progress = u.note('正在读取已保存配置…');
+            function fresh() { return ticket === serial && u.route() === 'backup' && w.document.body.contains(progress); }
+            function cancel() { serial++; }
+            function fail() {
+                if (fresh()) u.modal('无法导出', u.note('配置不完整、正在变化或格式校验失败。请同步后重试。', 'warn'), [u.cancel()]);
+            }
+            if (!w.Blob || !w.URL || !w.URL.createObjectURL || !w.URL.revokeObjectURL || !w.$ || !w.$.ajax)
+                return u.toast('浏览器或管理连接不支持下载。');
+            u.modal('准备备份', progress, [u.cancel()], cancel);
+            function checked(point) {
+                if (!fresh()) return;
+                var raw = legacy ? B.serializeLegacyShExport(point.kv) : B.serializeNativeJsonExport(point.kv, {sourceVersion: point.version});
+                var p = B.inspectBackupPreflight(raw, {currentKv: point.kv, pkgType: u.lite ? 'lite' : 'full', storeSchema: point.schema});
+                if (!p.ok || !p.readable || !p.summary || !p.candidateDigest || p.format !== kind ||
+                    p.summary.nodeCount !== point.count || p.fileDigest !== B.sha256Hex(raw) || p.byteCount > B.MAX_FILE_BYTES) return fail();
+                var preparedAt = Date.now(), sent = false;
+                function download() {
+                    if (sent || ticket !== serial || u.route() !== 'backup') return;
+                    sent = true;
+                    if (Date.now() - preparedAt > 60000) return u.modal('备份已过期', u.note('请重新导出。'), [u.cancel()]);
+                    var link = el('a', {download: fileName, hidden: true}), url;
+                    try {
+                        var blob = new w.Blob([raw], {type: 'application/octet-stream'});
+                        if (blob.size !== p.byteCount) throw new Error('size');
+                        url = w.URL.createObjectURL(blob);
+                        link.href = url;
+                        w.document.body.appendChild(link);
+                        link.click();
+                        u.close();
+                    } catch (ignore) {
+                        u.modal('下载失败', u.note('请检查浏览器的下载权限。', 'warn'), [u.cancel()]);
+                    } finally {
+                        if (link.parentNode) link.parentNode.removeChild(link);
+                        if (url) w.setTimeout(function () { w.URL.revokeObjectURL(url); }, 1000);
+                        raw = null;
+                    }
+                }
+                u.modal('确认导出配置', stack(box(line('文件', fileName), line('来源版本', point.version),
+                    line('节点', count(point.count)), line('SHA-256', p.fileDigest)),
+                    legacy ? u.note('旧版格式不保留节点身份和订阅关联，跨版本迁移建议用 JSON。') : null,
+                    p.allowed === false ? u.note('配置存在兼容性或引用问题，恢复前需核对。', 'warn') : null,
+                    u.note('备份未加密，包含节点密钥和订阅地址。请妥善保存。', 'warn')),
+                    [u.cancel(), btn('确认下载', download, 'primary')], cancel);
+            }
+            // The API reads separate DBus groups. Never publish a point that
+            // changed across reads, or leave private bytes in a public path.
+            readArchive(kind, function (first) {
+                if (!fresh()) return;
+                var signature = B.sha256Hex(JSON.stringify(first));
+                readArchive(kind, function (second) {
+                    if (signature !== B.sha256Hex(JSON.stringify(second))) return fail();
+                    checked(second);
+                }, fail);
+            }, fail);
         }
         function backup() {
             return stack(u.top('备份与恢复', '', taskLink()),
-                heading('导出与打包'), box(stack(u.tools(exportTypes.map(function (item) {
+                heading('导出已保存配置'), box(stack(u.tools(exportTypes.map(function (item) {
                     var field = 'download_route_file(' + item[2] + ')';
-                    return u.compat('backup', field, item[1], 'ghost');
-                })), muted('配置备份含节点密钥，请妥善保存。安装包不能用于恢复配置。'))),
-                heading('恢复配置'), localFilePanel(),
-                box(stack(heading('危险操作'), muted('清空将移除全部配置并停用服务。'),
-                    u.tools(u.compat('backup', 'remove_SS_node', '在兼容管理中清空配置', 'danger')))));
+                    return btn(item[1], function () { exportArchive(item[0]); }, item[0] === 'json' ? 'primary' : 'ghost', fieldId(field));
+                })), muted('包含节点、订阅、访问控制和插件设置。'))),
+                heading('恢复预检'), localFilePanel(),
+                muted('恢复、清空与打包暂未开放。'));
         }
 
         u.page('update', update);
