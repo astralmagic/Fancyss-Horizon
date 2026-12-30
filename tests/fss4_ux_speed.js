@@ -1,0 +1,78 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const {createMiniWindow}=require('./fss4_dom_harness');
+const shell=require('../fancyss/res/fss4-ux');
+const D=require('../fancyss/res/fss4-dualstack');
+for (const name of ['fields','nodes']) vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-'+name),'utf8'),{window:{Fss4UX:shell}});
+const b64=v=>Buffer.from(JSON.stringify(v)).toString('base64');
+const detail=(id,name)=>({_schema:2,_id:id,_identity:'n'+id,type:'0',_b64_mode:'raw',name,
+    server:'fixture.invalid',port:'443',password:'hidden-credential',method:'aes-256-gcm'});
+const binding=n=>D.sha256Hex(JSON.stringify([n.id,n.uid,n.source,n.identity,n.blob]));
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+function open() {
+    const {win,doc}=createMiniWindow({hash:'#speed'});
+    const calls=[];let counter=0,task=null,interrupt=false,delayed;
+    Object.assign(win,{
+        Fss4Nav:require('../fancyss/res/fss4-nav'),Fss4Nodes:require('../fancyss/res/fss4-nodes'),
+        Fss4NodeEditor:require('../fancyss/res/fss4-node-editor'),Fss4Dualstack:D,
+        Fss4Subscribe:require('../fancyss/res/fss4-subscribe'),Fss4Imports:require('../fancyss/res/fss4-imports'),
+        db_ss:{ss_basic_mode:'7',ssconf_basic_node:'2',ss_basic_enable:'1'},
+        db_fss:{fss_data_schema:'2',fss_node_order:'2,8',fss_node_2:b64(detail('2','Tokyo')),fss_node_8:b64(detail('8','Seoul'))},
+        PKG_TYPE:'full',crypto:{getRandomValues(a){return a.fill(++counter);}},requestAnimationFrame(f){f();}
+    });
+    doc.contains=n=>doc.body.contains(n);
+    const root=doc.createElement('div');doc.body.appendChild(root);
+    const u=shell.create(win,root);
+    u.state.speedRequest=(op,data)=>{
+        calls.push({op,data});
+        if(op==='start'){
+            task={requestId:data.requestId,total:data.nodes.length,completed:0,state:'running',url:data.url,
+                results:data.nodes.map((n,index)=>({index,id:n.id,binding:binding(n),ms:null,status:'waiting'}))};
+            if(interrupt){interrupt=false;return Promise.reject(new Error('offline'));}
+        }
+        if (op==='query' && delayed) return delayed;
+        if(op==='stop')task={...task,state:'stopped'};
+        if(op==='clear')task={...task,total:0,completed:0,state:'cleared',results:[]};
+        return Promise.resolve(task || {requestId:'',state:'idle',total:0,completed:0,results:[]});
+    };
+    u.render();
+    function click(label) {
+        const b=Array.from(doc.querySelectorAll('button')).find(n=>n.getAttribute('aria-label')===label || n.textContent===label);
+        assert(b && !b.disabled,'missing '+label+': '+doc.body.textContent);b.click();
+    }
+    function choose(label) {
+        const c=Array.from(doc.querySelectorAll('input')).find(n=>n.getAttribute('aria-label')==='选择 '+label);
+        assert(c && !c.disabled,'missing selection '+label);c.checked=true;
+        for(const l of c._listeners)if(l.type==='change')l.fn({target:c});
+    }
+    return {u,win,calls,click,choose,body:()=>doc.body.textContent,fail(){interrupt=true;},
+        delay(next){delayed=next;},getTask(){return task;},
+        finish(){task={...task,state:'done',completed:task.total,results:task.results.map(r=>({...r,status:'ok',ms:27}))};}};
+}
+(async ()=>{
+    const a=open();await flush();assert.deepEqual(a.calls.map(c=>c.op),['query']);
+    a.click('测速 Tokyo');a.click('取消');await flush();assert.equal(a.calls.length,1);
+    a.choose('Tokyo');a.choose('Seoul');a.click('批量测速 · 2');
+    assert.match(a.body(),/Tokyo、Seoul/);assert.doesNotMatch(a.body(),/hidden-credential|fixture\.invalid/);
+    a.click('开始测试');await flush();assert.equal(a.calls[1].data.nodes.length,2);
+    assert.equal(a.calls[1].data.nodes[0].id,'2');assert.ok(a.calls[1].data.nodes[0].identity);
+    assert.doesNotMatch(JSON.stringify(a.calls),/hidden-credential|fixture\.invalid/);
+    a.click('停止测试');await flush();assert.match(a.body(),/已停止/);
+    a.click('清空结果');a.click('确认清空');await flush();assert.match(a.body(),/已清空/);
+    a.fail();a.click('测速 Tokyo');a.click('开始测试');await flush();
+    assert.match(a.body(),/查询原任务/);
+    const original=a.calls.at(-1).data.requestId;
+    a.click('查询任务');await flush();assert.equal(a.calls.at(-1).data.requestId,original);
+    a.finish();a.click('查询任务');await flush();assert.match(a.body(),/27 ms/);
+    a.win.db_fss.fss_node_2=b64({...detail('2','Tokyo'),_identity:'different'});a.u.render();
+    assert.doesNotMatch(a.body(),/27 ms/);
+    const b=open();await flush();b.click('测速 Tokyo');b.click('开始测试');await flush();
+    const late={...b.getTask(),state:'done',completed:1,results:b.getTask().results.map(r=>({...r,status:'ok',ms:88}))};
+    let resume;b.delay(new Promise(resolve=>{resume=resolve;}));
+    b.click('查询任务');await flush();b.click('清空结果');b.click('确认清空');await flush();
+    resume(late);await flush();assert.match(b.body(),/已清空/);assert.doesNotMatch(b.body(),/88 ms/);
+    assert.equal(b.win.db_ss.ssconf_basic_node,'2');assert.equal(b.u.items().length,0);
+    console.log('PASS #294 explicit start, cancellation, stop, clear, original query and UID reuse');
+})().catch(err=>{console.error(err);process.exitCode=1;});

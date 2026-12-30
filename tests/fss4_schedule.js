@@ -21,9 +21,9 @@ const fixture=`set -eu
 root=. w=. input=./input.json jq=jq
 rt_value() {
     case "$1" in
-    ss_basic_enable) echo "$enabled" ;;
+    ss_basic_enable) echo "$TEST_ENABLED" ;;
     ss_basic_mode) echo 7 ;;
-    ss_basic_shunt_unified) echo "$unified" ;;
+    ss_basic_shunt_unified) echo "$TEST_UNIFIED" ;;
     ss_subprof_ids) [ ! -f profiles ] || echo profile1 ;;
     *) return 1 ;;
     esac
@@ -36,7 +36,7 @@ cru() {
         cat jobs
         ;;
     a|d)
-        case "$action:$2" in subDefaults:ssnodeupdate|schedule:ss_reboot) ;; *) exit 88 ;; esac
+        case "$action:$2" in subDefaults:ssnodeupdate|schedule:ss_reboot|ruleSchedule:ssupdate) ;; *) exit 88 ;; esac
         echo "$1" >> edits
         if [ -f partial ]; then rm partial; : > jobs; return 1; fi
         if [ -f ignored ]; then return 0; fi
@@ -45,7 +45,9 @@ cru() {
     *) exit 89 ;;
     esac
 }
-if [ "$action" = subDefaults ]; then
+if [ "$action" = ruleSchedule ]; then
+    if ! ux_rule_schedule; then exit 22; fi
+elif [ "$action" = subDefaults ]; then
     : >schedule.after
     if ! ux_sub_defaults; then exit 22; fi
 else
@@ -85,7 +87,7 @@ function run(params,{action='schedule',enabled='1',unified='0',edition='full',jo
     write('jobs',jobs); write('edits',''); write('staged','');
     write('input.json',JSON.stringify({action,params}));
     if (scenario==='profiles') write('profiles','1');
-    const out=spawnSync(sh,['fixture.sh'],{cwd,encoding:'utf8',env:{...process.env,action,enabled,edition,unified,scenario},timeout:15000});
+    const out=spawnSync(sh,['fixture.sh'],{cwd,encoding:'utf8',env:{...process.env,action,TEST_ENABLED:enabled,edition,TEST_UNIFIED:unified,scenario},timeout:15000});
     assert.equal(out.status,invalid?22:0,JSON.stringify(params)+' '+(out.error || out.stderr));
     if (invalid) {
         assert.equal(read('staged'),''); assert.equal(read('edits'),''); assert.equal(read('jobs'),jobs);
@@ -101,8 +103,12 @@ function run(params,{action='schedule',enabled='1',unified='0',edition='full',jo
     assert.equal(read('jobs'),jobs);
     if (scenario==='partial' || scenario==='ignored') return;
     if (action==='performance') {assert.equal(read('edits'),''); return;}
+    if (action==='ruleSchedule') {
+        assert.equal(read('installed'),enabled==='1' && params.ss_basic_rule_update==='1'?'0 5 * * * /bin/sh /koolshare/scripts/ss_rule_update.sh #ssupdate#\n':'');
+        return;
+    }
     if (action==='subDefaults') {
-        assert.equal(read('installed'),params.ss_basic_node_update==='0'?'':'0 6 * * * /koolshare/scripts/ss_node_subscribe.sh fancyss 3 #ssnodeupdate#\n');
+        assert.equal(read('installed'),params.ss_basic_node_update==='0'?'':'0 6 * * '+(params.ss_basic_node_update_day==='7'?'0':'*')+' /koolshare/scripts/ss_node_subscribe.sh fancyss 3 #ssnodeupdate#\n');
         return;
     }
     const plan=C.buildCronExpression(params);
@@ -139,8 +145,15 @@ try {
         run({...custom,ss_basic_custom},{invalid:true});
     run(Object.fromEntries(C.CORE_PREF_FIELDS.map(k=>[k,'1'])),{action});
     const sub={action:'subDefaults',jobs:''};
-    const scheduled={ss_basic_node_update:'1',ss_basic_node_update_hr:'6',ss_basic_node_update_day:'7',ss_basic_online_ua:'2'};
+    const ru={action:'ruleSchedule',jobs:''};
+    const rule={ss_basic_rule_update:'1',ss_basic_rule_update_time:'5',ss_basic_gfwlist_update:'1',ss_basic_chnroute_update:'0',ss_basic_chnlist_update:'1'};
+    run(rule,ru);run(rule,{...ru,enabled:'0'});
+    run({...rule,ss_basic_rule_update_time:'30'},{...ru,invalid:true});
+    run({...rule,ss_basic_enable:'1'},{...ru,invalid:true});
+    run({ss_basic_rule_update:'0'},{...ru,jobs:'0 2 * * * /bin/sh /koolshare/scripts/ss_rule_update.sh #ssupdate#\n'});
+    const scheduled={ss_basic_node_update:'1',ss_basic_node_update_hr:'6',ss_basic_node_update_day:'0',ss_basic_online_ua:'2'};
     run(scheduled,sub);
+    run({...scheduled,ss_basic_node_update_day:'7'},sub);
     run(scheduled,{...sub,scenario:'profiles',invalid:true});
     run({...scheduled,ss_basic_node_update_day:'8'},{...sub,invalid:true});
     run({...scheduled,ss_online_links:'secret'},{...sub,invalid:true});

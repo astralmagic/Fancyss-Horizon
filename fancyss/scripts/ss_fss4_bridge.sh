@@ -3559,6 +3559,15 @@ fss4_br_failover_save() (
 	fi
 
 	if [ -n "${backup_loc}" ]; then
+		local unified=0 binding="" actual=""
+		fss4_br_fo_check_read ss_basic_mode || return 0
+		if [ "$FSS4_FO_VALUE" = 7 ]; then
+			fss4_br_fo_check_read ss_basic_shunt_unified || return 0
+			if [ "$FSS4_FO_VALUE" = 1 ]; then
+				unified=1
+				current_key=ss_basic_shunt_default_node
+			fi
+		fi
 		fss4_br_fo_check_read "${current_key}" || return 0
 		sys_loc="${FSS4_FO_VALUE}"
 		case "${sys_loc}" in
@@ -3569,6 +3578,31 @@ fss4_br_failover_save() (
 		if [ "${backup_loc}" = "${sys_loc}" ]; then
 			fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "self"
 			return 0
+		fi
+		# On a migrated device the old current locator no longer identifies
+		# monitored traffic. Require the same binding as the running route.
+		if [ "$unified" = 1 ]; then
+			fss4_br_fo_check_read ss_basic_shunt_default_node_identity || return 0
+			binding="$FSS4_FO_VALUE"
+			if [ "$schema" = 2 ]; then
+				fss4_br_fo_check_read fss_node_order || return 0
+				case ",$FSS4_FO_VALUE," in
+				*",$sys_loc,"*)
+					fss4_br_fo_check_read "fss_node_$sys_loc" || return 0
+					actual="$(printf '%s' "$FSS4_FO_VALUE" | "$FSS4_BR_JQ" -eRr --arg id "$sys_loc" '
+						@base64d | fromjson | select((._id|tostring)==$id and (._schema|tostring)=="2") |
+						(._identity // .identity) | select(type=="string" and length>0)' 2>/dev/null)" || actual=""
+					;;
+				esac
+			else
+				fss4_br_fo_check_read "ssconf_basic__identity_$sys_loc" || return 0
+				if [ -z "$FSS4_FO_VALUE" ]; then fss4_br_fo_check_read "ssconf_basic_identity_$sys_loc" || return 0; fi
+				actual="$FSS4_FO_VALUE"
+			fi
+			if [ -z "$binding" ] || [ "$actual" != "$binding" ]; then
+				fss4_br_emit_fault "$method" INVALID_BACKUP backup repair 0 "$rid" "" "invalid_current"
+				return 0
+			fi
 		fi
 
 		local n_type="" l3_block_v6="false" l3_block_proto=""
@@ -4103,6 +4137,7 @@ fss4_br_rpc() (
 	local method="${1:-}"
 	case "${method}" in
 		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query|workspace.preview|workspace.confirm|workspace.query) ;;
+		speed.start|speed.query|speed.stop|speed.clear) ;;
 		*)
 			fss4_br_emit_rpc_frame "$(fss4_br_static_fault "change.preview" "INVALID_REQUEST" "method" "repair")"
 			return 0
@@ -4232,6 +4267,12 @@ fss4_br_rpc() (
 		change.confirm)   fss4_br_change_confirm   "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 		change.query)     fss4_br_change_query     "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 		change.reconcile) fss4_br_change_reconcile "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
+		speed.start|speed.query|speed.stop|speed.clear)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && . "$FSS4_BR_SCRIPT_DIR/ss_fss4_rule_edit.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_speed.sh" && fss4_speed ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN speed query null "" "" "" > "$resp_out"
+			fi
+			;;
 		workspace.preview|workspace.confirm|workspace.query)
 			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && . "$FSS4_BR_SCRIPT_DIR/ss_fss4_workspace.sh" && fss4_workspace ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
 				fss4_br_emit_fault "$method" UNKNOWN workspace query null "" "" "" > "$resp_out"

@@ -37,6 +37,16 @@ async function exercise(behavior) {
     doc.contains=n=>doc.body.contains(n);
     const mount=doc.createElement('div');doc.body.appendChild(mount);
     const u=UX.create(win,mount);
+    const location=win.location;
+    win.URL=URL;
+    win.location={protocol:'https:',hostname:'router.invalid'};
+    assert.equal(u.state.profileTransportSecure(),false);
+    for (const [wsUrl,ok] of [['ws://router.invalid:803',false],['wss://foreign.invalid',false],['wss://router.invalid/ws',true]]) {
+        win.FSS4_REAL_DNS_TRANSPORT_OPTS={wsUrl};
+        assert.equal(u.state.profileTransportSecure(),ok);
+    }
+    win.location=location;
+    delete win.FSS4_REAL_DNS_TRANSPORT_OPTS;
     u.set('ss_basic_dns_plan','2',{base:'1',page:'dns',label:'DNS'});
     await u.state.nativeAction({action:'preferences',params:form,title:'保存显示设置',details:u.note('显示设置'),label:'确认保存',onSuccess(){success++;}});
     const btn=doc.querySelectorAll('button').find(b=>b.textContent===(behavior==='cancel'?'取消':'确认保存'));

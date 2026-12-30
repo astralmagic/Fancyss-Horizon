@@ -131,8 +131,11 @@ async function test() {
         assert.equal(u.items().length,0);
     }
     for(const schema of ['1','2']) {
-        const {u,doc,click,control,html}=fixture('fail',{},schema);
+        const {u,doc,click,control,html}=fixture('fail',{ss_failover_enable:'1'},schema);
         assert.doesNotMatch(html(),/自动处理 · 仅演练/);
+        control('演练样本','失败 失败');
+        click('计算触发条件');
+        assert.match(html(),/样本不足/);
         control('演练样本','失败 失败 失败');
         click('计算触发条件');
         assert.match(html(),/命中：连续失败/);
@@ -295,6 +298,45 @@ async function test() {
     // The real E compiler must receive the D snapshot, including list precedence.
     load('fss4-ux-network');
     load('fss4-ux-paths');
+    {
+        const {win,doc,u,control,click,html}=fixture('fail',{ss_basic_shunt_unified:'1',
+            ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'u2',
+            ss_basic_shunt_default_dialer_node:'3',ss_basic_shunt_default_dialer_node_identity:'u3',
+            ss_failover_s4_1:'0',ss_failover_s4_2:'3',ss_failover_enable:'1'});
+        const names=['Old','Landing','Front'];
+        Object.assign(win.db_fss,{fss_node_current:'1',fss_node_order:'1,2,3'});
+        names.forEach((name,index)=>{
+            const id=String(index+1);
+            win.db_fss['fss_node_'+id]=Buffer.from(JSON.stringify({_schema:2,_id:id,_identity:'u'+id,type:'4',name})).toString('base64');
+        });
+        u.state.nodes=()=>win.Fss4Network.extractNodesFromKv(win.db_fss,{schema:2,edition:'full'})
+            .map(n=>({...n,id:String(n.locator),shunt:n.capability.shunt,front:n.capability.front}));
+        const saves=[];
+        u.state.canSavePolicy=()=>true;
+        u.state.confirmPolicy=p=>saves.push(JSON.parse(JSON.stringify(p.fields)));
+        u.render();
+        assert.match(html(),/Front → Landing/);
+        assert.match(html(),/未授权，不自动切换或重启/);
+        assert.doesNotMatch(html(),/动作偏好|关闭插件|候选选择|最低延迟/);
+        const choices=Array.from(doc.getElementById('ux-ss_failover_s4_3').querySelectorAll('option'));
+        assert.deepEqual(choices.map(o=>o.textContent),['不指定备用','Old']);
+        control('ss_failover_s4_3',choices[1].value);
+        click('保存故障策略');
+        assert.deepEqual(saves[0],{fss_node_failover_backup:'1',fss_node_failover_identity:choices[1].value});
+        control('ss_failover_s4_3','');
+        win.db_ss.ss_basic_shunt_default_node_identity='replaced';
+        u.render();
+        assert.match(html(),/出口待核对/);
+        assert.equal(doc.getElementById('ux-ss_failover_s4_3'),null);
+        Object.assign(win.db_ss,{ss_basic_shunt_default_node:'DIRECT',ss_basic_shunt_default_node_identity:'',
+            ss_basic_shunt_default_dialer_node:'',ss_basic_shunt_default_dialer_node_identity:''});
+        Object.assign(win.db_fss,{fss_node_failover_backup:'3',fss_node_failover_identity:'gone'});
+        u.render();
+        assert.match(html(),/直连，暂停代理监控/);
+        assert.doesNotMatch(html(),/计算触发条件|备用节点|只提醒/);
+        click('关闭');click('保存故障策略');
+        assert.deepEqual(saves[1],{ss_failover_enable:'0'});
+    }
     {
         const {win,doc,u,control,click,html}=fixture('diag',{ss_basic_shunt_unified:'1',
             ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'u2',

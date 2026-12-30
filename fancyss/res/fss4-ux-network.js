@@ -64,7 +64,7 @@
 				return {ok:false,message:'主方案读取异常，请先同步配置。'};
 			}
 			var result = dnsStore(false, String(plan)).validate();
-			return {ok:result.ok, message:result.ok ? '' : '所选方案的已保存参数不可用，请先在兼容管理检查上游配置。'};
+			return {ok:result.ok, message:result.ok ? '' : '所选方案的已保存参数不可用，请先检查上游配置。'};
 		};
 		function selectPlan(value) {
 			u.set(PLAN, value, {base:saved(PLAN, '1'), label:'DNS 主方案', page:'dns', describe:planName, scope:'dns.plan'});
@@ -91,31 +91,18 @@
 			if (!dns) return noModule();
 			var store = dnsStore(true), data = store.getViewModel(), ev = u.evidence() || {};
 			var current = get(PLAN, '1'), base = saved(PLAN, '1'), invalid = !/^[12]$/.test(base);
-			var custom = data.planFields;
 			var selected = plans.slice();
 			if (invalid) selected.unshift([base, '方案待核实']);
-			function roOption(key, title, note) {
-				var v = custom[key];
-				return line(title, note, u.tag(v ? '已开启' : '已关闭', v ? 'ok' : ''));
-			}
 			return u.stack(
 				u.top('DNS 方案', '',
-					u.tools(u.btn(ev.canWriteDns ? '保存 / 应用 DNS' : '预览 DNS', function() { u.dnsReview(); }, current !== base ? 'primary sm' : 'ghost sm'),
-						u.compat('dns', null, '编辑详细参数', 'ghost sm'))),
+					u.tools(!ev.canWriteDns || current !== base || (ev.canLoadDns && ev.savedRevision !== ev.loadedRevision) ?
+						u.btn(ev.canWriteDns ? '保存 / 应用 DNS' : '预览 DNS', function() { u.dnsReview(); }, current !== base ? 'primary sm' : 'ghost sm') : null)),
 				block(line('DNS 主方案', ev.canWriteDns ? (current !== base ? '已修改（未应用）' : '') : '仅预览',
 					u.select(selected, current, selectPlan, field(PLAN, '选择 DNS 主方案', {disabled:invalid}))),
 					statusSlot = e('div', {class:'ux-net-status','aria-live':'polite'}, dnsStatus(ev, current, base))),
-				invalid ? u.note('无法识别已保存的主方案，请在兼容管理核对。','warn') : null,
+				invalid ? u.note('无法识别已保存的主方案，请同步后核对。','warn') : null,
 				block(plans.map(function(item) { return selectionRow(item, current); })),
-				block(roOption('ss_basic_node_ipv4_only','节点域名仅解析 IPv4',
-						'仅影响节点及前置域名，不影响业务 AAAA。'),
-					roOption('ss_basic_block_resov','屏蔽 BlockList 域名解析'),
-					roOption('ss_basic_dns_serverx','替换 dnsmasq（实验性）','开启时自定义 dnsmasq 暂不生效。'),
-					roOption('ss_basic_dns_hijack','DNS 重定向'),
-					roOption('ss_basic_proxy_newb','New Bing 模式'),
-					line('自定义 dnsmasq', custom.dnsmasqDecodeError ? '原配置无法读取，已保留原值。' :
-						custom.ss_dnsmasq ? custom.ss_dnsmasq.split('\n').length + ' 行自定义规则' : '未配置',
-						u.compat('dns', 'ss_dnsmasq', '编辑', 'sm link'))),
+				u.state.upstreams ? u.state.upstreams('dns') : noModule(),
 				u.tools(action('IPv6 详情', 'dual'), dig())
 			);
 		}
@@ -123,57 +110,20 @@
 		function planHeader(title, target, strategy) {
 			var selected = get(PLAN, '1') === target;
 			return u.stack(
-				u.top(title, '上游参数只读概览',
-					u.tools(action('返回 DNS 方案', 'dns', {field:PLAN}),
-						u.compat(target === '1' ? 'china' : 'smart', null, '在兼容管理中编辑上游', 'primary sm'))),
+				u.top(title, '', action('返回 DNS 方案','dns',{field:PLAN})),
 				!selected ? u.row(u.tag('当前未选用', 'warn'), u.btn('切换主方案为此项', function() { selectPlan(target); }, 'ghost sm')) : null,
 				block(line('解析策略', '', u.tag(label(strategyLabels, strategy), 'ok')))
 			);
 		}
 		function renderChina() {
 			if (!dns) return noModule();
-			var store = dnsStore(false), vm = store.getViewModel('china'), china = vm.china, aaaa = china.aaaa;
-			function slotView(s) {
-				var labelText = groups[s.group] + ' ' + s.slot, proto = s.protocol.toUpperCase();
-				var selected = s.candidates.filter(function(c) { return c.value === s.selectedOpt; })[0];
-				var addr = !s.enabled ? '未启用' : s.isCustom ? (s.customValue || '自定义（空）') :
-					selected ? [selected.isIsp ? '运营商' : selected.provider, selected.addr].filter(Boolean).join(' · ') : s.selectedOpt;
-				return line(labelText, s.enabled ? proto + ' · ' + addr : '已关闭',
-					u.tag(s.enabled ? (s.validWhenEnabled ? proto : '待修正') : '停用', s.enabled ? (s.validWhenEnabled ? 'ok' : 'warn') : ''));
-			}
-			function groupBlock(k) {
-				var slots = china.slots[k];
-				return u.stack(heading(groups[k] + ' · ' + slots.filter(function(s) { return s.enabled; }).length + ' / 3'),
-					block(slots.map(slotView)),
-					!slots.some(function(s) { return s.enabled && s.validWhenEnabled; }) ?
-						u.note('该组缺少可用上游，请在兼容管理中补充。','warn') : null);
-			}
-			return u.stack(
-				planHeader('ChinaDNS-NG', '1', china.strategy),
-				groupBlock('china'), groupBlock('trust'),
-				heading('AAAA 过滤'),
-				block(line('过滤直连 AAAA', '', u.tag(aaaa.dropDirect ? '已开启' : '已关闭', aaaa.dropDirect ? 'ok' : '')),
-					line('过滤代理 AAAA', aaaa.proxyLocked ? aaaa.proxyLockReason : '',
-						u.tag(aaaa.dropProxy ? '已开启' : '已关闭', aaaa.dropProxy ? 'ok' : ''))),
-				u.tools(action('IPv6 详情', 'dual'), dig()));
+			return u.stack(planHeader('ChinaDNS-NG','1',dnsStore(false).getViewModel('china').china.strategy),
+				u.state.upstreams ? u.state.upstreams('china') : noModule(),u.tools(action('IPv6 详情','dual'),dig()));
 		}
 		function renderSmart() {
 			if (!dns) return noModule();
-			var store = dnsStore(false), data = store.getViewModel('smart').smart;
-			function groupView(k) {
-				var group = data[k], name = groups[k] + ' · ' + k;
-				return u.stack(
-					u.row(heading(name),u.tag(group.count + ' / ' + group.limit, group.overLimit ? 'warn' : '')),
-					group.corrupt ? u.note('无法读取该组原有参数，请检查备份或在兼容管理核对。','warn') : null,
-					group.overLimit ? u.note('超出 16 个上游限制，请在兼容管理清理多余项。','warn') : null,
-					block(group.items.length ? e('div',{class:'tools ux-net-chips'},group.items.map(function(item) {
-						var text = item.proto.toUpperCase() + ' · ' + (item.address || item.provider) + (item.port && item.port !== 53 ? ':' + item.port : '');
-						return u.tag(text + (item.enabled ? '' : ' · 停用'), item.enabled ? 'ok' : '');
-					})) : small('尚未配置上游')),
-					!group.enabledCount ? u.note('至少需要一个启用的上游。','warn') : null);
-			}
-			return u.stack(planHeader('SmartDNS','2',data.strategy),
-				groupView('chn'),groupView('gfw'),u.tools(dig(),action('DNS 方案','dns')));
+			return u.stack(planHeader('SmartDNS','2',dnsStore(false).getViewModel('smart').smart.strategy),
+				u.state.upstreams ? u.state.upstreams('smart') : noModule(),dig());
 		}
 
 		// Read-only ACL snapshot loader. Never writes to win.db_acl.

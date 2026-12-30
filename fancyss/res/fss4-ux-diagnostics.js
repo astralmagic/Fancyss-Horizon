@@ -12,10 +12,10 @@
 		var intervals = [['1','2–3 秒'],['2','4–7 秒'],['3','8–15 秒'],['4','16–31 秒'],['5','32–63 秒']];
 		var historySizes = ['1000','2000','3000','4000'], bands = ['10','15','20'];
 		var values = {s1:['2','3','4','5'],s2_1:bands,s2_2:['2','3','4','5','6','7','8'],s3_1:bands,
-			s3_2:['100','150','200','250','300','350','400','450','500','1000'],s4_1:['0','1','2'],s4_2:['1','2','3'],s5:historySizes};
-		var defs = {enable:'1',c1:'1',c2:'0',c3:'0',s1:'3',s2_1:'10',s2_2:'3',s3_1:'10',s3_2:'500',s4_1:'2',s4_2:'2',s5:'1000'};
+			s3_2:['100','150','200','250','300','350','400','450','500','1000'],s5:historySizes};
+		var defs = {enable:'0',c1:'1',c2:'0',c3:'0',s1:'3',s2_1:'10',s2_2:'3',s3_1:'10',s3_2:'500',s5:'1000'};
 		var conditionNames = {enable:'故障提醒',c1:'连续失败',c2:'窗口内失败',c3:'平均成功耗时',s1:'连续失败次数',
-			s2_1:'失败统计窗口',s2_2:'失败次数阈值',s3_1:'耗时统计窗口',s3_2:'耗时阈值',s4_1:'恢复动作偏好',s4_2:'候选选择',s5:'历史上限'};
+			s2_1:'失败统计窗口',s2_2:'失败次数阈值',s3_1:'耗时统计窗口',s3_2:'耗时阈值',s5:'历史上限'};
 		function own(obj,k) { return Object.prototype.hasOwnProperty.call(obj,k); }
 		function pick(obj,k) { return own(obj,k) ? obj[k] : '未记录'; }
 		function attrs(key,name) { return {id:'ux-' + key,'data-ux-field':key,'aria-label':name}; }
@@ -331,9 +331,9 @@
 					tools(b('检查路径',function() { inspect(false); },'primary'),
 						!dedicated && hasRouteDraft ? b('对比草稿预测',function() { inspect(true); },'ghost') : null)),
 				output,
-				dedicated ? null : box(row(title((ctx.shunt ? (ctx.unified ? '未命中出口' : '内部请求（待迁移）') : '当前节点') + ' · ' +
-					(ctx.direct ? '直连' : nameOf(ctx.system))),link('监控 · ' + (saved(failPrefix + 'enable','1') === '1' ? '只提醒' : '已关闭'),'fail')),
-					row(title('备用节点 · ' + (backup.id ? nameOf(backup.uid) : '未指定')),link('设置','fail'))),
+				dedicated ? null : box(row(title(ctx.label + ' · ' + ctx.path),
+					link('监控 · ' + (saved(failPrefix + 'enable',defs.enable) !== '1' ? '已关闭' : ctx.paused ? '已暂停' : '只提醒'),'fail')),
+					ctx.paused ? null : row(title('备用节点 · ' + (backup.id ? nameOf(backup.uid) : '未指定')),link('设置','fail'))),
 				tools(link('访问控制','acl'),link('检测设置','checks'),link('DNS 测试','dig',{source:'diag'}),link('运行详情','status')),latest());
 		}
 
@@ -367,6 +367,11 @@
 			});
 			ctx.view = {nodes:all,extras:extras,edition:edition,kv:{ss_basic_mode:kv.ss_basic_mode,ss_basic_proxy_ipv6:kv.ss_basic_proxy_ipv6,
 				ss_basic_proxy_ipv6_outbound:kv.ss_basic_proxy_ipv6_outbound}};
+			var probe = internalRoute({device:'probe',family:'4'});
+			ctx.label = shunt ? (ctx.unified ? '未命中出口' : '内部请求（待迁移）') : '当前节点';
+			ctx.paused = ctx.unified && (!ctx.system || !!probe.stop);
+			ctx.path = ctx.direct ? '直连' : ctx.paused ? '出口待核对' : probe.path || nameOf(ctx.system);
+			ctx.front = ctx.unified ? String(kv.ss_basic_shunt_default_dialer_node || '') : '';
 			return ctx;
 		}
 		function readBackup(ctx) {
@@ -399,6 +404,9 @@
 		function policyPlan(ctx,backup) {
 			var fields = {}, errors = [], enabled = raw('enable') === '1';
 			var edits = u.items().filter(function(it) { return it.page === 'fail' && it.scope === 'failover.settings'; });
+			if (!enabled && edits.length === 1 && edits[0].key === failPrefix+'enable') {
+				return {errors:[],payload:{schema:ctx.schema,fields:{ss_failover_enable:'0'},backupUid:null}};
+			}
 			Object.keys(defs).forEach(function(k) {
 				if (k === 's5') return;
 				var v = raw(k);
@@ -406,16 +414,15 @@
 				else if (edits.some(function(it) { return it.key === failPrefix+k; })) fields[failPrefix+k] = v;
 			});
 			if (enabled && !['c1','c2','c3'].some(function(k) { return raw(k) === '1'; })) errors.push('请选择至少一个触发条件');
-			if (ctx.shunt && raw('s4_1') !== '2') errors.push('分流模式下请保持「只考虑切换」');
-			if (backup.id && !backup.uid) errors.push('原备用节点缺失或身份已变，请重新选择');
-			if (enabled && raw('s4_1') === '2' && raw('s4_2') === '1' && !backup.uid) errors.push('请指定有效备用节点或改选其他候选策略');
+			if (enabled && ctx.paused) errors.push(ctx.direct ? '未命中流量直连，暂停代理监控' : '请先核对未命中出口与前置');
 			var backupUid = null, edit = u.get('diagnosis.backup');
-			if (backup.uid || edit) {
+			if (edit) {
 				var ch = fo && fo.editBackup(ctx,backup.uid);
 				var key = ctx.schema === 2 ? 'fss_node_failover_backup' : 'ss_failover_s4_3';
-				if (!ch || ch.error || !ch.fields || ch.fields[key] !== backup.id || (backup.uid && !ctx.system)) {
+				if (!ch || ch.error || !ch.fields || ch.fields[key] !== backup.id ||
+					(backup.uid && (ctx.paused || !ctx.system || ctx.front === backup.id))) {
 					errors.push('请核对备用节点、默认出口和前置链');
-				} else if (edit) {
+				} else {
 					Object.assign(fields,ch.fields);
 					backupUid = backup.uid;
 				}
@@ -440,7 +447,8 @@
 				u.toast('当前设备连接不可写，请稍后重试。'); return;
 			}
 			var enabled = raw('enable') === '1';
-			var desc = (enabled ? '只提醒：' + gates.text : '关闭故障监控') + ' · 备用 ' + (backup.uid ? nameOf(backup.uid) : '未指定');
+			var desc = enabled ? '只提醒 · ' + ctx.path + ' · ' + gates.text : '关闭故障监控';
+			if (u.get('diagnosis.backup')) desc += ' · 备用 ' + (backup.uid ? nameOf(backup.uid) : '未指定');
 			state.confirmPolicy(trial.payload, desc);
 		}
 		state.saveFailoverDirect = saveFailoverDirect;
@@ -450,7 +458,7 @@
 			var ctx = policyContext(), original = readBackup(ctx), backup = u.get('diagnosis.backup',original);
 			var options = [['','不指定备用']];
 			ctx.nodes.forEach(function(n) {
-				if (ctx.system && !fo.editBackup(ctx,n.uid).error) options.push([n.uid,nameOf(n.uid)]);
+				if (ctx.system && ctx.front !== String(n.locator) && !fo.editBackup(ctx,n.uid).error) options.push([n.uid,nameOf(n.uid)]);
 			});
 			var invalid = !!backup.id && (!backup.uid || !options.some(function(o) { return o[0] === backup.uid; }));
 			if (invalid) options.unshift(['invalid','原备用待修正',true]);
@@ -466,6 +474,10 @@
 				if (!rawSamples.length || rawSamples.length > 20 || rawSamples.some(function(x) { return !/^(\d{1,6}|失败)$/.test(x); })) {
 					simOut.textContent = '请输入 1–20 项样本，毫秒数为整数，失败填「失败」。'; return;
 				}
+				var windows = [gates.policy.consecutive,gates.policy.countWindow,gates.policy.meanWindow].filter(Boolean);
+				if (!windows.length || Math.min.apply(null,windows) > rawSamples.length) {
+					simOut.textContent = '样本不足'; return;
+				}
 				var res = health.evaluateThresholds(rawSamples.map(function(x) {
 					return x === '失败' ? {result:'failed'} : {result:'ok',latencyMs:Number(x)};
 				}),gates.policy);
@@ -475,16 +487,15 @@
 			}
 			return stack(
 				u.top('故障转移','',link('检测设置','checks')),
-				box(title('监控模式'),tools(
+				box(title('监控模式'),line(ctx.label,ctx.path),tools(
 					choose('关闭',!enabled,function() { change('enable','0'); }),
-					choose('只提醒',enabled,function() { change('enable','1'); },failPrefix+'enable'))),
-				box(title('触发条件 · 满足任意一项'),
+					ctx.paused ? tag('已暂停') : choose('只提醒',enabled,function() { change('enable','1'); },failPrefix+'enable')),
+					line('自动处理','未授权，不自动切换或重启')),
+				ctx.paused ? null : box(title('触发条件 · 满足任意一项'),
 					row(condition('c1'),tools('达到',setting('s1'),'次')),
 					row(condition('c2'),tools('最近',setting('s2_1'),'次中超过',setting('s2_2'),'次')),
 					row(condition('c3'),tools('最近',setting('s3_1'),'次中超过',setting('s3_2'),'ms'))),
-				box(title('候选与备用'),
-					u.grid(u.field('动作偏好',setting('s4_1',[['2','只考虑切换'],['0','关闭插件',ctx.shunt],['1','重启插件',ctx.shunt]])),
-						u.field('候选选择',setting('s4_2',[['1','备用节点'],['2','下一个合格节点'],['3','最低延迟']]))),
+				ctx.paused ? null : box(title('故障候选'),
 					u.field('备用节点',u.select(options,invalid ? 'invalid' : backup.uid || '',function(uid) {
 						var chosen = ctx.nodes.filter(function(n) { return n.uid === uid; })[0];
 						u.set('diagnosis.backup',{id:chosen ? String(chosen.locator) : '',uid:uid || null},
@@ -495,9 +506,9 @@
 					line('检测间隔与历史',pick(intervals.reduce(function(r,o) { r[o[0]] = o[1]; return r; },{}),saved(intervalKey,'3')) + ' · ' + saved(historyKey,defs.s5) + ' 行')),
 				trial.errors.length ? stack(trial.errors.map(function(t) { return note(t,'warn'); })) : null,
 				pending ? row(note('有任务正在核对，请先查询原任务。','warn'),b('查询原任务',queryOriginal,'primary sm')) :
-					row(sub(changed ? (canSave ? '仅保存故障策略，不重启服务' : '等待设备连接或修正上方提示') : '暂无未保存修改'),
+					row(sub(changed ? (canSave ? '仅保存策略，启用监控需重启插件' : '等待设备连接或修正上方提示') : '暂无未保存修改'),
 						b('保存故障策略',saveFailoverDirect,'primary',{disabled:!canSave})),
-				enabled ? box(e('details',{},e('summary',{},'本地阈值演练（可选）'),stack(simInput,b('计算触发条件',rehearse,'sm ghost'),simOut))) : null,
+				enabled && !ctx.paused ? box(e('details',{},e('summary',{},'本地阈值演练（可选）'),stack(simInput,b('计算触发条件',rehearse,'sm ghost'),simOut))) : null,
 				tools(link('路径诊断','diag'),link('国外检测日志','logs',{tabName:'foreign'})),latest());
 		}
 		// Limit requests to the firmware's named targets. Never reflect an old

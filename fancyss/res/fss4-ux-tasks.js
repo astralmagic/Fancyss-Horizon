@@ -97,7 +97,8 @@
                 if(p && /^[A-Za-z0-9_.:-]{1,96}$/.test(p.id) && /^(dns|policy|reconcile|shunt|workspace)$/.test(p.kind))
                     pending={id:p.id,kind:p.kind,at:Number(p.at)};
             } catch(ignore) {}
-            if (pending && (pending.kind==='shunt' || pending.kind==='workspace')) return state.queryOriginal();
+            if (pending && pending.kind==='workspace') return state.queryOriginal();
+            if (pending && pending.kind==='shunt') return state.queryOriginal();
             if (pending || dnsEnabled || ['fail','dig','main'].indexOf(u.route())>=0) connect();
         };
         state.receipts=function(){
@@ -242,6 +243,22 @@
             return win.Fss4Transport.createRouterTransport(Object.assign({}, win.FSS4_REAL_DNS_TRANSPORT_OPTS || {},
                 {wsTimeoutMs:120000}));
         }
+        state.profileTransportSecure=function() {
+            var opts=win.FSS4_REAL_DNS_TRANSPORT_OPTS || {};
+            if (!win.location || win.location.protocol!=='https:' || !win.location.hostname ||
+                typeof opts.wsUrl!=='string' || !/^wss:\/\//i.test(opts.wsUrl) || opts.wsFactory || opts.WebSocket) return false;
+            try {
+                var socket=new win.URL(opts.wsUrl);
+                return socket.protocol==='wss:' && !socket.username && !socket.password &&
+                    socket.hostname.toLowerCase()===win.location.hostname.toLowerCase();
+            } catch (ignore) {return false;}
+        };
+        state.speedRequest=function(op,data) {
+            if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
+            var c=routeClient();
+            return Promise.resolve().then(function(){return c.speed(op,data);}).then(
+                function(result){c.close();return result;},function(err){c.close();throw err;});
+        };
         var routeErrors = {
             BUSY:'设备正在处理另一项任务，请稍后重试。', REPLAN:'预览已过期，请重新应用。',
             STALE_RULES:'规则已变化，请同步配置后重试。', IDENTITY_MISMATCH:'节点已变化，请同步配置后重新选择。',
@@ -315,11 +332,18 @@
             'ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets '+
             'ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node').split(' ');
         var prefKeys='row node_cards noserver qrcode tablet dragable'.split(' ').map(function(k){return 'ss_basic_'+k;});
-        function projection(action,ss,fss) {
+        function projection(action,ss,fss,profileId) {
             var keys;
             switch(action) {
             case 'preferences': keys=prefKeys;break;
             case 'order': keys=['fss_node_order'];break;
+            case 'ruleSchedule': keys='ss_basic_rule_update ss_basic_rule_update_time ss_basic_gfwlist_update ss_basic_chnlist_update ss_basic_chnroute_update ss_basic_enable'.split(' ');break;
+            case 'upstreams':
+                if (!win.Fss4DnsConfig || !Array.isArray(win.Fss4DnsConfig.FIELD_KEYS)) return null;
+                keys=win.Fss4DnsConfig.FIELD_KEYS.concat('ss_basic_mode ss_basic_shunt_unified ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound'.split(' '));break;
+            case 'profile':
+                if (!/^[A-Za-z0-9_]{1,32}$/.test(profileId||'') || profileId==='ids' || /_state$/.test(profileId)) return null;
+                keys=['ss_subprof_ids','ss_subprof_'+profileId,'ss_subprof_'+profileId+'_state'];break;
             case 'subDefaults': keys='ssr_subscribe_mode ss_basic_hy2_up_speed ss_basic_hy2_dl_speed ss_basic_hy2_tfo_switch ss_basic_hy2_cg_opt ss_basic_sub_ai ss_basic_sub_node_log ss_basic_sub_keep_info_node ss_basic_online_links_proxy ss_basic_online_ua ss_basic_exclude ss_basic_include ss_adv_sub ss_basic_node_update ss_basic_node_update_day ss_basic_node_update_hr ss_subprof_ids'.split(' ');break;
             case 'checks': keys='ss_basic_status_mode ss_basic_interval ss_failover_s5 ss_basic_furl ss_basic_curl'.split(' ');break;
             case 'schedule': keys='ss_reboot_check ss_basic_week ss_basic_day ss_basic_inter_min ss_basic_inter_hour ss_basic_inter_day ss_basic_inter_pre ss_basic_custom ss_basic_time_hour ss_basic_time_min ss_basic_enable'.split(' ');break;
@@ -370,9 +394,9 @@
                 blocked=true;finish(task,'设备已返回结果，配置回读不一致，请同步后核对。');
             }
             if (!win.$ || !win.$.ajax) return stale();
-            u.readSnapshot(win,function(ss,fss){
+            function verify(ss,fss){
                 if (task!==pending) return;
-                if (Number(fss.fss_data_schema||1)!==r.schema || projection(r.action,ss,fss)!==r.savedHash) return stale();
+                if (Number(fss.fss_data_schema||1)!==r.schema || projection(r.action,ss,fss,r.profileId)!==r.savedHash) return stale();
                 if (r.action==='localNode' && (!/^[1-9][0-9]{0,8}$/.test(r.nodeId) ||
                     !fss['fss_node_'+r.nodeId] || win.Fss4Dualstack.sha256Hex(fss['fss_node_'+r.nodeId])!==r.nodeHash)) return stale();
                 if (r.action==='removeNode' && (!/^[1-9][0-9]{0,8}$/.test(r.nodeId) ||
@@ -385,9 +409,22 @@
                 finish(task,r.state==='saved'?'配置已保存':'已应用，设备回读通过');
                 if (state.observeRoute) state.observeRoute(u.route());
                 if (bridge || dnsEnabled) connect();
+            }
+            u.readSnapshot(win,function(ss,fss){
+                if (task!==pending) return;
+                if (r.action!=='profile') return verify(ss,fss);
+                win.$.ajax({url:'/_api/ss_subprof_',type:'GET',dataType:'json',cache:false,timeout:12000,error:stale,success:function(data){
+                    var kv=data && data.result && data.result[0];
+                    if (!kv || typeof kv!=='object' || Array.isArray(kv)) return stale();
+                    Object.keys(ss).forEach(function(k){if (k.indexOf('ss_subprof_')===0) delete ss[k];});
+                    Object.keys(kv).forEach(function(k){if (k.indexOf('ss_subprof_')===0) ss[k]=kv[k];});
+                    verify(ss,fss);
+                }});
             },stale);
         }
         state.nativeAction=function(spec) {
+            var account=spec.action==='profile' && spec.params && spec.params.sslinks;
+            if (account && !state.profileTransportSecure()) return u.toast('保存账号订阅需要同主机的加密连接。');
             if (busy || blocked || pending) {
                 return u.modal('操作暂不可用',u.note(blocked?'请先同步配置。':pending?'请先查询上次操作。':'正在处理其他任务。'),
                     [u.cancel(),blocked?u.btn('同步配置',function(){u.close();syncSavedState();}):
@@ -395,7 +432,10 @@
             }
             if (!win.crypto || !win.crypto.getRandomValues || !win.Fss4Transport || !win.Fss4Dualstack)
                 return u.toast('当前浏览器无法建立安全的提交会话。');
-            var base=projection(spec.action,u.db(),u.fss());
+            function currentProjection(){
+                return projection(spec.action,spec.action==='profile'?(spec.profileKv||{}):u.db(),u.fss(),spec.params && spec.params.id);
+            }
+            var base=currentProjection();
             if (!base) return u.toast('此操作不可用。');
             var c=routeClient(), cancelled=false, sent=false;
             var task={id:requestId('UX'),kind:'workspace',at:Date.now(),action:spec.action,onSuccess:spec.onSuccess};
@@ -415,7 +455,8 @@
             }
             function confirm(){
                 if (cancelled || sent || pending) return;
-                if (projection(data.action,u.db(),u.fss())!==base) return fail('STALE_RULES');
+                if (account && !state.profileTransportSecure()) return fail('TRANSPORT_UNAVAILABLE');
+                if (currentProjection()!==base) return fail('STALE_RULES');
                 sent=true;remember(task);u.close();u.render();
                 return c.nativeAction('confirm',data).then(function(r){
                     if (r && r.error) return fail(r.error);

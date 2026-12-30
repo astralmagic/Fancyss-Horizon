@@ -1,0 +1,190 @@
+// #292. Mounted profile editor + synthetic private DBus in Linux CI.
+'use strict';
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const {createHash}=require('node:crypto'), {spawnSync}=require('node:child_process');
+const {createMiniWindow}=require('./fss4_dom_harness'), UX=require('../fancyss/res/fss4-ux');
+for(const part of ['fields','nodes']) {
+    const filename=require.resolve('../fancyss/res/fss4-ux-'+part);
+    vm.runInNewContext(fs.readFileSync(filename,'utf8'),{window:{Fss4UX:UX}},{filename});
+}
+const b64=doc=>Buffer.from(JSON.stringify(doc)).toString('base64');
+const sha=value=>createHash('sha256').update(value).digest('hex');
+const first={version:1,id:'a1',name:'First',url:'https://src.invalid/private-token?auth=secret-value',
+    enabled:true,schedule:{enabled:false},ua:{mode:'custom',custom:'hidden-UA'},filter:{include:'Tokyo',exclude:'slow'}};
+const second={...first,id:'b2',name:'Second',url:'https://another.invalid/different-token'};
+function open(extra={}) {
+    const {doc,win}=createMiniWindow({hash:'#profiles'});
+    const saved={ss_subprof_ids:'a1,b2',ss_subprof_a1:b64(first),ss_subprof_a1_state:b64({version:1,id:'a1',last_ok_ts:1}),
+        ss_subprof_b2:b64(second),...extra};
+    const calls=[],gets=[],storage=[];
+    Object.assign(win,{db_ss:{ss_basic_online_links_proxy:'1'},db_fss:{fss_data_schema:'2',fss_node_order:'8',
+        fss_node_8:b64({_schema:2,_id:'8',_identity:'unique',_profile_id:'a1',_source:'subscribe',type:'0',
+            name:'Existing',server:'host.invalid',port:'443',method:'aes-256-gcm',password:'fixture'})},
+        Fss4Nav:require('../fancyss/res/fss4-nav'),Fss4Nodes:require('../fancyss/res/fss4-nodes'),
+        Fss4Imports:require('../fancyss/res/fss4-imports'),Fss4Dualstack:require('../fancyss/res/fss4-dualstack'),
+        Fss4Subscribe:require('../fancyss/res/fss4-subscribe'),PKG_TYPE:'full',
+        localStorage:{getItem(){},setItem(k,v){storage.push([k,v]);}},requestAnimationFrame(fn){fn();},
+        crypto:{getRandomValues(array){array.fill(0xab);}},
+        jQuery:{ajax(req){assert.equal(req.type,'GET');assert.equal(req.url,'/_api/ss_subprof_');gets.push(req);}}});
+    doc.contains=n=>doc.body.contains(n);
+    const root=doc.createElement('div');doc.body.appendChild(root);
+    const u=UX.create(win,root);
+    u.state.nativeAction=spec=>calls.push(spec);
+    u.render();
+    gets[0].success({result:[saved]});
+    function controls(label){return Array.from(doc.querySelectorAll('button')).filter(b=>b.textContent===label);}
+    function click(label,index=0){
+        const b=controls(label)[index];assert.ok(b&&!b.disabled,label+' missing '+doc.body.textContent.slice(-260));b.click();
+    }
+    function field(k){return doc.getElementById('ux-submgr_profile_'+k);}
+    function set(k,v,type='input'){
+        const input=field(k);assert.ok(input,k);
+        if (typeof v==='boolean')input.checked=v;
+        else input.value=v;
+        input._listeners.find(l=>l.type===type).fn({target:input});
+    }
+    function check(){
+        assert.doesNotMatch(doc.body.textContent+win.location.hash+JSON.stringify([u.items(),storage])+
+            calls.map(c=>c.details.textContent).join(''),/hidden-UA|private-token|secret-value|different-token|fresh-secret/);
+        assert.equal(u.items().length,0);
+    }
+    return {win,u,saved,gets,calls,controls,click,field,set,check,doc};
+}
+{
+    const {click,field,set,calls,saved,check,gets}=open();
+    click('编辑档案');
+    for(const k of ['url','ua_custom']){
+        assert.equal(field(k).value,'');
+        assert.equal(field(k).getAttribute('type'),'password');
+    }
+    set('name','Updated');set('enabled',false,'change');set('include','Osaka');
+    click('核对档案');
+    assert.equal(calls.length,1);
+    const spec=calls[0];assert.equal(spec.action,'profile');
+    assert.equal(spec.profileKv,saved);
+    assert.deepEqual(JSON.parse(JSON.stringify(spec.params)),{id:'a1',op:'edit',before:sha(saved.ss_subprof_a1),
+        stateBefore:sha(saved.ss_subprof_a1_state),fields:{name:'Updated',enabled:false,include:'Osaka'}});
+    assert.equal(gets.length,1);spec.onSuccess();assert.equal(gets.length,2);
+    assert.equal(saved.ss_subprof_a1,b64(first));
+    check();
+}
+{
+    const {click,field,set,calls,check,doc}=open();
+    click('新增档案');set('name','Three');
+    set('url','javascript:bad');click('核对档案');assert.equal(calls.length,0);
+    assert.match(doc.body.textContent,/有效的 HTTP/);
+    assert.equal(field('download_policy').value,'proxy');
+    set('url','https://three.invalid/fresh-secret?a=1&b=2');
+    set('ua_mode','custom','change');click('核对档案');assert.equal(calls.length,0);
+    set('ua_custom','Agent/2.0');set('hy2_up','-1');click('核对档案');assert.equal(calls.length,0);
+    set('hy2_up','16');click('核对档案');assert.equal(calls.length,1);
+    const p=calls[0].params;
+    assert.equal(p.id,'abababababab');assert.equal(p.before,'');assert.equal(p.stateBefore,'');assert.equal(p.op,'add');
+    assert.equal(p.fields.download_policy,'proxy');assert.equal(p.fields.ua_custom,'Agent/2.0');
+    assert.ok(!Object.keys(p.fields).some(k=>/schedule/.test(k)));
+    check();
+}
+{
+    const {click,calls,win,check}=open();
+    const old=JSON.stringify(win.db_fss);
+    click('删除档案');
+    const spec=calls[0];
+    assert.equal(spec.params.id,'a1');assert.equal(spec.params.op,'remove');
+    assert.deepEqual(Object.keys(spec.params.fields),[]);
+    assert.match(spec.details.textContent,/保留节点1 个/);
+    assert.equal(JSON.stringify(win.db_fss),old);check();
+}
+for(const other of [{url:''},{schedule:{enabled:true}},{schedule:{}},{version:2}]) {
+    const {controls,click,calls}=open({ss_subprof_a1:b64({...first,...other})});
+    assert.equal(controls('编辑档案').length,1);assert.equal(controls('删除档案').length,1);
+    click('删除档案');assert.equal(calls[0].params.id,'b2');
+}
+{
+    const {controls}=open({ss_subprof_a1:b64({...first,id:'b2'})});
+    for (const label of ['新增档案','编辑档案','删除档案']) assert.equal(controls(label).length,0);
+}
+{
+    const {click,set,saved,calls,doc}=open();
+    click('编辑档案');set('name','Edited');
+    saved.ss_subprof_a1=b64({...first,url:'https://changed.invalid/private-token'});
+    click('核对档案');assert.equal(calls.length,0);assert.match(doc.body.textContent,/档案已变化/);
+}
+console.log('PASS #292 isolated profile editor, hidden credentials, stale reads and scheduled-profile guards');
+if(process.platform==='linux'){
+    const script=String.raw`set -eu
+umask 077
+. ./fancyss/scripts/ss_fss4_profiles.sh
+w="$(mktemp -d)"
+trap 'rm -rf "$w"' EXIT
+root="$w"
+mkdir -p "$root/var/lock"
+jq=jq
+schema=2
+method=workspace.preview
+input="$w/input"
+FSS4_BR_FLOCK=flock
+fss4_br_resolve_safe_path() { printf '%s' "$1"; }
+fss4_path_has_symlink() { return 1; }
+fss4_br_legacy_busy() { return 1; }
+rt_value() { if [ -f "$w/db-$1" ]; then cat "$w/db-$1"; fi; }
+rt_hash() { printf '%s' "$1" | sha256sum | awk '{print $1}'; }
+fss4_br_dbus_key_exists() { [ -f "$w/db-$1" ]; }
+cru() { [ "$1" = l ] && cat "$w/jobs"; }
+dbus() {
+    [ "$1" = list ] || return 1
+    for f in "$w"/db-"$2"*; do
+        [ -f "$f" ] || continue
+        printf '%s=%s\n' "$(basename "$f"|cut -c4-)" "$(cat "$f")"
+    done
+}
+ux_stage() {
+    case "$1" in ss_subprof_ids|ss_subprof_123456789abc|ss_subprof_123456789abc_state) ;; *) exit 1 ;; esac
+    if [ "$(rt_value "$1")" != "$2" ]; then printf '%s' "$2" > "$w/change-$1"; fi
+}
+reject() {
+    rm -f "$w"/change-*
+    if ux_profile_prepare; then echo "accepted invalid case $1"; exit 1; fi
+    [ ! -f "$w/change-ss_subprof_123456789abc" ]
+}
+: > "$w/jobs"
+printf a1 > "$w/db-ss_subprof_ids"
+jq -nr '{name:"First",id:"a1",version:1,url:"https://other.invalid/p",enabled:true,schedule:{enabled:false}}|tojson|@base64' > "$w/db-ss_subprof_a1"
+cat > "$w/add" <<'EOF'
+{"params":{"op":"add","id":"123456789abc","before":"","stateBefore":"","fields":{"name":"Fixture","enabled":true,"url":"https://fixture.invalid/path?a=b&c=1","download_policy":"proxy","include":"Tokyo"}}}
+EOF
+cp "$w/add" "$input"
+ux_profile_prepare
+[ ! -e "$root/var/lock/node_subscribe.lock" ]
+[ "$(cat "$w/change-ss_subprof_ids")" = a1,123456789abc ]
+jq -Re '@base64d|fromjson|.id=="123456789abc" and .schedule.enabled==false and .filter.include=="Tokyo" and .download.policy=="proxy"' "$w/change-ss_subprof_123456789abc" >/dev/null
+method=workspace.confirm
+ux_profile_prepare
+method=workspace.preview
+for k in ss_subprof_ids ss_subprof_123456789abc ss_subprof_123456789abc_state; do cp "$w/change-$k" "$w/db-$k"; done
+reject duplicate_id
+jq --arg h "$(rt_hash "$(rt_value ss_subprof_123456789abc)")" --arg state "$(rt_hash "$(rt_value ss_subprof_123456789abc_state)")" \
+    '.params|={op:"edit",id:.id,before:$h,stateBefore:$state,fields:{name:"Renamed",enabled:false}}' "$w/add" > "$w/edit"
+cp "$w/edit" "$input"
+ux_profile_prepare
+jq -Re '@base64d|fromjson|.name=="Renamed" and .enabled==false and .url=="https://fixture.invalid/path?a=b&c=1" and .filter.include=="Tokyo"' "$w/change-ss_subprof_123456789abc" >/dev/null
+[ ! -e "$w/change-ss_subprof_ids" ]
+for mutation in '.params.fields.url="https://other.invalid/p"' '.params.fields.schedule_enabled="1"' '.params.fields.url="http://x.invalid/abc\nbad"' '.params.fields.url="javascript:bad"'; do
+    jq "$mutation" "$w/edit" > "$input"
+    reject invalid_patch
+done
+jq '.params.op="remove"|.params.fields={}' "$w/edit" > "$input"
+printf '#ssnodeprof_123456789abc#\n' > "$w/jobs"
+reject active_job
+: > "$w/jobs"
+ux_profile_prepare
+[ "$(cat "$w/change-ss_subprof_ids")" = a1 ]
+[ -f "$w/change-ss_subprof_123456789abc" ] && [ ! -s "$w/change-ss_subprof_123456789abc" ]
+[ -f "$w/change-ss_subprof_123456789abc_state" ] && [ ! -s "$w/change-ss_subprof_123456789abc_state" ]
+printf stale > "$w/db-ss_subprof_123456789abc_state"
+reject stale_state
+echo "PASS profile preparation under simulated DBus, field preservation, schedule and duplicate guards"
+`;
+    const r=spawnSync('/bin/sh',['-s'],{cwd:require('node:path').resolve(__dirname,'..'),input:script,encoding:'utf8'});
+    assert.equal(r.status,0,r.stderr||r.stdout||'profile shell failed');
+    process.stdout.write(r.stdout);
+}

@@ -4,12 +4,24 @@
 ux_schedule_read() {
 	local jobs=""
 	jobs="$(cru l 2>/dev/null)" || return 1
+	if [ "${cron_job:-}" = ssupdate ]; then
+		printf '%s\n' "$jobs" | awk '
+			/#ssupdate#/ {
+				if (++n != 1 || !sub(/[ \t]*#ssupdate#[ \t]*$/, "")) exit 1
+				if (NF!=7 || $1!="0" || $2!~/^([0-9]|1[0-9]|2[0-3])$/ || $3!="*" || $4!="*" || $5!="*" ||
+					$6!="/bin/sh" || $7!="/koolshare/scripts/ss_rule_update.sh") exit 1
+				$1=$1
+				print
+			}
+		' > "$1"
+		return $?
+	fi
 	if [ "${cron_job:-}" = ssnodeupdate ]; then
 		printf '%s\n' "$jobs" | awk '
 			/#ssnodeprof_/ {exit 1}
 			/#ssnodeupdate#/ {
 				if (++n != 1 || !sub(/[ \t]*#ssnodeupdate#[ \t]*$/, "")) exit 1
-				if (NF!=8 || $1!="0" || $2!~/^([0-9]|1[0-9]|2[0-3])$/ || $3!="*" || $4!="*" || $5!~/^[0-6*]$/ ||
+				if (NF!=8 || $1!="0" || $2!~/^([0-9]|1[0-9]|2[0-3])$/ || $3!="*" || $4!="*" || $5!~/^[0-7*]$/ ||
 					$6!="/koolshare/scripts/ss_node_subscribe.sh" || $7!="fancyss" || $8!="3") exit 1
 				$1=$1
 				print
@@ -113,6 +125,31 @@ ux_schedule_prepare() {
 	done < "$w/schedule.fields"
 }
 
+ux_rule_schedule() {
+	local k="" value="" enabled="" hour=""
+	[ ! -e "$root/tmp/fancyss_rule_update.lock" ] || return 1
+	"$jq" -e '
+		.params | .=={ss_basic_rule_update:"0"} or (
+			keys==["ss_basic_chnlist_update","ss_basic_chnroute_update","ss_basic_gfwlist_update","ss_basic_rule_update","ss_basic_rule_update_time"] and
+			.ss_basic_rule_update=="1" and (.ss_basic_rule_update_time|type=="string" and test("^([0-9]|1[0-9]|2[0-3])\\z")) and
+			([.ss_basic_gfwlist_update,.ss_basic_chnlist_update,.ss_basic_chnroute_update] |
+				all(.=="1" or .=="0") and any(.=="1")))
+	' "$input" >/dev/null || return 1
+	cron_job=ssupdate
+	ux_schedule_read "$w/schedule.before" || return 1
+	enabled="$(rt_value ss_basic_enable)" || return 1
+	: > "$w/schedule.after" || return 1
+	if [ "$enabled" = 1 ] && [ "$("$jq" -r .params.ss_basic_rule_update "$input")" = 1 ]; then
+		hour="$("$jq" -er .params.ss_basic_rule_update_time "$input")" || return 1
+		printf '0 %s * * * /bin/sh /koolshare/scripts/ss_rule_update.sh\n' "$hour" > "$w/schedule.after" || return 1
+	fi
+	"$jq" -r '.params|keys[]' "$input" > "$w/rule.keys" || return 1
+	while IFS= read -r k; do
+		value="$("$jq" -er --arg k "$k" '.params[$k]' "$input")" || return 1
+		ux_stage "$k" "$value" || return 1
+	done < "$w/rule.keys"
+}
+
 ux_sub_defaults() {
 	local k="" value="" day="" hour=""
 	"$jq" -e '
@@ -138,7 +175,7 @@ ux_sub_defaults() {
 		1)
 			day="$("$jq" -er '.params.ss_basic_node_update_day' "$input")" || return 1
 			hour="$("$jq" -er '.params.ss_basic_node_update_hr' "$input")" || return 1
-			[ "$day" != 7 ] || day='*'
+			case "$day" in 0) day='*' ;; 7) day=0 ;; esac
 			printf '0 %s * * %s /koolshare/scripts/ss_node_subscribe.sh fancyss 3\n' "$hour" "$day" > "$w/schedule.after" || return 1 ;;
 		0) : > "$w/schedule.after" || return 1 ;;
 		*) return 1 ;;
@@ -154,7 +191,7 @@ ux_sub_defaults() {
 ux_schedule_apply() {
 	local target="" expected="" current=""
 	[ "$action" = performance ] && return 0
-	case "$action:${cron_job:-ss_reboot}" in schedule:ss_reboot|subDefaults:ssnodeupdate) ;; *) return 1 ;; esac
+	case "$action:${cron_job:-ss_reboot}" in schedule:ss_reboot|subDefaults:ssnodeupdate|ruleSchedule:ssupdate) ;; *) return 1 ;; esac
 	case "$1" in
 	apply) target=after; expected=before ;;
 	restore) target=before; expected=after ;;

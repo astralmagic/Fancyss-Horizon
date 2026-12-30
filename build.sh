@@ -477,9 +477,10 @@ gen_folder(){
 	# Keep wired Phase 1 navigation, role, draft, read-only reference lifecycle, and Wave 2A real DNS transport bridge assets;
 	# mock write shell executors (change/txn/exec/shunt/dns/update/health/backup) stay out of packages.
 	for fss4_sh in ./shadowsocks/scripts/ss_fss4_*.sh; do
-		case "${fss4_sh##*/}" in ss_fss4_workspace.sh|ss_fss4_rule_edit.sh|ss_fss4_local_node.sh|ss_fss4_schedule.sh|ss_fss4_devices.sh|ss_fss4_family.sh) continue ;; esac
 		[ -e "$fss4_sh" ] || continue
 		case "${fss4_sh##*/}" in
+			ss_fss4_workspace.sh|ss_fss4_rule_edit.sh|ss_fss4_local_node.sh|ss_fss4_schedule.sh|ss_fss4_devices.sh|ss_fss4_family.sh|ss_fss4_upstreams.sh|ss_fss4_profiles.sh|ss_fss4_sslinks.sh|ss_fss4_speed.sh)
+				continue ;;
 			ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh|ss_fss4_retarget.sh|ss_fss4_update_read.sh|ss_fss4_runtime.sh|ss_fss4_status_read.sh|ss_fss4_control.sh|ss_fss4_dig.sh)
 				continue
 				;;
