@@ -244,7 +244,7 @@
                     linked.map(function(entry){return el('div',{},entry.label);})),
                     [btn('返回',review),btn('一起撤回',applyUndo,'danger')],review);
             }
-            var actions = [btn('返回',close)], compatNeeded = false;
+            var actions = [btn('返回',close)], needsEdit = false;
             var hasFail = all.some(function(i){ return i.page === 'fail' && i.scope === 'failover.settings'; });
             var rows = all.map(function (it) {
                 var apply = null;
@@ -252,7 +252,7 @@
                     if (state.previewRetarget && state.retargetDraft && state.retargetDraft(it.key)) {
                         apply = btn(all.length === 1 ? '应用分流' : '应用此项',function(){state.previewRetarget(it.key);},'primary');
                         if (all.length === 1) { actions.push(apply); apply = null; }
-                    } else compatNeeded = true;
+                    } else needsEdit = true;
                 }
                 return box(stack(row(el('strong',{},it.label || '设置变更'),btn('撤回此项',function(){
                     undo(it);
@@ -266,11 +266,10 @@
                         go(it.page);
                     },'link sm') : null, apply)));
             });
-            if (compatNeeded) actions.push(compat('rules',null,'去兼容管理编辑','ghost'));
             if (hasFail && state.saveFailoverDirect) actions.push(btn('保存故障策略',function(){ state.saveFailoverDirect(); },'primary'));
             if (all.some(function(i){ return i.key === 'ss_basic_dns_plan'; })) actions.push(btn(u.evidence().canWriteDns ? '应用 DNS' : '预览 DNS',u.dnsReview,'primary'));
             modal(all.length ? '待应用修改（' + all.length + ' 项）' : '变更预览',stack(
-                compatNeeded ? note('带兼容标记的变更需在兼容管理中保存。') : null,
+                needsEdit ? note('部分出口暂时不能应用。请返回编辑，重新核对规则和节点。','warn') : null,
                 rows.length ? rows : note('没有待处理的更改'),
                 details ? details.kept : null,
                 state.reviewNotes ? state.reviewNotes(all) : null),actions);

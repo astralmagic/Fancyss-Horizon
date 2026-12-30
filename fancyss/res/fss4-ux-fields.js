@@ -734,12 +734,18 @@
             if (['ssconf_basic_node','shunt_default_target','shunt_default_dialer'].indexOf(f.raw)>=0 && u.state.openExit) return u.state.openExit();
             if (/^(shunt_rule_|open_new_shunt_rule_editor)/.test(f.raw) && u.state.addRule) return u.state.addRule();
             if (/^(shunt_custom_|open_shunt_custom_presets_manager)/.test(f.raw) && u.state.editPreset) return u.state.editPreset();
+            if (f.raw==='add_ss_node_conf' && u.state.newNode && String(u.fss().fss_data_schema)==='2') return u.state.newNode();
+            if (f.p==='cron' && u.state.editCron) return u.state.editCron();
+            if (f.p==='core' && u.state.editCore) return u.state.editCore();
             var control=body.querySelectorAll('[data-ux-field]');
             for(var j=0;j<control.length;j++) {
                 if (control[j].getAttribute('data-ux-field')===f.raw) {u.focus(control[j]);return;}
             }
-            body.insertBefore(u.box(u.row(u.note(f.n+' · '+(u.lite && f.full?'仅完整包支持':'可在兼容管理中定位编辑')),
-                u.compat(f.p,f.raw,'前往编辑','sm ghost'))),body.firstChild);
+            if (u.lite && f.full) return u.toast(f.n+' 仅完整包支持。');
+            if (f.p && f.p!==u.route()) return u.go(f.p,{field:f.raw});
+            // Never submit an operation from a historical anchor. If the control
+            // depends on a selection, keep the user on the owning page.
+            u.toast(f.p==='config' ? '请先选择要编辑的节点。' : f.n+' 在当前设置下不可用。');
         };
     });
 })();

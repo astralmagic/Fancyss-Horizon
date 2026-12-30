@@ -4,7 +4,8 @@
 # The private work directory is the only place decoded credentials may go.
 ux_local_unreferenced() {
 	local id="$1" key="" value="" identity=""
-	identity="$("$jq" -er ._identity "$w/local-node")" && [ -n "$identity" ] || return 1
+	local doc="${2:-$w/local-node}"
+	identity="$("$jq" -er ._identity "$doc")" && [ -n "$identity" ] || return 1
 	for key in fss_node_current ssconf_basic_node ss_basic_shunt_default_node \
 		ss_basic_shunt_default_dialer_node ss_basic_proxy_ipv6_node \
 		fss_node_failover_backup ss_failover_s4_3 ss_basic_block_webrtc_node; do
@@ -19,19 +20,43 @@ ux_local_unreferenced() {
 	if [ -n "$value" ]; then
 		printf '%s' "$value" | "$jq" -Rjer '@base64d' > "$w/local-rules" 2>/dev/null &&
 			rt_valid_json "$w/local-rules" &&
-			"$jq" -e --arg id "$id" --slurpfile candidate "$w/local-node" 'type=="array" and all(.[];type=="object" and
+			"$jq" -e --arg id "$id" --slurpfile candidate "$doc" 'type=="array" and all(.[];type=="object" and
 				all((.target_node_id,.dialer_node_id,.ipv6_node_id,.ipv6_dialer_node_id); tostring!=$id) and
 				all((.target_node_identity,.dialer_node_identity,.ipv6_node_identity,.ipv6_dialer_node_identity);
-					. != $candidate[0]._identity))' \
+					. != $candidate[0]._identity) and
+				all((.target_node_uid,.dialer_node_uid,.ipv6_node_uid,.ipv6_dialer_node_uid);
+					. != ($candidate[0] | ._uid // .uid // (if (._identity|contains(":")) then ._identity else "local:"+._identity end))))' \
 				"$w/local-rules" >/dev/null 2>&1 || return 1
 	fi
+}
+
+# Use the exact schema-2 algorithm used by subscription reconciliation. Keep
+# the helper definitions local to this process and skip firmware base.sh.
+ux_local_identity() (
+	KSROOT="$w"
+	. "$FSS4_BR_SCRIPT_DIR/ss_node_common.sh" || return 1
+	fss_enrich_node_identity_file "$w/local-merged" "$w/local-node" local local "" manual "" || return 1
+	"$jq" -es 'length==1 and (.[0] | ._identity_ver=="1" and
+		(._identity_primary|test("^[a-f0-9]{8}$")) and (._identity_secondary|test("^[a-f0-9]{8}$")) and
+		._identity==(._identity_primary+"_"+._identity_secondary))' "$w/local-node" >/dev/null
+)
+
+# Cache revisions must be deterministic across preview and confirm, including
+# on a removal (which has no client timestamp). Stage them for rollback.
+ux_local_revisions() {
+	local key="" old="" next=""
+	for key in fss_node_catalog_ts fss_node_config_ts; do
+		old="$(rt_value "$key")" || return 1
+		next="$("$jq" -ner --arg old "${old:-0}" '$old|select(test("^[0-9]{1,15}\\z"))|tonumber+1|tostring')" || return 1
+		ux_stage "$key" "$next" || return 1
+	done
 }
 
 ux_local_build() {
 	# Validate the merged document as well as the per-protocol patch.
 	# Server-owned metadata, omitted passwords and unrelated fields survive
 	# edits. A caller cannot provide the identity or a raw node.
-	"$jq" -ceS --arg edition "$edition" --arg identity "$1" --slurpfile old "$w/local-old" '
+	"$jq" -ceS --arg edition "$edition" --slurpfile old "$w/local-old" '
 		def clean: type=="string" and utf8bytelength<=1024 and (test("[[:cntrl:]]")|not);
 		def nonempty: clean and test("[^[:space:]]");
 		def host: nonempty and length<=253 and test("^[[:alnum:]_.:-]+\\z");
@@ -134,7 +159,7 @@ ux_local_build() {
 			all($raw|to_entries[]|select(.key|test("(_ai|_tfo|_mux_enable|_skip_cert_verify|_alpn_(h2|h3|http))$")); .value|flag)) |
 		($raw | if .type=="7" then build_tuic($old[0]) else . end) as $fields |
 		(if $p.before=="" then
-			{_schema:2,_id:$p.id,_rev:1,_identity:$identity,_b64_mode:"raw",_source:"manual",
+			{_schema:2,_id:$p.id,_rev:1,_b64_mode:"raw",_source:"manual",
 				_source_scope:"local",_airport_identity:"local",_source_url_hash:"",_created_at:$at}
 		else $old[0] |
 			select((._schema|tostring)=="2" and (._id|tostring)==$p.id and (._identity|nonempty)
@@ -150,11 +175,11 @@ ux_local_build() {
 		select($fields.xray_network_security_alpn_h3!="1" or (.xray_network=="xhttp" and .xray_network_security=="tls")) |
 		if .type=="4" then .xray_prot="vless" | .xray_use_json="0"
 		elif .type=="3" then .v2ray_use_json="0" else . end
-	' "$input" > "$w/local-node" 2>/dev/null
+	' "$input" > "$w/local-merged" 2>/dev/null && ux_local_identity
 }
 
 ux_local_prepare() {
-	local id="" before="" current="" identity="" order="" next="" item="" blob="" max=0
+	local id="" before="" current="" order="" next="" item="" blob="" max=0
 	[ "$schema" = 2 ] || return 1
 	"$jq" -e '.params|type=="object" and keys==["at","before","fields","id"] and
 		(.id|type=="string" and test("^[1-9][0-9]{0,8}\\z")) and
@@ -172,7 +197,7 @@ ux_local_prepare() {
 		case ",$order," in *",$id,"*) ;; *) return 1 ;; esac
 		[ -n "$current" ] && [ "$(rt_hash "$current")" = "$before" ] || return 1
 		printf '%s' "$current" | "$jq" -Rjer '@base64d' > "$w/local-old" 2>/dev/null &&
-			rt_valid_json "$w/local-old" || return 1
+			rt_valid_json "$w/local-old" && ux_local_unreferenced "$id" "$w/local-old" || return 1
 		if "$jq" -e '(.type|tostring)=="7"' "$w/local-old" >/dev/null; then
 			"$jq" -er '.tuic_json|select(type=="string")' "$w/local-old" > "$w/local-tuic" 2>/dev/null &&
 				rt_valid_json "$w/local-tuic" || return 1
@@ -185,11 +210,9 @@ ux_local_prepare() {
 		done
 		case "$next" in ""|0) next=$((max + 1)) ;; esac
 		[ "$id" = "$next" ] && [ "$id" -gt "$max" ] || return 1
-		identity="$(rt_hash "$rid:$id")" && [ -n "$identity" ] || return 1
-		identity="local_$identity"
 		printf '{}' > "$w/local-old" || return 1
 	fi
-	ux_local_build "$identity" && ux_local_unreferenced "$id" || return 1
+	ux_local_build && ux_local_unreferenced "$id" || return 1
 	# Refuse a collision, a duplicate connection, or a node already used by
 	# another node as its dialer. Never include a raw blob in process argv.
 	: > "$w/local-others" || return 1
@@ -198,13 +221,14 @@ ux_local_prepare() {
 		blob="$(rt_value "fss_node_$item")" && [ -n "$blob" ] || return 1
 		printf '%s %s\n' "$item" "$blob" >> "$w/local-others" || return 1
 	done
-	"$jq" -Rne --slurpfile candidate "$w/local-node" '
+	"$jq" -Rne --slurpfile candidate "$w/local-node" --slurpfile old "$w/local-old" '
 		def connection: if (.type|tostring)=="7" then .tuic_json|fromjson|.relay|[(.server|ascii_downcase),.uuid,.password]
 			else [(.type|tostring),(.naive_server // .hy2_server // .anytls_server // .server|ascii_downcase),
 				(.naive_port // .hy2_port // .anytls_port // .port|tostring),(.naive_user // ""),
 				(.xray_uuid // .v2ray_uuid // .trojan_uuid // .naive_pass // .hy2_pass // .anytls_pass // .password)] end;
 		$candidate[0] as $c | [inputs|split(" ")|.[0] as $id | .[1]|@base64d|fromjson|
-			((._id|tostring)==$id and (._schema|tostring)=="2" and ._identity!=$c._identity and
+			((._id|tostring)==$id and (._schema|tostring)=="2" and (._identity // .identity)!=$c._identity and
+				($old[0]._identity==null or ((._identity // .identity)!=$old[0]._identity and ._dialer_proxy_identity!=$old[0]._identity)) and
 				(._dialer_proxy|tostring)!=$c._id and ._dialer_proxy_identity!=$c._identity and
 				((.type|tostring)!=$c.type or connection!=($c|connection)))] |
 		all and (length<512)
@@ -215,6 +239,7 @@ ux_local_prepare() {
 	if [ -z "$before" ]; then
 		ux_stage fss_node_order "${order:+$order,}$id" && ux_stage fss_node_next_id "$((id + 1))" || return 1
 	fi
+	ux_local_revisions
 }
 
 # Destructive action. Check the whole inventory, including entries missing
@@ -271,5 +296,5 @@ ux_local_remove_prepare() {
 	[ -n "$next" ] && [ "$next" != "$order" ] && [ "$(rt_value fss_node_order)" = "$order" ] &&
 		[ "$(rt_value "fss_node_$id")" = "$current" ] || return 1
 	# Ordered so a failed deletion restores the original blob before its slot.
-	ux_stage fss_node_order "$next" && ux_stage "fss_node_$id" ''
+	ux_stage fss_node_order "$next" && ux_stage "fss_node_$id" '' && ux_local_revisions
 }

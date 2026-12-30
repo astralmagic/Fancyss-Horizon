@@ -21,7 +21,7 @@ function op(x,action,params) {
     const {client,env}=x;
     const requestId='UX_'+crypto.randomBytes(12).toString('hex');
     const data={requestId,base:projection(x,action),action,params,schema:+env.readDbus().fss_data_schema};
-    const call=verb=>client.nativeAction(verb,verb==='query'?{requestId}:data);
+    const call=verb=>client.nativeAction(verb,verb==='query'||verb==='recover'?{requestId}:data);
     return {data,call,async preview(){
         const db=env.readDbus(), writes=env.dbusSets();
         const response=await call('preview');
@@ -70,6 +70,75 @@ async function run() {
         assert.equal(fs.existsSync(x.env.dir+'/restarts'),false);
         x.client.close();
     }
+    {
+        const x=fixture('direct-bootstrap'), {env}=x;
+        const direct=()=>op(x,'exit',{target:'DIRECT',front:''});
+        await direct().preview();
+        const withoutTarget=[{id:'local',enabled:'1',target_node_id:'DIRECT',ipv6_node_id:'2'},
+            {id:'disabled',enabled:'0',target_node_id:'2'}];
+        env.writeDbus({...env.readDbus(),ss_basic_shunt_rules:Buffer.from(JSON.stringify(withoutTarget)).toString('base64')});
+        assert.equal((await direct().call('preview')).error,'EMPTY_RULES');
+        await op(x,'exit',{target:x.payload.after,front:''}).preview();
+        assert.deepEqual(env.dbusSets(),[]);
+        x.client.close();
+    }
+    // A process can die between the marker and indexed receipt, between
+    // individual writes, or after the terminal receipt but before unlink.
+    for (const step of ['marker','partial','terminal']) {
+        const x=fixture('interrupt-'+step), {env}=x;
+        const request=op(x,'preferences',values);
+        const original=env.readDbus();
+        await request.preview();
+        const committed=await request.call('confirm');
+        assert.equal(committed.state,'saved');
+        const completed=env.readDbus();
+        const id=request.data.requestId;
+        const active=env.txn+'/workspace.active';
+        const task=env.txn+'/recovery/ux-'+hash(id)+'.receipt';
+        const backup=env.txn+'/recovery/workspace.json';
+        const marker={...JSON.parse(fs.readFileSync(task,'utf8')),state:'running',savedHash:''};
+        assert.match(marker.journal,/^[0-9a-f]{64}$/);
+        assert.equal(Object.hasOwn(committed,'journal'),false);
+        fs.writeFileSync(active,JSON.stringify(marker),{mode:0o600});
+        if(step==='marker') {
+            fs.unlinkSync(task);
+            env.writeDbus(original);
+        } else if(step==='partial') {
+            fs.copyFileSync(active,task);
+            env.writeDbus({...original,ss_basic_row:values.row});
+        }
+        const snapshot=env.readDbus(), writes=env.dbusSets();
+        assert.equal((await request.call('query')).state,'protected');
+        assert.deepEqual(env.dbusSets(),writes);
+        if(step==='partial') {
+            const recover=async()=>assert.equal((await request.call('recover')).error,'PROTECTED');
+            fs.writeFileSync(active,JSON.stringify({...marker,owner:'different-user'}));
+            await recover();
+            fs.writeFileSync(active,JSON.stringify(marker));
+            const bytes=fs.readFileSync(backup);
+            fs.appendFileSync(backup,' ');
+            await recover();
+            fs.writeFileSync(backup,bytes);
+            fs.writeFileSync(env.txn+'/guard.json',JSON.stringify({schema:1,state:'active',requestId:'other',reason:'WORKSPACE_FAILED'}),{mode:0o600});
+            await recover();
+            assert.ok(fs.existsSync(env.txn+'/guard.json'));
+            fs.unlinkSync(env.txn+'/guard.json');
+            env.writeDbus({...snapshot,ss_basic_tablet:'external'});
+            await recover();
+            assert.equal(env.readDbus().ss_basic_tablet,'external');
+            assert.deepEqual(env.dbusSets(),writes);
+            env.writeDbus(snapshot);
+        }
+        const result=await request.call('recover');
+        assert.equal(result.state,step==='terminal'?'saved':'restored',JSON.stringify(result));
+        assert.deepEqual(env.readDbus(),step==='terminal'?completed:original);
+        assert.ok(!fs.existsSync(active));
+        const after=env.dbusSets();
+        assert.deepEqual(await request.call('recover'),result);
+        assert.deepEqual(await request.call('query'),result);
+        assert.deepEqual(env.dbusSets(),after);
+        x.client.close();
+    }
     for(const scenario of ['success','fault','identity','failure']) {
         const x=fixture('switch'+scenario), {env,put}=x;
         env.writeDbus({...env.readDbus(),ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'b'});
@@ -105,6 +174,23 @@ mv proc/22/next proc/22/stat
             assert.equal(env.readDbus().fss_node_current,'1');
             assert.equal(env.readDbus().ss_basic_shunt_unified,scenario==='success'?'1':undefined);
             assert.equal(fs.existsSync(env.txn+'/workspace.active'),scenario==='failure');
+            if(scenario==='failure') {
+                assert.ok(fs.existsSync(env.txn+'/guard.json'));
+                assert.equal((await request.call('recover')).state,'protected');
+                assert.ok(fs.existsSync(env.txn+'/workspace.active'));
+                fs.unlinkSync(env.dir+'/failure');
+                const recovered=await request.call('recover');
+                assert.equal(recovered.state,'restored',JSON.stringify(recovered));
+                assert.equal(recovered.savedHash,request.data.base);
+                assert.deepEqual(env.readDbus(),db);
+                assert.ok(!fs.existsSync(env.txn+'/workspace.active'));
+                assert.ok(!fs.existsSync(env.txn+'/guard.json'));
+                const restarts=fs.readFileSync(env.dir+'/restarts','utf8');
+                assert.deepEqual(await request.call('query'),recovered);
+                assert.deepEqual(await request.call('recover'),recovered);
+                assert.equal(fs.readFileSync(env.dir+'/restarts','utf8'),restarts);
+                await op(x,'preferences',values).preview();
+            }
         }
         x.client.close();
     }

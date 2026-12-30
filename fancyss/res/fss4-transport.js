@@ -987,6 +987,8 @@
 			var method=scope+'.'+action;
 			var speed=scope==='speed', last=speed && action==='query' && payload && payload.requestId==='';
 			var methods=speed ? ['start','query','stop','clear'] : ['preview','confirm','query'];
+			if (scope==='workspace' && action==='recover' && isObj(payload) && Object.keys(payload).length===1)
+				methods.push('recover');
 			if (methods.indexOf(action)<0 || !isObj(payload) || (!last && !isId(payload.requestId)))
 				return Promise.reject(new Error('INVALID_REQUEST'));
 			function send(p) {

@@ -74,6 +74,30 @@ ux_profile_build() {
 	' "$input" > "$w/profile-next" 2>/dev/null
 }
 
+# An absent profile is not retained by a later full sync. Deleting the
+# final profile can additionally trigger the legacy "delete all subscribed"
+# path. Reject ambiguous ownership instead of promising to retain nodes.
+ux_profile_unbound() {
+	local id="$1" last="$2" order=""
+	[ "$schema" = 2 ] || return 1
+	order="$(rt_value fss_node_order)" || return 1
+	dbus list fss_node_ > "$w/profile-sources" 2>/dev/null || return 1
+	"$jq" -Rne --arg id "$id" --arg order "$order" --arg last "$last" '
+		($order|if .=="" then [] else split(",") end) as $ids |
+		[inputs|select(test("^fss_node_[0-9]+=")) | index("=") as $sep |
+			{id:.[9:$sep],doc:(.[($sep+1):]|@base64d|fromjson)}] as $rows |
+		($ids|length==(unique|length) and all(.[];test("^[1-9][0-9]{0,8}\\z"))) and
+		($ids|sort)==($rows|map(.id)|sort) and
+		all($rows[]; .id as $key | .doc |
+			type=="object" and (._schema|tostring)=="2" and (._id|tostring)==$key and
+			._profile_id!=$id and ._source_scope!=$id and ._source_scope!=("profile_"+$id) and
+			(if $last=="yes" or ((._source // "")=="subscribe" and (._profile_id // "")=="") then
+				(._source|IN("manual","local")) and (._source_scope // "local")=="local" and
+				(._profile_id // "")=="" and (._source_url_hash // "")==""
+			else true end))
+	' "$w/profile-sources" >/dev/null 2>&1
+}
+
 ux_profile_prepare() {
 	local id="" op="" before="" state_before="" ids="" next_ids="" key="" state_key=""
 	local old="" state="" after="" next_state="" legacy=""
@@ -115,7 +139,8 @@ ux_profile_prepare() {
 		if [ "$schema" = 2 ]; then
 			dbus list fss_node_ > "$w/profile-sources" 2>/dev/null &&
 				"$jq" -Rne --arg id "$id" 'all(inputs|select(test("^fss_node_[0-9]+="));
-					.[(index("=")+1):]|@base64d|fromjson|type=="object" and ._profile_id!=$id and ._source_scope!=$id)' \
+					.[(index("=")+1):]|@base64d|fromjson|type=="object" and ._profile_id!=$id and
+					._source_scope!=$id and ._source_scope!=("profile_"+$id))' \
 					"$w/profile-sources" >/dev/null 2>&1 || return 1
 		fi
 		next_ids="${ids:+$ids,}$id"
@@ -139,6 +164,8 @@ ux_profile_prepare() {
 	fi
 	if [ "$op" = remove ]; then
 		next_ids="$(printf '%s' "$ids" | "$jq" -Rjer --arg id "$id" 'split(",")-[$id]|join(",")')" || return 1
+		if [ -z "$next_ids" ]; then ux_profile_unbound "$id" yes || return 1
+		else ux_profile_unbound "$id" no || return 1; fi
 	else
 		ux_profile_build || return 1
 		if "$jq" -e '.params|has("sslinks")' "$input" >/dev/null; then

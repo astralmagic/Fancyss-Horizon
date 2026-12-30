@@ -4,6 +4,7 @@ set -eu
 umask 077
 cd "$(dirname "$0")/.."
 . ./fancyss/scripts/ss_fss4_local_node.sh
+FSS4_BR_SCRIPT_DIR=./fancyss/scripts
 w="$(mktemp -d)"
 trap 'rm -rf "$w"' EXIT
 input="$w/input"
@@ -16,7 +17,7 @@ rt_hash() { printf '%s' "$1" | sha256sum | awk '{print $1}'; }
 rt_valid_json() { jq -es 'length==1' "$1" >/dev/null; }
 fss4_br_dbus_key_exists() { [ -f "$w/db-$1" ]; }
 ux_stage() {
-	case "$1" in fss_node_1|fss_node_2|fss_node_order|fss_node_next_id) ;; *) exit 1 ;; esac
+	case "$1" in fss_node_1|fss_node_2|fss_node_order|fss_node_next_id|fss_node_catalog_ts|fss_node_config_ts) ;; *) exit 1 ;; esac
 	printf '%s' "$2" > "$w/next-$1"
 }
 reject() {
@@ -28,13 +29,24 @@ cat > "$w/add" <<'EOF'
 {"action":"localNode","schema":2,"params":{"id":"1","before":"","at":"1798615902000","fields":{"type":"4","name":"Example","server":"fixture.invalid","port":"443","mode":"2","xray_network":"xhttp","xray_xhttp_mode":"stream-one","xray_network_security":"tls","xray_network_security_alpn_h3":"1","xray_uuid":"32670453-c6ed-4028-8389-4194126a5118"}}}
 EOF
 cp "$w/add" "$input"
+printf 1798615902000 > "$w/db-fss_node_catalog_ts"
 ux_local_prepare
 [ "$(cat "$w/next-fss_node_order")" = 1 ] && [ "$(cat "$w/next-fss_node_next_id")" = 2 ]
+[ "$(cat "$w/next-fss_node_catalog_ts")" = 1798615902001 ] && [ "$(cat "$w/next-fss_node_config_ts")" = 1 ]
 cp "$w/next-fss_node_1" "$w/first"
+rid=UX_fixture_retry
 ux_local_prepare
 cmp "$w/first" "$w/next-fss_node_1"
 jq -Re '@base64d|fromjson|._source=="manual" and ._id=="1" and ._rev==1 and .xray_prot=="vless"
+	and ._identity_ver=="1" and ._identity==(._identity_primary+"_"+._identity_secondary)
 	and .xray_xhttp_mode=="stream-one" and .xray_network_security_alpn_h3=="1"' "$w/first" >/dev/null
+# A subsequent whole-library reconciliation must preserve strict dialer IDs.
+(
+	KSROOT="$w"
+	. ./fancyss/scripts/ss_node_common.sh
+	fss_enrich_node_identity_file "$w/local-node" "$w/reconciled" "" "" "" "" ""
+	cmp "$w/local-node" "$w/reconciled"
+)
 for mutation in '.params.fields._identity="forged"' '.params.fields.type="3"' '.params.id="3"' \
 	'.params.fields._source="subscribe"' '.params.fields.port="65536"' '.params.fields.xray_network_security_alpn_h2="1"' \
 	'.params.fields.xray_xhttp_mode="bogus"' '.params.fields.name="line\nbreak"' '.params.fields.xray_uuid=""'; do
@@ -73,8 +85,20 @@ cp "$w/edit" "$input"
 ux_local_prepare
 [ ! -f "$w/next-fss_node_order" ] && [ ! -f "$w/next-fss_node_next_id" ]
 jq -Re --rawfile prior "$w/first" '(@base64d|fromjson) as $v | ($prior|@base64d|fromjson) as $old |
-	$v.name=="Updated" and $v._rev==2 and $v.xray_uuid==$old.xray_uuid and $v._identity==$old._identity
+	$v.name=="Updated" and $v._rev==2 and $v.xray_uuid==$old.xray_uuid and $v._identity!=$old._identity
+	and $v._identity_primary!=$old._identity_primary and $v._identity_secondary==$old._identity_secondary
 	and $v.xray_xhttp_mode=="stream-one" and $v.xray_network_security_alpn_h3=="1"' "$w/next-fss_node_1" >/dev/null
+[ "$(cat "$w/next-fss_node_config_ts")" = 1 ]
+jq '.params.fields={type:"4",server:"another.invalid"}' "$w/edit" > "$input"
+ux_local_prepare
+jq -Re --rawfile prior "$w/first" '(@base64d|fromjson) as $v | ($prior|@base64d|fromjson) as $old |
+	$v._identity_primary==$old._identity_primary and $v._identity_secondary!=$old._identity_secondary' "$w/next-fss_node_1" >/dev/null
+jq -Rer '@base64d|fromjson|._identity' "$w/next-fss_node_1" > "$w/db-ss_basic_shunt_default_dialer_node_identity"
+reject candidate_identity_reference
+jq -Rer '@base64d|fromjson|._identity' "$w/first" > "$w/db-ss_basic_shunt_default_dialer_node_identity"
+reject old_identity_reference
+printf '' > "$w/db-ss_basic_shunt_default_dialer_node_identity"
+cp "$w/edit" "$input"
 printf 1 > "$w/db-fss_node_current"
 reject active
 printf '' > "$w/db-fss_node_current"
@@ -110,6 +134,7 @@ jq -Rn --arg hash "$(rt_hash "$(rt_value fss_node_1)")" 'input|@base64d|fromjson
 	{action:"removeNode",schema:2,params:{id:"1",before:$hash,identity:._identity,uid:("local:"+._identity)}}' "$w/first" > "$w/remove"
 cp "$w/remove" "$input"
 ux_local_remove_prepare
+[ "$(cat "$w/next-fss_node_catalog_ts")" = 1798615902001 ] && [ "$(cat "$w/next-fss_node_config_ts")" = 1 ]
 [ -f "$w/next-fss_node_1" ] && [ ! -s "$w/next-fss_node_1" ] && [ "$(cat "$w/next-fss_node_order")" = 2 ]
 cmp "$w/first" "$w/db-fss_node_1"
 jq '.params.uid="local:other"' "$w/remove" > "$input"

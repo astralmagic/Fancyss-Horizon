@@ -2205,9 +2205,12 @@ echo ';; Query time: 7 msec'
         sb.write_dbus(before_save)
         self.assertEqual(sb.dbus_set_calls(), [])
         # Unified mode monitors the unmatched destination, not fss_node_current.
-        for reason, target, identity in (("self", "2", "id-node-2"), ("direct", "DIRECT", ""), ("reused", "1", "stale")):
+        for reason, target, identity in (("self", "2", "id-node-2"), ("direct", "DIRECT", ""), ("reused", "1", "stale"), ("front", "1", "id-sys-1")):
             sb.write_dbus({**before_save, "ss_basic_mode": "7", "ss_basic_shunt_unified": "1",
                            "ss_basic_shunt_default_node": target, "ss_basic_shunt_default_node_identity": identity,
+                           "ss_basic_shunt_default_dialer_node": "2" if reason == "front" else "",
+                           "ss_basic_shunt_default_dialer_node_identity": "id-node-2" if reason == "front" else "",
+                           "fss_node_1": encode_s2_node({"type": "4", "_id": 1, "_schema": 2, "_identity": "id-sys-1"}),
                            "fss_node_order": "1,2"})
             denied = sb.ws_rpc("failover.save", tok, make_failover_save_env(
                 "U_FO_UNIFIED_" + reason, 2, s2_fields, backup_uid="sub:id-node-2"))

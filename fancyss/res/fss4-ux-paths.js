@@ -218,7 +218,12 @@
             return rules.filter(function (r) { return r.enabled && path(m, r).valid; }).length;
         }
         function quota(m, rules) { return D.computeDualstackQuota(rules, m.nodes, {entry6: m.entry6}); }
-        function guard(m, rules) { return m.fallback.id === 'DIRECT' && !effective(m, rules); }
+        function hasProxyRule(m, rules) {
+            return rules.some(function (r) {
+                return r.enabled && /^[1-9][0-9]{0,8}$/.test(str(r.target_node_id)) && path(m, r).valid;
+            });
+        }
+        function guard(m, rules) { return m.fallback.id === 'DIRECT' && !hasProxyRule(m, rules); }
         function overlaps(m, rules) {
             var result = S.analyzeOverlaps(rules, {manifestById: catalog.byId, customById: m.customById, nodes: m.nodes,
                 entry6: m.entry6, policy6: m.policy6, global6: m.global6});
@@ -419,7 +424,7 @@
                 if (error) return error;
                 if (target.id === 'DIRECT') {
                     if (!exitValue(m, target)) return '原引用待核实，请重选出口';
-                    if (!effective(m, m.rules)) return '未命中直连至少需要一条有效规则';
+                    if (!hasProxyRule(m, m.rules)) return '未命中直连至少需要一条启用的 IPv4 代理规则';
                 } else if (frontValue(m, front) === null) return '请重新选择前置';
             }
             if (target.id !== 'DIRECT' && !nodeIdentity(m, target)) return '请重新选择可用节点';
@@ -576,7 +581,7 @@
             if (needsMigration(m)) return migrationPrompt();
             if (first(u.items(), function (it) { return it.scope === 'paths' && it.objectId === r.id; }))
                 return notify('请先处理这条规则的待应用修改。');
-            if (guard(m, rows)) return notify('请保留一条有效规则，或先将未命中出口改为代理节点。');
+            if (guard(m, rows)) return notify('请保留一条启用的 IPv4 代理规则，或先将未命中出口改为代理节点。');
             var problem = ruleError(Object.assign({}, m, {rules:rows}));
             if (problem) return notify(problem);
             var op = params.op, label = ({new:'新增', edit:'修改', delete:'删除', up:'上移', down:'下移', enable:'启用', disable:'停用'})[op];
@@ -956,7 +961,7 @@
                 multi ? serviceSummary(m, true) : u.note('单节点模式下仅保存分流方案。'),
                 routeTable(m, saved),
                 multi ? overlaps(m, m.rules) : null,
-                multi && guard(m, m.rules) ? u.note('未命中直连至少需要一条有效规则，请更换出口。', 'warn') : null,
+                multi && guard(m, m.rules) ? u.note('未命中直连至少需要一条启用的 IPv4 代理规则，请更换出口。', 'warn') : null,
                 tools(u.link('内置合集', 'library'), u.link('定制规则', 'custom'), u.link('运行详情', 'status')));
         }
 

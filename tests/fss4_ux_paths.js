@@ -325,7 +325,7 @@ for (const schema of [1,2]) {
     const {u,click,set,byName,doc,check}=setup({rules:[]});
     click('未命中出口');
     set('shunt_default_target','DIRECT');
-    assert.match(doc.body.textContent,/至少需要一条有效规则/);
+    assert.match(doc.body.textContent,/至少需要一条启用的 IPv4 代理规则/);
     assert.equal(byName('预检统一出口').disabled,true);
     click('取消');
     u.state.openExit('2','stale-uid');
@@ -408,8 +408,34 @@ for (const schema of [1,2]) {
     assert.match(sent[0].details,/IPv4、IPv6 与 DNS/);
     go('rules');
     click('删除 电视');
-    assert.match(doc.body.textContent,/请保留一条有效规则/);
+    assert.match(doc.body.textContent,/请保留一条启用的 IPv4 代理规则/);
     assert.equal(sent.length,1);
+    check();
+}
+{
+    const rules=[{...defaults[0],target_node_id:'DIRECT',dialer_node_id:''},
+        {...defaults[1],target_node_id:'REJECT'},{...defaults[2],enabled:'0'}];
+    const {click,set,doc,byName,check}=setup({rules});
+    click('未命中出口');
+    set('shunt_default_target','DIRECT');
+    assert.match(doc.body.textContent,/至少需要一条启用的 IPv4 代理规则/);
+    assert.equal(byName('预检统一出口').disabled,true);
+    check();
+}
+{
+    const {u,click,set,go,doc,check}=setup({
+        rules:[defaults[0],{...defaults[1],target_node_id:'DIRECT'}],
+        overrides:{ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT'}});
+    const sent=actions(u);
+    go('rules');
+    click('停用 Netflix');
+    assert.match(doc.body.textContent,/请保留一条启用的 IPv4 代理规则/);
+    click('取消');
+    click('编辑规则');
+    set('shunt_rule_action','reject');
+    click('预检规则');
+    assert.match(doc.body.textContent,/请保留一条启用的 IPv4 代理规则/);
+    assert.equal(sent.length,0);
     check();
 }
 // Only the controlled observation may run automatically. Exercise the actual API
@@ -445,9 +471,8 @@ async function runtime() {
     assert.doesNotMatch(content(),/应用分流/);
     assert.doesNotMatch(content(),/确认 1 项变更|预计动作|DNS 主方案单独确认/);
     const compatInModal=doc.body.getElementsByTagName('a').find(x=>x.className.includes('ux-compat'));
-    assert.equal(compatInModal.getAttribute('href'),'/Module_shadowsocks.asp?view=classic#rules');
-    assert.equal(compatInModal.getAttribute('target'),'_blank');
-    assert.match(compatInModal.getAttribute('rel'),/noopener/);
+    assert.equal(compatInModal,undefined);
+    assert.match(content(),/返回编辑/);
     click('返回');assert.equal(u.items().length,1);
     // Stale-while-revalidate keeps fresh sample visible while navigating, and rejects stale late replies.
     go('status');assert.equal(requests.length,2);

@@ -167,8 +167,16 @@ ux_acl_capture() {
 			mangle) proto=udp; source=PREROUTING ;;
 			esac
 			"$tool" -t "$table" -S "$source" > "$w/hook" || return 1
-			awk -v c="$chain" -v p="$proto" '$1=="-A" && $(NF-1)=="-j" && $NF==c && index($0,"-p " p " "){print}' \
-				"$w/hook" > "$out-hook" || return 1
+			# An unrestricted UDP FORWARD hook also catches traffic outside
+			# QUIC. Match the exact ingress emitted by ssconfig for each table.
+			awk -v c="$chain" -v p="$proto" -v src="$source" '
+				$1=="-A" && $2==src && $NF==c && ($(NF-1)=="-j" || $(NF-1)=="-g") {
+					want="-A " src " -p " p
+					if(src=="FORWARD")want=want ($5=="-m"?" -m udp":"") " --dport 443"
+					if(++n>1 || $0!=(want " -j " c))exit 1
+					print
+				}
+			' "$w/hook" > "$out-hook" || return 1
 			if [ "$table" != mangle ] || grep -q " -[jg] $chain" "$out"; then [ -s "$out-hook" ] || return 1; fi
 			cat "$out-hook" || return 1
 		done
@@ -195,8 +203,11 @@ ux_acl_verify() {
 					}
 					return s "/" p
 				}
-				function add(port,target,   rule){
-					rule=ip "|" mac "|" port "|" target
+				function add(port,target,   rule,jump){
+					# A matching device must leave this chain. Only the final
+					# TCP default uses a normal jump to a proxy subchain.
+					jump=(target=="RETURN" || (table=="nat" && r[1]=="default"))?"-j":"-g"
+					rule=ip "|" mac "|" port "|" jump "|" target
 					if ((fam==6 || table=="filter") && seen[rule]++)return
 					expected[++count]=rule
 				}
@@ -213,17 +224,17 @@ ux_acl_verify() {
 					next
 				}
 				$1=="-A" && $2==chain && $0 !~ /--match-set ignlist6? dst /{
-					ip="";mac="";port="all";proto="";target=""
+					ip="";mac="";port="all";proto="";target="";jump=""
 					for(i=3;i<=NF;i++){
 						if($i=="-s")ip=net($(++i))
 						else if($i=="--mac-source")mac=toupper($(++i))
 						else if($i=="--dport" || $i=="--dports")port=$(++i)
 						else if($i=="-p")proto=$(++i)
 						else if($i=="-m")i++
-						else if($i=="-j" || $i=="-g")target=$(++i)
+						else if($i=="-j" || $i=="-g"){jump=$i;target=$(++i)}
 						else bad=1
 					}
-					if(proto!=(table=="nat"?"tcp":"udp") || expected[++actual]!=(ip "|" mac "|" port "|" target))bad=1
+					if(proto!=(table=="nat"?"tcp":"udp") || expected[++actual]!=(ip "|" mac "|" port "|" jump "|" target))bad=1
 				}
 				END{exit (bad || !count || actual!=count)?1:0}
 			' "$w/acl-effective" "$w/live-$family-$table" || return 1

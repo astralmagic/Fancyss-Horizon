@@ -71,7 +71,8 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     assert.match(doc.body.textContent,/命中 1\/2/);
     click('列表');click('SS-08 · 查看用途');
     assert.match(doc.body.textContent,/节点详情/);
-    assert.ok(doc.querySelector('.ux-dialog a.ux-compat'));
+    assert.equal(!!doc.querySelector('.ux-dialog a.ux-compat'),schema===1);
+    if (schema===2) assert.match(doc.body.textContent,/由订阅管理/);
     click('取消');assert.equal(u.items().length,0);
     assert.match(doc.body.textContent,/命中 1\/2/);
     click('卡片');click('有引用');assert.match(doc.body.textContent,/命中 0\/2/);
@@ -99,7 +100,8 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     click('检查链接 / 文件');
     assert.match(doc.body.textContent,/可导入 1 · 重复 1/);assert.match(doc.body.textContent,/失败 1/);
     assert.equal(u.items().length,0,'preflight import check must not create fake un-saveable drafts');
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
+    assert.match(doc.body.textContent,/仅可本地预检/);
     checkPrivate();
 }
 {
