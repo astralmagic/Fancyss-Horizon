@@ -45,29 +45,56 @@ fss4_status_after_start() (
 	' || exit 1
 )
 
+# Derive freshness window from the producer's configured --interval-ms when present;
+# fall back to 10s when the producer omits an explicit interval.
+fss4_status_max_age() (
+	dir="$1"
+	ms="$(tr '\000' '\n' < "$dir/cmdline" | awk '
+		/^--interval-ms=/ { sub(/^--interval-ms=/, ""); val=$0; n++ }
+		$0=="--interval-ms" { if (getline>0) { val=$0; n++ } }
+		END { if (n==1 && val ~ /^[0-9]+$/ && val>=1000 && val<=60000) print val }
+	')"
+	if [ -n "$ms" ]; then
+		age=$(( (ms / 1000) * 2 + 10 ))
+		[ "$age" -gt 150 ] && age=150
+		[ "$age" -lt 10 ] && age=10
+		printf '%s\n' "$age"
+	else
+		printf '10\n'
+	fi
+)
+
 # $1 private output path. Verify the producer and Xray on both sides of
 # the copy. The public file must also match a private grant for #109.
 fss4_status_capture() (
+	out="$1"
 	root="$(fss4_rt_root)" || exit 1
 	path="$root/tmp/upload/ss_status_daemon.json"
 	p="$(fss4_status_producer)" && x="$(fss4_rt_owner)" && [ -n "$x" ] || exit 1
+	set -- $p
+	p_mode="$1"; p_pid="$2"
+	max_age="$(fss4_status_max_age "$root/proc/$p_pid")" || max_age=10
 	uid="$(awk '$1=="Uid:" && $3~/^[0-9]+$/{print $3; exit}' /proc/$$/status)" && [ -n "$uid" ] || exit 1
 	[ -f "$path" ] && [ ! -L "$path" ] && [ "$(readlink -f "$path")" = "$path" ] &&
 		[ "$(stat -c %s "$path")" -le 131072 ] && [ "$(stat -c %u "$path")" = "$uid" ] || exit 1
 	case "$(stat -c %a "$path")" in 600|640|644) ;; *) exit 1 ;; esac
 	first="$(stat -c %i:%s:%Y "$path")" && stamp="${first##*:}" || exit 1
-	cp "$path" "$1" && [ -s "$1" ] && cmp -s "$1" "$path" &&
+	cp "$path" "$out" && [ -s "$out" ] && cmp -s "$out" "$path" &&
 		[ "$first" = "$(stat -c %i:%s:%Y "$path")" ] && [ "$p" = "$(fss4_status_producer)" ] &&
 		[ "$x" = "$(fss4_rt_owner)" ] || exit 1
 	now="$(date +%s)"
-	[ "$stamp" -le "$now" ] && [ "$((now - stamp))" -lt 10 ] || exit 1
+	[ "$stamp" -le "$now" ] && [ "$((now - stamp))" -lt "$max_age" ] || exit 1
 	# The daemon timestamps the start of the cycle. A touched file or a
 	# slow probe completed after a restart must not renew an older sample.
 	at="$("${jq_bin:-jq}" -ers '
 		select(length==1) | .[0].updated_at_ms |
 		select(type=="number" and .>0 and .<9007199254740992 and .==floor) |
-		. / 1000 | floor' "$1")" || exit 1
-	[ "$at" -le "$stamp" ] && [ "$((now - at))" -lt 10 ] || exit 1
+		. / 1000 | floor' "$out")" || exit 1
+	[ "$at" -le "$stamp" ] && [ "$((now - at))" -lt "$max_age" ] || exit 1
 	fss4_status_after_start "$p" "$x" "$at" || exit 1
-	printf '%s %s\n' "${p%% *}" "$at"
+	if [ "$max_age" -gt 10 ]; then
+		printf '%s %s %s\n' "$p_mode" "$at" "$max_age"
+	else
+		printf '%s %s\n' "$p_mode" "$at"
+	fi
 ) 2>/dev/null

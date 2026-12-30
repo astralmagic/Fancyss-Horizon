@@ -468,24 +468,56 @@
             } else c=u.input(v,change,attrs);
             return u.field(f.n,c,reason);
         }
+        function describeReadonly(f) {
+            var k=f.raw, v=String(u.saved(k,f.v));
+            if (k==='ss_online_links') return v ? '已设置（隐藏）' : '未设置';
+            if (f.t==='checkbox') return v==='1' ? '已开启' : '已关闭';
+            var options=(f.o || []).filter(function(o){return o[0]!=='group';});
+            if ((k==='ss_basic_furl' || k==='ss_basic_curl') && /^\d+$/.test(v) && options[Number(v)]) {
+                return String(options[Number(v)][1]);
+            }
+            if (k==='ss_basic_block_webrtc_node') {
+                if (!v) return '跟随系统代理';
+                var hit=(u.state.nodes ? u.state.nodes(true) : []).filter(function(n){return String(n.id)===v;})[0];
+                return hit ? hit.name : '节点 ' + v + '（引用待确认）';
+            }
+            var op=options.filter(function(o){return String(o[0])===v;})[0];
+            return op ? op[1] : (v || '未设置');
+        }
+        u.readonlyForm=function(route,opts){
+            opts=opts || {};
+            function has(list,f){return list && (list.indexOf(f.raw)>=0 || list.indexOf(f.k)>=0);}
+            var all=fields.filter(function(f){
+                return f.p===route && f.k && (!u.lite || !f.full) && !has(opts.omit,f) && (!opts.only || has(opts.only,f));
+            });
+            var applicable=all.filter(function(f){return !condition(f);});
+            if (!applicable.length) return null;
+            var groups=Object.create(null);
+            applicable.forEach(function(f){
+                var key=f.g || '';
+                (groups[key] || (groups[key]=[])).push(
+                    u.el('div',{class:'line','data-ux-field':f.raw,id:'ux-'+f.raw,tabindex:'-1'},
+                        u.el('span',{class:'sub'},f.n),u.el('div',{},describeReadonly(f))));
+            });
+            return u.stack(Object.keys(groups).map(function(k){
+                return u.box(u.stack(k?u.el('h3',{},k):null,groups[k]));
+            }));
+        };
         u.form=function(route,opts){
             opts=opts || {};
             function has(list,f){return list && (list.indexOf(f.raw)>=0 || list.indexOf(f.k)>=0);}
-            var group=route+'-'+(opts.only || []).join('-'), all=fields.filter(function(f){
+            var all=fields.filter(function(f){
                 return f.p===route && f.k && (!u.lite || !f.full) && !has(opts.omit,f) && (!opts.only || has(opts.only,f));
             });
             if (!all.length) return null;
-            var applicable=all.filter(function(f){return !condition(f);}), expanded=expansion[group];
             var focus=u.params().field;
-            if (expanded == null && focus) expanded=all.some(function(f){return f.raw===focus && !!condition(f);});
+            var shown=all.filter(function(f){return !condition(f) || (focus && f.raw===focus);});
             var groups=Object.create(null);
-            (expanded ? all : applicable).forEach(function(f){
+            shown.forEach(function(f){
                 var key=f.g || '';
                 (groups[key] || (groups[key]=[])).push(field(f));
             });
-            var head=applicable.length===all.length ? null : u.row(u.el('small',{},'适用 '+applicable.length+' / '+all.length+' 项'),
-                u.btn(expanded?'只看适用项':'查看未启用选项',function(){expansion[group]=!expanded;u.render();},'sm link',{id:'ux-more-'+group,'aria-expanded':!!expanded}));
-            return u.stack(head,Object.keys(groups).map(function(k){
+            return u.stack(Object.keys(groups).map(function(k){
                 return u.box(u.stack(k?u.el('h3',{},k):null,groups[k]));
             }));
         };
@@ -497,8 +529,8 @@
             for(var j=0;j<control.length;j++) {
                 if (control[j].getAttribute('data-ux-field')===f.raw) {u.focus(control[j]);return;}
             }
-            body.insertBefore(u.box(u.row(u.note(f.n+' · '+(u.lite && f.full?'仅完整包支持':'请先选择对应对象或启用相关设置')),
-                u.compat(f.p,f.raw))),body.firstChild);
+            body.insertBefore(u.box(u.row(u.note(f.n+' · '+(u.lite && f.full?'仅完整包支持':'可在兼容管理中定位编辑')),
+                u.compat(f.p,f.raw,'前往编辑','sm ghost'))),body.firstChild);
         };
     });
 })();

@@ -112,9 +112,12 @@ fss4_rt_metrics() (
 )
 
 fss4_rt_samples() (
-	[ -n "$2" ] && [ -d "$2" ] || exit 1
-	info="$(fss4_status_capture "$2/observed")" || exit 1
-	"$1" -ces --arg source "${info% *}" --argjson at "${info#* }" '
+	jq_bin="$1"; work="${2:-}"
+	[ -n "$work" ] && [ -d "$work" ] || exit 1
+	info="$(fss4_status_capture "$work/observed")" || exit 1
+	set -- $info
+	src="$1"; at="$2"; max_age="${3:-0}"
+	"$jq_bin" -ces --arg source "$src" --argjson at "$at" --argjson maxAge "$max_age" '
 		def result($key):
 			[.results[] | objects | select(.name==$key)] |
 			if length!=1 then "unknown"
@@ -123,7 +126,8 @@ fss4_rt_samples() (
 			elif .[0].ok==false and (.[0].status_code|type)=="number" then "failed"
 			else "unknown" end;
 		select(length==1 and (.[0].results|type)=="array") | .[0] |
-		{source:$source,at:$at,china:result("china"),foreign4:result("foreign4"),foreign6:result("foreign6")}' "$2/observed"
+		{source:$source,at:$at,china:result("china"),foreign4:result("foreign4"),foreign6:result("foreign6")} +
+		(if $maxAge > 10 then {maxAge:$maxAge} else {} end)' "$work/observed"
 )
 
 fss4_runtime_read() (
