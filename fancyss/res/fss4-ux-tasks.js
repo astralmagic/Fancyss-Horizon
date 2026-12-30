@@ -2,7 +2,7 @@
 (function () {
     'use strict';
     window.Fss4UX.register(function (u) {
-        var win=u.win, state=u.state, dns='ss_basic_dns_plan', bridge, probe, client, observedDns=null;
+        var win=u.win, state=u.state, dns='ss_basic_dns_plan', bridge, probe, client, appliedPending=null;
         var busy=false, serial=0, pending=null, history=[], key='fss4.ux.pending.v1', blocked=false;
         var dnsEnabled=win.FSS4_REAL_DNS_TRANSPORT_ENABLED===true;
         function schema(){return String(u.fss().fss_data_schema)==='2'?2:1;}
@@ -12,10 +12,8 @@
             return !!(client && probe && probe.ok && probe.hasSessionToken && probe.guardState==='unchanged' &&
                 !probe.legacyLockBusy && !probe.externalDrift && !pending && !busy && !blocked);
         }
-        state.setObservedDns=function(receipt) {
-            observedDns = receipt || null;
-        };
         function evidence() {
+            var runtime=state.latestRuntime && state.latestRuntime(), observedDns=runtime && runtime.dnsReceipt;
             var versions=client ? client.getVersions() : {};
             var savedRev=versions.savedRevision==null?null:versions.savedRevision;
             var loadedRev=versions.loadedRevision==null?null:versions.loadedRevision;
@@ -47,14 +45,16 @@
             },function(){busy=false; probe=client=null; u.render();});
         }
         function syncSavedState(silent) {
-            var reader = win.Fss4UX && win.Fss4UX.readSnapshot;
-            if (!reader || !win.$ || !win.$.ajax) {
-                if (win.location && typeof win.location.reload === 'function') win.location.reload();
-                return;
-            }
+            if (busy || pending) return;
+            if (!win.$ || !win.$.ajax) return u.toast('同步配置失败，请稍后重试。');
             busy=true;
             u.render();
-            reader(win, function(ss, fss) {
+            u.readSnapshot(win, function(ss, fss) {
+                if (appliedPending) {
+                    settleApplied(appliedPending.change,appliedPending.hash,ss.ss_basic_shunt_rules);
+                    appliedPending=null;
+                }
+                probe=client=null;
                 win.db_ss = ss;
                 win.db_fss = fss;
                 blocked = false;
@@ -71,6 +71,7 @@
             });
         }
         state.syncSavedState = syncSavedState;
+        state.syncRequired = function(){return blocked;};
         function title(kind){return {shunt:'分流出口',policy:'故障策略',dns:'DNS 主方案',reconcile:'保护状态核对'}[kind];}
         function record(task,result) {
             history.unshift({id:task.id,title:title(task.kind),result:result,at:Date.now(),pending:false});
@@ -246,8 +247,22 @@
             SERVICE_NOT_READY:'请先启动分流服务。', PROTECTED:'写入受保护，请先核对保护状态。',
             DURABILITY_UNAVAILABLE:'无法保存恢复点，请检查可用空间。'
         };
+        // Clear only the edit covered by the receipt. Rebase a later edit of that
+        // same field only when both the submitted baseline and readback match.
+        function settleApplied(d, savedHash, raw) {
+            if (!d || !raw || !savedHash) return false;
+            var hash=win.Fss4Dualstack.sha256Hex;
+            if (hash(raw)!==savedHash || hash(u.saved('ss_basic_shunt_rules'))!==d.payload.base) return false;
+            var newer=u.items().filter(function(i){return i.key===d.key;})[0];
+            u.db().ss_basic_shunt_rules=raw;
+            u.revert(d.key);
+            if (newer) u.set(d.key,newer.value,Object.assign({},newer,{base:d.value}));
+            return true;
+        }
         function readApplied(task, result, attempt) {
             function stale() {
+                if (!pending || pending.id!==task.id) return;
+                appliedPending={change:task.change,hash:result.savedHash};
                 blocked=true;
                 finish(task,'设备已应用，请点击顶部「同步最新配置」。');
             }
@@ -255,13 +270,8 @@
             win.$.ajax({type:'GET', url:'/_api/ss', dataType:'json', cache:false, timeout:8000,
                 success:function(data) {
                     var raw=data && data.result && data.result[0] && data.result[0].ss_basic_shunt_rules;
-                    var d=task.change, hash=win.Fss4Dualstack.sha256Hex;
                     if (!pending || pending.id!==task.id) return;
-                    if (!raw || hash(raw)!==result.savedHash || hash(u.saved('ss_basic_shunt_rules'))!==d.payload.base) return stale();
-                    var newer=u.items().filter(function(i){return i.key===d.key;})[0];
-                    u.db().ss_basic_shunt_rules=raw;
-                    u.revert(d.key);
-                    if (newer) u.set(d.key,newer.value,Object.assign({},newer,{base:d.value}));
+                    if (!settleApplied(task.change,result.savedHash,raw)) return stale();
                     finish(task,'分流已应用');
                     if (state.observeRoute) state.observeRoute(u.route());
                     if (bridge || dnsEnabled) connect();
@@ -298,11 +308,17 @@
         // Single-modal preflight + confirm flow for shunt rule exit retargeting.
         state.previewRetarget=function(key) {
             var change=state.retargetDraft(key), c, task, submitted=false, cancelled=false;
-            function fail(text) {
+            function needsSync(code) {
+                return code==='STALE_RULES' || code==='IDENTITY_MISMATCH' || code==='PROTECTED';
+            }
+            function fail(text,code) {
                 if (c) c.close();
                 busy=false;
-                if (!cancelled) u.modal('暂时无法应用',u.note(text,'warn'),
-                    [u.cancel(), u.btn('重试',function(){state.previewRetarget(key);},'ghost'),
+                if (cancelled) return;
+                if (needsSync(code)) {blocked=true;u.render();}
+                u.modal('暂时无法应用',u.note(text,'warn'),
+                    [u.cancel(), blocked ? u.btn('同步最新配置',function(){u.close();syncSavedState();},'primary') :
+                        u.btn('重试',function(){state.previewRetarget(key);},'ghost'),
                         u.compat('rules',null,'去兼容管理编辑','primary')]);
             }
             if (busy || pending || blocked) {
@@ -325,7 +341,8 @@
                 u.close();u.render();u.toast('正在应用分流…');
                 return c.retarget('confirm',payload).then(function(r){
                     c.close();
-                    if (r.error) return finish(task,routeErrors[r.error] || '应用被拒绝，请重试。');
+                    if (r && needsSync(r.error)) blocked=true;
+                    if (r && r.error) return finish(task,routeErrors[r.error] || '应用被拒绝，请重试。');
                     return routeResult(task,r);
                 },function(){c.close();return queryRoute(task);});
             }
@@ -340,7 +357,7 @@
             return c.retarget('preview',payload).then(function(r){
                 if (cancelled) return;
                 if (!r || r.state!=='ready' || r.requestId!==task.id || r.writes!==0)
-                    return fail(routeErrors[r && r.error] || '未通过设备检查，请同步配置后重试。');
+                    return fail(routeErrors[r && r.error] || '未通过设备检查，请重试。',r && r.error);
                 u.modal('应用分流',details,[u.cancel(),u.btn('确认并应用',confirm,'primary')],cancel);
             },function(){if (!cancelled) fail('未能连接设备，请重试。');});
         };

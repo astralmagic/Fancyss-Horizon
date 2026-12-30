@@ -1,13 +1,12 @@
 #!/bin/sh
 # Fancyss Horizon · opt-in HND Full beta · m4
-# Launcher v3: check / install / resume-check / resume [local archive] / status.
+# Launcher v4: check / install / resume-check / resume [local archive] / status.
 PATH=/koolshare/bin:/koolshare/scripts:/bin:/usr/bin:/sbin:/usr/sbin
 export PATH
 unset FSS_INSTALL_KS_ROOT FSS_INSTALL_DATA_ROOT xri_data xri_bin ENV BASH_ENV
 umask 077
-old=4.0.0-dev.39
-version=4.0.0-dev.40
-url=https://github.com/astralmagic/Fancyss-Horizon/releases/download/beta-4.0.0-dev.40-hnd-full-m4/fancyss_hnd_full.tar.gz
+version=4.0.0-dev.41
+url=https://github.com/astralmagic/Fancyss-Horizon/releases/download/beta-4.0.0-dev.41-hnd-full-m4/fancyss_hnd_full.tar.gz
 archive_hash=__ARCHIVE_SHA256__
 installer_hash=edfecd0f3f8576c64bbf00c18794aed1e7bddd4a5457d751792ace2c7d159f70
 service_hash=f6f4bbc378e6d756814b26302438bd89ca296b5c52098fa9e4a5f76652593bc0
@@ -83,7 +82,7 @@ check_leftover() (
 )
 eligible() {
     check_shell
-    registered "$old" && package_type "$ks" || die '仅适用于登记一致的 4.0.0-dev.39 HND Full。'
+    registered "$old" && package_type "$ks" || die '仅适用于登记一致的 4.0.0-dev.39 或 4.0.0-dev.40 HND Full。'
     case "$(uname -m)" in armv7l|aarch64) ;; *) die '处理器架构不匹配。';; esac
     case "$(uname -r)" in 4.1.*|4.19.*) ;; *) die '当前内核不在 HND 安装器的支持范围。';; esac
     if [ "$resume" = 1 ]; then
@@ -97,7 +96,7 @@ eligible() {
     done
     if [ -e "$receipt" ] || [ -L "$receipt" ]; then
         [ -f "$receipt" ] && [ ! -L "$receipt" ] &&
-            awk 'NR==1 && NF==8 && $1~/^[0-9]+-[0-9]+$/ && $2=="4.0.0-dev.39" && $5=="returned" && $6=="verified" {ok=1} END {exit !(ok && NR==1)}' "$receipt" ||
+            awk -v old="$old" 'NR==1 && NF==8 && $1~/^[0-9]+-[0-9]+$/ && $2==old && $5=="returned" && $6=="verified" {ok=1} END {exit !(ok && NR==1)}' "$receipt" ||
             die '上次的安装回执未确认完成，请先核对。'
     fi
 }
@@ -123,6 +122,12 @@ uid="$(awk '$1=="Uid:" && $3~/^[0-9]+$/{print $3; exit}' /proc/$$/status)" && [ 
 [ -r "$ks/scripts/base.sh" ] && [ -x "$ks/bin/httpdb" ] && [ -x /usr/bin/skipd ] ||
     die '软件中心环境不完整。'
 for cmd in dbus tar awk grep sed md5sum flock; do which "$cmd" >/dev/null 2>&1 || die "缺少命令 $cmd"; done
+# Pin the source version across both preflight checks, including its receipt.
+old="$(cat "$ks/ss/version" 2>/dev/null)" || die '无法读取当前版本。'
+case "$old" in
+    4.0.0-dev.39|4.0.0-dev.40) ;;
+    *) die '仅支持从 4.0.0-dev.39 或 4.0.0-dev.40 升级。' ;;
+esac
 eligible
 native_sum=0
 which sha256sum >/dev/null 2>&1 && native_sum=1

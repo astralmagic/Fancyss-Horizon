@@ -165,7 +165,7 @@ async function run() {
                     await p.select('#ux-ss_basic_dns_plan','2');
                     await go('smart');await go('dns');
                     assert.equal(await p.$eval('#ux-ss_basic_dns_plan',e=>e.value),'2');
-                    await button('保存 / 应用 DNS');assert.match(await modal(),/当前连接未开放直接写入/);await shoot('scope');
+                    await button('预览 DNS');assert.match(await modal(),/当前连接未开放直接写入/);await shoot('scope');
                     await p.keyboard.press('Escape');assert.match(await count(),/^1 项/);
                     await go('acl');await p.waitForFunction(()=>document.querySelector('.ux-body').innerText.includes('TV客厅'));
                     await go('devices');await go('acl');

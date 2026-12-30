@@ -455,7 +455,7 @@
         function deviceSummary(saved) { return u.state.deviceSummary ? u.state.deviceSummary(saved) : '待核实'; }
 
         // Stale-while-revalidate live observation with clock-skew tolerance (±15s).
-        var observed = null, receivedAt = 0, reading = false, problem = '', serial = 0, refreshTimer, expiryTimer;
+        var observed = null, receivedAt = 0, reading = false, problem = '', serial = 0, refreshTimer, expiryTimer, probeTimer;
         var region, paint, refresh;
         function active() {
             var doc = u.win.document, page = u.route();
@@ -464,15 +464,25 @@
                 (page === 'status' || (page === 'home' && region && u.win.document.contains(region)) ||
                 (page === 'flow' && str(u.saved('ss_basic_mode')) === '7'));
         }
+        function probeLeft(entry) {
+            var probes = entry.samples;
+            if (!probes) return 0;
+            var age = Math.max(0, Date.now() - entry.sampledAt * 1000, Date.now() - receivedAt);
+            return ((probes.maxAge || 10) - (entry.sampledAt - probes.at)) * 1000 - age;
+        }
         function sample() {
             if (!observed) return null;
             var localAge = Date.now() - receivedAt;
             var serverAge = Date.now() - observed.sampledAt * 1000;
             if (localAge >= 60000 || serverAge >= 60000 || serverAge < -15000) return null;
+            if (observed.samples && probeLeft(observed) <= 0) delete observed.samples;
             return observed;
         }
         u.state.latestRuntime = sample;
         function redraw() {
+            if (u.state.refreshDiagnosticRuntime) u.state.refreshDiagnosticRuntime();
+            if (u.state.refreshDnsStatus) u.state.refreshDnsStatus();
+            u.drawFooter();
             if (!region || !u.win.document.contains(region)) return;
             region.textContent = '';
             region.appendChild(paint(sample()));
@@ -489,14 +499,26 @@
         function clearTimers() {
             u.win.clearTimeout(refreshTimer);
             u.win.clearTimeout(expiryTimer);
+            u.win.clearTimeout(probeTimer);
         }
         function armExpiry(entry) {
             u.win.clearTimeout(expiryTimer);
+            u.win.clearTimeout(probeTimer);
+            if (entry.samples) {
+                probeTimer = u.win.setTimeout(function () {
+                    if (observed !== entry) return;
+                    delete entry.samples;
+                    redraw();
+                }, Math.max(0, probeLeft(entry)));
+            }
             var clampedAge = Math.max(0, Date.now() - entry.sampledAt * 1000);
             var localLeft = Math.max(0, 60000 - (Date.now() - receivedAt));
             var left = Math.min(localLeft, Math.max(0, 60000 - clampedAge));
             expiryTimer = u.win.setTimeout(function () {
                 if (observed !== entry) return;
+                clearTimers();
+                serial++;
+                reading = false;
                 observed = null;
                 problem = '上次采样已过期';
                 redraw();
@@ -517,7 +539,6 @@
                     clearTimers();
                     observed = null;
                     problem = '未读到运行状态';
-                    if (u.state.setObservedDns) u.state.setObservedDns(null);
                     redraw();
                     return;
                 }
@@ -526,7 +547,6 @@
                     clearTimers();
                     observed = null;
                     problem = '采样时间异常或已过期，请检查路由器时钟';
-                    if (u.state.setObservedDns) u.state.setObservedDns(null);
                     redraw();
                     return;
                 }
@@ -534,7 +554,6 @@
                 observed = result;
                 receivedAt = now;
                 problem = '';
-                if (u.state.setObservedDns) u.state.setObservedDns(result.dnsReceipt || null);
                 var left = armExpiry(result);
                 if (observed.owner && left > 30000) {
                     refreshTimer = u.win.setTimeout(readRuntime, 30000);
@@ -556,8 +575,9 @@
             serial++;
             reading = false;
             if (!active()) {
-                clearTimers();
-                if (u.win.document.hidden || u.win.document.visibilityState === 'hidden') {
+                if (u.win.document.hidden || u.win.document.visibilityState === 'hidden' ||
+                        str(u.saved('ss_basic_enable')) !== '1' || !sample()) {
+                    clearTimers();
                     observed = null;
                     problem = '';
                 }
@@ -753,7 +773,7 @@
                 acl: inputs.acl, kv: Object.assign({ss_basic_shunt_ingress_mode: m.entry,
                     ss_basic_dns_hijack: u.saved('ss_basic_dns_hijack', '1')}, inputs.kv),
                 edition: u.lite ? 'lite' : 'full', mode: m.mode, entry6: m.entry6, policy6: m.policy6,
-                resolver: u.get('ss_basic_dns_plan', u.saved('ss_basic_dns_plan', '1')) === '2' ? 'smart' : 'china',
+                resolver: (m.savedOnly ? u.saved('ss_basic_dns_plan', '1') : u.get('ss_basic_dns_plan', u.saved('ss_basic_dns_plan', '1'))) === '2' ? 'smart' : 'china',
                 nodeV4Only: u.saved('ss_basic_node_ipv4_only', '0') === '1',
                 systemRef: sys ? {owner: 'sys', role: 'system', family: 'both', active: true, binding: 'fixed',
                     uid: sys.uid, locator: sys.locator, identity: sys.identity, front: 'inherit', frontUid: null} : null,

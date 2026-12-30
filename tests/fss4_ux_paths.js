@@ -124,6 +124,10 @@ function setup({nodes=mainNodes,rules=defaults,overrides={},observe,hash='#home'
     assert.equal(u.state.pathSummary()[0].v6,'台北');
     assert.equal(u.items().length,1);
     assert.ok(u.state.references('5').includes('Netflix IPv6'));
+    u.set('ss_basic_dns_plan','2',{base:'1',page:'dns'});
+    assert.equal(u.state.pathCompiler(null,true).getViewModel('dual').resolver,'china');
+    assert.equal(u.state.pathCompiler(null,false).getViewModel('dual').resolver,'smart');
+    u.revert('ss_basic_dns_plan');
     const matrix = u.state.pathCompiler().getServicePathMatrix();
     assert.equal(matrix.evidence,'predicted');
     assert.equal(matrix.loadedVerified,false);
@@ -280,8 +284,15 @@ async function runtime() {
         dnsReceipt:{savedRevision:1,loadedRevision:1,savedPlan:'1',loadedPlan:'2'}});
     assert.equal(result.dnsReceipt,undefined);
     // Even if a 30s background refresh on #home never resolves, the 60s expiry timer still clears stale data.
-    go('home');requests[12].reply(data());await next();
-    win.scheduler.advance(61000);
+    go('home');requests[12].reply({...data(),dnsReceipt:{savedRevision:2,loadedRevision:1,savedPlan:'1',loadedPlan:'2'}});await next();
+    assert.equal(u.state.latestRuntime().dnsReceipt.loadedPlan,'2');
+    win.scheduler.advance(11000);
+    assert.doesNotMatch(content(),/国内 正常|代理 IPv4 异常/);
+    assert.match(content(),/Xray 运行中/);
+    win.scheduler.advance(50000);
+    assert.equal(u.state.latestRuntime(),null);
+    assert.match(content(),/重新读取/);
+    requests[13].reply(data());await next();
     assert.match(content(),/上次采样已过期/);
     assert.doesNotMatch(content(),/Xray 运行中/);
     go('rules');win.scheduler.advance(90000);

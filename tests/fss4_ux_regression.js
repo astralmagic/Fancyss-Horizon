@@ -276,6 +276,59 @@ test('17 schema 1 backup is never guessed from a reused locator',async()=>{
     assert.equal(calls.includes('/_api/fss_failover_node_identity'),!!id);
   }
 });
+test('18 DNS receipt expires on a different page without a second read',async()=>{
+  const {u,win,doc}=fixture('home');
+  win.Fss4Overview=lib('overview');
+  win.Fss4Transport.observe=async()=>({schema:1,kind:'xray-observation',writes:0,sampledAt:Math.floor(Date.now()/1000),
+    listenerOwner:true,order:'matched',rules:5,outbounds:3,dnsReceipt:{savedRevision:3,loadedRevision:2,savedPlan:'1',loadedPlan:'2'}});
+  u.state.observeRoute();await next();
+  u.go('dns');
+  assert.equal(u.evidence().dnsPlan,'2');
+  assert.match(doc.body.textContent,/已加载.*SmartDNS/);
+  assert.doesNotMatch(doc.body.textContent,/可直接保存|保存 \/ 应用 DNS/);
+  win.scheduler.advance(61000);
+  assert.equal(u.evidence().dnsPlan,null);
+  assert.doesNotMatch(doc.body.textContent,/已加载.*SmartDNS/);
+});
+test('19 apply succeeded but readback failed twice → resync clears only the verified edit',async()=>{
+  const ops=[];
+  const raw=b64([{id:'tv',preset:'netflix',target_node_id:'2'}]);
+  const {u,edit,click,ss,win,button}=fixture('home',{bridge:{close(){},async retarget(action,{requestId}){
+    ops.push(action);
+    return action==='preview'?{state:'ready',writes:0,requestId}:
+      {state:'applied',requestId,savedHash:lib('dualstack').sha256Hex(raw)};
+  }}});
+  const read=win.$.ajax;
+  let errors=0;
+  win.$.ajax=req=>{if(req.url==='/_api/ss' && errors<2){errors++;return req.error()}read(req)};
+  u.set('ss_basic_dns_plan','2',{page:'dns',base:'1'});
+  click('编辑 Netflix');edit('shunt_rule_target','2');click('立即应用');await next();
+  click('确认并应用');await next();
+  win.scheduler.advance(1300);
+  assert.equal(errors,2);
+  assert.equal(u.items().length,2);
+  win.$.ajax=req=>req.url==='/_api/ss'?req.success({result:[{...ss,ss_basic_shunt_rules:raw}]}):read(req);
+  click('同步最新配置');await next();
+  assert.equal(u.saved('ss_basic_shunt_rules'),raw);
+  assert.deepEqual(u.items().map(x=>x.key),['ss_basic_dns_plan']);
+  assert(!button('同步最新配置'));
+  assert.deepEqual(ops,['preview','confirm']);
+});
+test('20 stale rule preview offers sync without write',async()=>{
+  const {click,edit,button}=fixture('rules',{bridge:{close(){},async retarget(action){
+    assert.equal(action,'preview');return {error:'STALE_RULES'};
+  }}});
+  click('编辑 Netflix');edit('shunt_rule_target','2');click('立即应用');await next();
+  assert(button('同步最新配置'));
+  assert(!button('确认并应用'));
+});
+test('21 changing a node listed with whitespace invalidates the node cache',()=>{
+  const {u,fss}=fixture('rules');
+  fss.fss_node_order='1, 2';
+  assert(u.state.nodes().some(n=>n.name==='Lab 2'));
+  fss.fss_node_2=node(2,{name:'Updated'});
+  assert(u.state.nodes().some(n=>n.name==='Updated'));
+});
 (async()=>{
   let failures=0;
   for(const {name,run} of cases){

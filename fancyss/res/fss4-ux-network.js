@@ -77,6 +77,16 @@
 				(item[0] === '1' ? ' · 三路直连、三路代理及 AAAA 过滤' : ' · 国内与境外解析组'),
 				action('查看上游', item[0] === '1' ? 'china' : 'smart', {}, {'aria-label':'查看 ' + item[1]}));
 		}
+		var statusSlot;
+		u.state.refreshDnsStatus = function () {
+			if (!statusSlot || !u.win.document.contains(statusSlot)) return;
+			statusSlot.textContent = dnsStatus(u.evidence(), get(PLAN,'1'), saved(PLAN,'1'));
+		};
+		function dnsStatus(ev, current, base) {
+			return (current !== base ? (ev.canWriteDns ? '待应用 ' : '预览 ') + planName(current) + ' · ' : '') +
+				'已保存' + revision(ev.savedRevision) + ' ' + planName(base) +
+				(ev.dnsPlan ? ' · 已加载' + revision(ev.loadedRevision) + ' ' + planName(String(ev.dnsPlan)) : ' · 暂无加载回执');
+		}
 		function dnsPage() {
 			if (!dns) return noModule();
 			var store = dnsStore(true), data = store.getViewModel(), ev = u.evidence() || {};
@@ -90,14 +100,11 @@
 			}
 			return u.stack(
 				u.top('DNS 方案', '',
-					u.tools(u.btn('保存 / 应用 DNS', function() { u.dnsReview(); }, current !== base ? 'primary sm' : 'ghost sm'),
+					u.tools(u.btn(ev.canWriteDns ? '保存 / 应用 DNS' : '预览 DNS', function() { u.dnsReview(); }, current !== base ? 'primary sm' : 'ghost sm'),
 						u.compat('dns', null, '编辑详细参数', 'ghost sm'))),
-				block(line('DNS 主方案', current !== base ? '已修改（未应用）' : '可直接保存或切换主方案',
+				block(line('DNS 主方案', ev.canWriteDns ? (current !== base ? '已修改（未应用）' : '') : '仅预览',
 					u.select(selected, current, selectPlan, field(PLAN, '选择 DNS 主方案', {disabled:invalid}))),
-					e('div', {class:'ux-net-status','aria-live':'polite'},
-						current !== base ? '待应用 ' + planName(current) + ' · ' : '',
-						'已保存' + revision(ev.savedRevision) + ' ' + planName(base),
-						ev.dnsPlan ? ' · 已加载' + revision(ev.loadedRevision) + ' ' + planName(String(ev.dnsPlan)) : ' · 暂无加载回执')),
+					statusSlot = e('div', {class:'ux-net-status','aria-live':'polite'}, dnsStatus(ev, current, base))),
 				invalid ? u.note('无法识别已保存的主方案，请在兼容管理核对。','warn') : null,
 				block(plans.map(function(item) { return selectionRow(item, current); })),
 				block(roOption('ss_basic_node_ipv4_only','节点域名仅解析 IPv4',

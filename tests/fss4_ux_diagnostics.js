@@ -91,6 +91,13 @@ async function test() {
         assert.match(html(),/存在重叠设备例外/);
         assert.match(html(),/东京/);
         assert.match(html(),/Xray 运行中 · 路由一致/);
+        const priorRuntime=u.state.latestRuntime;
+        u.state.latestRuntime=()=>({...priorRuntime(),order:'unknown'});
+        u.state.refreshDiagnosticRuntime();
+        assert.match(html(),/路由未核实/);
+        assert.doesNotMatch(html(),/路由一致/);
+        u.state.latestRuntime=priorRuntime;
+        u.state.refreshDiagnosticRuntime();
         // Default device synthesizes non-matching LAN host without forcing manual IP/MAC.
         control('diag-device','default');
         click('检查路径');
