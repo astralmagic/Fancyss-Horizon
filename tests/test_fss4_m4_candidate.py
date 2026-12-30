@@ -113,6 +113,41 @@ class Candidate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'lifecycle inputs'):
                 gate.lifecycle(dict(self.matrix, packageSchemaLifecycleMatrix=[]), self.candidate)
 
+    def test_replay_module_inventory(self):
+        scripts = gate.m2.module_sources()
+        self.assertEqual(len(scripts), 43)
+        self.assertIn('shunt_manifest.json.js', scripts)
+        self.assertEqual(sum(k.startswith('fss4-ux') for k in scripts), 9)
+        rows = gate.m1.index.requirements()
+        evidence = {'m1-intake.json': gate.m1.template(self.candidate),
+                    'm1-comparison.json': list(gate.m1.samples(self.candidate))}
+        for name, module in [('m2', gate.m2), ('m3', gate.m3)]:
+            scoped = [r['id'] for r in rows if r['issue'] in module.ISSUES or r['id'] in module.XP]
+            results = {}
+            for key in gate.PACKAGES:
+                results[key] = dict(matchedModules=43, passedBySchema={'1': list(module.CASES), '2': list(module.CASES)})
+                if name == 'm3':
+                    results[key]['suites'] = list(module.SUITES)
+            evidence[name + '-rehearsal.json'] = dict(candidate=self.candidate, mode='offline', publish=False,
+                                                     scopeIds=scoped, runtime_loaded='untested', hardware='untested',
+                                                     results=results)
+        with patch.object(gate.m1, 'read', side_effect=lambda path: evidence[path.name]):
+            gate.check_replays(Path('.'), self.candidate, rows)
+            for name in ('m2', 'm3'):
+                result = evidence[name + '-rehearsal.json']['results']['hnd_full']
+                for bad in (34, 42, 44):
+                    result['matchedModules'] = bad
+                    with self.assertRaisesRegex(ValueError, name + ' scope or results'):
+                        gate.check_replays(Path('.'), self.candidate, rows)
+                result['matchedModules'] = 43
+        assets = {'res/' + k: '' for k in scripts}
+        for k in ('webs/Module_shadowsocks.asp', 'res/dns_servers.json.js', 'res/ss-menu.js', 'res/fss4-nav.css',
+                  'res/fss4-ux.css', 'res/fss4-ux-paths.css', 'res/fss4-ux-network.css', 'res/fss4-ux-nodes.css'):
+            assets[k] = ''
+        del assets['res/fss4-ux-tasks.js']
+        with self.assertRaisesRegex(ValueError, 'browser asset inventory'):
+            gate.check_assets(Path('missing.tar.gz'), assets)
+
     def test_stale_m2_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
