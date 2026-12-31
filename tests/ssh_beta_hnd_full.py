@@ -175,7 +175,7 @@ printf '600-12 4.0.0-dev.41 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
         test.write_text(target)
         env = dict(os.environ, TESTROOT=raw, ENABLED="0" if case=="disabled" else "1",
                    SOURCE=str(local), SCENARIO=case, CURRENT="77" if case=="node" else "2",
-                   TMP_FREE="2100" if case=="space" else "97000")
+                   TMP_FREE="97000" if case=="space" else "110000")
         args = ["install", str(local)]
         if recovering: args=["resume-check" if case=="resume_check" else "resume", str(local)]
         if case=="resume": args=["resume"]
