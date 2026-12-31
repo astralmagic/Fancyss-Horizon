@@ -137,6 +137,11 @@ async function test() {
         t.select('2');t.click('预览 DNS');assert.equal(t.button('仅保存主方案'),undefined);
         assert.equal(t.doc.querySelector('.ux-dialog a.ux-compat'),null);assert.deepEqual(t.calls,[]);
     }
+    const reset=await mount({});
+    assert.equal(reset.u.evidence().canWriteDns,true);
+    reset.u.state.invalidateTransport();
+    assert.equal(reset.u.evidence().canWriteDns,false);
+    assert.deepEqual(reset.calls,[]);
     const off=await mount({flag:false});
     assert.equal(off.u.evidence().canWriteDns,false);
     for (const mutate of [p=>p.serviceEnabled=false,p=>p.tools.ssconfig=false,p=>p.tools.listenerCheck=false,p=>p.tools.dnsclient=false]) {

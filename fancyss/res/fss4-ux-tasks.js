@@ -15,6 +15,7 @@
             probe=p;
             grantUntil=p && p.dnsPlanAuthorized===true ? Date.now()+1000*p.sessionTtlSec : 0;
         }
+        state.invalidateTransport=function(){useProbe(null);client=null;};
         function schema(){return String(u.fss().fss_data_schema)==='2'?2:1;}
         function dnsName(v){return ({1:'ChinaDNS-NG',2:'SmartDNS'})[v] || '待核实';}
         function current(){return String(u.get(dns,u.saved(dns,'1')));}
@@ -58,7 +59,7 @@
                     client=win.Fss4Drafts.createDraftSession(opts);
                 } else client=null;
                 u.render();
-            },function(){busy=false; probe=client=null; u.render();});
+            },function(){busy=false; state.invalidateTransport(); u.render();});
         }
         function syncSavedState(silent) {
             if (busy || pending) return;
@@ -70,7 +71,7 @@
                     settleApplied(appliedPending.change,appliedPending.hash,ss.ss_basic_shunt_rules);
                     appliedPending=null;
                 }
-                probe=client=null;
+                state.invalidateTransport();
                 win.db_ss = ss;
                 win.db_fss = fss;
                 blocked = false;
@@ -139,7 +140,7 @@
             return bridge.probe().then(function(p){
                 useProbe(p); busy=false; u.render();
                 u.toast(p && p.guardState==='active' ? '保护状态已触发，请先核对保护状态。' : '保护状态待核对，原任务已保留。');
-            },function(){probe=null; unknown();});
+            },function(){useProbe(null); unknown();});
         }
         function acceptDns(task,r,queried) {
             if (!r || task!==pending) return unknown();
@@ -176,7 +177,7 @@
                     (!queried && r.kind==='fault' && r.method==='change.confirm' && r.requestId===task.id &&
                      r.writes===0 && r.state==='error' && r.nextAction!=='query')) {
                 if (r.state==='protected') {
-                    probe.guardState='active';
+                    if (probe) probe.guardState='active';
                     return finish(task,'DNS 恢复未核实，已开启写入保护。');
                 }
                 blocked=true;
