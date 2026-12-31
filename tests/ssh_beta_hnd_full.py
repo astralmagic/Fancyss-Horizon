@@ -17,11 +17,11 @@ with tarfile.open(archive, "r:gz") as payload:
     assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_status_read.sh").read()).hexdigest() == "de295d1a1651b306b9ddb18746aff20b300671bbbd895353942f3785041e5d89"
     assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_dig.sh").read()).hexdigest() == "2f4581d6b1ed56462359312bb05011dd69f157252d95abd0ab0809218ed97563"
     assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_update_read.sh").read()).hexdigest() == "ff1ffe55ce7b39b9eb7713319c1d1ed4545769c52224da645548eb7544baca6f"
-    assert hashlib.sha256(payload.extractfile("shadowsocks/ss/version").read()).hexdigest() == "6abfeb3ab36208cbe18d1d03be074f83cf884b250df3079feef93b88de68485e"
+    assert hashlib.sha256(payload.extractfile("shadowsocks/ss/version").read()).hexdigest() == "973375467b1c5067a34579d7d2bc455e2a75e442645178fe01179756b7200d60"
     for m in payload:
         assert (m.name == "shadowsocks" or m.name.startswith("shadowsocks/"))
         assert ".." not in Path(m.name).parts and (m.isdir() or m.isfile())
-    assert payload.extractfile("shadowsocks/ss/version").read().strip() == b"4.0.0-dev.41"
+    assert payload.extractfile("shadowsocks/ss/version").read().strip() == b"4.0.0-dev.42"
     assert payload.extractfile("shadowsocks/.valid").read().strip() == b"hnd"
 
 def executable(path, text):
@@ -108,7 +108,7 @@ exit 1""")
                 if case=="resume_receipt":
                     known = ks/"configs/fancyss/install-v1/latest"
                     known.parent.mkdir(parents=True)
-                    known.write_text("600-12 4.0.0-dev.41 1 hash:boot returned verified restart_returned unchanged\n")
+                    known.write_text("600-12 4.0.0-dev.42 1 hash:boot returned verified restart_returned unchanged\n")
                 if case=="resume_busy":
                     (temp/"fancyss_update.lock").mkdir()
                 if case=="resume":
@@ -124,7 +124,7 @@ if [ "$SCENARIO" = damaged ]; then
     exit 7
 fi
 [ "$SCENARIO" != lost ] || exit 0
-printf '4.0.0-dev.41\\n' > "$TESTROOT/koolshare/ss/version"
+printf '4.0.0-dev.42\\n' > "$TESTROOT/koolshare/ss/version"
 cp "$TESTROOT/tmp/shadowsocks/ss/ssconfig.sh" "$TESTROOT/koolshare/ss/ssconfig.sh"
 dir="$TESTROOT/koolshare/configs/fancyss/install-v1"
 mkdir -p "$dir"
@@ -132,7 +132,7 @@ service=disabled
 [ "$ENABLED" != 1 ] || service=restart_returned
 sum=bfa4d160c231c6b9a61cfae734628fe1
 [ "$SCENARIO" != wrong_receipt ] || sum=deadbeef
-printf '600-12 4.0.0-dev.41 %s %s:abcd returned verified %s unchanged\\n' "$ENABLED" "$sum" "$service" > "$dir/latest"
+printf '600-12 4.0.0-dev.42 %s %s:abcd returned verified %s unchanged\\n' "$ENABLED" "$sum" "$service" > "$dir/latest"
 """)
         local = archive
         if case=="corrupt":
@@ -231,7 +231,8 @@ printf '600-12 4.0.0-dev.41 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
         if case=="dirty": assert (temp/"shadowsocks/keep").read_text()=="user"
         if case in ("node","bad_order"): assert "节点清单" in r.stdout+r.stderr, msg
         if case=="corrupt": assert "SHA-256" in r.stderr, msg
-        print("PASS", " ".join(shell), case, flush=True)
+        if case == "already_installed": assert "仅支持从" in r.stderr, msg
+        print("PASS", " ".join(shell), case, previous, flush=True)
 
 for shell in [["sh"], ["busybox","ash"]]:
     for scenario in ["check","status","wrong_type","wrong_arch","old","space","busy","dirty","corrupt",
@@ -241,3 +242,5 @@ for shell in [["sh"], ["busybox","ash"]]:
         exercise(shell, scenario)
     for scenario in ["schema2", "mismatched_version"]:
         exercise(shell, scenario, "4.0.0-dev.40")
+        exercise(shell, scenario, "4.0.0-dev.41")
+    exercise(shell, "already_installed", "4.0.0-dev.42")
