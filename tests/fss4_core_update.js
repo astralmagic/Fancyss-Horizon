@@ -16,6 +16,9 @@ assert.match(script,/--continue-at -/);
 assert.doesNotMatch(script,/--insecure|--location|curl -k|killall|ssconfig\.sh|mktemp|command -v|\bid -u\b|\/lts\//);
 assert.match(script,/xr_verified "\$stage\/new" && chmod 755/);
 assert.match(script,/fss4_br_guard_blocks/);
+assert.match(script,/ln "\$stage\/xray" "\$dir\/" && xr_linked/);
+assert.match(script,/xr_verified "\$target" && xr_linked &&\s*rm -f "\$target"/);
+assert.doesNotMatch(script,/ln -s/);
 const bundles={};
 for (const [arch,cpu] of [['hnd','armv7'],['hnd_v8','arm64']]) {
     const file=path.join(__dirname,'../binaries/xray',folder,'xray_'+cpu);
@@ -36,6 +39,7 @@ function setup(name,arch='hnd'){
     const pkg='4.0.0-dev.41', bin='/koolshare/bin/xray', useData=arch==='hnd_v8';
     fs.mkdirSync(root+'/tmp',{recursive:true});
     fs.mkdirSync(root+'/data',{recursive:true});
+    x.put('/proc/mounts','ubi:data /data ubifs rw,relatime 0 0\n');
     x.put('/koolshare/ss/version',pkg+'\n');
     x.put('/koolshare/webs/Module_shadowsocks.asp','var PKG_TYPE="'+(useData?'lite':'full')+'"\nvar PKG_ARCH="'+arch+'"\n');
     x.put('/proc/net/tcp','');
@@ -156,9 +160,134 @@ async function run(){
             fs.rmdirSync(root+'/tmp/fancyss_xray_install.lock');
             x.intact();assert.deepEqual(x.env.dbusSets(),[]);
             fs.unlinkSync(x.target);
-            assert.deepEqual(await x.preview(),{error:'CORE_MISSING'});
-            fs.symlinkSync(root+'/source',x.target);
-            assert.deepEqual(await x.preview(),{error:'CORE_MISSING'});
+            for(const target of [root+'/source','/data/xray\n','../data/xray','/data/elsewhere']){
+                fs.symlinkSync(target,x.target);
+                assert.deepEqual(await x.preview(),{error:'CORE_UNTRUSTED'});
+                assert.equal(fs.readlinkSync(x.target),target);
+                fs.unlinkSync(x.target);
+            }
+            fs.mkdirSync(x.target);
+            assert.deepEqual(await x.preview(),{error:'CORE_UNTRUSTED'});
+            fs.rmdirSync(x.target);
+            fs.writeFileSync(x.target,'',{mode:0o755});
+            assert.deepEqual(await x.preview(),{error:'CORE_UNTRUSTED'});
+            assert.deepEqual(x.attempts(),attempts);
+        }finally{x.client.close();}
+    }
+    for(const [arch,repair] of [['hnd','missing'],['hnd_v8','dangling']]){
+        const x=setup('repair-'+arch,arch), root=x.env.dir, bin=root+'/koolshare/bin/xray';
+        try{
+            fs.unlinkSync(x.target);
+            const before=x.env.readDbus();
+            const data=root+'/data/xray';
+            let link;
+            if (repair==='missing') {
+                delete before.ss_basic_xray_version;
+                x.env.writeDbus(before);
+                x.put('/data/xray','unrelated');
+            } else {
+                link=fs.lstatSync(bin).ino;
+                x.put('/proc/mounts','rootfs / rootfs rw 0 0\n');
+                assert.deepEqual(await x.preview(),{error:'CORE_UNTRUSTED'});
+                x.put('/proc/mounts','ubi:data /data ubifs rw,relatime 0 0\n');
+                fs.symlinkSync(root+'/source',data);
+                assert.deepEqual(await x.preview(),{error:'CORE_UNTRUSTED'});
+                fs.unlinkSync(data);
+            }
+            assert.deepEqual(await x.client.coreUpdate('preview',{...x.id,path:'/data/xray'}),{error:'INVALID_REQUEST'});
+            assert.ok(!fs.existsSync(root+'/attempts'));
+            const plan=await x.preview();
+            assert.equal(plan.state,'ready',JSON.stringify(plan));
+            assert.deepEqual(plan.summary,{...x.meta,current:'',repair});
+            assert.equal(plan.writes,0);
+            assert.ok(!fs.existsSync(x.target));
+            assert.deepEqual(x.env.readDbus(),before);
+            assert.deepEqual(x.env.dbusSets(),[]);
+            // The missing target must remain absent until user confirmation.
+            assert.deepEqual(await x.confirm({digest:'a'.repeat(64)}),{error:'REPLAN'});
+            assert.ok(!fs.existsSync(x.target));
+            const reply=await x.confirm(plan);
+            assert.equal(reply.state,'updated',JSON.stringify(reply));
+            assert.deepEqual(reply.summary,plan.summary);
+            assert.deepEqual(await x.query(),reply);
+            assert.deepEqual(await x.confirm(plan),reply);
+            assert.equal(x.env.dbusSets().length,1);
+            assert.equal(digest(fs.readFileSync(x.target)),bundles[arch].sha);
+            assert.equal(fs.statSync(x.target).nlink,1);
+            assert.ok(!fs.existsSync(x.active));
+            assert.deepEqual(x.env.readDbus(),{...before,ss_basic_xray_version:release});
+            if (repair==='missing') assert.equal(fs.readFileSync(data,'utf8'),'unrelated');
+            else {
+                assert.equal(fs.readlinkSync(bin),'/data/xray');
+                assert.equal(fs.lstatSync(bin).ino,link);
+            }
+            assert.deepEqual(x.attempts(),['0']);
+            assert.ok(!fs.existsSync(root+'/restarts'));
+        }finally{x.client.close();}
+    }
+    {
+        const x=setup('drift'),root=x.env.dir;
+        try{
+            fs.unlinkSync(x.target);
+            const plan=await x.preview();
+            assert.equal(plan.state,'ready');
+            fs.symlinkSync('/data/xray',x.target);
+            assert.deepEqual(await x.confirm(plan),{error:'REPLAN'});
+            assert.equal(fs.readlinkSync(x.target),'/data/xray');
+            assert.ok(!fs.existsSync(root+'/data/xray'));
+            fs.unlinkSync(x.target);
+            fs.copyFileSync(root+'/source',x.target);
+            fs.chmodSync(x.target,0o755);
+            assert.deepEqual(await x.confirm(plan),{error:'REPLAN'});
+            assert.equal(digest(fs.readFileSync(x.target)),bundles.hnd.sha);
+            assert.deepEqual(x.env.dbusSets(),[]);
+            assert.ok(!fs.existsSync(x.active));
+        }finally{x.client.close();}
+    }
+    for(const scenario of ['missing','dangling','foreign','interrupted']){
+        const x=setup('rollback-'+scenario,scenario==='dangling'?'hnd_v8':'hnd'),root=x.env.dir;
+        try{
+            fs.unlinkSync(x.target);
+            const before=x.env.readDbus();
+            if (scenario==='missing') {
+                delete before.ss_basic_xray_version;
+                x.env.writeDbus(before);
+            }
+            // Return an error after registration, with two additional faults:
+            // another installer publishes identical bytes, or the service starts.
+            fs.appendFileSync(root+'/bin/dbus',[
+                "if(args[0]==='set' && args[1]==='ss_basic_xray_version="+release+"'){",
+                "  const target="+JSON.stringify(x.target)+";",
+                scenario==='foreign'?"  fs.copyFileSync(target,target+'.other');fs.renameSync(target+'.other',target);":"",
+                scenario==='interrupted'?"  fs.writeFileSync("+JSON.stringify(root+'/live')+",'1');":"",
+                "  process.exit(1);","}",""
+            ].join('\n'));
+            const plan=await x.preview();
+            assert.equal(plan.state,'ready');
+            const reply=await x.confirm(plan);
+            const held=scenario==='foreign'||scenario==='interrupted';
+            assert.equal(reply.state,held?'protected':'restored',JSON.stringify(reply));
+            assert.deepEqual(await x.query(),reply);
+            assert.equal(fs.existsSync(x.active),held);
+            if (scenario==='foreign') {
+                const inode=fs.statSync(x.target).ino;
+                assert.equal((await x.recover()).state,'protected');
+                assert.equal(fs.statSync(x.target).ino,inode);
+                assert.equal(x.env.readDbus().ss_basic_xray_version,release);
+                assert.ok(fs.existsSync(x.active));
+                continue;
+            }
+            if (scenario==='interrupted') {
+                assert.deepEqual(await x.recover(),{error:'SERVICE_ACTIVE'});
+                fs.unlinkSync(root+'/live');
+                assert.equal((await x.recover()).state,'restored');
+                assert.equal((await x.query()).state,'restored');
+            }
+            if (scenario==='dangling') assert.equal(fs.readlinkSync(root+'/koolshare/bin/xray'),'/data/xray');
+            assert.equal(fs.lstatSync(x.target,{throwIfNoEntry:false}),undefined);
+            assert.deepEqual(x.env.readDbus(),before);
+            assert.ok(!fs.existsSync(x.active));
+            assert.ok(!fs.existsSync(root+'/restarts'));
         }finally{x.client.close();}
     }
     for (const changed of [false,true]){

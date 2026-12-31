@@ -171,11 +171,12 @@
             var reasons={
                 SERVICE_ACTIVE:'请先停用插件，再重新检查。',INCOMPATIBLE:'恢复点与本机、节点或计划不匹配。',
                 NO_CHANGES:'设置没有变化。',NETWORK_UNVERIFIED:'未能核验管理连接或 DNS。',
-                CORE_MISSING:'未找到可回退的本机核心。',VERIFY_FAILED:'核心校验失败，未替换。',CORRUPT:'恢复点已损坏。',
+                CORE_MISSING:'本机缺少核心。',CORE_UNTRUSTED:'无法确认核心路径或权限，已停止操作。',
+                VERIFY_FAILED:'核心校验失败，未写入。',CORRUPT:'恢复点已损坏。',
                 NOT_FOUND:'未找到记录。',PENDING:'尚未收到回执，请稍后查询。',PROTECTED:'写入已受保护，请核对原任务。',
                 DOWNLOAD_FAILED:'下载未完成，请稍后重新检查。',DURABILITY_UNAVAILABLE:'空间不足或无法保存恢复点。',
                 JOURNAL_SPACE:'设备空间不足，无法记录维护任务。',DOWNLOAD_SPACE:'临时目录空间不足，无法下载核心。',
-                CORE_SPACE:'核心所在分区空间不足，无法保留回退文件。',
+                CORE_SPACE:'核心所在分区空间不足。',
                 REPLAN:'预检过期或配置已变化，请重新检查。',TOOL_UNAVAILABLE:'当前设备缺少所需组件。',
                 BUSY:'设备正忙，请稍后再试。'
             };
@@ -190,7 +191,7 @@
             var page=repairPage(id), restore=page==='backup', payload={requestId:id};
             if (op==='confirm') payload.digest=digest;
             repairBusy=true;
-            repairNotice[page]={text:op==='query'?'正在核对任务…':op==='recover'?'正在回退…':restore?'正在还原本机设置…':'正在替换核心…'};
+            repairNotice[page]={text:op==='query'?'正在核对任务…':op==='recover'?'正在回退…':restore?'正在还原本机设置…':'正在安装核心…'};
             repairRefresh(page);
             function report(message,protectedTask,terminal) {
                 repairBusy=false;
@@ -215,7 +216,9 @@
                 if (r.state==='protected') return report('未能完成核验，已暂停写入。',true);
                 if (r.state==='restored') report('本次操作已回退。',false,true);
                 else if (r.state===(restore?'saved':'updated')) {
-                    report(restore?'已还原设置，插件保持停用。':'已核验新核心文件和版本，尚未启动。',false,true);
+                    report(restore?'已还原设置，插件保持停用。':
+                        r.summary && (r.summary.repair==='missing' || r.summary.repair==='dangling')?
+                            '已修复并核验 Xray，尚未启动。':'已核验新核心文件和版本，尚未启动。',false,true);
                 } else return lost();
                 if (restore) {pointInfo=null;pointMessage='';}
                 if (S.maintenanceReadback) S.maintenanceReadback();
@@ -235,7 +238,7 @@
                 if (repairBusy || id!==pendingRepair) return;
                 if (u.items().length) return u.toast('请先处理未提交的更改。');
                 u.modal('回退未完成的任务',stack(line('原任务',id),
-                    u.note(page==='backup'?'将核对并恢复本次还原前的设置。':'将核对并恢复更新前的核心。','warn')),
+                    u.note(page==='backup'?'将核对并恢复本次还原前的设置。':'将恢复操作前的核心文件和版本登记。','warn')),
                     [u.cancel(),btn('确认回退',function(){
                         if (repairBusy || id!==pendingRepair || u.items().length) return;
                         u.close();repairReceipt(id,'recover');
@@ -249,10 +252,15 @@
             if (!s || typeof s!=='object') return null;
             function count(n){return typeof n==='number' && n>=0 && n<=100000 && n===Math.floor(n);}
             if (!slot) {
-                if (!/^hnd(_v8)?$/.test(s.arch) || !/^\d+\.\d+\.\d+$/.test(s.version) ||
-                    !/^\d+\.\d+\.\d+$/.test(s.current) || !(s.bytes>0 && s.bytes<=268435456 && Math.floor(s.bytes)===s.bytes)) return null;
-                return stack(line('核心版本',s.current+' → '+s.version),line('架构',s.arch),
-                    line('文件大小',(s.bytes/1048576).toFixed(1)+' MB'),u.note('保留旧核心用于回退。插件保持停用。'));
+                var repair=s.repair==='missing' || s.repair==='dangling';
+                if (typeof s.arch!=='string' || !/^hnd(_v8)?$/.test(s.arch) ||
+                    typeof s.version!=='string' || !/^\d+\.\d+\.\d+$/.test(s.version) ||
+                    typeof s.current!=='string' || (repair?s.current!=='':s.repair!==undefined || !/^\d+\.\d+\.\d+$/.test(s.current)) ||
+                    !(s.bytes>0 && s.bytes<=268435456 && Math.floor(s.bytes)===s.bytes)) return null;
+                return stack(repair?line('当前状态',s.repair==='dangling'?'原链接指向的核心缺失':'核心文件缺失'):null,
+                    line('核心版本',repair?s.version:s.current+' → '+s.version),line('架构',s.arch),
+                    line('文件大小',(s.bytes/1048576).toFixed(1)+' MB'),
+                    u.note(repair?'修复后插件保持停用。':'保留旧核心用于回退。插件保持停用。'));
             }
             if (s.slot!==slot || !count(s.changed) || !s.changed || !count(s.nodes) || !count(s.fields) ||
                 !s.counts || typeof s.created!=='number' || !(s.created>0 && s.created<1e10)) return null;
@@ -298,7 +306,8 @@
                 }
                 var summary=repairSummary(r.summary,slot);
                 if (!summary || r.state!=='ready' || !/^[0-9a-f]{64}$/.test(r.digest)) return failed();
-                u.modal(title,box(summary),[u.cancel(),btn(slot?'确认还原设置':'确认替换核心',function(){
+                var repair=!slot && !!r.summary.repair;
+                u.modal(repair?'修复 Xray':title,box(summary),[u.cancel(),btn(slot?'确认还原设置':repair?'确认修复核心':'确认替换核心',function(){
                     if (!fresh()) return;
                     var conflict=repairConflict();
                     if (conflict){cancel();u.close();return u.toast(conflict);}
@@ -403,7 +412,7 @@
                 box(stack(software('Fancyss Horizon', 'ss_basic_version_local', '本机插件',
                     'https://github.com/astralmagic/Fancyss-Horizon/blob/next/4.0/Changelog.txt', 'update_ss()', '检查独立 Beta'),
                 software('Xray', 'ss_basic_xray_version', '本机核心',
-                    'https://github.com/XTLS/Xray-core/releases', 'xray_binary_update', '更新 Xray'),
+                    'https://github.com/XTLS/Xray-core/releases', 'xray_binary_update', '更新 Xray 或修复'),
                 repairStatus('update'))),
                 heading('规则数据'),
                 box(resources.map(function (r) {
