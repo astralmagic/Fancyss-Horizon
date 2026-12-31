@@ -180,13 +180,17 @@ ux_local_build() {
 	' "$input" > "$w/local-merged" 2>/dev/null && ux_local_identity
 }
 
-# Schema 1 is stored as individual DBus fields. Only the requested locator
+# Schema 1 is stored as individual DBus fields. Only requested locators
 # can be touched, both during preview and when restoring a journal.
 ux_legacy_key() {
-	local field=""
-	case "${schema:-}:${action:-}" in 1:localNode|1:removeNode) ;; *) return 1 ;; esac
-	case "${node_id:-}" in ""|0*|*[!0-9]*|??????????*) return 1 ;; esac
-	case "$1" in ssconf_basic_*_"$node_id") ;; *) return 1 ;; esac
+	local field="" loc="${1##*_}"
+	case "$loc" in ""|0*|*[!0-9]*|??????????*) return 1 ;; esac
+	case "$1" in ssconf_basic_*_"$loc") ;; *) return 1 ;; esac
+	case "$schema:$action" in
+	1:localNode|1:removeNode) [ "$loc" = "$node_id" ] || return 1 ;;
+	1:batchNodes) grep -Fxq "$loc" "$w/batch-ids" || return 1 ;;
+	*) return 1 ;;
+	esac
 	field="${1#ssconf_basic_}"
 	case "${field%_*}" in
 	name|type|mode|server|port|method|password|ss_obfs|ss_obfs_host|rss_protocol|rss_protocol_param|rss_obfs|rss_obfs_param|\
@@ -226,9 +230,7 @@ ux_legacy_projection() {
 	"$jq" -r 'to_entries|sort_by(.key)[]|select(.value!="")|.key+"="+.value' "$w/legacy-kv" 2>/dev/null
 }
 
-ux_legacy_prepare() {
-	local id="$1" before="$2" key="" line="" enabled="" active=""
-	[ "${node_id:-}" = "$id" ] || return 1
+ux_legacy_inventory() {
 	ux_legacy_projection > "$w/legacy-projection" || return 1
 	# Legacy storage base64-encodes only a subset of the supported fields.
 	# Convert once for the shared validator, then emit only legacy fields.
@@ -242,6 +244,12 @@ ux_legacy_prepare() {
 			with_entries(if (.key|IN("password","naive_pass","tuic_json")) then .value|=decode else . end) |
 			._id=$loc))
 	' "$w/legacy-kv" > "$w/legacy-nodes" 2>/dev/null || return 1
+}
+
+ux_legacy_prepare() {
+	local id="$1" before="$2" key="" line="" enabled="" active=""
+	[ "$node_id" = "$id" ] || return 1
+	[ "$action" = batchNodes ] || ux_legacy_inventory || return 1
 	if [ -n "$before" ]; then
 		awk -F= -v id="$id" '$1 ~ ("_" id "$")' "$w/legacy-projection" > "$w/legacy-target" || return 1
 		[ -s "$w/legacy-target" ] && [ "$(rt_sha < "$w/legacy-target")" = "$before" ] || return 1
@@ -262,7 +270,7 @@ ux_legacy_prepare() {
 				rt_valid_json "$w/local-tuic" || return 1
 		fi
 	else
-		[ "$action" = localNode ] && [ "$id" -lt 999999999 ] &&
+		{ [ "$action" = localNode ] || [ "$action" = batchNodes ]; } && [ "$id" -lt 999999999 ] &&
 			"$jq" -e --arg id "$id" 'length<512 and ((keys|map(tonumber)|max//0)+1|tostring)==$id' \
 				"$w/legacy-nodes" >/dev/null 2>&1 || return 1
 		printf '{}' > "$w/local-old" || return 1
@@ -316,7 +324,47 @@ ux_legacy_prepare() {
 			ux_legacy_key "$key" && ux_stage "$key" "${line#*=}" || return 1
 		done < "$w/legacy-stage"
 	fi
-	ux_local_revisions
+	[ "$action" = batchNodes ] || ux_local_revisions
+}
+
+# A legacy node is many separate DBus writes. Limit the private journal
+# to four additions and validate each against the preceding candidates.
+ux_legacy_batch() {
+	local source="$input" node_id=""
+	local input="$w/legacy-item"
+	"$jq" -e '.params|(.rows|length<=4 and all(.[];.before=="" and .identity=="" and .uid=="")) and
+		(.at|test("^[1-9][0-9]{12}\\z"))' "$source" >/dev/null &&
+		"$jq" -er '.params.rows[].id' "$source" > "$w/batch-ids" && ux_legacy_inventory || return 1
+	while IFS= read -r node_id; do
+		"$jq" -ce --arg id "$node_id" '.params as $p | $p.rows[] | select(.id==$id) |
+			{params:{id,at:$p.at,before,fields}}' "$source" > "$input" &&
+			ux_legacy_prepare "$node_id" "" || return 1
+		"$jq" -ce --slurpfile next "$w/local-node" '.[$next[0]._id]=$next[0]' "$w/legacy-nodes" > "$w/legacy-next" &&
+			mv -f "$w/legacy-next" "$w/legacy-nodes" || return 1
+	done < "$w/batch-ids"
+	ux_local_revisions || return 1
+	"$jq" -er --slurpfile changes "$w/changes" '
+		reduce ($changes[]|select(.key|startswith("ssconf_basic_"))) as $row (.;
+			if $row.exists or has($row.key) or $row.after=="" then error("not a new field")
+			else .[$row.key]=$row.after end) |
+		to_entries|sort_by(.key)[]|select(.value!="")|.key+"="+.value
+	' "$w/legacy-kv" > "$w/legacy-expected" 2>/dev/null
+}
+
+ux_legacy_batch_recover() {
+	"$jq" -er '
+		[.[]|select(.key|startswith("ssconf_basic_"))] |
+		select(all(.[];.exists==false and .before=="" and .after!="")) |
+		group_by(.key|split("_")|last) |
+		select(length>=1 and length<=4 and all(.[];
+			any(.[];.key|startswith("ssconf_basic_name_")) and any(.[];.key|startswith("ssconf_basic_type_")))) |
+		.[][0].key|split("_")|last
+	' "$w/image" > "$w/batch-ids"
+}
+
+ux_legacy_batch_readback() {
+	ux_legacy_projection > "$w/legacy-after" &&
+		cmp -s "$w/legacy-after" "$w/legacy-expected" && node_hash="$(rt_sha < "$w/legacy-after")" && [ -n "$node_hash" ]
 }
 
 ux_local_prepare() {

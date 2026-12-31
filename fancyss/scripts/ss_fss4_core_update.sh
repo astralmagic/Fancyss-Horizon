@@ -139,7 +139,9 @@ xr_preview() {
 			{v:1,kind:"response",method:$m,data:{requestId:$id,state:"current",writes:0,summary}}' "$w/base"
 		exit 0
 	fi
-	xr_space "$slot" && xr_space "$dir" && rm -f "$plan" || xr_fail DURABILITY_UNAVAILABLE
+	xr_space "$slot" || xr_fail DOWNLOAD_SPACE
+	xr_space "$dir" || xr_fail CORE_SPACE
+	rm -f "$plan" || xr_fail DURABILITY_UNAVAILABLE
 	xr_fetch || xr_fail DOWNLOAD_FAILED
 	xr_off && xr_session && xr_context > "$w/live" && cmp -s "$w/base" "$w/live" || xr_fail REPLAN
 	now="$(fss4_br_now_epoch)" &&
@@ -293,7 +295,8 @@ xr_confirm() {
 			--slurpfile base "$w/base" '.requestId==$id and .operator==$op and .boot==$boot and
 			.at<=$now and .at+180>$now and .base==$base[0]' "$plan" >/dev/null && xr_load_base || xr_fail REPLAN
 	xr_verified "$payload" || xr_fail VERIFY_FAILED
-	xr_space "$dir" && [ ! -e "$stage" ] && [ ! -L "$stage" ] || xr_fail DURABILITY_UNAVAILABLE
+	xr_space "$dir" || xr_fail CORE_SPACE
+	[ ! -e "$stage" ] && [ ! -L "$stage" ] || xr_fail DURABILITY_UNAVAILABLE
 	xr_legacy || xr_fail BUSY
 	trap '' HUP PIPE
 	"$jq" -c --arg digest "$digest" '.+{state:"running",digest:$digest}' "$plan" > "$w/start" &&

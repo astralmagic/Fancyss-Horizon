@@ -997,6 +997,11 @@
 			if (methods.indexOf(action)<0 || !isObj(payload) || (!last && !isId(payload.requestId)))
 				return Promise.reject(new Error('INVALID_REQUEST'));
 			function send(p) {
+				// A rejected preflight dispatched no maintenance command. Do not
+				// infer the outcome of a pending write from a failed reconnect.
+				if (action==='preview' && (scope==='coreUpdate' || scope==='restore') &&
+					p && p.ok===false && p.code==='DURABILITY_UNAVAILABLE' && p.writes===0)
+					return {error:p.path==='space'?'JOURNAL_SPACE':'DURABILITY_UNAVAILABLE'};
 				if (!p || !p.ok || !p.hasSessionToken || p.transport!=='ws') throw new Error('TRANSPORT_UNAVAILABLE');
 				var envelope={v:1,method:method,kind:'request',data:deepClone(payload)};
 				var forwarded=scope==='workspace' && (action==='preview' || action==='confirm') &&

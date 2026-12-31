@@ -304,8 +304,8 @@ console.log('PASS #281/#282 local editor, credential retention, identity guards,
 // Batch review is one native operation. Only the unmasked source is used for
 // payloads, and neither selected rows nor credentials go into browser drafts.
 const batchText=uri+'\n'+ssr+'\n'+tuic;
-for (const input of [batchText,b64(batchText)]) {
-    const {doc,click,set,calls,control,u}=open({route:'imports'});
+for (const schema of ['1','2']) for (const input of [batchText,b64(batchText)]) {
+    const {doc,click,set,calls,control,u}=open({schema,route:'imports'});
     set(doc.getElementById('ux-submgr_uri_input'), input); click('检查链接 / 文件');
     assert.ok(control('核对批量导入').disabled);
     click('选择本页可新增项'); click('核对批量导入');
@@ -359,13 +359,25 @@ for (const scenario of ['new','replace','active','stale','subscription']) {
     assert.equal(p.fields.server,'other.invalid');
     if (scenario==='replace') assert.match(calls[0].details.textContent,/替换 #8/);
 }
+{
+    const {doc,click,set,calls,control,win}=open({schema:'1',route:'imports'});
+    const text=Array.from({length:5},(_,i)=>uri.replace('demo.invalid','legacy'+i+'.invalid')).join('\n');
+    set(doc.getElementById('ux-submgr_uri_input'),text);click('检查链接 / 文件');click('选择本页可新增项');
+    assert.equal(doc.getElementById('ux-import-action-5').value,'');
+    set(doc.getElementById('ux-import-action-5'),'add','change');
+    assert.ok(control('核对批量导入').disabled);
+    set(doc.getElementById('ux-import-action-5'),'','change');
+    win.db_fss.fss_data_schema='2';
+    click('核对批量导入');
+    assert.equal(calls.length,0);
+}
 for(const scenario of ['schema1','insecure','changed','unsupported','duplicate','overflow']) {
     const {doc,click,set,calls,control,u}=open({schema:scenario==='schema1'?'1':'2',route:'imports'});
     if (scenario==='insecure') u.state.profileTransportSecure=()=>false;
     const content=scenario==='overflow'?Array.from({length:13},(_,i)=>uri.replace('demo.invalid','test'+i+'.invalid')).join('\n'):
         uri+'\n'+(scenario==='unsupported'?ssr+'\n'+uri.replace('demo.invalid','other.invalid').replace('#Fixture','&unknown=1#Fixture'):uri);
     set(doc.getElementById('ux-submgr_uri_input'),content); click('检查链接 / 文件');
-    if (scenario==='schema1'||scenario==='insecure') {
+    if (scenario==='insecure') {
         assert.ok(!control('核对批量导入'));
         continue;
     }
@@ -377,7 +389,7 @@ for(const scenario of ['schema1','insecure','changed','unsupported','duplicate',
         continue;
     }
     click('核对批量导入');
-    if(scenario==='duplicate') assert.equal(calls[0].params.rows.length,1);
+    if(scenario==='duplicate'||scenario==='schema1') assert.equal(calls[0].params.rows.length,1);
     else assert.equal(calls.length,0);
 }
 console.log('PASS #282/#283 multi-row native import, explicit replacement, guarded selection and credential isolation');
