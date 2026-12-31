@@ -165,8 +165,10 @@ jq --arg digest "$(rt_hash "$(rt_value fss_node_1)")" '.params.copyFrom.blob=$di
 reject manual_source
 : > "$w/db-fss_node_current"
 # Ignore an opaque peer's endpoint, never its identity or dialer references.
+# This is an ordinary addition. Do not reuse the rejected copyFrom binding.
+jq '.params.id="2"' "$w/add" > "$input"
 jq -nr '{_schema:2,_id:"1",_identity:"opaque",type:"4",xray_use_json:"1",xray_json:"{}"}|tojson|@base64' > "$w/db-fss_node_1"
-ux_local_prepare
+ux_local_prepare || { echo "add alongside an opaque peer rejected" >&2; exit 1; }
 cp "$w/next-fss_node_2" "$w/db-fss_node_2"
 printf '1,2' > "$w/db-fss_node_order"
 jq --arg h "$(rt_hash "$(rt_value fss_node_2)")" '.params.id="2"|.params.before=$h|.params.fields={type:"4",name:"Opaque peer edit"}' "$w/add" > "$input"
