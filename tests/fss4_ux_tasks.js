@@ -29,7 +29,7 @@ async function until(check){
         await new Promise(resolve=>setImmediate(resolve));
     }
 }
-function fixture(name,enabled=true,settings={}) {
+function fixture(name,enabled,settings={}) {
     const env=makeRouterEnv(name,settings);
     let drop=settings.dropQueryOnce;
     const {win,doc}=createMiniWindow({hash:'#dns'});
@@ -68,11 +68,12 @@ async function run(){
         const {u,env,click,select,button,doc}=fixture('ux_disabled',false);
         select('ss_basic_dns_plan','2');click('预览 DNS');
         assert.match(doc.body.textContent,/当前连接未开放直接写入/);
-        assert.ok(doc.querySelector('a.ux-compat'));
+        assert.equal(doc.querySelector('.ux-dialog a.ux-compat'), null);
         assert.equal(button('仅保存主方案'),undefined);
         assert.equal(env.wsCalls.length+env.httpCalls.length,0);
         assert.equal(u.items().length,1);
     }
+    // A fresh deployment must work with no manual flag injection.
     const {u,env,select,click,button,storage}=fixture('ux_partial');
     await until(()=>u.evidence().canWriteDns);
     select('ss_basic_dns_plan','2');
@@ -113,7 +114,7 @@ async function run(){
     env.env.FSS4_WAN_EPOCH='4';
     fs.writeFileSync(env.txn+'/guard.json','{"state":"active"}');
     assert.equal(await readStatus(env),undefined);
-    const once=fixture('ux_direct_apply');
+    const once=fixture('ux_direct_apply',true);
     await until(()=>once.u.evidence().canWriteDns);
     once.select('ss_basic_dns_plan','2');
     once.click('保存 / 应用 DNS');once.click('保存并加载主方案');
@@ -161,4 +162,6 @@ async function run(){
     assert.equal(lost.storage.size,0);
     console.log('UX-B/C PASS real scoped preview, cancel, save, load saved, later draft, double confirm and direct apply');
 }
-run().catch(e=>{console.error(e);process.exitCode=1;});
+run().then(()=>{
+    require("node:child_process").execFileSync(process.execPath,[require.resolve("./fss4_ux_dns_live")],{stdio:"inherit"});
+}).catch(e=>{console.error(e);process.exitCode=1;});

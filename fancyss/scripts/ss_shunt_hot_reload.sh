@@ -743,6 +743,12 @@ hot_has_dedicated_ipv6() {
 }
 
 hot_reload_apply() {
+	# The legacy rule-only API can prepend rules ahead of the protected
+	# inbounds and cannot atomically move the DNS and probe chain.
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		hot_log "统一出口需完整重建分流、内部请求及 DNS 路径。"
+		return 10
+	fi
 	local generation=""
 	local prev_proxy_sig=""
 	local next_proxy_sig=""
@@ -833,6 +839,7 @@ hot_reload_seed() {
 }
 
 hot_reload_revert() {
+	[ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" != 7:1 ] || return 1
 	if hot_ipv6_recovery_pending; then
 		hot_log "正在等待 IPv6 恢复，无法通过 Xray API 回滚。"
 		return 1
@@ -1091,6 +1098,7 @@ hot_only_rule_targets_changed() {
 }
 
 hot_switch_default_node() {
+	[ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" != 7:1 ] || return 1
 	local target_node_id="$1" default_spec="" default_tag="" rule_ts="" previous_ts=""
 	local switch_targets="${HOT_STATE_DIR}/switch_targets.$$"
 	case "${target_node_id}" in ''|*[!0-9]*) return 1 ;; esac

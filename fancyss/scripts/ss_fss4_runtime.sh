@@ -40,6 +40,171 @@ fss4_rt_owner() (
 	exit 1
 )
 
+# A plain single-node service has no routing API. Prove the SOCKS and
+# transparent listeners independently and bind every socket to its actual
+# executable, process generation and (for Xray) the same PID. ipt2socks can
+# open both wildcard families and rss-redir can have multiple workers.
+fss4_rt_plain_owner() (
+	proc="$root/proc"
+	ports="$(awk '
+		$4=="0A" && $2 ~ /:(2765|5BA0|0D05)$/ {
+			if ($10 !~ /^[1-9][0-9]*$/ || $2 ~ /:2765$/) bad=1
+			else if ($2 ~ /:5BA0$/) {
+				if ($2!="0100007F:5BA0") bad=1
+				s++; socks=$10
+			} else {
+				if ($2 !~ /^0+:0D05$/) bad=1
+				t++; redir=redir " " $10
+			}
+		}
+		END { if (bad || s!=1 || !t || t>32) exit 1; print socks redir }
+	' "$proc/net/tcp" "$proc/net/tcp6")" || exit 1
+	socks="${ports%% *}"
+	pending=" $ports "; xdir=""
+	for comm in "$proc"/[0-9]*/comm; do
+		[ -r "$comm" ] && IFS= read -r name < "$comm" || continue
+		case "$name" in "$1"|"$2") ;; *) continue ;; esac
+		dir="${comm%/*}"
+		exe="$(readlink "$dir/exe")" || continue
+		case "$exe" in "/data/$name"|"/koolshare/bin/$name"|"/jffs/.koolshare/bin/$name") ;; *) continue ;; esac
+		start="$(awk -v n="($name)" '$2==n && $3!="Z" && $22 ~ /^[0-9]+$/ {print $22}' "$dir/stat")"
+		[ -n "$start" ] || continue
+		hits="$(ls -l "$dir/fd/" | awk -v ports="$ports" '
+			BEGIN { n=split(ports,p); for (i=1;i<=n;i++) hit["socket:[" p[i] "]"]=p[i] }
+			$NF in hit { print hit[$NF] }')" || exit 1
+		for inode in $hits; do
+			if [ "$inode" = "$socks" ]; then
+				[ "$name" = "$1" ] || exit 1
+				if [ "$name" = anytls-zig ]; then
+					tr '\000' '\n' < "$dir/cmdline" | awk '
+						prev=="-server" { print }
+						{prev=$0}' | "$jq" -Rse --argjson n "$node" '.==$n.endpoint+"\n"' >/dev/null || exit 1
+				fi
+			else
+				[ "$name" = "$2" ] || exit 1
+			fi
+			if [ "$name" = xray ]; then
+				[ -z "$xdir" ] || [ "$xdir" = "$dir" ] || exit 1
+				xdir="$dir"
+			fi
+			case "$pending" in
+			*" $inode "*) token=" $inode "; pending="${pending%"$token"*} ${pending#*"$token"}" ;;
+			esac
+			printf '%s %s %s\n' "$dir" "$start" "$inode"
+		done
+	done
+	[ "$pending" = " " ]
+)
+
+# Select the active node independently from a pending workspace action or
+# speed-test target. Discard credentials before checking generated endpoints.
+fss4_rt_single_node() {
+	(
+	case "$(rt_value fss_data_schema)" in
+	2)
+		id="$(rt_value fss_node_current)" || exit 1
+		case "$id" in ""|0*|*[!0-9]*) exit 1 ;; esac
+		raw="$(rt_value "fss_node_$id")" || exit 1
+		printf '%s' "$raw" | "$jq" -Rce --arg id "$id" '
+			@base64d|fromjson|select((._schema|tostring)=="2" and (._id|tostring)==$id)' || exit 1 ;;
+	1|"")
+		id="$(rt_value ssconf_basic_node)" || exit 1
+		case "$id" in ""|0*|*[!0-9]*) exit 1 ;; esac
+		kind="$(rt_value "ssconf_basic_type_$id")" || exit 1
+		case "$kind" in
+		6) prefix=naive_ ;; 8) prefix=hy2_ ;; 9) prefix=anytls_ ;; *) prefix="" ;;
+		esac
+		if [ "$kind" = 7 ]; then
+			rt_value "ssconf_basic_tuic_json_$id" | "$jq" -Rce --arg id "$id" '{_id:$id,type:"7",tuic_json:(@base64d)}'
+		else
+			"$jq" -cn --arg id "$id" --arg type "$kind" --arg host "$(rt_value "ssconf_basic_${prefix}server_$id")" \
+				--arg port "$(rt_value "ssconf_basic_${prefix}port_$id")" '{_id:$id,type:$type,server:$host,port:$port}'
+		fi ;;
+	*) exit 1 ;;
+	esac
+	) | "$jq" -ce '
+	# Mirror ss_node_common: only pre-raw subscription records encode
+	# this field. A schema 1 record has already been decoded above.
+	def tuic:
+		.tuic_json as $value |
+		(if ._source=="subscribe" and ._b64_mode!="raw"
+		 then try ($value|@base64d) catch $value else $value end)
+		| try fromjson catch empty;
+	(.type|tostring) as $t |
+	(if $t=="6" then [.naive_server // .server,.naive_port // .port]
+	 elif $t=="9" then [.anytls_server // .server,
+		(.anytls_port // .port // "" | if .=="" then "443" else . end)]
+	 elif $t=="8" then [.hy2_server // .server,.hy2_port // .port]
+	 elif $t=="7" then [tuic.relay.server,""]
+	 else [.server,.port] end) as [$host,$port] |
+	select(($host|type=="string" and length>0 and (test("[[:cntrl:]]")|not))) |
+	{id:(._id|tostring),type:$t,host:$host,port:($port|tostring),
+	 endpoint:(if $t=="7" then $host else
+		(if ($host|contains(":")) and ($host|startswith("[")|not) then "["+$host+"]" else $host end)
+		+":"+($port|tostring) end)}'
+}
+
+# Internal only. The first field is a generation digest, the second is a
+# deterministic configuration digest for rollback. Neither contains secrets.
+fss4_rt_single() (
+	node="$(fss4_rt_single_node)" && [ -n "$node" ] || exit 1
+	kind="$(printf '%s' "$node" | "$jq" -er .type)" || exit 1
+	cfg=""; hot=0
+	case "$kind" in
+	0|3|4|5|8)
+		core=xray; relay=xray; cfg="$root/koolshare/ss/xray.json"
+		hot="$(rt_value ss_basic_xray_node_hot_switch)" || exit 1
+		case "$hot" in 1) ;; ""|0) hot=0 ;; *) exit 1 ;; esac ;;
+	1) core=rss-local; relay=rss-redir; cfg="$root/koolshare/ss/ssr.json" ;;
+	6) core=naive; relay=ipt2socks; cfg="$root/tmp/naive.json" ;;
+	7) core=tuic-client; relay=ipt2socks; cfg="$root/koolshare/ss/tuic.json" ;;
+	9) core=anytls-zig; relay=ipt2socks ;;
+	*) exit 1 ;;
+	esac
+	if [ "$hot" = 1 ]; then
+		live="$(fss4_rt_owner)" || exit 1
+	else
+		live="$(fss4_rt_plain_owner "$core" "$relay")" || exit 1
+	fi
+	[ -n "$live" ] || exit 1
+	digest=""
+	if [ -n "$cfg" ]; then
+		[ -f "$cfg" ] && [ ! -L "$cfg" ] && [ "$(wc -c < "$cfg")" -le 4194304 ] || exit 1
+		digest="$(rt_sha < "$cfg")" && [ -n "$digest" ] || exit 1
+		"$jq" -es --argjson n "$node" --arg hot "$hot" '
+			select(length==1)|.[0] |
+			if $n.type=="1" then .local_port==3333 and .server==$n.host and (.server_port|tostring)==$n.port
+			elif $n.type=="6" then .listen=="socks://127.0.0.1:23456" and (.proxy|endswith("@"+$n.endpoint))
+			elif $n.type=="7" then .local.server=="127.0.0.1:23456" and .relay.server==$n.endpoint
+			else
+				.outbounds[0] as $ob |
+				($ob.settings.vnext[0] // $ob.settings.servers[0] // $ob.settings) as $ep |
+				$ep.address==$n.host and
+				(if $n.type=="8" then $ob.protocol=="hysteria" and ($ep.port|tostring)==($n.port|split(",")[0]|split("-")[0])
+				 else ($ep.port|tostring)==$n.port and
+				 ({"0":["shadowsocks"],"3":["vmess"],"4":["vless","vmess"],"5":["trojan"]}[$n.type]|index($ob.protocol)!=null) end) and
+				any(.inbounds[]; .port==23456 and .protocol=="socks" and .listen=="127.0.0.1") and
+				any(.inbounds[]; .port==3333 and .protocol=="dokodemo-door") and
+				(if $hot=="1" then
+					("proxy"+$n.id) as $tag |
+					any(.inbounds[]; .port==10085 and .tag=="api-in" and .listen=="127.0.0.1") and
+					$ob.tag==$tag and ([.outbounds[]|select(.tag==$tag)]|length==1) and
+					([.routing.rules[]|select(.ruleTag=="fss_default")|.outboundTag]==[$tag])
+				 else (($ob.tag // "")|IN("","proxy")) and
+					(all(.inbounds[]; .port!=10085 and .tag!="api-in")) and
+					(all(.routing.rules[]?; .ruleTag!="fss_default")) end)
+			end' "$cfg" >/dev/null || exit 1
+	fi
+	if [ "$hot" = 1 ]; then
+		fss4_rt_compare "$jq" | "$jq" -e '.order=="matched"' >/dev/null && [ "$live" = "$(fss4_rt_owner)" ] || exit 1
+	else
+		after="$(fss4_rt_plain_owner "$core" "$relay")" && [ "$live" = "$after" ] || exit 1
+	fi
+	[ -z "$cfg" ] || [ "$digest" = "$(rt_sha < "$cfg")" ] || exit 1
+	owner="$(rt_hash "$live")" && routes="$(rt_hash "$node $digest")" || exit 1
+	printf '%s %s\n' "$owner" "$routes"
+)
+
 # Use the same ordered rule_tag/tag projection as hot_routes_match_runtime.
 # The API cannot verify match conditions, endpoint identities or LAN access.
 fss4_rt_bounded() {
@@ -162,4 +327,71 @@ fss4_runtime_read() (
 		--argjson metrics "$metrics" --argjson traffic "$traffic" --argjson samples "$samples" '
 		$detail + {schema:1,kind:"xray-observation",sampledAt:$now,listenerOwner:$owner,
 			metrics:$metrics,traffic:$traffic,samples:$samples,writes:0}'
+) 2>/dev/null
+
+# Active upstream application needs a real replacement process and a changed
+# resolver configuration. Keep the fingerprint local to the workspace journal.
+fss4_rt_upstream() (
+	case "$1" in
+	1) daemon=chinadns-ng; flag=-C; file=/tmp/chinadns_ng.conf; strategy="$(rt_value ss_basic_chng)" ;;
+	2) daemon=smartdns; flag=-c; file=/tmp/smartdns_fancyss.conf; strategy="$(rt_value ss_basic_smrt)" ;;
+	*) exit 1 ;;
+	esac
+	[ "$(fss4_br_dns_daemon_for_plan "$1")" = "$daemon" ] || exit 1
+	port="$(printf '%04X' "$(fss4_br_dns_port)")" || exit 1
+	proc="$root/proc"
+	cfg="$root$file"
+	[ -s "$cfg" ] && [ ! -L "$cfg" ] && [ -f "$cfg" ] && [ "$(wc -c < "$cfg")" -le 4194304 ] || exit 1
+	inodes="$(awk -v port=":$port" '
+		$2 ~ (port "$") {
+			if (FILENAME ~ /tcp6?$/ && $4=="0A") tcp++
+			else if (FILENAME ~ /udp6?$/ && $4=="07") udp++
+			else next
+			if ($10 !~ /^[1-9][0-9]*$/) bad=1
+			print $10
+		}
+		END {if (bad || !tcp || !udp || tcp+udp>128) exit 1}
+	' "$proc/net/tcp" "$proc/net/tcp6" "$proc/net/udp" "$proc/net/udp6")" || exit 1
+	for comm in "$proc"/[0-9]*/comm; do
+		[ -r "$comm" ] && IFS= read -r name < "$comm" && [ "$name" = "$daemon" ] || continue
+		dir="${comm%/*}"
+		exe="$(readlink "$dir/exe")" || continue
+		case "$exe" in "/data/$daemon"|"/koolshare/bin/$daemon"|"/jffs/.koolshare/bin/$daemon") ;; *) continue ;; esac
+		tr '\000' '\n' < "$dir/cmdline" | awk -v flag="$flag" -v cfg="$file" '
+			prev==flag {count++; if ($0!=cfg) bad=1} {prev=$0} END {exit (bad || count!=1)}
+		' || continue
+		start="$(awk -v n="($daemon)" '$2==n && $3!="Z" && $22 ~ /^[0-9]+$/ {print $22}' "$dir/stat")"
+		[ -n "$start" ] || continue
+		ls -l "$dir/fd/" | awk -v ids="$inodes" '
+			BEGIN {n=split(ids,a); for(i=1;i<=n;i++) need["socket:[" a[i] "]"]=1}
+			$NF in need {delete need[$NF]}
+			END {for(i in need) exit 1}
+		' || continue
+		# Do not mistake comments, timestamps or other plugin configuration
+		# for a DNS change. Include Xray relay targets behind loopback servers.
+		awk -v daemon="$daemon" -v strategy="$strategy" '
+			/^[[:space:]]*(#|$)/ {next}
+			$1=="default-tag" {mode=($2=="chn"?1:($2=="gfw"?2:0)); modes++}
+			$1=="chnlist-first" {mode=3; modes++}
+			$1=="cache-file" && $2==("/tmp/smartdns_" strategy ".cache") {cache=1}
+			$1=="china-dns" {china=1}
+			$1=="trust-dns" {trust=1}
+			$1 ~ /^server(-tcp|-tls)?$/ && / -group chn( |$)/ {chn=1}
+			$1 ~ /^server(-tcp|-tls)?$/ && / -group gfw( |$)/ {gfw=1}
+			{print}
+			END {
+				if (strategy !~ /^[123]$/) exit 1
+				if (daemon=="smartdns" ? !(chn && gfw && cache) : !(china && trust && modes==1 && mode==strategy)) exit 1
+			}
+		' "$cfg" > "$w/dns-effective" || exit 1
+		if [ -f "$config" ]; then
+			[ ! -L "$config" ] && [ "$(wc -c < "$config")" -le 4194304 ] &&
+				"$jq" -ceS '[.inbounds[]? | select((.tag // "") | startswith("dns_udp_")) |
+					[.port,.settings.address,.settings.port]]' "$config" >> "$w/dns-effective" || exit 1
+		fi
+		digest="$(rt_sha < "$w/dns-effective")" && [ -n "$digest" ] || exit 1
+		printf '%s %s\n' "${dir##*/}-$start" "$digest"
+		exit 0
+	done
+	exit 1
 ) 2>/dev/null

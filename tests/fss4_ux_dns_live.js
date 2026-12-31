@@ -1,0 +1,172 @@
+// #290. Real workbench, transport, draft and receipt validation. Only the device is simulated.
+'use strict';
+const assert=require('node:assert/strict'), vm=require('node:vm'), fs=require('node:fs');
+const {createMiniWindow}=require('./fss4_dom_harness');
+const UX=require('../fancyss/res/fss4-ux');
+const transport=require('../fancyss/res/fss4-transport');
+const field='ss_basic_dns_plan';
+for (const name of ['fields','tasks','network']) {
+    const filename=require.resolve('../fancyss/res/fss4-ux-'+name);
+    vm.runInNewContext(fs.readFileSync(filename,'utf8'),{window:{Fss4UX:UX}},{filename});
+}
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+function live() {
+    const epoch={savedRevision:12,loadedRevision:12,bootId:'B1',wanEpoch:4,runEpoch:7,
+        capabilityDigest:'dns.plan-v1',resourceDigest:'dns-v1'};
+    return {...epoch,epoch,transport:'ws',fallbackQueryTransport:'http',wsAvailable:true,durabilityOk:true,
+        legacyLockBusy:false,externalDrift:false,serviceEnabled:true,guardState:'unchanged',
+        capabilities:{authenticated:true,sameOrigin:true,opaqueHandle:true,queryableResponse:true,prewriteIsolated:true},
+        sessionToken:'S'+'a'.repeat(64),sessionTtlSec:300,allowedScopes:['dns.plan'],realWriteScope:'dns.plan',
+        field,dnsBefore:'1',loadedDns:'1',tools:{ssconfig:true,listenerCheck:true,dnsclient:true},
+        runtimeEvidence:{...epoch,verified:true,dnsPlan:'1',udp:'verified',tcp:'verified',query:'verified',lastRequestId:'older'}};
+}
+function response(method,data) {return {v:1,kind:'response',method,data:structuredClone(data)};}
+async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,conflict=false,protectedTask=false}={}) {
+    const device=live(), calls=[], writes=[], loads=[];
+    mutate(device);
+    let planned;
+    const {win,doc}=createMiniWindow({hash:'#dns'});
+    function httpPost(url,body) {
+        assert.equal(body.method,'ss_fss4_bridge.sh');
+        assert.equal(body.fields,'');
+        assert.deepEqual(body.params,['probe']);
+        return response('transport.probe',device);
+    }
+    function wsFactory() {
+        let header;
+        return {readyState:1,close(){},send(frame) {
+            if (!header) {header=frame;return;}
+            const {method,data}=JSON.parse(frame).envelope;
+            assert.equal(header,'fss4_rpc '+method);
+            header=null;
+            calls.push(method);
+            let result;
+            if (method==='change.preview') {
+                assert.deepEqual(data.scope,['dns.plan']);
+                assert.ok(data.changes.length<=1 && data.changes.every(c=>c.field===field));
+                planned={...data,planId:'P'+'a'.repeat(64),inputDigest:'a'.repeat(64),
+                    effects:data.op==='apply'?['reload_dns','verify_udp_tcp','verify_query']:[],
+                    untouched:['nodes','fallback','profiles','businessIPv6'],snapshotId:'R'+device.savedRevision,
+                    expiresAt:null,ttlSec:300};
+                delete planned.grantId;
+                delete planned.inputHandle;
+                result=response(method,planned);
+            } else if (method==='change.confirm') {
+                const requestId=data.requestId, load=planned.op==='apply';
+                if (conflict) {
+                    result={v:1,kind:'error',method,data:{requestId,code:'CONFLICT',path:'baseRevision',
+                        retry:'preview',writes:0,expected:12,observed:13}};
+                } else {
+                    if (planned.changes.length) {
+                        device.dnsBefore=planned.changes[0].after;
+                        writes.push(device.dnsBefore);
+                        device.epoch.savedRevision=++device.savedRevision;
+                    }
+                    if (load) {
+                        loads.push(device.dnsBefore);
+                        device.epoch.loadedRevision=device.loadedRevision=device.savedRevision;
+                        device.loadedDns=device.dnsBefore;
+                        device.epoch.runEpoch=++device.runEpoch;
+                        Object.assign(device.runtimeEvidence,device.epoch,{lastRequestId:requestId,dnsPlan:device.loadedDns,
+                            query:badProof?'failed':'verified'});
+                    }
+                    const checked=load?'verified':'skipped';
+                    const c={dns:checked,udp:checked,tcp:checked,query:checked};
+                    result=response(method,{requestId,state:protectedTask?'protected':load?'loaded':'saved_only',
+                        savedRevision:device.savedRevision,loadedRevision:device.loadedRevision,bootId:'B1',wanEpoch:4,
+                        runEpoch:device.runEpoch,components:c,guardState:protectedTask?'active':'unchanged',
+                        rollback:protectedTask?'failed':'not_required',nextAction:protectedTask?'reconcile':load?'none':'apply',
+                        failure:protectedTask?{code:'DNS_QUERY_FAILED',path:'query'}:null});
+                }
+            } else throw Error('Unexpected '+method);
+            this.onmessage({data:transport.RPC_FRAME_BEGIN+JSON.stringify(result)+transport.RPC_FRAME_END});
+        }};
+    }
+    Object.assign(win,{Fss4Nav:require('../fancyss/res/fss4-nav'),Fss4Transport:transport,
+        Fss4Drafts:require('../fancyss/res/fss4-drafts'),Fss4DnsConfig:require('../fancyss/res/fss4-dns-config'),
+        FSS4_REAL_DNS_TRANSPORT_OPTS:{httpPost,wsFactory},db_fss:{fss_data_schema:schema},PKG_TYPE:pkg,
+        db_ss:{ss_basic_mode:'7',ss_basic_dns_plan:'1',ss_basic_chng:'3',ss_basic_smrt:'1',ss_basic_enable:'1'},
+        requestAnimationFrame(fn){fn();}});
+    if (flag!==undefined) win.FSS4_REAL_DNS_TRANSPORT_ENABLED=flag;
+    doc.contains=n=>doc.body.contains(n);
+    const root=doc.createElement('div');doc.body.appendChild(root);
+    const u=UX.create(win,root);
+    await tick();
+    const button=label=>doc.querySelectorAll('button').find(b=>b.textContent===label);
+    function click(label) { const b=button(label); assert.ok(b && !b.disabled,label+' · '+doc.body.textContent.slice(-380)); b.click(); }
+    function select(value) {
+        const target=doc.getElementById('ux-'+field);
+        target.value=value;
+        target._listeners.find(l=>l.type==='change').fn({target});
+    }
+    async function run(action) {
+        click('保存 / 应用 DNS'); click(action); await tick();
+        click('确认'+action); await tick();
+    }
+    return {u,device,calls,writes,loads,click,select,run,button,doc};
+}
+async function test() {
+    for (const pkg of ['full','lite']) for (const schema of ['1','2']) {
+        const t=await mount({pkg,schema});
+        assert.equal(t.u.evidence().canWriteDns,true);
+        assert.equal(t.u.evidence().canLoadDns,true);
+        assert.equal(t.button('保存 / 应用 DNS'),undefined);
+        t.u.set('other','1',{base:'0',page:'rules',label:'其他草稿'});
+        t.select('2'); await t.run('仅保存主方案');
+        assert.deepEqual(t.writes,['2']);assert.deepEqual(t.loads,[]);
+        assert.equal(t.u.evidence().savedRevision,13);assert.equal(t.u.evidence().loadedRevision,12);
+        assert.equal(t.u.evidence().dnsPlan,'1');
+        t.select('1'); await t.run('加载已保存方案');
+        assert.deepEqual(t.writes,['2']);assert.deepEqual(t.loads,['2']);
+        assert.equal(t.u.evidence().loadedRevision,13);assert.equal(t.u.get(field),'1');
+        assert.equal(t.u.items().length,2);assert.equal(t.u.evidence().dnsPlan,'2');
+        const d=await mount({pkg,schema});d.select('2');await d.run('保存并加载主方案');
+        assert.equal(d.u.items().length,0);
+        assert.equal(d.u.evidence().loadedRevision,13);assert.equal(d.u.evidence().savedRevision,13);
+        assert.deepEqual(d.calls,['change.preview','change.confirm']);
+    }
+    for (const mutate of [
+        p=>delete p.realWriteScope,p=>delete p.field,p=>delete p.allowedScopes,p=>delete p.sessionToken,
+        p=>delete p.epoch,p=>delete p.legacyLockBusy,p=>p.sessionTtlSec=0,p=>p.epoch.savedRevision=11,
+        p=>p.allowedScopes.push('shunt.apply'),p=>p.capabilities.authenticated=false,p=>p.capabilities.sameOrigin=false,
+        p=>p.externalDrift=true,p=>p.legacyLockBusy=true,p=>p.durabilityOk=false,p=>p.guardState='active',
+        p=>p.wsAvailable=false,p=>p.dnsBefore='3',p=>p.runtimeEvidence.tcp='failed'
+    ]) {
+        const t=await mount({mutate,flag:true});
+        assert.equal(t.u.evidence().canWriteDns,false,String(mutate));
+        t.select('2');t.click('预览 DNS');assert.equal(t.button('仅保存主方案'),undefined);
+        assert.equal(t.doc.querySelector('.ux-dialog a.ux-compat'),null);assert.deepEqual(t.calls,[]);
+    }
+    const reset=await mount({});
+    assert.equal(reset.u.evidence().canWriteDns,true);
+    reset.u.state.invalidateTransport();
+    assert.equal(reset.u.evidence().canWriteDns,false);
+    assert.deepEqual(reset.calls,[]);
+    const off=await mount({flag:false});
+    assert.equal(off.u.evidence().canWriteDns,false);
+    for (const mutate of [p=>p.serviceEnabled=false,p=>p.tools.ssconfig=false,p=>p.tools.listenerCheck=false,p=>p.tools.dnsclient=false]) {
+        const t=await mount({mutate});
+        assert.equal(t.u.evidence().canLoadDns,false);
+        t.select('2');t.click('保存 / 应用 DNS');
+        assert.equal(t.button('保存并加载主方案'),undefined);assert.ok(t.button('仅保存主方案'));
+    }
+    const failed=await mount({badProof:true});failed.select('2');await failed.run('保存并加载主方案');
+    assert.equal(failed.u.state.receipts()[0].pending,true);
+    assert.notEqual(failed.u.evidence().loadedRevision,13);
+    assert.equal(failed.u.items().length,1);
+    const stale=await mount({conflict:true});stale.select('2');await stale.run('仅保存主方案');
+    assert.equal(stale.u.evidence().canWriteDns,false);assert.deepEqual(stale.writes,[]);assert.equal(stale.u.items().length,1);
+    const guard=await mount({protectedTask:true});guard.select('2');await guard.run('保存并加载主方案');
+    assert.equal(guard.u.evidence().canWriteDns,false);assert.ok(guard.button('核对保护状态'));
+    assert.notEqual(guard.u.evidence().loadedRevision,13);
+    console.log('PASS #290 R12 DNS workbench, scoped grant, save/load, evidence failures, conflict and protection');
+}
+test().catch(e=>{console.error(e);process.exitCode=1;});
+
+{
+    const read=require('node:fs').readFileSync;
+    const src=read(require.resolve('../fancyss/scripts/ss_fss4_bridge.sh'),'utf8');
+    const probe=src.slice(src.indexOf('fss4_br_probe() ('),src.indexOf('rm -f "${tok_json}"',src.indexOf('($live[0]) as $s | {',src.indexOf('fss4_br_probe() ('))));
+    assert.match(probe,/--argjson hasDig "\$\{has_dig\}" \\[\r\n]+\s*--argjson hasNs/);
+    assert.match(probe,/dnsclient: \$hasDc,\s*dig: \$hasDig,\s*nslookup: \$hasNs,/);
+}

@@ -371,6 +371,7 @@
 			}
 			return opts.wsUrl;
 		}
+		if (loc && loc.origin==='http://127.0.0.1:18080') return 'ws://127.0.0.1:18083/';
 		// Match ssconfig.sh (websocketd --port=803) and Module_shadowsocks.asp plaintext ws://<host>:803/.
 		return 'ws://' + expectedHost + ':803/';
 	}
@@ -508,6 +509,36 @@
 		}).catch(function() { return null; });
 	}
 
+	// The workbench may expose DNS writes only on an explicit single-field grant.
+	// Legacy defaults used to render a read-only snapshot cannot supply missing proof.
+	function dnsPlanGrant(d, caps, token, transport) {
+		function uint(n) {
+			return typeof n === 'number' && n >= 0 && n <= 9007199254740991 && Math.floor(n) === n;
+		}
+		var epoch = d.epoch, rt = d.runtimeEvidence;
+		if (!token || transport !== 'ws' || !hasCaps(caps, CAP_KEYS) || d.fallbackQueryTransport !== 'http' ||
+			d.durabilityOk !== true || d.legacyLockBusy !== false || d.externalDrift !== false ||
+			d.guardState !== 'unchanged' || typeof d.serviceEnabled !== 'boolean' ||
+			!uint(d.sessionTtlSec) || d.sessionTtlSec < 1 ||
+			!Array.isArray(d.allowedScopes) || d.allowedScopes.length !== 1 || d.allowedScopes[0] !== REAL_WRITE_SCOPE ||
+			d.realWriteScope !== REAL_WRITE_SCOPE || d.field !== REAL_WRITE_FIELD ||
+			(d.dnsBefore !== '1' && d.dnsBefore !== '2') || !isObj(epoch) ||
+			!uint(d.savedRevision) || !uint(d.runEpoch) || !uint(d.wanEpoch) ||
+			!['bootId','resourceDigest','capabilityDigest'].every(function(k) {
+				return typeof d[k] === 'string' && d[k].length > 0 && epoch[k] === d[k];
+			}) || !['wanEpoch','runEpoch','savedRevision','loadedRevision'].every(function(k) {
+				return epoch[k] === d[k];
+			})) return false;
+		if (d.loadedRevision === null) return d.loadedDns === null && rt === null;
+		return uint(d.loadedRevision) && d.loadedRevision <= d.savedRevision &&
+			(d.loadedDns === '1' || d.loadedDns === '2') &&
+			(d.loadedRevision !== d.savedRevision || d.loadedDns === d.dnsBefore) &&
+			isObj(rt) && rt.verified === true && rt.dnsPlan === d.loadedDns &&
+			rt.loadedRevision === d.loadedRevision && rt.savedRevision === d.loadedRevision &&
+			rt.bootId === d.bootId && rt.wanEpoch === d.wanEpoch && rt.runEpoch === d.runEpoch &&
+			rt.udp === 'verified' && rt.tcp === 'verified' && rt.query === 'verified';
+	}
+
 	function probeRouterTransport(opts) {
 		opts = opts || {};
 		return postBridgeApi(['probe'], opts).then(function(httpRes) {
@@ -597,9 +628,10 @@
 				capabilities: caps,
 				hasSessionToken: Boolean(tok),
 				sessionTtlSec: typeof d.sessionTtlSec === 'number' ? d.sessionTtlSec : 300,
-				allowedScopes: Array.isArray(d.allowedScopes) ? d.allowedScopes.slice() : [REAL_WRITE_SCOPE],
-				realWriteScope: REAL_WRITE_SCOPE,
-				field: REAL_WRITE_FIELD,
+				dnsPlanAuthorized: dnsPlanGrant(d, caps, tok, effTransport),
+				allowedScopes: Array.isArray(d.allowedScopes) ? d.allowedScopes.slice() : [],
+				realWriteScope: d.realWriteScope === REAL_WRITE_SCOPE ? REAL_WRITE_SCOPE : null,
+				field: d.field === REAL_WRITE_FIELD ? REAL_WRITE_FIELD : null,
 				savedRevision: typeof d.savedRevision === 'number' ? d.savedRevision : epoch.savedRevision,
 				loadedRevision: d.loadedRevision === null || typeof d.loadedRevision === 'number' ? d.loadedRevision : epoch.loadedRevision,
 				dnsBefore: (d.dnsBefore === '1' || d.dnsBefore === '2') ? d.dnsBefore : '1',
@@ -786,7 +818,7 @@
 			return wsOpenPromise;
 		}
 
-		function sendWsRpcSerialized(method, parsedEnvelope) {
+		function sendWsRpcSerialized(method, parsedEnvelope, requiredSocket) {
 			var task = function() {
 				if (!sessionToken || !TOKEN_RE.test(sessionToken)) {
 					return Promise.resolve(faultEnvelope(method, 'UNAUTHORIZED', 'sessionToken', 'preview', 0, null, null, null));
@@ -796,7 +828,10 @@
 				if (utf8ByteLength(frameJson) > MAX_FRAME_BYTES) {
 					return Promise.resolve(faultEnvelope(method, 'INVALID_REQUEST', 'payload', 'repair', 0, null, null, null));
 				}
+				if (requiredSocket && (requiredSocket!==wsInstance || requiredSocket.readyState!==1))
+					return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
 				return openWs().then(function(ws) {
+					if (requiredSocket && requiredSocket!==ws) throw new Error('TRANSPORT_UNAVAILABLE');
 					return new Promise(function(resolve, reject) {
 						var done = false;
 						var timer = setTimeout(function() {
@@ -983,21 +1018,47 @@
 
 		// Retargets do not widen change.confirm. A confirmation uses exactly the
 		// session that issued the short-lived preview. Never replay a lost write.
-		function retarget(action, payload) {
-			var method='shunt.'+action;
-			if (['preview','confirm','query'].indexOf(action)<0 || !isObj(payload) || !isId(payload.requestId))
+		function scopedAction(scope, action, payload) {
+			var method=scope+'.'+action;
+			var speed=scope==='speed', last=speed && action==='query' && payload && payload.requestId==='';
+			var methods=speed ? ['start','query','stop','clear'] : ['preview','confirm','query'];
+			if (scope==='tunnel') methods=['check'];
+			if ((scope==='workspace' || scope==='restore' || scope==='coreUpdate') && action==='recover' && isObj(payload) && Object.keys(payload).length===1)
+				methods.push('recover');
+			if (methods.indexOf(action)<0 || !isObj(payload) || (!last && !isId(payload.requestId)))
 				return Promise.reject(new Error('INVALID_REQUEST'));
 			function send(p) {
+				// A rejected preflight dispatched no maintenance command. Do not
+				// infer the outcome of a pending write from a failed reconnect.
+				if (action==='preview' && (scope==='coreUpdate' || scope==='restore') &&
+					p && p.ok===false && p.code==='DURABILITY_UNAVAILABLE' && p.writes===0)
+					return {error:p.path==='space'?'JOURNAL_SPACE':'DURABILITY_UNAVAILABLE'};
 				if (!p || !p.ok || !p.hasSessionToken || p.transport!=='ws') throw new Error('TRANSPORT_UNAVAILABLE');
-				return sendWsRpcSerialized(method,{v:1,method:method,kind:'request',data:deepClone(payload)}).then(function(r) {
-					if (!r || r.method!==method || r.v!==1 || !r.data || r.data.requestId!==payload.requestId)
+				var envelope={v:1,method:method,kind:'request',data:deepClone(payload)};
+				var forwarded=scope==='workspace' && (action==='preview' || action==='confirm') &&
+					resolveDefaultWsUrl(opts)==='ws://127.0.0.1:18083/';
+				function dispatch() {
+					if (!forwarded) return sendWsRpcSerialized(method,envelope);
+					// Check the authenticated connection itself. A reconnect must
+					// never send the pending payload to an unchecked replacement.
+					return sendWsRpcSerialized('tunnel.check',{v:1,kind:'request',method:'tunnel.check',
+						data:{requestId:payload.requestId}}).then(function(reply){
+						if (!reply || reply.v!==1 || reply.kind!=='response' || reply.method!=='tunnel.check' ||
+							!reply.data || reply.data.requestId!==payload.requestId || reply.data.loopback!==true ||
+							reply.data.writes!==0 || !wsInstance) throw new Error('TRANSPORT_UNAVAILABLE');
+						return sendWsRpcSerialized(method,envelope,wsInstance);
+					});
+				}
+				return dispatch().then(function(r) {
+					if (!r || r.method!==method || r.v!==1 || !r.data ||
+						(last ? !(r.data.requestId==='' || /^SP_[a-zA-Z0-9_-]{5,70}$/.test(r.data.requestId)) : r.data.requestId!==payload.requestId))
 						throw new Error('UNKNOWN');
 					if (r.kind==='error' && r.data.writes===0) return {error:r.data.code};
 					if (r.kind!=='response') throw new Error('UNKNOWN');
 					return r.data;
 				});
 			}
-			return action==='confirm' ? Promise.resolve().then(function(){return send(lastProbe);}) : probe().then(send);
+			return action==='confirm' && (scope==='workspace' || scope==='shunt') ? Promise.resolve().then(function(){return send(lastProbe);}) : probe().then(send);
 		}
 
 		function saveFailover(payload, callOpts) {
@@ -1316,7 +1377,14 @@
 			probe: probe,
 			sampleDns: sampleDns,
 			reconcileGuard: reconcileGuard,
-			retarget: retarget,
+			retarget: function(action,payload){return scopedAction('shunt',action,payload);},
+			nativeAction: function(action,payload){return scopedAction('workspace',action,payload);},
+			tunnelCheck: function(requestId){return scopedAction('tunnel','check',{requestId:requestId});},
+			restore: function(action,payload){return scopedAction('restore',action,payload);},
+			coreUpdate: function(action,payload){return scopedAction('coreUpdate',action,payload);},
+			checkpoint: function(action,payload){return scopedAction('checkpoint',action,payload);},
+			ruleUpdate: function(action,payload){return scopedAction('ruleUpdate',action,payload);},
+			speed: function(action,payload){return scopedAction('speed',action,payload);},
 			saveFailover: saveFailover,
 			refreshRuntimeEvidence: refreshRuntimeEvidence,
 			send: send,

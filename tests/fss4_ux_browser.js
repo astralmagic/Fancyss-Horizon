@@ -65,11 +65,21 @@ async function run() {
             for(const schema of [1,2]){
                 const p=await browser.newPage(), errors=[];
                 p.setDefaultTimeout(4500);
+                // Watch the actual staged package, including navigation that
+                // does not come from a visible anchor in the active panel.
+                p.on('popup',child=>{errors.push('unexpected popup');child.close().catch(()=>{});});
+                p.on('request',request=>{
+                    const url=new URL(request.url());
+                    if (url.searchParams.get('view')==='classic') errors.push('classic request');
+                    if (request.isNavigationRequest() && request.method()!=='GET') errors.push('form navigation');
+                    if (request.isNavigationRequest() && request.frame()!==p.mainFrame() &&
+                        /Module_shadowsocks\.asp$/i.test(url.pathname)) errors.push('embedded configuration page');
+                });
                 p.on('pageerror',x=>errors.push(x.stack || String(x)));
                 p.on('response',r=>{if(!r.ok() && /\/res\/fss4-/.test(r.url())) errors.push(r.url());});
                 p.on('dialog',async d=>d.accept());
                 const prefix=key+'-s'+schema;
-                const row={key,schema,routes:[],shots:[],assets:{}};
+                const row={key,schema,routes:[],shots:[],assets:{},legacyLinks:[]};
                 for (const file of fs.readdirSync(path.join(dir,'res')).filter(n=>/^fss4-ux.*\.(js|css)$/.test(n))) {
                     row.assets[file]=createHash('sha256').update(fs.readFileSync(path.join(dir,'res',file))).digest('hex');
                 }
@@ -152,13 +162,13 @@ async function run() {
                         await button('撤回此项','.ux-dialog');
                         // Last undo auto-closes the review modal.
                         assert.equal(await p.$$eval('.ux-dialog',a=>a.length),0);
-                        assert.match(await count(),/已同步/);
+                        assert.match(await count(),/暂无待提交的更改/);
                     } else {
                         assert.match(await modal(),/缺少稳定身份/);
-                        assert.equal(await p.$$eval('.ux-dialog a.ux-compat',a=>a.length),1);
+                        assert.equal(await p.$$eval('.ux-dialog a.ux-compat',a=>a.length),0);
                         await shoot('editor');
                         await p.keyboard.press('Escape');
-                        assert.match(await count(),/已同步/);
+                        assert.match(await count(),/暂无待提交的更改/);
                     }
                     await go('dns');
                     assert.equal(await p.$$eval('select[data-ux-field="ss_basic_dns_plan"]',a=>a.length),1);
@@ -179,13 +189,34 @@ async function run() {
                                 names:document.querySelectorAll('.ux-subnav [aria-current=page]').length};
                         });
                         assert.equal(metric.hash,hash);assert.equal(metric.missing,false,prefix+' '+hash+' internal detail or missing page');
+                        const links=await p.$$eval('.ux4 a[href]',anchors=>anchors
+                            .filter(a=>new URL(a.href).searchParams.get('view')==='classic')
+                            .map(a=>decodeURIComponent(new URL(a.href).hash.slice(1))));
+                        const allowed=hash==='help'?['home']:[];
+                        for (const destination of links) {
+                            assert.ok(allowed.includes(destination),prefix+' '+hash+' unexpected classic link '+destination);
+                            row.legacyLinks.push({hash,destination});
+                        }
+                        assert.ok(links.length<=allowed.length);
+                        if (hash==='backup') assert.match(await read(),/创建恢复点/);
+                        if (hash==='update') for (const label of [/立即更新规则/,/检查独立 Beta/,/更新 Xray/]) assert.match(await read(),label);
                         assert.equal(metric.names,1);assert.ok(metric.over<=2,prefix+' '+hash+' overflows by '+metric.over);
                         row.routes.push(hash);
                         if (key==='hnd_full' && schema===2) await shoot('route-'+hash);
                     }
                     assert.match(await count(),/^1 项/);
                     await button('放弃草稿','.ux-footer');
-                    assert.match(await count(),/已同步/);
+                    assert.match(await count(),/暂无待提交的更改/);
+                    await go('nodes');
+                    await button('新增节点','.ux-body');
+                    assert.match(await modal(),/HTTPS.*WSS.*SSH/);
+                    await button('安全连接','.ux-dialog');
+                    assert.match(await modal(),/ExitOnForwardFailure=yes/);
+                    assert.equal(await p.$$eval('.ux-dialog a.ux-compat',a=>a.length),0);
+                    await p.keyboard.press('Escape');
+                    assert.match(await count(),/暂无待提交的更改/);
+                    assert.equal(new URL(p.url()).searchParams.has('view'),false);
+                    row.credentials='refused unverified browser, opened SSH instructions, cancelled';
                     assertReadOnly(state.requests);
                     row.previewWrites=0;
                     Object.assign(state,{workspace:false,longName:true});
@@ -197,7 +228,7 @@ async function run() {
                     await p.select('#ux-ss_basic_dns_plan','2');await go('smart');await go('dns');
                     assert.equal(await p.$eval('#ux-ss_basic_dns_plan',e=>e.value),'2');
                     assert.match(await count(),/^1 项/);
-                    await p.select('#ux-ss_basic_dns_plan','1');assert.match(await count(),/已同步/);
+                    await p.select('#ux-ss_basic_dns_plan','1');assert.match(await count(),/暂无待提交的更改/);
                     await go('home');await button('编辑 Netflix');
                     if (schema===2) {
                         assert.equal(await p.$eval('#ux-shunt_rule_target',e=>e.value),'2');
@@ -205,7 +236,7 @@ async function run() {
                         assert.match(await count(),/^1 项/);
                         await button('查看变更','.ux-footer');assert.match(await modal(),/SS-08/);
                         await button('撤回此项','.ux-dialog');
-                        assert.match(await count(),/已同步/);
+                        assert.match(await count(),/暂无待提交的更改/);
                     } else {
                         assert.match(await modal(),/缺少稳定身份/);
                         await p.keyboard.press('Escape');
@@ -220,7 +251,7 @@ async function run() {
                     await p.click('#ux-node-8');
                     assert.match(await modal(),/SS-08/);await shoot('usage');
                     await p.keyboard.press('Escape');
-                    assert.match(await read(),/命中 1\/2/);assert.match(await count(),/已同步/);
+                    assert.match(await read(),/命中 1\/2/);assert.match(await count(),/暂无待提交的更改/);
                     assertReadOnly(state.requests);
                     row.baseline=['dns-return','acl-deeplink','rule-2-to-8','single-filter'];
                     await p.setViewport({width:1280,height:900});await go('home');await shoot('wide');
