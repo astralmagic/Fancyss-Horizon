@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 
 src = Path(sys.argv[1]).resolve().with_name("upgrade-hnd-full.sh").read_text(encoding="utf-8")
+subprocess.run([sys.executable, "-E", str(Path(__file__).with_name("fss4_slow_upgrade.py"))], check=True)
 assert "command -v" not in src and "id -u" not in src
 archive = Path(sys.argv[1]).resolve()
 assert "archive_hash=" + hashlib.sha256(archive.read_bytes()).hexdigest() + "\n" in src
@@ -37,6 +38,9 @@ def exercise(shell, case, previous="4.0.0-dev.39"):
             folder.mkdir(parents=True)
         (ks/"scripts/base.sh").touch()
         (ks/"ss/version").write_text(previous + "\n")
+        executable(ks/"ss/ssconfig.sh", "exit 99")
+        if case != "missing_core":
+            executable(ks/"bin/xray", "exit 99")
         arch = "hnd_v8" if case=="wrong_arch" else "hnd"
         kind = "lite" if case=="wrong_type" else "full"
         (ks/"webs/Module_shadowsocks.asp").write_text(f'var PKG_ARCH="{arch}"\nvar PKG_TYPE="{kind}"\n')
@@ -66,7 +70,7 @@ case "$1/$2" in
     list/ssconf_basic_type_) echo ssconf_basic_type_2=4 ;;
 esac""")
         executable(ks/"bin/curl-fancyss", """
-echo called > "$TESTROOT/download"
+echo called >> "$TESTROOT/download"
 [ "$SCENARIO" != offline ] || exit 28
 while [ "$#" -gt 0 ]; do
     if [ "$1" = -o ]; then cp "$SOURCE" "$2"; exit $?; fi
@@ -115,6 +119,10 @@ exit 1""")
 sh "$TESTROOT/mock/child" || exit 93
 echo yes >> "$TESTROOT/calls"
 [ "$SCENARIO" != fail ] || exit 7
+if [ "$SCENARIO" = damaged ]; then
+    echo damaged > "$TESTROOT/koolshare/bin/xray"
+    exit 7
+fi
 [ "$SCENARIO" != lost ] || exit 0
 printf '4.0.0-dev.41\\n' > "$TESTROOT/koolshare/ss/version"
 cp "$TESTROOT/tmp/shadowsocks/ss/ssconfig.sh" "$TESTROOT/koolshare/ss/ssconfig.sh"
@@ -167,13 +175,18 @@ printf '600-12 4.0.0-dev.41 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
         test.write_text(target)
         env = dict(os.environ, TESTROOT=raw, ENABLED="0" if case=="disabled" else "1",
                    SOURCE=str(local), SCENARIO=case, CURRENT="77" if case=="node" else "2",
-                   TMP_FREE="2100" if case=="space" else "97000")
+                   TMP_FREE="97000" if case=="space" else "110000")
         args = ["install", str(local)]
         if recovering: args=["resume-check" if case=="resume_check" else "resume", str(local)]
         if case=="resume": args=["resume"]
         if case in ("check", "offline"): args = []
         if case=="status": args = ["status"]
-        if case=="apply": args = ["install"]
+        if case=="apply":
+            args = ["install"]
+            check = subprocess.run([*shell, str(test), "check"], env=env, cwd=root, text=True, capture_output=True, timeout=60)
+            assert check.returncode == 0 and "仅预检" in check.stdout, (shell, check.stdout, check.stderr)
+            assert not (root/"calls").exists()
+            assert (root/"download").read_text().splitlines() == ["called"]
         r = subprocess.run([*shell, str(test), *args], env=env, cwd=root, text=True, capture_output=True, timeout=60)
         msg = (shell, case, r.returncode, r.stdout[-550:], r.stderr[-250:])
         assert (r.returncode == 0) == (case in ("check", "apply", "disabled", "status", "schema2", "resume_check", "resume")), msg
@@ -182,7 +195,23 @@ printf '600-12 4.0.0-dev.41 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
         assert not list(temp.glob("fss4-m4.*")), msg
         assert (root/"download").exists() == (case in ("check", "offline", "apply", "resume")), msg
         calls = (root/"calls").read_text().splitlines() if (root/"calls").exists() else []
-        assert calls == (["yes"] if case in ("apply", "disabled", "lost", "fail", "stale", "schema2", "wrong_receipt", "resume") else []), msg
+        assert calls == (["yes"] if case in ("apply", "disabled", "lost", "fail", "damaged", "stale", "schema2", "wrong_receipt", "resume") else []), msg
+        if case == "apply":
+            assert (root/"download").read_text().splitlines() == ["called"] and "跳过下载" in r.stdout, msg
+            assert not list(temp.glob("fss4-ssh-hnd-full-*")), msg
+        if case == "missing_core":
+            assert "Xray" in r.stderr and not (root/"calls").exists(), msg
+        if case in ("fail", "damaged", "lost", "wrong_receipt", "stale"):
+            assert len(list(temp.glob("fss4-ssh-hnd-full-*/started/before"))) == 1, msg
+        if case == "damaged":
+            assert "未能核实原版本恢复" in r.stderr, msg
+        if case == "fail":
+            assert "核心文件一致" in r.stdout, msg
+            # The installer itself may have cleaned the staging directory.
+            shutil.rmtree(live)
+            again = subprocess.run([*shell, str(test), *args], env=env, cwd=root, text=True, capture_output=True, timeout=60)
+            assert again.returncode and "未核验的安装" in again.stderr, msg
+            assert (root/"calls").read_text().splitlines() == ["yes"], msg
         assert not (root/"wrong-sh").exists(), msg
         assert (root/"child-ran").exists() == bool(calls), msg
         saved = list(temp.glob("fss4-previous-m4.*"))
@@ -207,7 +236,7 @@ printf '600-12 4.0.0-dev.41 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
 for shell in [["sh"], ["busybox","ash"]]:
     for scenario in ["check","status","wrong_type","wrong_arch","old","space","busy","dirty","corrupt",
                      "unverified","mismatched_version","offline","node","fail","lost","stale","apply","disabled","schema2","bad_order","wrong_receipt","unprivileged","invalid_uid","no_uid","no_flock",
-                     "shadow","resume_missing","resume_link","resume_busy","resume_receipt","resume_extra",
+                     "shadow","missing_core","damaged","resume_missing","resume_link","resume_busy","resume_receipt","resume_extra",
                      "resume_partial","resume_changed","resume_symlink","resume_check","resume"]:
         exercise(shell, scenario)
     for scenario in ["schema2", "mismatched_version"]:
