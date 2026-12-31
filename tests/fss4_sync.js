@@ -55,7 +55,13 @@ sed -i 's/$/ #ssnodeprof_a1#/' "$w/jobs"
 ux_profile_cron_read "$w/profile-cron"
 h="$(rt_hash fixture)"
 deny ux_sync_authorized a1 "$h"
-printf '"%s"' "$h" > "$w/recovery/profile-a1-$h.ticket"
+sess_op=fixture
+printf '{"hash":"%s","requestId":"UX_fixture"}' "$h" > "$w/recovery/profile-a1-$h.ticket"
+deny ux_sync_authorized a1 "$h"
+receipt="$w/recovery/ux-$(rt_hash UX_fixture).receipt"
+printf '{"requestId":"UX_fixture","action":"profile","profileId":"a1","owner":"fixture","schema":2,"state":"restored"}' > "$receipt"
+deny ux_sync_authorized a1 "$h"
+sed -i 's/restored/saved/' "$receipt"
 ux_sync_authorized a1 "$h"
 deny ux_sync_authorized a1 "$h"
 deny ux_sync_authorized b2 "$h"
@@ -129,4 +135,48 @@ echo 'PASS per-profile planned synchronization, clock guard, identity, failures,
 const r=spawnSync('/bin/sh',['-s'],{cwd,input:script,encoding:'utf8'});
 assert.equal(r.status,0,r.stderr||r.stdout||'profile sync failed');
 process.stdout.write(r.stdout);
+// Also cross the actual workspace and bridge. The isolated DBus client
+// reads credentials from its environment, like the firmware's save method.
+(async function syncOverWs() {
+    const {fixture}=require('./fss4_retarget');
+    const x=fixture('profile-sync'), dir=x.env.dir;
+    const hash=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
+    for (const p of ['/var/lock','/tmp']) fs.mkdirSync(dir+p,{recursive:true});
+    const dbus=dir+'/bin/dbus';
+    fs.writeFileSync(dbus,fs.readFileSync(dbus,'utf8').replace("if (args[0] === 'get')",[
+        "if (args[0] === 'save') {",
+        "    st[args[1]]=process.env[args[1]];",
+        "    fs.writeFileSync("+JSON.stringify(dir+'/dbus.json')+",JSON.stringify(st));",
+        "} else if (args[0] === 'get')"
+    ].join('\n')));
+    x.put('/bin/cru','#!/bin/sh\n[ "$1" = l ]\n');
+    x.put('/koolshare/bin/curl-fancyss','#!/bin/sh\n'+script.split('curl-fancyss" <<\'EOF\'\n#!/bin/sh\n')[1].split('\nEOF')[0]+'\n');
+    x.put('/koolshare/bin/sub-tool','#!/bin/sh\nwhile [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done\ncp "$FIXTURE/nodes" "$2"\n');
+    x.env.env.FIXTURE=dir;
+    x.put('/nodes',script.split('cat > "$w/good" <<\'EOF\'\n')[1].split('\nEOF')[0]+'\n');
+    const doc=JSON.parse(script.split('cat > "$w/profile-old" <<\'EOF\'\n')[1].split('\nEOF')[0]);
+    doc.schedule.enabled=false;
+    const blob=Buffer.from(JSON.stringify(doc)).toString('base64');
+    const before={...x.env.readDbus(),ss_subprof_ids:'a1',ss_subprof_a1:blob};
+    x.env.writeDbus(before);
+    const data={action:'profile',requestId:'UX_fixture_sync_0001',schema:2,base:hash('a1\n'+blob+'\n\n'),
+        params:{id:'a1',op:'sync',before:hash(blob),stateBefore:'',fields:{}}};
+    try {
+        const plan=await x.client.nativeAction('preview',data);
+        assert.deepEqual(plan.summary,{added:1,updated:0,removed:0,kept:0},JSON.stringify(plan));
+        assert.deepEqual(x.env.readDbus(),before);
+        const result=await x.client.nativeAction('confirm',data);
+        assert.equal(result.state,'saved',JSON.stringify(result));
+        const db=x.env.readDbus();
+        assert.equal(db.fss_node_order,'1,2,3,4');
+        assert.equal(db.fss_node_current,before.fss_node_current);
+        assert.equal(result.nodeHash,hash(Object.keys(db).filter(k=>/^fss_node_([1-9][0-9]*|order|next_id|catalog_ts|config_ts)$/.test(k))
+            .sort().map(k=>k+'='+db[k]+'\n').join('')));
+        const q=await x.client.nativeAction('query',{requestId:data.requestId});
+        assert.equal(q.nodeHash,result.nodeHash);
+        assert.equal(fs.readFileSync(dir+'/downloads','utf8'),'fetch\n');
+        assert.ok(!fs.existsSync(dir+'/restarts'));
+        console.log('PASS workspace sync WS preview, saved node inventory, single download and receipt lookup');
+    } finally {x.client.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});
 }

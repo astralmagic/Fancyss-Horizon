@@ -293,6 +293,12 @@
                     socket.hostname.toLowerCase()===win.location.hostname.toLowerCase();
             } catch (ignore) {return false;}
         };
+        state.checkpoint=function(op,data) {
+            if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
+            var c=routeClient();
+            return Promise.resolve().then(function(){return c.checkpoint(op,data);}).then(
+                function(result){c.close();return result;},function(err){c.close();throw err;});
+        };
         state.ruleUpdate=function(op,data) {
             if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
             var c=routeClient();
@@ -400,7 +406,7 @@
                     .concat('ss_basic_udpall ss_wan_white_ip ss_wan_white_domain ss_wan_black_ip ss_wan_black_domain ss_basic_block_quic ss_basic_dns_hijack'.split(' '));
                 if (action==='family') keys=keys.concat('ss_basic_proxy_ipv6_node_identity ss_basic_proxy_ipv6_priority ss_basic_block_webrtc ss_basic_block_webrtc_action ss_basic_block_webrtc_node ss_basic_block_webrtc_node_identity ss_basic_block_webrtc_ports ss_basic_block_webrtc_ipv6'.split(' '));
                 break;
-            case 'localNode':case 'removeNode':
+            case 'batchNodes':case 'localNode':case 'removeNode':
                 keys=['fss_node_catalog_ts','fss_node_config_ts'];
                 if (String(fss.fss_data_schema)==='2') keys=['fss_node_order','fss_node_next_id'].concat(keys);
                 break;
@@ -474,7 +480,7 @@
             function verify(ss,fss){
                 if (task!==pending) return;
                 if (Number(fss.fss_data_schema||1)!==r.schema || projection(r.action,ss,fss,r.profileId)!==r.savedHash) return stale();
-                if (r.action==='profile' && r.nodeHash) {
+                if (r.action==='batchNodes' || (r.action==='profile' && r.nodeHash)) {
                     var nodes=Object.keys(fss).filter(function(k){
                         return /^fss_node_([1-9][0-9]*|order|next_id|catalog_ts|config_ts)$/.test(k);
                     }).sort().map(function(k){return k+'='+fss[k]+'\n';}).join('');
@@ -520,7 +526,7 @@
         };
         state.nativeAction=function(spec) {
             var params=spec.params || {}, fields=params.fields || {};
-            var sensitive=spec.action==='profile' && (params.sslinks || fields.url || fields.ua_custom) ||
+            var sensitive=spec.action==='batchNodes' || spec.action==='profile' && (params.sslinks || fields.url || fields.ua_custom) ||
                 spec.action==='localNode' && (!params.before || Object.keys(fields).some(state.nodeFieldSensitive));
             if (sensitive && !state.profileTransportSecure()) return u.toast('请先在使用帮助中核对安全连接。');
             if (busy || blocked || pending) {

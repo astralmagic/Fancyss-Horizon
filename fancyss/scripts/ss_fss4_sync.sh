@@ -30,11 +30,20 @@ ux_sync_job() {
 }
 
 ux_sync_authorized() {
-	local id="$1" hash="$2" minute="" ticket=""
+	local id="$1" hash="$2" minute="" ticket="" request="" receipt=""
 	[ "$(rt_value ss_basic_enable)" = 1 ] || return 1
 	ticket="$txn/recovery/profile-$id-$hash.ticket"
 	[ "${#hash}" = 64 ] && [ -f "$ticket" ] && [ ! -L "$ticket" ] &&
-		[ "$("$jq" -er . "$ticket")" = "$hash" ] || return 1
+		request="$("$jq" -er --arg hash "$hash" 'select(.hash==$hash) | .requestId |
+			select(type=="string" and test("^UX_[a-zA-Z0-9_-]{5,70}\\z"))' "$ticket")" &&
+		receipt="$(rt_hash "$request")" || return 1
+	# A crash between grant publication and the terminal receipt, or a
+	# compensated write, must never authorize a future automatic import.
+	receipt="$txn/recovery/ux-$receipt.receipt"
+	[ -f "$receipt" ] && [ ! -L "$receipt" ] &&
+		"$jq" -e --arg id "$id" --arg req "$request" --arg owner "$sess_op" '
+			.action=="profile" and .profileId==$id and .requestId==$req and
+			.owner==$owner and .schema==2 and .state=="saved"' "$receipt" >/dev/null || return 1
 	ux_sync_job "$id" "$w/profile-old" "$w/due" && cmp -s "$w/due" "$w/profile-cron" || return 1
 	if [ "$method" = workspace.confirm ]; then
 		[ -f "$w/due-checked" ] && [ "$(cat "$w/due-checked")" = "$hash" ]
@@ -328,8 +337,19 @@ ux_sync_tick() (
 		"$jq" -cn --arg m "$method" --arg id "$id" --arg base "$base" --arg old "$before" --arg state "$state" \
 			--arg request "UX_cron_$tok_hash" '
 			{v:1,method:$m,kind:"request",data:{requestId:$request,action:"profile",schema:2,base:$base,
-				params:{op:"sync",id:$id,fields:{},before:$old,stateBefore:$state}}}' > "$w/env.raw" &&
+				params:{op:"sync",id:$id,fields:{},before:$old,stateBefore:$state}}}' > "$w/env.raw" || exit 1
+		# Several profiles can share a cron minute. Retry only a proven
+		# pre-write lock conflict, never an interrupted or ambiguous commit.
+		attempt=0
+		while :; do
 			fss4_workspace > "$w/reply" || exit 1
+			"$jq" -e --arg m "$method" --arg id "UX_cron_$tok_hash" '
+				.kind=="error" and .method==$m and .data.requestId==$id and
+				.data.code=="BUSY" and .data.writes==0' "$w/reply" >/dev/null || break
+			[ "$attempt" -lt 15 ] || exit 1
+			attempt=$((attempt + 1))
+			sleep 2
+		done
 		"$jq" -e --arg method "$method" '.kind=="response" and .method==$method and
 			.data.state==(if $method=="workspace.preview" then "ready" else "saved" end)' "$w/reply" >/dev/null || exit 1
 	done

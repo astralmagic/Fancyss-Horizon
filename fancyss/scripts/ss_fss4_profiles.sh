@@ -22,7 +22,7 @@ ux_profile_cron_read() {
 }
 
 ux_profile_schedule() {
-	local profile_id="$1" enabled="" ticket=""
+	local profile_id="$1" enabled=""
 	if ! "$jq" -e '.schedule.enabled==true' "$w/profile-old" >/dev/null &&
 		{ [ "$2" = remove ] || ! "$jq" -e '.schedule.enabled==true' "$w/profile-next" >/dev/null; }; then
 		[ ! -s "$w/profile-cron" ]
@@ -37,13 +37,10 @@ ux_profile_schedule() {
 	"$jq" -e '.schedule.enabled' "$w/profile-next" >/dev/null || return 0
 	[ "$schema" = 2 ] && . "$FSS4_BR_SCRIPT_DIR/ss_fss4_sync.sh" || return 1
 	ux_sync_job "$profile_id" "$w/profile-next" "$w/sync-job" || return 1
-	# Authorize the precise administrator-confirmed document, never an
-	# arbitrary profile supplied through dbus. A ticket has no effect until
-	# both the saved bytes and the installed cron line match.
+	# Keep the grant private to this request until the plan, DBus changes
+	# and scheduled job have all passed verification under the writer lock.
 	if [ "$method" = workspace.confirm ] && "$jq" -e '.enabled' "$w/profile-next" >/dev/null; then
-		ticket="$(rt_hash "$after")" && [ "${#ticket}" = 64 ] &&
-			printf '"%s"\n' "$ticket" > "$w/ticket" &&
-			fss4_br_atomic_copy_json "$txn/recovery/profile-$profile_id-$ticket.ticket" "$w/ticket" || return 1
+		ux_grant="$(rt_hash "$after")" && [ -n "$ux_grant" ] || return 1
 	fi
 	enabled="$(rt_value ss_basic_enable)" || return 1
 	case "$enabled" in
@@ -51,6 +48,14 @@ ux_profile_schedule() {
 	0|"") ;;
 	*) return 1 ;;
 	esac
+}
+
+ux_profile_publish_grant() {
+	local dest="$txn/recovery/profile-$profile_id-$ux_grant.ticket" current=""
+	current="$(rt_value "ss_subprof_$profile_id")" && [ "$(rt_hash "$current")" = "$ux_grant" ] &&
+		[ ! -L "$dest" ] &&
+		"$jq" -cn --arg hash "$ux_grant" --arg id "$rid" '{hash:$hash,requestId:$id}' > "$w/ticket" &&
+		fss4_br_atomic_copy_json "$dest" "$w/ticket" && cmp -s "$w/ticket" "$dest"
 }
 
 ux_profile_guard() {

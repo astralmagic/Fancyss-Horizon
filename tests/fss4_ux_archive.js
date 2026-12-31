@@ -74,9 +74,51 @@ function fixture({schema=2,edit,hold=false}={}) {
         assert.doesNotMatch(doc.body.textContent+JSON.stringify(u.items()),/fixture|secret-subscription|not-for-backup|not-executed/);
         assert.ok(requests.every(([method,url])=>method==='GET' && /^\/_api\/(ss|fss_data|fss_node|ss_acl)$/.test(url)));
     }
-    return {click,inspect,safe,requests,downloads,revoked,text:()=>doc.body.textContent,blob:()=>blob,resume:()=>waiting()};
+    return {click,inspect,safe,requests,downloads,revoked,text:()=>doc.body.textContent,blob:()=>blob,resume:()=>waiting(),win,u};
+}
+async function points(){
+    const t=fixture(), calls=[], storage=new Map(), digest='b'.repeat(64);
+    const summary={version:'4.0.0-dev.41',schema:2,edition:'full',arch:'hnd',nodes:2,fields:27,missing:0,legacySplit:true};
+    const tick=()=>new Promise(resolve=>setImmediate(resolve));
+    t.win.crypto=crypto.webcrypto;
+    t.win.sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+    t.u.state.checkpoint=async (op,payload)=>{
+        calls.push([op,{...payload}]);
+        const {requestId}=payload;
+        if(op==='preview')return {requestId,state:'ready',writes:0,summary,digest,rotates:true};
+        if(op==='confirm')throw Error('lost');
+        return {requestId,state:'verified',summary,created:1790000000,compatible:true,matches:requestId!=='CK_previous'};
+    };
+    t.u.render();
+    assert.equal(calls.length,0);
+    t.click('创建恢复点');await tick();
+    assert.match(t.text(),/仅保留最近两份/);
+    assert.match(t.text(),/迁移后统一使用未命中出口/);
+    t.click('取消');
+    assert.deepEqual(calls.map(c=>c[0]),['preview']);
+    t.click('创建恢复点');await tick();
+    t.click('确认创建');
+    assert.equal([...storage.values()][0],calls[1][1].requestId);
+    await tick();
+    assert.deepEqual(calls.map(c=>c[0]),['preview','preview','confirm','query']);
+    assert.deepEqual(calls[2][1],{...calls[1][1],digest});
+    assert.deepEqual(calls[3][1],calls[1][1]);
+    assert.match(t.text(),/本机恢复点已核验/);
+    assert.equal(storage.size,0);
+    t.click('核验上一份');await tick();
+    assert.deepEqual(calls.at(-1),['query',{requestId:'CK_previous'}]);
+    assert.match(t.text(),/配置已变化/);
+    t.u.state.checkpoint=async ()=>({error:'CORRUPT'});
+    t.click('核验最近一份');await tick();
+    assert.match(t.text(),/恢复点校验失败/);
+    assert.doesNotMatch(t.text(),/配置已变化/);
+    assert.equal(t.requests.length,0);
+    assert.equal(t.downloads.length,0);
+    assert.doesNotMatch(JSON.stringify(calls),/secret|fixture|node-1|ss_basic/);
+    t.safe();
 }
 async function run() {
+    await points();
     for (const schema of [1,2]) for (const json of [true,false]) {
         const t=fixture({schema});
         const button=json?'导出 JSON 配置':'导出旧版配置';

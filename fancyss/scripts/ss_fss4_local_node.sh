@@ -9,14 +9,14 @@ ux_local_unreferenced() {
 	for key in fss_node_current ssconf_basic_node ss_basic_shunt_default_node \
 		ss_basic_shunt_default_dialer_node ss_basic_proxy_ipv6_node \
 		fss_node_failover_backup ss_failover_s4_3 ss_basic_block_webrtc_node; do
-		value="$(rt_value "$key")" && [ "$value" != "$id" ] || return 1
+		value="$(ux_local_binding "$key")" && [ "$value" != "$id" ] || return 1
 	done
 	for key in fss_node_current_identity fss_current_node_identity ss_basic_shunt_default_node_identity \
 		ss_basic_shunt_default_dialer_node_identity ss_basic_proxy_ipv6_node_identity \
 		fss_node_failover_identity fss_failover_node_identity ss_basic_block_webrtc_node_identity; do
-		value="$(rt_value "$key")" && [ "$value" != "$identity" ] || return 1
+		value="$(ux_local_binding "$key")" && [ "$value" != "$identity" ] || return 1
 	done
-	value="$(rt_value ss_basic_shunt_rules)" || return 1
+	value="$(ux_local_binding ss_basic_shunt_rules)" || return 1
 	if [ -n "$value" ]; then
 		printf '%s' "$value" | "$jq" -Rjer '@base64d' > "$w/local-rules" 2>/dev/null &&
 			rt_valid_json "$w/local-rules" &&
@@ -440,4 +440,143 @@ ux_local_remove_prepare() {
 		[ "$(rt_value "fss_node_$id")" = "$current" ] || return 1
 	# Ordered so a failed deletion restores the original blob before its slot.
 	ux_stage fss_node_order "$next" && ux_stage "fss_node_$id" '' && ux_local_revisions
+}
+
+# Only a verified request or a journal already bound to this task may name
+# writable records. The other four keys are fixed by the workspace.
+ux_batch_key() {
+	local id="${1#fss_node_}"
+	[ "$schema:$action" = 2:batchNodes ] && [ "$1" = "fss_node_$id" ] || return 1
+	case "$id" in ""|0*|*[!0-9]*|??????????*) return 1 ;; esac
+	if [ "${method:-}" = workspace.recover ]; then
+		"$jq" -e --arg key "$1" --arg id "$id" '
+			[.[] | select(.key==$key)] | length==1 and
+			(.[0].after|@base64d|fromjson|._schema==2 and (._id|tostring)==$id)
+		' "$w/image" >/dev/null 2>&1
+	else
+		grep -Fxq "$id" "$w/batch-ids"
+	fi
+}
+
+# Read each binding once per locked preflight. Confirm always performs a new
+# preflight in a new private workspace. Never export the routing rules.
+ux_local_binding() {
+	if [ "${action:-}" = batchNodes ]; then
+		[ -f "$w/binding-$1" ] || rt_value "$1" > "$w/binding-$1" || return 1
+		cat "$w/binding-$1"
+	else
+		rt_value "$1"
+	fi
+}
+
+# Build a complete new record (never merge old credentials into imported
+# fields). A replacement retains only its position and creation/revision data.
+ux_batch_candidate() {
+	local id="$1" source="$input" before="" blob=""
+	local input="$w/batch-item"
+	"$jq" -ce --arg id "$id" '
+		.params as $p | $p.rows[] | select(.id==$id) |
+		{params:{id,at:$p.at,before:"",fields},replacement:{before,identity,uid}}
+	' "$source" > "$input" 2>/dev/null || return 1
+	before="$("$jq" -er .replacement.before "$input")" || return 1
+	if [ -n "$before" ]; then
+		blob="$(rt_value "fss_node_$id")" && [ -n "$blob" ] && [ "$(rt_hash "$blob")" = "$before" ] || return 1
+		printf '%s' "$blob" | "$jq" -Rjer '@base64d' > "$w/batch-prior" 2>/dev/null &&
+			rt_valid_json "$w/batch-prior" || return 1
+		"$jq" -e --slurpfile row "$input" --slurpfile live "$w/batch-live" '
+			$row[0].params as $p | $row[0].replacement as $r |
+			.==$live[0][$p.id] and .type==$p.fields.type and .name==$p.fields.name and
+			([$live[0][]|select(.name==$p.fields.name)]|length)==1 and
+			._identity==$r.identity and (._identity|if contains(":") then . else "local:"+ . end)==$r.uid and
+			all((._uid,.uid,.identity); .==null or .=="") and (._source|IN("local","manual")) and
+			(._source_scope // "local")=="local" and (._airport_identity // "local")=="local" and
+			(._profile_id // "")=="" and (._source_url_hash // "")=="" and (.group // "")=="" and
+			(._dialer_proxy // "")=="" and (._dialer_proxy_identity // "")=="" and
+			(.v2ray_use_json|tostring)!="1" and (.xray_use_json|tostring)!="1" and
+			(.xray_prot // ""|IN("","vless")) and (.xray_xhttp_extra // "")=="" and
+			(._rev // 1 | type=="number" and .>=0 and .<1000000000 and floor==.) and
+			(._created_at // 0 | type=="number" and .>=0 and .<10000000000000)
+		' "$w/batch-prior" >/dev/null 2>&1 && ux_local_unreferenced "$id" "$w/batch-prior" || return 1
+	else
+		blob="$(rt_value "fss_node_$id")" && [ -z "$blob" ] || return 1
+		if fss4_br_dbus_key_exists "fss_node_$id"; then return 1; fi
+		printf '{}' > "$w/batch-prior" || return 1
+	fi
+	ux_local_build && ux_local_unreferenced "$id" || return 1
+	"$jq" -ce --slurpfile prior "$w/batch-prior" '
+		$prior[0] as $old |
+		if $old._id==null then . else
+			._rev=(($old._rev // 1)+1) | ._created_at=($old._created_at // ._created_at)
+		end | select((tojson|@base64|length)<=8192)
+	' "$w/local-node" >> "$w/batch-docs" 2>/dev/null
+}
+
+ux_batch_prepare() {
+	local order="" next="" id="" key="" line="" old="" now="" after=""
+	[ "$schema:$action" = 2:batchNodes ] || return 1
+	order="$(rt_value fss_node_order)" && next="$(rt_value fss_node_next_id)" || return 1
+	dbus list fss_node_ > "$w/batch-inventory" 2>/dev/null || return 1
+	# Treat an unlisted record as a conflict. Allocate additions contiguously
+	# from the current next ID, never from holes left by deleted records.
+	"$jq" -Rne --arg order "$order" --arg next "$next" --slurpfile req "$input" '
+		def locator: type=="string" and test("^[1-9][0-9]{0,8}\\z");
+		($order|split(",")) as $ids | $req[0].params.rows as $rows |
+		[$rows[]|select(.before=="")|.id] as $new | ($ids|map(tonumber)|max // 0) as $max |
+		(if ($next|IN("","0")) then $max+1 else ($next|select(locator)|tonumber) end) as $start |
+		select(($ids|length)==($ids|unique|length) and all($ids[];locator) and ($ids+$new|length)<=512 and
+			($rows|length)==($rows|unique_by(.id)|length) and
+			(($new|length)==0 or ($start>$max and ($start+($new|length))<=999999999)) and
+			all(range(0;($new|length)); . as $i | $new[$i]==($start+$i|tostring)) and
+			all($rows[]; . as $r | (($ids|index($r.id))==null)==($r.before=="") and
+				(.fields.name|type=="string" and length>0 and length<=128 and utf8bytelength<=512) and
+				all((.uid,.identity);length<=256 and (test("[[:cntrl:]]")|not)))) |
+		[inputs | select(test("^fss_node_[0-9]+=")) | index("=") as $i |
+			{key:.[9:$i],value:(.[($i+1):]|@base64d|fromjson)}] |
+		select((map(.key)|sort)==($ids|sort) and all(.[]; .key as $id | .value |
+			(._id|tostring)==$id and (._schema|tostring)=="2" and (._identity|type=="string" and length>0) and
+			._b64_mode=="raw" and (._clash_dialer_proxy_raw // "")=="" and
+			(._dialer_proxy_unresolved // ""|tostring|IN("","0")))) | from_entries
+	' "$w/batch-inventory" > "$w/batch-live" 2>/dev/null || return 1
+	"$jq" -er '.params.rows[].id' "$input" > "$w/batch-ids" &&
+		printf '{}' > "$w/local-old" && : > "$w/batch-docs" || return 1
+	while IFS= read -r id; do
+		ux_batch_candidate "$id" || return 1
+	done < "$w/batch-ids"
+	# Include both old and proposed identities in the collision and dialer
+	# checks. A second item cannot enable a replacement by moving a reference.
+	"$jq" -es --slurpfile live "$w/batch-live" --slurpfile req "$input" '
+		def connection:
+			if (.type|tostring)=="7" then .tuic_json|fromjson|.relay|[(.server|ascii_downcase),.uuid,.password]
+			else [(.naive_server // .hy2_server // .anytls_server // .server|ascii_downcase),
+				(.naive_port // .hy2_port // .anytls_port // .port|tostring),(.naive_user // ""),
+				(.xray_uuid // .v2ray_uuid // .trojan_uuid // .naive_pass // .hy2_pass // .anytls_pass // .password)] end;
+		def uid: if contains(":") then . else "local:"+ . end;
+		. as $docs | ($docs|map(._id))==($req[0].params.rows|map(.id)) and
+		all($docs[]; . as $c | ([$c._identity,$live[0][$c._id]._identity]|map(select(.!=null))) as $ids |
+			($ids|map(uid)) as $uids | all(($live[0][],$docs[]);
+				((._dialer_proxy|tostring)!=$c._id) and (._dialer_proxy_identity as $i | ($ids|index($i))==null) and
+				((._id|tostring)==$c._id or (
+					all((._identity,.identity); . as $i | ($ids|index($i))==null) and
+					all((._uid,.uid,(._identity|uid)); . as $u | ($uids|index($u))==null) and
+					((.type|tostring)!=$c.type or connection!=($c|connection))))))
+	' "$w/batch-docs" >/dev/null 2>&1 || return 1
+	"$jq" -r '._id+"="+(tojson|@base64)' "$w/batch-docs" > "$w/batch-stage" || return 1
+	while IFS= read -r line; do
+		id="${line%%=*}"; key="fss_node_$id"
+		old="$("$jq" -er --arg id "$id" '.params.rows[]|select(.id==$id)|.before' "$input")" &&
+			now="$(rt_value "$key")" || return 1
+		if [ -n "$old" ]; then
+			[ "$(rt_hash "$now")" = "$old" ] || return 1
+		else
+			[ -z "$now" ] || return 1
+			if fss4_br_dbus_key_exists "$key"; then return 1; fi
+			after="${after:+$after,}$id"
+		fi
+		ux_batch_key "$key" && ux_stage "$key" "${line#*=}" || return 1
+	done < "$w/batch-stage"
+	if [ -n "$after" ]; then
+		id="${after##*,}"
+		ux_stage fss_node_order "${order:+$order,}$after" && ux_stage fss_node_next_id "$((id + 1))" || return 1
+	fi
+	ux_local_revisions
 }

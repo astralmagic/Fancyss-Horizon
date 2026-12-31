@@ -300,3 +300,84 @@ for (const schema of ['1','2']) {
     assert.equal(calls.length,0);
 }
 console.log('PASS #281/#282 local editor, credential retention, identity guards, nine protocol imports and YAML preview');
+
+// Batch review is one native operation. Only the unmasked source is used for
+// payloads, and neither selected rows nor credentials go into browser drafts.
+const batchText=uri+'\n'+ssr+'\n'+tuic;
+for (const input of [batchText,b64(batchText)]) {
+    const {doc,click,set,calls,control,u}=open({route:'imports'});
+    set(doc.getElementById('ux-submgr_uri_input'), input); click('检查链接 / 文件');
+    assert.ok(control('核对批量导入').disabled);
+    click('选择本页可新增项'); click('核对批量导入');
+    assert.equal(calls.length,1,doc.body.textContent.slice(-300));
+    const spec=calls[0];
+    assert.equal(spec.action,'batchNodes');
+    assert.equal(spec.params.rows.map(x=>x.id).join(','),'1,2,3');
+    assert.equal(spec.params.rows.map(x=>x.fields.type).join(','),'4,1,7');
+    assert.ok(spec.params.rows.every(x=>!x.before&&!x.identity&&!x.uid));
+    assert.equal(spec.params.rows[0].fields.xray_xhttp_mode,'stream-one');
+    assert.equal(spec.params.rows[1].fields.password,'secret-sample');
+    assert.equal(spec.params.rows[2].fields.tuic_password,'secret-sample');
+    assert.doesNotMatch(doc.body.textContent+spec.details.textContent+JSON.stringify(u.items()),/32670453|secret-sample|:\/\//);
+}
+for (const [fileName,contents] of [
+    ['source.txt',uri+'\n'+ssr],
+    ['source.yaml','proxies:\n  - name: First\n    type: trojan\n    server: first.invalid\n    port: 443\n    password: secret-sample\n  - name: Second\n    type: trojan\n    server: second.invalid\n    port: 443\n    password: test\n']
+]) {
+    const {doc,click,set,calls}=open({route:'imports'});
+    click('本地 YAML');
+    const file=doc.getElementById('ux-submgr_yaml_file');
+    file.files=[{name:fileName,size:contents.length,contents}];
+    set(file,'','change'); click('检查链接 / 文件'); click('选择本页可新增项'); click('核对批量导入');
+    assert.equal(calls.length,1,doc.body.textContent.slice(-250));
+    assert.equal(calls[0].params.rows.length,2);
+    assert.equal(calls[0].params.rows[1].fields.type,fileName.endsWith('yaml')?'5':'1');
+}
+for (const scenario of ['new','replace','active','stale','subscription']) {
+    const node=scenario==='subscription'?{...vless,_source:'subscribe',_profile_id:'test'}:vless;
+    const {doc,click,set,calls,fss}=open({route:'imports',node,active:scenario==='active'});
+    set(doc.getElementById('ux-submgr_uri_input'),uri.replace('demo.invalid','other.invalid'));
+    click('检查链接 / 文件');
+    const choice=doc.getElementById('ux-import-action-1');
+    assert.ok(choice,doc.body.textContent.slice(-280));
+    if (scenario==='subscription'||scenario==='active') {
+        assert.doesNotMatch(choice.textContent,/替换/);
+        assert.equal(calls.length,0);
+        continue;
+    }
+    assert.match(choice.textContent,/替换本地节点/);
+    if (scenario==='new') click('选择本页可新增项');
+    else set(choice,'replace','change');
+    if (scenario==='stale') fss.fss_node_8=b64(JSON.stringify({...vless,_id:'8',_identity:'changed',_source:'manual',_schema:2,_b64_mode:'raw'}));
+    click('核对批量导入');
+    if (scenario==='stale') {assert.equal(calls.length,0);continue;}
+    assert.equal(calls.length,1,doc.body.textContent.slice(-280));
+    const p=calls[0].params.rows[0];
+    assert.equal(p.id,scenario==='new'?'9':'8');
+    assert.equal(p.before,scenario==='new'?'':createHash('sha256').update(fss.fss_node_8).digest('hex'));
+    assert.equal(p.uid,scenario==='new'?'':'local:fixture-8');
+    assert.equal(p.fields.server,'other.invalid');
+    if (scenario==='replace') assert.match(calls[0].details.textContent,/替换 #8/);
+}
+for(const scenario of ['schema1','insecure','changed','unsupported','duplicate','overflow']) {
+    const {doc,click,set,calls,control,u}=open({schema:scenario==='schema1'?'1':'2',route:'imports'});
+    if (scenario==='insecure') u.state.profileTransportSecure=()=>false;
+    const content=scenario==='overflow'?Array.from({length:13},(_,i)=>uri.replace('demo.invalid','test'+i+'.invalid')).join('\n'):
+        uri+'\n'+(scenario==='unsupported'?ssr+'\n'+uri.replace('demo.invalid','other.invalid').replace('#Fixture','&unknown=1#Fixture'):uri);
+    set(doc.getElementById('ux-submgr_uri_input'),content); click('检查链接 / 文件');
+    if (scenario==='schema1'||scenario==='insecure') {
+        assert.ok(!control('核对批量导入'));
+        continue;
+    }
+    click('选择本页可新增项');
+    if(scenario==='changed') u.state.profileTransportSecure=()=>false;
+    if(scenario==='overflow') {
+        set(doc.getElementById('ux-import-action-13'),'add','change');
+        assert.ok(control('核对批量导入').disabled);
+        continue;
+    }
+    click('核对批量导入');
+    if(scenario==='duplicate') assert.equal(calls[0].params.rows.length,1);
+    else assert.equal(calls.length,0);
+}
+console.log('PASS #282/#283 multi-row native import, explicit replacement, guarded selection and credential isolation');
