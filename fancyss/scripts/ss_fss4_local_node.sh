@@ -2,6 +2,30 @@
 # Sourced by workspace.preview/confirm under the writer lock. Only stage
 # a complete new local record or a patch against an exact, unused old one.
 # The private work directory is the only place decoded credentials may go.
+
+# This filter always emits exactly one value. A JSON-only endpoint or a
+# malformed embedded relay cannot be compared, but its node must still
+# participate in all identity, UID, dialer and reference checks.
+UX_LOCAL_CONNECTION_JQ='
+	def connection:
+		(.type|tostring) as $type |
+		if ($type=="4" and (.xray_use_json|tostring)=="1") or
+			($type=="3" and (.v2ray_use_json|tostring)=="1") then null
+		elif $type=="7" then
+			(try (.tuic_json|fromjson|.relay) catch null) |
+			if type=="object" and (.server|type=="string" and length>0)
+			then [(.server|ascii_downcase),.uuid,.password] else null end
+		else
+			(.naive_server // .hy2_server // .anytls_server // .server) as $host |
+			if ($host|type=="string" and length>0) then
+				[($host|ascii_downcase),(.naive_port // .hy2_port // .anytls_port // .port|tostring),
+				(.naive_user // ""),(.xray_uuid // .v2ray_uuid // .trojan_uuid // .naive_pass // .hy2_pass // .anytls_pass // .password)]
+			else null end
+		end;
+	def distinct_connection($c): (.type|tostring)!=$c.type or
+		(connection as $key | $key==null or $key!=($c|connection));
+'
+
 ux_local_unreferenced() {
 	local id="$1" key="" value="" identity=""
 	local doc="${2:-$w/local-node}"
@@ -298,7 +322,8 @@ ux_legacy_inventory() {
 			.[$m.id][$m.field]=$kv.value) |
 		select(length<=512 and all(.[]; (.name//"")!="" and (.type//"")!="")) |
 		with_entries(.key as $loc | .value |= (
-			with_entries(if (.key|IN("password","naive_pass","tuic_json","wg_secret_key","wg_preshared_key","wg_fm_pass","masque_pass","masque_warp_privkey")) then .value|=decode else . end) |
+			with_entries(if .key=="tuic_json" then .value|=(try decode catch null)
+				elif (.key|IN("password","naive_pass","wg_secret_key","wg_preshared_key","wg_fm_pass","masque_pass","masque_warp_privkey")) then .value|=decode else . end) |
 			._id=$loc))
 	' "$w/legacy-kv" > "$w/legacy-nodes" 2>/dev/null || return 1
 }
@@ -342,11 +367,7 @@ ux_legacy_prepare() {
 	else
 		ux_local_build && ux_local_unreferenced "$id" || return 1
 	fi
-	"$jq" -e --slurpfile old "$w/local-old" --slurpfile candidate "$w/local-node" --arg action "$action" '
-		def connection: if .type=="7" then .tuic_json|fromjson|.relay|[(.server|ascii_downcase),.uuid,.password]
-			else [.type,(.naive_server // .hy2_server // .anytls_server // .server|ascii_downcase),
-				(.naive_port // .hy2_port // .anytls_port // .port),(.naive_user // ""),
-				(.xray_uuid // .v2ray_uuid // .trojan_uuid // .naive_pass // .hy2_pass // .anytls_pass // .password)] end;
+	"$jq" -e --slurpfile old "$w/local-old" --slurpfile candidate "$w/local-node" --arg action "$action" "$UX_LOCAL_CONNECTION_JQ"'
 		$candidate[0] as $c | ([$old[0]._identity,$c._identity]|map(select(.!=null))) as $ids |
 		($ids|map(if contains(":") then . else "local:"+ . end)) as $uids |
 		all(.[]|select(._id!=$c._id);
@@ -356,7 +377,7 @@ ux_legacy_prepare() {
 				($uids|index($uid))==null) and
 			._dialer_proxy!=$c._id and (._clash_dialer_proxy_raw // "")=="" and
 			(._dialer_proxy_unresolved // ""|IN("","0")) and
-			($action=="removeNode" or .type!=$c.type or connection!=($c|connection)))
+			($action=="removeNode" or distinct_connection($c)))
 	' "$w/legacy-nodes" >/dev/null 2>&1 || return 1
 	if [ "$action" = removeNode ]; then
 		# Hide the entry first. Rollback restores the name last.
@@ -468,16 +489,12 @@ ux_local_prepare() {
 		blob="$(rt_value "fss_node_$item")" && [ -n "$blob" ] || return 1
 		printf '%s %s\n' "$item" "$blob" >> "$w/local-others" || return 1
 	done
-	"$jq" -Rne --slurpfile candidate "$w/local-node" --slurpfile old "$w/local-old" '
-		def connection: if (.type|tostring)=="7" then .tuic_json|fromjson|.relay|[(.server|ascii_downcase),.uuid,.password]
-			else [(.type|tostring),(.naive_server // .hy2_server // .anytls_server // .server|ascii_downcase),
-				(.naive_port // .hy2_port // .anytls_port // .port|tostring),(.naive_user // ""),
-				(.xray_uuid // .v2ray_uuid // .trojan_uuid // .naive_pass // .hy2_pass // .anytls_pass // .password)] end;
+	"$jq" -Rne --slurpfile candidate "$w/local-node" --slurpfile old "$w/local-old" "$UX_LOCAL_CONNECTION_JQ"'
 		$candidate[0] as $c | [inputs|split(" ")|.[0] as $id | .[1]|@base64d|fromjson|
 			((._id|tostring)==$id and (._schema|tostring)=="2" and (._identity // .identity)!=$c._identity and
 				($old[0]._identity==null or ((._identity // .identity)!=$old[0]._identity and ._dialer_proxy_identity!=$old[0]._identity)) and
 				(._dialer_proxy|tostring)!=$c._id and ._dialer_proxy_identity!=$c._identity and
-				((.type|tostring)!=$c.type or connection!=($c|connection)))] |
+				(distinct_connection($c)))] |
 		all and (length<512)
 	' "$w/local-others" >/dev/null 2>&1 || return 1
 	blob="$("$jq" -er 'tojson|@base64' "$w/local-node" 2>/dev/null)" || return 1
@@ -651,12 +668,7 @@ ux_batch_prepare() {
 	done < "$w/batch-ids"
 	# Include both old and proposed identities in the collision and dialer
 	# checks. A second item cannot enable a replacement by moving a reference.
-	"$jq" -es --slurpfile live "$w/batch-live" --slurpfile req "$input" '
-		def connection:
-			if (.type|tostring)=="7" then .tuic_json|fromjson|.relay|[(.server|ascii_downcase),.uuid,.password]
-			else [(.naive_server // .hy2_server // .anytls_server // .server|ascii_downcase),
-				(.naive_port // .hy2_port // .anytls_port // .port|tostring),(.naive_user // ""),
-				(.xray_uuid // .v2ray_uuid // .trojan_uuid // .naive_pass // .hy2_pass // .anytls_pass // .password)] end;
+	"$jq" -es --slurpfile live "$w/batch-live" --slurpfile req "$input" "$UX_LOCAL_CONNECTION_JQ"'
 		def uid: if contains(":") then . else "local:"+ . end;
 		. as $docs | ($docs|map(._id))==($req[0].params.rows|map(.id)) and
 		all($docs[]; . as $c | ([$c._identity,$live[0][$c._id]._identity]|map(select(.!=null))) as $ids |
@@ -665,7 +677,7 @@ ux_batch_prepare() {
 				((._id|tostring)==$c._id or (
 					all((._identity,.identity); . as $i | ($ids|index($i))==null) and
 					all((._uid,.uid,(._identity|uid)); . as $u | ($uids|index($u))==null) and
-					((.type|tostring)!=$c.type or connection!=($c|connection))))))
+					(distinct_connection($c))))))
 	' "$w/batch-docs" >/dev/null 2>&1 || return 1
 	"$jq" -r '._id+"="+(tojson|@base64)' "$w/batch-docs" > "$w/batch-stage" || return 1
 	while IFS= read -r line; do

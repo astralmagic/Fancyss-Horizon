@@ -127,6 +127,19 @@ cp "$w/first" "$w/db-fss_node_1"
 rid=UX_fixture_0002
 jq '.params.id="2"' "$w/add" > "$input"
 reject duplicate
+# Ignore an opaque peer's endpoint, never its identity or dialer references.
+jq -nr '{_schema:2,_id:"1",_identity:"opaque",type:"4",xray_use_json:"1",xray_json:"{}"}|tojson|@base64' > "$w/db-fss_node_1"
+ux_local_prepare
+cp "$w/next-fss_node_2" "$w/db-fss_node_2"
+printf '1,2' > "$w/db-fss_node_order"
+jq --arg h "$(rt_hash "$(rt_value fss_node_2)")" '.params.id="2"|.params.before=$h|.params.fields={type:"4",name:"Opaque peer edit"}' "$w/add" > "$input"
+ux_local_prepare
+jq -Rr '@base64d|fromjson|._dialer_proxy="2"|tojson|@base64' "$w/db-fss_node_1" > "$w/changed"
+cp "$w/changed" "$w/db-fss_node_1"
+reject opaque_dialer
+printf 1 > "$w/db-fss_node_order"
+rm -f "$w/db-fss_node_2"
+cp "$w/first" "$w/db-fss_node_1"
 jq --arg hash "$(rt_hash "$(rt_value fss_node_1)")" '.params.before=$hash|.params.fields={type:"4",name:"Updated"}' "$w/add" > "$w/edit"
 cp "$w/edit" "$input"
 ux_local_prepare
@@ -257,6 +270,16 @@ legacy_reject occupied
 node_id=2
 jq '.schema=1|.params.id="2"' "$w/add" > "$input"
 legacy_reject duplicate
+cp "$w/legacy-live" "$w/single"
+printf '%s\n' ssconf_basic_name_1=Opaque ssconf_basic_type_1=4 ssconf_basic_xray_use_json_1=1 \
+	ssconf_basic_xray_json_1=e30= ssconf_basic__identity_1=opaque > "$w/legacy-live"
+ux_local_prepare
+legacy_commit
+jq --arg h "$(legacy_hash)" '.schema=1|.params.id="2"|.params.before=$h|.params.fields={type:"4",name:"Opaque peer edit"}' "$w/add" > "$input"
+ux_local_prepare
+printf '%s\n' ssconf_basic__dialer_proxy_1=2 >> "$w/legacy-live"
+legacy_reject opaque_dialer
+cp "$w/single" "$w/legacy-live"
 jq '.schema=1|.params.id="2"|.params.fields={type:"0",mode:"2",name:"Two",server:"another.invalid",port:"443",
 	method:"aes-256-gcm",password:"sample=",ss_obfs:"http",ss_obfs_host:"host.invalid"}' "$w/add" > "$input"
 ux_local_prepare

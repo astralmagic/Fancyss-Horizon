@@ -124,7 +124,35 @@ if (args[0]==='save') {
     x.client.close();
     console.log('PASS schema 1 authenticated batch additions, conflicts, readback, recovery and rollback');
 }
+async function opaquePeers(schema) {
+    const x=schema===1?require('./fss4_retarget').fixture('legacy-opaque',1):setup('opaque');
+    const {env}=x, db={...env.readDbus(),fss_node_catalog_ts:'10',fss_node_config_ts:'20'};
+    const peers=[
+        {type:'4',xray_use_json:'1',xray_json:'{}'},
+        {type:'3',v2ray_use_json:'1',v2ray_json:'{}'},
+        {type:'7',tuic_json:'{broken'}
+    ];
+    peers.forEach((p,i)=>{
+        const id=String(i+1);
+        if(schema===2) db['fss_node_'+id]=encode({...p,_id:id,_schema:2,_identity:'opaque-'+id,_b64_mode:'raw',name:'Custom '+id});
+        else for(const [k,v] of Object.entries(p)) db['ssconf_basic_'+k+'_'+id]=k==='tuic_json'?Buffer.from(v).toString('base64'):v;
+    });
+    const uuid='32670453-c6ed-4028-8389-4194126a5118';
+    const rows=[
+        {type:'4',server:'one.invalid',port:'443',xray_uuid:uuid,xray_network:'ws',xray_network_security:'tls'},
+        {type:'3',server:'two.invalid',port:'443',v2ray_uuid:uuid,v2ray_network:'ws',v2ray_network_security:'tls',v2ray_security:'auto'},
+        {type:'7',tuic_server:'three.invalid:443',tuic_uuid:uuid,tuic_password:'fixture',tuic_alpn:'h3'}
+    ].map((fields,i)=>({id:String((schema===1?4:7)+i),before:'',identity:'',uid:'',fields:{...fields,mode:'2',name:'New '+i}}));
+    env.writeDbus(db);
+    await op(x,rows,schema).preview();
+    const key=schema===1?'ssconf_basic__dialer_proxy_3':'fss_node_3';
+    env.writeDbus({...db,[key]:schema===1?rows[2].id:encode({...decode(db[key]),_dialer_proxy:rows[2].id})});
+    assert.equal((await op(x,rows,schema).call('preview')).error,'INVALID_REQUEST');
+    assert.deepEqual(env.dbusSets(),[]);
+    x.client.close();
+}
 async function run() {
+    for(const schema of [1,2]) await opaquePeers(schema);
     const x=setup('mixed'), {env,rows,existing}=x;
     const original=env.readDbus(), request=op(x);
     await request.preview();

@@ -152,6 +152,9 @@
 	var SHA256_RE = /^[0-9a-f]{64}$/;
 	var CANON_ID_RE = /^[1-9][0-9]{0,8}$/;
 	var ID_KEY_RE = /^(ss|ssconf|fss)_[A-Za-z0-9_]{1,124}$/;
+	function profileKey(k) {
+		return /^ss_subprof_[A-Za-z0-9_.-]{1,64}$/.test(k) && !/_state$/.test(k);
+	}
 	var NODE_FIELD_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,120}$/;
 	var LEGACY_SAFE_UNQUOTED = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/,+%@=-';
 	var IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
@@ -1110,7 +1113,7 @@
 				return {ok: false, code: 'INVALID_INPUT', path: 'format', reason: 'missing_equals'};
 			}
 			key = rest.slice(0, eq);
-			if (!/^(ss|ssconf|fss)_[A-Za-z0-9_]+$/.test(key) || key.length > 128) {
+			if ((!/^(ss|ssconf|fss)_[A-Za-z0-9_]+$/.test(key) && !profileKey(key)) || key.length > 128) {
 				return {ok: false, code: 'INVALID_INPUT', path: 'format', reason: 'invalid_key'};
 			}
 			if (own(seen, key)) {
@@ -1233,7 +1236,7 @@
 			ks = Object.keys(doc.global);
 			for (i = 0; i < ks.length; i++) {
 				k = ks[i];
-				if (!ID_KEY_RE.test(k) || !isJsonScalarGlobal(doc.global[k])) {
+				if ((!ID_KEY_RE.test(k) && !profileKey(k)) || !isJsonScalarGlobal(doc.global[k])) {
 					return {ok: false, code: 'INVALID_INPUT', path: 'global', format: 'json', byteCount: byteCount, fileDigest: fileDigest, reason: 'invalid_global_entry', writes: 0};
 				}
 				gkv[k] = String(doc.global[k]);
@@ -2641,7 +2644,7 @@
 				continue;
 			}
 			if (k.indexOf('ss_acl_') === 0) aclOut[k] = nstr(savedKv[k]);
-			else if (ID_KEY_RE.test(k)) globalOut[k] = nstr(savedKv[k]);
+			else if (ID_KEY_RE.test(k) || profileKey(k)) globalOut[k] = nstr(savedKv[k]);
 		}
 		var nodesArr = [], maxId = 0, id;
 		for (i = 0; i < nodesInfo.order.length; i++) {
@@ -2679,7 +2682,7 @@
 			if (/^fss_node_/.test(k) || k === 'fss_data_schema' || /^ssconf_basic_/.test(k) || k === 'ss_basic_enable' || k === 'ss_failover_s4_3' || k === 'ss_basic_anytls_udp') {
 				continue;
 			}
-			if (!/^(ss|ssconf|fss)_[A-Za-z0-9_]+$/.test(k)) continue;
+			if (!/^(ss|ssconf|fss)_[A-Za-z0-9_]+$/.test(k) && !profileKey(k)) continue;
 			lines.push('dbus set ' + k + '=' + shellSingleQuote(savedKv[k]));
 		}
 		if (nodesInfo.current) lines.push('dbus set ssconf_basic_node=' + shellSingleQuote(nodesInfo.current));

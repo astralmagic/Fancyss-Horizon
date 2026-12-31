@@ -132,6 +132,8 @@
                     state: n.blocked ? 'invalid' : 'ready'}));
                 node.id = str(n.id);
                 node.shunt = n.shunt; node.front = n.front; node.blocked = n.blocked; node.temporary = !!n.temporary;
+                node.standalone = n.single === true && !n.blocked && !n.temporary && !n.dialerId && !n.dialerIdentity &&
+                    (str(n.type) === '1' || (!u.lite && /^(6|7|9)$/.test(str(n.type))));
                 return node;
             });
             var schema2 = str(fss.fss_data_schema || db.fss_data_schema) === '2';
@@ -233,10 +235,10 @@
             });
         }
 
-        function nodeIdentity(m, r) {
+        function nodeIdentity(m, r, single) {
             var schema = str(u.fss().fss_data_schema) === '2' ? 2 : 1;
             var n = lookup(m, r);
-            if (!n || n.temporary || !n.shunt || !n.uid || !n.source || !n.identity || n.id !== r.id) return null;
+            if (!n || n.temporary || (!n.shunt && !(single && n.standalone)) || !n.uid || !n.source || !n.identity || n.id !== r.id) return null;
             var blob = u.fss()['fss_node_' + n.id];
             if (schema === 2 && !blob) return null;
             return {id:n.id, uid:n.uid, source:n.source, identity:n.identity, blob:schema === 2 ? D.sha256Hex(blob) : ''};
@@ -303,9 +305,9 @@
             });
             return changedKeys;
         }
-        function retargetableNodes(m) {
+        function retargetableNodes(m, single) {
             return m.nodes.filter(function (n) {
-                return !!nodeIdentity(m, ref(n.id, n.uid, n.identity));
+                return !!nodeIdentity(m, ref(n.id, n.uid, n.identity), single);
             }).map(function (n) { return [n.id, n.name]; });
         }
         function select(opts, val, onselect, id) {
@@ -403,8 +405,8 @@
         function exitText(m) { return m.mode === '7' ? fallbackText(m, m.fallback) : nodeName(m, m.savedSystem); }
         function modeText(m) { return m.mode === '7' ? '按规则分流 · ' + label(ingress, m.entry) : label(modes, m.mode); }
         function splitTarget(m) { return m.fallback.id === 'FOLLOW' ? m.savedSystem : m.fallback; }
-        function exitValue(m, target) {
-            return target.id === 'DIRECT' ? (!target.identity && !target.uid ? 'DIRECT' : null) : nodeIdentity(m, target);
+        function exitValue(m, target, single) {
+            return target.id === 'DIRECT' ? (!target.identity && !target.uid ? 'DIRECT' : null) : nodeIdentity(m, target, single);
         }
         function frontValue(m, front) {
             if ((front.id === '' || front.id === 'NONE') && !front.identity && !front.uid) return front.id;
@@ -427,6 +429,7 @@
                     if (!hasProxyRule(m, m.rules)) return '未命中直连至少需要一条启用的 IPv4 代理规则';
                 } else if (frontValue(m, front) === null) return '请重新选择前置';
             }
+            if (!multi && nodeIdentity(m, target, true) && lookup(m, target).standalone) return '';
             if (target.id !== 'DIRECT' && !nodeIdentity(m, target)) return '请重新选择可用节点';
             var four = chain(m, target, front, '4');
             if (four.error) return four.error;
@@ -530,7 +533,7 @@
             }));
             if (selected != null) {
                 var picked = choose(m, str(selected));
-                if ((uid && uid !== picked.uid) || !nodeIdentity(m, picked)) {
+                if ((uid && uid !== picked.uid) || !nodeIdentity(m, picked, mode !== '7')) {
                     return u.modal('无法选择节点', u.note('节点身份已变化或不支持此模式。', 'warn'), [u.cancel(), u.link('节点库', 'nodes')]);
                 }
                 if (mode === '7') split = picked;
@@ -540,15 +543,15 @@
                 var multi = mode === '7', target = multi ? split : single;
                 var direct = multi && target.id === 'DIRECT', dialer = multi && !direct ? front : ref('');
                 var migration = multi && !m.unified;
-                var landing = exitValue(m, target), hop = frontValue(m, dialer);
+                var landing = exitValue(m, target, !multi), hop = frontValue(m, dialer);
                 var name = multi ? '未命中出口' : '当前节点';
                 var error = exitError(m, multi, target, dialer);
                 if (!first(allModes, function (o) { return o[0] === mode; }) ||
                     (multi && !first(ingress, function (o) { return o[0] === entry; }))) error = '请选择有效的模式和入口';
                 var changed = migration || mode !== m.mode || (multi && entry !== m.entry) ||
-                    !same(landing, exitValue(m, multi ? splitTarget(m) : m.savedSystem)) ||
+                    !same(landing, exitValue(m, multi ? splitTarget(m) : m.savedSystem, !multi)) ||
                     (multi && !direct && !same(hop, frontValue(m, m.fallback.front)));
-                var destination = chain(m, target, dialer, '4').text;
+                var destination = !multi && landing && lookup(m, target).standalone ? nodeName(m, target) : chain(m, target, dialer, '4').text;
                 var via6 = m.entry6 ? (m.global6.mode === 'follow' ? destination : globalPath(m).text) : '未启用';
                 var widened = (multi ? entry : mode) === '5' && (m.mode === '7' ? m.entry : m.mode) !== '5';
                 function summary() {
@@ -573,7 +576,7 @@
                         details:summary(), label:'确认并应用'});
                 }
                 // An invalid original locator must not preselect its replacement.
-                var options = multi ? nodes.concat([['DIRECT', '直连']]) : nodes;
+                var options = multi ? nodes.concat([['DIRECT', '直连']]) : retargetableNodes(m, true);
                 var key = multi ? 'shunt_default_target' : 'ssconf_basic_node';
                 u.modal(switching ? '切换模式' : name, stack(
                     switching ? u.field('使用方式', select(allModes, mode, function (v) { mode = v; draw('ss_basic_mode'); }, 'ss_basic_mode')) : null,
@@ -603,7 +606,7 @@
                 [u.cancel(), u.link('新增节点', 'config'), u.link('导入节点', 'imports')]);
             if (!stopping && !canEnable(m)) return u.modal('启动前检查', u.note('请核对当前出口和分流规则。', 'warn'),
                 [u.cancel(), u.link('查看规则', 'rules'), btn('选择出口', function () { u.state.openExit(); }, 'primary')]);
-            dispatch({action:'power', params:{enable:stopping ? '0' : '1', target:stopping ? '' : exitValue(m, m.system)},
+            dispatch({action:'power', params:{enable:stopping ? '0' : '1', target:stopping ? '' : exitValue(m, m.system, m.mode !== '7')},
                 title:stopping ? '停用服务' : '启用服务', label:stopping ? '确认停用' : '确认启用',
                 details:stack(box(line('使用方式', modeText(m)), line(exitLabel(m), exitText(m)), line('设备范围', deviceSummary(true))),
                     stopping ? u.note('受管设备会停止代理，配置和草稿保留。', 'warn') :
@@ -999,7 +1002,7 @@
             if (m.mode !== '7') return D.SINGLE_MODES.indexOf(m.mode) >= 0 &&
                 !exitError(m, false, m.savedSystem, ref(''));
             if (['2', '5'].indexOf(m.entry) < 0 || exitError(m, true, splitTarget(m), m.fallback.front)) return false;
-            return m.unified || !exitError(m, false, m.savedSystem, ref(''));
+            return m.unified || (!!nodeIdentity(m, m.savedSystem) && !exitError(m, false, m.savedSystem, ref('')));
         }
         function welcome() {
             var m = snapshot(true), empty = !m.nodes.length;

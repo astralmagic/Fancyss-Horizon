@@ -213,6 +213,28 @@ function actions(u) {
     };
     return calls;
 }
+for (const type of ['1','6','7','9']) {
+    const solo={...mainNodes[1],shunt:false,front:false,type,single:true};
+    const {win,doc,u,go,click}=setup({nodes:[mainNodes[0],solo],overrides:{
+        ss_basic_mode:'2',ss_basic_proxy_ipv6:'0',ss_basic_enable:'0'}});
+    const calls=actions(u);
+    go('home');
+    u.state.openExit('2',solo.uid);
+    click('预检变更');
+    assert.equal(calls[0].params.target.id,'2');
+    win.db_ss.ssconf_basic_node='2';
+    u.state.openPower();
+    assert.equal(calls[1].params.target.uid,solo.uid);
+    win.db_ss.ss_basic_mode='7';
+    u.state.openExit('2',solo.uid);
+    assert.match(doc.body.textContent,/无法选择节点/);
+    u.close();
+    win.db_ss.ss_basic_mode='2';
+    win.fixtureNodes=[mainNodes[0],{...solo,dialerId:'1'}];
+    u.state.openExit('2',solo.uid);
+    assert.match(doc.body.textContent,/无法选择节点/);
+    assert.equal(calls.length,2);
+}
 for (const schema of [1,2]) {
     const {u,doc,win,go,click,set,field,check}=setup({overrides:{
         ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'i2',

@@ -502,7 +502,8 @@
                     Object.prototype.hasOwnProperty.call(fss,'fss_node_'+r.nodeId) ||
                     String(fss.fss_node_order||'').split(',').indexOf(r.nodeId)!==-1)) return stale();
                 win.db_ss=ss;win.db_fss=fss;
-                probe=client=null;
+                if (state.invalidateTransport) state.invalidateTransport();
+                else probe=client=null;
                 if (r.action==='device' && state.ensureAcl) state.ensureAcl(true);
                 if (task.onSuccess) task.onSuccess(r);
                 finish(task,r.state==='saved'?'配置已保存':'已应用，设备回读通过');
