@@ -143,11 +143,12 @@ jq --arg digest "$(rt_hash "$(rt_value fss_node_1)")" '.params.id="2" |
 	.params.copyFrom={id:"1",identity:"source-one",source:"p1",uid:"stable-source",blob:$digest} |
 	.params.fields={type:"4",name:"Local copy",xray_network_path:"/new"}' "$w/add" > "$w/copy-request"
 cp "$w/copy-request" "$input"
-ux_local_prepare
+ux_local_prepare || { echo "schema 2 subscription copy rejected" >&2; exit 1; }
 jq -Re '@base64d|fromjson|._source=="manual" and ._source_scope=="local" and ._id=="2" and ._rev==1 and
-	._uid==null and ._profile_id==null and .group==null and ._identity!="source-one" and
+	._uid==null and ._profile_id=="" and ._source_url_hash=="" and ._airport_identity=="local" and .group==null and ._identity!="source-one" and
 	.xray_uuid=="32670453-c6ed-4028-8389-4194126a5118" and .xray_network_path=="/new" and .xray_xhttp_mode=="stream-one"' \
 	"$w/next-fss_node_2" >/dev/null
+echo "PASS schema 2 subscription copy, detached identity and preserved connection"
 cp "$w/next-fss_node_2" "$w/db-fss_node_2"
 reject orphan_copy
 rm -f "$w/db-fss_node_2"
@@ -314,10 +315,11 @@ node_id=2
 jq --arg hash "$orig_hash" --arg ident "$(sed -n 's/^ssconf_basic__identity_1=//p' "$w/legacy-live")" '
 	.schema=1|.params.copyFrom={id:"1",blob:$hash,identity:$ident,uid:("group:travel:"+$ident),source:"group:travel"}' \
 	"$w/copy-request" > "$input"
-ux_local_prepare
+ux_local_prepare || { echo "schema 1 subscription copy rejected" >&2; exit 1; }
 [ "$(cat "$w/next-ssconf_basic_xray_uuid_2")" = 32670453-c6ed-4028-8389-4194126a5118 ]
 [ "$(cat "$w/next-ssconf_basic_xray_network_path_2")" = /new ]
 [ ! -e "$w/next-ssconf_basic_group_2" ]
+echo "PASS schema 1 subscription copy, detached identity and preserved connection"
 printf '%s\n' ssconf_basic_xray_network_path_1=/changed >> "$w/legacy-live"
 legacy_reject changed_source
 jq '.schema=1|.params.id="2"' "$w/add" > "$input"
