@@ -227,6 +227,14 @@ async function run() {
                     assert.ok(await p.$eval('.ux-panel',e=>e.offsetWidth<=760));
                     await p.setViewport({width:380,height:700});
                     await go('rules');await shoot('compact');
+                    row.exitLabelLines=await p.$eval('.ux-body[data-page="rules"]',body=>{
+                        const label=[...body.querySelectorAll('.line > span.sub')].find(n=>n.textContent.trim()==='未命中出口');
+                        if(!label) return 0;
+                        const range=document.createRange();
+                        range.selectNodeContents(label);
+                        return new Set([...range.getClientRects()].map(r=>Math.round(r.top))).size;
+                    });
+                    assert.equal(row.exitLabelLines,1,prefix+' compact fallback label should fit on one line');
                     assert.ok(await p.$eval('.ux-body',e=>e.scrollWidth<=e.clientWidth+2),'narrow layout');
                     assert.deepEqual(errors,[]);
                     report.cases.push(row);
