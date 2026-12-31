@@ -67,6 +67,7 @@ async function run(){
         assert.equal(good.matches,true);
         assert.equal(good.compatible,true);
         assert.deepEqual(await x.query(x.id.requestId),good);
+        assert.deepEqual(await x.confirm({digest:'0'.repeat(64)}),{error:'CONFLICT'});
         assert.deepEqual(await x.confirm(plan),good);
         assert.equal(fs.statSync(x.latest).mode&0o777,0o600);
         assert.ok(!fs.existsSync(x.previous));

@@ -225,6 +225,11 @@ fss4_checkpoint() (
 				else $m=="checkpoint.confirm" and keys==["digest","requestId"] and
 					(.digest|type=="string" and test("^[0-9a-f]{64}\\z")) end) end)
 	' "$w/env.raw" >/dev/null || ck_fault INVALID_REQUEST
+	# The same approved digest is required both for publication and for
+	# a duplicate confirmation that resolves to an existing receipt.
+	if [ "$method" = checkpoint.confirm ]; then
+		digest="$("$jq" -er .data.digest "$w/env.raw")" || ck_fault INVALID_REQUEST
+	fi
 	current="$txn/recovery/checkpoint.current"; previous="$txn/recovery/checkpoint.previous"; plan="$txn/recovery/checkpoint.plan"
 	FSS4_BR_FLOCK="$(fss4_pick_flock)" || ck_fault TOOL_UNAVAILABLE
 	lock="$(fss4_br_resolve_safe_path "$(fss4_br_writer_lock)")" || ck_fault DURABILITY_UNAVAILABLE
