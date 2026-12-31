@@ -78,15 +78,48 @@ async function beta() {
 }
 async function run() {
     await beta();
-    for(const [error,label] of [['JOURNAL_SPACE','无法记录维护任务'],['DOWNLOAD_SPACE','临时目录空间不足'],['CORE_SPACE','核心所在分区空间不足']]) {
+    const core='更新 Xray 或修复';
+    for(const [error,label] of [['JOURNAL_SPACE','无法记录维护任务'],['DOWNLOAD_SPACE','临时目录空间不足'],['CORE_SPACE','核心所在分区空间不足'],
+        ['CORE_UNTRUSTED','无法确认核心路径或权限']]) {
         const t=fixture('update',async()=>({error}));
-        t.click('更新 Xray');await tick();
+        t.click(core);await tick();
         assert.ok(t.text().includes(label));
         assert.ok(!t.button('确认替换核心'));
+        assert.ok(!t.button('确认修复核心'));
+        assert.deepEqual(t.calls.map(c=>c.op),['preview']);
+    }
+    for(const [repair,label] of [['missing','核心文件缺失'],['dangling','原链接指向的核心缺失']]) {
+        const t=fixture('update',async(m,op,d)=>{
+            const plan=preview(d.requestId);
+            Object.assign(plan.summary,{current:'',repair});
+            if (op==='confirm') throw new Error('no reply');
+            return op==='query'?{requestId:d.requestId,state:'updated',summary:plan.summary}:plan;
+        });
+        t.click(core);await tick();
+        assert.ok(t.text().includes(label));
+        assert.doesNotMatch(t.text(),/保留旧核心/);
+        assert.ok(!t.button('确认替换核心'));
+        t.click('取消');assert.equal(t.calls.length,1);
+        t.click(core);await tick();t.click('确认修复核心');await tick();
+        assert.deepEqual(t.calls.map(c=>c.op),['preview','preview','confirm','query']);
+        const id=t.calls[1].data.requestId;
+        assert.deepEqual(t.calls[1].data,{requestId:id});
+        assert.deepEqual(t.calls[2].data,{requestId:id,digest});
+        assert.deepEqual(t.calls[3].data,{requestId:id});
+        assert.match(t.text(),/已修复并核验 Xray，尚未启动/);
+        assert.equal(t.readback(),1);
+    }
+    for(const patch of [{current:''},{repair:'other',current:''},{repair:'missing'},{repair:'dangling',current:null}]) {
+        const t=fixture('update',async(m,op,d)=>{
+            const plan=preview(d.requestId);
+            Object.assign(plan.summary,patch);return plan;
+        });
+        t.click(core);await tick();
+        assert.ok(!t.button('确认修复核心') && !t.button('确认替换核心'));
         assert.deepEqual(t.calls.map(c=>c.op),['preview']);
     }
     for(const [route,method,button,ok,slot] of [
-        ['update','coreUpdate','更新 Xray','确认替换核心',null],
+        ['update','coreUpdate',core,'确认替换核心',null],
         ['backup','restore','还原最近一份','确认还原设置','latest'],
         ['backup','restore','还原上一份','确认还原设置','previous']]) {
         const t=fixture(route,async(m,op,d)=>{
@@ -122,18 +155,18 @@ async function run() {
     }
     let release;
     const stale=fixture('update',async(m,op,d)=>new Promise(resolve=>{release=()=>resolve(preview(d.requestId));}));
-    stale.click('更新 Xray');await tick();stale.click('取消');release();await tick();
+    stale.click(core);await tick();stale.click('取消');release();await tick();
     assert.ok(!stale.button('确认替换核心'));
     const bad=fixture('backup',async(m,op,d)=>preview(d.requestId,'previous'));
     bad.click('还原最近一份');await tick();assert.ok(!bad.button('确认还原设置'));
     const current=fixture('update',async(m,op,d)=>({requestId:d.requestId,state:'current',writes:0}));
-    current.click('更新 Xray');await tick();
+    current.click(core);await tick();
     assert.match(current.text(),/相同或更高/);
     const interrupted=fixture('update',async(m,op,d)=>{
         if (op==='preview') return preview(d.requestId);
         throw new Error('offline');
     });
-    interrupted.click('更新 Xray');await tick();interrupted.click('确认替换核心');await tick();
+    interrupted.click(core);await tick();interrupted.click('确认替换核心');await tick();
     const resume=fixture('update',async(m,op,d)=>({requestId:d.requestId,state:'updated'}),interrupted.store);
     resume.click('查询维护任务');await tick();
     assert.deepEqual(resume.calls.map(c=>c.op),['query']);

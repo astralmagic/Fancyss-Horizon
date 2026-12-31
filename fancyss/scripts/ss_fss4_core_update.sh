@@ -55,16 +55,50 @@ xr_package() {
 xr_locate() {
 	local bin=""
 	bin="$(fss4_br_resolve_safe_path "$root/koolshare/bin")" && [ -d "$bin" ] || return 1
+	if [ -z "$root" ]; then
+		case "$bin" in /koolshare/bin|/jffs/.koolshare/bin) ;; *) return 1 ;; esac
+	fi
 	place=bin; target="$bin/xray"
 	if [ -L "$target" ]; then
-		[ "$(readlink "$target")" = /data/xray ] || return 1
+		# Keep a trailing newline in a malicious symlink from being stripped
+		# by command substitution. Never unlink or repoint this entry.
+		[ "$(readlink "$target" && printf '#')" = "$(printf '/data/xray\n#')" ] || return 1
 		place=data; target="$root/data/xray"
 	fi
-	! fss4_path_has_symlink "$target" && xr_regular "$target" && [ -x "$target" ] || return 1
-	[ -n "$root" ] || [ "$(ls -nd "$target" | awk '{print $3}')" = 0 ] || return 1
-	case "$(fss4_stat_mode "$target")" in 755|750|700) ;; *) return 1 ;; esac
 	dir="${target%/*}"
 	stage="$dir/.fss4-core-$rid"
+	[ -d "$dir" ] && ! fss4_path_has_symlink "$target" || return 1
+	if [ -e "$target" ]; then
+		xr_regular "$target" && [ -x "$target" ] || return 1
+		[ -n "$root" ] || [ "$(ls -nd "$target" | awk '{print $3}')" = 0 ] || return 1
+		case "$(fss4_stat_mode "$target")" in 755|750|700) ;; *) return 1 ;; esac
+		layout=installed
+	elif [ "$place" = data ]; then
+		layout=dangling
+	else
+		# An unrelated /data/xray is not ours to adopt or replace.
+		layout=missing
+	fi
+	if [ "$layout" != installed ]; then xr_repair_dir || return 1; fi
+}
+xr_repair_dir() {
+	[ -w "$dir" ] && [ -x "$dir" ] && [ ! -L "$dir" ] || return 1
+	[ -n "$root" ] || [ "$(ls -nd "$dir" | awk '{print $3}')" = 0 ] || return 1
+	case "$(fss4_stat_mode "$dir")" in 7[015][015]) ;; *) return 1 ;; esac
+	# Avoid filling the hidden root filesystem when /data failed to mount.
+	if [ "$place" = data ]; then
+		awk '$2=="/data" && $3!="tmpfs" && $3!="ramfs" && $4~/^rw(,|$)/ {ok++}
+			END {exit ok!=1}' "$root/proc/mounts" || return 1
+	fi
+	xr_inode "$dir" >/dev/null
+}
+xr_inode() {
+	stat -c '%d:%i' "$1" 2>/dev/null | awk '/^[0-9]+:[1-9][0-9]*$/ {print;ok++} END {exit ok!=1}'
+}
+xr_linked() {
+	local inode=""
+	xr_private "$stage" 0 && xr_regular "$stage/xray" && xr_regular "$target" &&
+		inode="$(xr_inode "$stage/xray")" && [ -n "$inode" ] && [ "$inode" = "$(xr_inode "$target")" ]
 }
 xr_version() {
 	local info=""
@@ -84,13 +118,16 @@ xr_read() {
 }
 xr_context() {
 	local reg="" previous="" old=""
-	xr_package && xr_locate && reg="$(xr_read)" && previous="$(rt_sha < "$target")" &&
-		old="$(xr_version "$target")" && [ -n "$old" ] || return 1
+	xr_package && xr_locate && reg="$(xr_read)" || return 1
+	if [ "$layout" = installed ]; then
+		previous="$(rt_sha < "$target")" && old="$(xr_version "$target")" && [ -n "$old" ] || return 1
+	fi
 	"$jq" -cn --arg arch "$arch" --arg version "$version" --arg current "$old" --arg place "$place" \
 		--argjson bytes "$bytes" --arg edition "$edition" --arg plugin "$plugin" --argjson reg "$reg" \
-		--arg previous "$previous" --arg next "$expected" '
+		--arg previous "$previous" --arg next "$expected" --arg layout "$layout" '
 		{arch:$arch,edition:$edition,plugin:$plugin,place:$place,reg:$reg,previous:$previous,next:$next,
-		 summary:{version:$version,current:$current,arch:$arch,bytes:$bytes}}'
+		 summary:({version:$version,current:$current,arch:$arch,bytes:$bytes} +
+			(if $layout=="installed" then {} else {repair:$layout} end))}'
 }
 xr_verified() {
 	xr_regular "$1" && [ "$(wc -c < "$1")" -eq "$bytes" ] && [ "$(rt_sha < "$1")" = "$expected" ]
@@ -134,7 +171,7 @@ xr_fetch() {
 }
 xr_preview() {
 	local now=""
-	if "$jq" -e '.summary | (.current|split(".")|map(tonumber)) >= (.version|split(".")|map(tonumber))' "$w/base" >/dev/null; then
+	if [ "$layout" = installed ] && "$jq" -e '.summary | (.current|split(".")|map(tonumber)) >= (.version|split(".")|map(tonumber))' "$w/base" >/dev/null; then
 		"$jq" -c --arg m "$method" --arg id "$rid" '
 			{v:1,kind:"response",method:$m,data:{requestId:$id,state:"current",writes:0,summary}}' "$w/base"
 		exit 0
@@ -189,58 +226,87 @@ xr_unlock() {
 	xr_private "$legacy" 0 && xr_regular "$legacy/owner" && [ "$(cat "$legacy/owner")" = "$rid" ] &&
 		rm -f "$legacy/owner" && rmdir "$legacy"
 }
-xr_matches() {
-	local sha="" reg="" location="$target"
-	xr_off && xr_locate && [ "$location" = "$target" ] && sha="$(rt_sha < "$target")" &&
-		reg="$(xr_read)" || return 1
+# Re-resolve inside a subshell. A changed link must never redirect the
+# following rollback, receipt cleanup or sync to a different filesystem.
+xr_matches() (
+	local reg="" location="$target"
+	xr_off && xr_locate && [ "$location" = "$target" ] && reg="$(xr_read)" || exit 1
+	[ "$old_layout" = installed ] || xr_repair_dir || exit 1
 	case "$1" in
 	updated)
-		[ "$sha" = "$expected" ] && [ "$(xr_version "$target")" = "$version" ] &&
+		[ "$layout" = installed ] && xr_verified "$target" && [ "$(xr_version "$target")" = "$version" ] &&
 			[ "$reg" = "$new_reg" ] ;;
 	restored)
-		[ "$sha" = "$old_sha" ] && [ "$reg" = "$old_reg" ] &&
-			[ "$(xr_version "$target")" = "$old_version" ] ;;
-	*) return 1 ;;
+		[ "$layout" = "$old_layout" ] && [ "$reg" = "$old_reg" ] || exit 1
+		if [ "$layout" = installed ]; then
+			[ "$(rt_sha < "$target")" = "$old_sha" ] && [ "$(xr_version "$target")" = "$old_version" ]
+		fi ;;
+	*) exit 1 ;;
 	esac
-}
+)
 xr_load_base() {
-	old_sha="$("$jq" -er '.previous|select(test("^[a-f0-9]{64}\\z"))' "$w/base")" &&
+	old_layout="$("$jq" -er --arg place "$place" '
+		select(.place==$place) |
+		if (.summary|has("repair")) then
+			select(.previous=="" and .summary.current=="" and
+				((.summary.repair=="missing" and .place=="bin") or (.summary.repair=="dangling" and .place=="data"))) |
+			.summary.repair
+		else
+			select((.previous|test("^[a-f0-9]{64}\\z")) and (.summary.current|test("^[0-9]+\\.[0-9]+\\.[0-9]+\\z"))) |
+			"installed"
+		end' "$w/base")" &&
+	old_sha="$("$jq" -er .previous "$w/base")" &&
 		old_reg="$("$jq" -ce '.reg|select((.exists|type=="boolean") and (.value|test("^[0-9a-zA-Z._+-]{0,64}\\z")))' "$w/base")" &&
 		new_reg="$("$jq" -cn --arg version "$version" '{value:$version,exists:true}')" &&
 		old_version="$("$jq" -er .summary.current "$w/base")"
 }
-xr_restore() {
+xr_restore() (
 	local value="" reg="" sha="" location="$target"
 	# Check every affected field before reversing the first. Never replace
 	# another updater's file or revert an unrelated registration change.
 	xr_off && xr_locate && [ "$location" = "$target" ] && ! fss4_br_legacy_busy &&
-		sha="$(rt_sha < "$target")" && reg="$(xr_read)" || return 1
-	if [ "$sha" != "$old_sha" ]; then
-		[ "$sha" = "$expected" ] && xr_private "$stage" 0 && xr_regular "$stage/old" &&
-			[ "$(rt_sha < "$stage/old")" = "$old_sha" ] || return 1
-	fi
-	if [ "$reg" != "$old_reg" ]; then
-		[ "$reg" = "$new_reg" ] || return 1
-		if "$jq" -e .reg.exists "$w/base" >/dev/null; then
-			value="$("$jq" -er .reg.value "$w/base")" &&
-				dbus set "ss_basic_xray_version=$value" >/dev/null 2>&1 || return 1
-		else
-			dbus remove ss_basic_xray_version >/dev/null 2>&1 || return 1
+		reg="$(xr_read)" || exit 1
+	if [ "$old_layout" != installed ]; then
+		# No prior file. Only undo our own publication, never an independent
+		# installation of the very same release. Leave the link itself alone.
+		if [ "$layout" = "$old_layout" ]; then xr_matches restored; exit $?; fi
+		[ "$layout" = installed ] && xr_repair_dir && xr_linked && xr_verified "$target" || exit 1
+	else
+		[ "$layout" = installed ] && sha="$(rt_sha < "$target")" || exit 1
+		if [ "$sha" != "$old_sha" ]; then
+			[ "$sha" = "$expected" ] && xr_private "$stage" 0 && xr_regular "$stage/old" &&
+				[ "$(rt_sha < "$stage/old")" = "$old_sha" ] || exit 1
 		fi
 	fi
-	if [ "$sha" != "$old_sha" ]; then
+	if [ "$reg" != "$old_reg" ]; then
+		[ "$reg" = "$new_reg" ] || exit 1
+		if "$jq" -e .reg.exists "$w/base" >/dev/null; then
+			value="$("$jq" -er .reg.value "$w/base")" &&
+				dbus set "ss_basic_xray_version=$value" >/dev/null 2>&1 || exit 1
+		else
+			dbus remove ss_basic_xray_version >/dev/null 2>&1 || exit 1
+		fi
+	fi
+	if [ "$old_layout" != installed ]; then
+		xr_off && xr_locate && [ "$location" = "$target" ] && xr_repair_dir &&
+			[ "$(xr_read)" = "$old_reg" ] && xr_verified "$target" && xr_linked &&
+			rm -f "$target" && fss4_br_sync_path "$dir" || exit 1
+	elif [ "$sha" != "$old_sha" ]; then
 		xr_off && [ "$(rt_sha < "$target")" = "$expected" ] &&
-			mv -f "$stage/old" "$target" && fss4_br_sync_path "$dir" || return 1
+			mv -f "$stage/old" "$target" && fss4_br_sync_path "$dir" || exit 1
 	fi
 	xr_matches restored
-}
+)
 xr_finish() {
 	local state="$1"
 	"$jq" -c --arg state "$state" '.state=$state' "$active" > "$w/receipt" &&
 		fss4_br_atomic_copy_json "$task" "$w/receipt" && cmp -s "$task" "$w/receipt" || xr_unknown
 	if [ "$state" != protected ]; then
 		if [ -e "$stage" ] || [ -L "$stage" ]; then
-			xr_private "$stage" 0 && rm -f "$stage/old" "$stage/new" && rmdir "$stage" || xr_unknown
+			xr_private "$stage" 0 || xr_unknown
+			if [ "$old_layout" = installed ]; then rm -f "$stage/old" || xr_unknown
+			else rm -f "$stage/xray" || xr_unknown; fi
+			rm -f "$stage/new" && rmdir "$stage" || xr_unknown
 		fi
 		xr_unlock && rm -f "$active" && fss4_br_sync_path "$txn" || xr_unknown
 	else
@@ -280,13 +346,26 @@ xr_recover() {
 xr_install() {
 	# The new file is checked twice before execution. The recovery link
 	# stays on the same filesystem and survives a reboot during activation.
-	mkdir -m 700 "$stage" && ln "$target" "$stage/old" && [ "$(rt_sha < "$stage/old")" = "$old_sha" ] &&
-		cp "$payload" "$stage/new" && xr_verified "$stage/new" && chmod 755 "$stage/new" &&
+	mkdir -m 700 "$stage" || return 1
+	if [ "$old_layout" = installed ]; then
+		ln "$target" "$stage/old" && [ "$(rt_sha < "$stage/old")" = "$old_sha" ] || return 1
+	fi
+	cp "$payload" "$stage/new" && xr_verified "$stage/new" && chmod 755 "$stage/new" &&
 		[ "$(xr_version "$stage/new")" = "$version" ] && fss4_br_sync_path "$stage/new" &&
-		fss4_br_sync_path "$stage" && fss4_br_sync_path "$dir" && xr_session && xr_matches restored &&
-		mv -f "$stage/new" "$target" && fss4_br_sync_path "$dir" &&
-		xr_verified "$target" && [ "$(xr_version "$target")" = "$version" ] && xr_off &&
-		dbus set "ss_basic_xray_version=$version" >/dev/null 2>&1 && xr_matches updated
+		fss4_br_sync_path "$stage" && fss4_br_sync_path "$dir" && xr_session && xr_matches restored || return 1
+	if [ "$old_layout" = installed ]; then
+		mv -f "$stage/new" "$target" || return 1
+	else
+		# link(2) publishes without replacing a concurrently created entry.
+		# Keep the other name in the private stage as proof of ownership.
+		mv "$stage/new" "$stage/xray" && fss4_br_sync_path "$stage" &&
+			ln "$stage/xray" "$dir/" && xr_linked || return 1
+	fi
+	fss4_br_sync_path "$dir" && xr_verified "$target" && [ "$(xr_version "$target")" = "$version" ] &&
+		xr_off && xr_session && [ "$(xr_read)" = "$old_reg" ] &&
+		{ [ "$old_layout" = installed ] || xr_linked; } &&
+		dbus set "ss_basic_xray_version=$version" >/dev/null 2>&1 && xr_matches updated &&
+		{ [ "$old_layout" = installed ] || xr_linked; }
 }
 xr_confirm() {
 	local now=""
@@ -350,7 +429,7 @@ fss4_core_update() (
 	fss4_br_guard_blocks "$txn" && xr_fail PROTECTED
 	[ ! -e "$legacy" ] && [ ! -L "$legacy" ] || xr_fail BUSY
 	xr_package || xr_fail TOOL_UNAVAILABLE
-	xr_locate || xr_fail CORE_MISSING
+	xr_locate || xr_fail CORE_UNTRUSTED
 	xr_context > "$w/base" || xr_fail STALE_RULES
 	xr_private "$slot" 1 && [ ! -L "$plan" ] && fss4_br_check_free_space "$txn" || xr_fail DURABILITY_UNAVAILABLE
 	payload="$slot/xray-$cpu"
