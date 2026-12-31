@@ -38,6 +38,21 @@ if (process.platform==='win32' && !process.env.FSS_TEST_SH && run(['-c','exit 0'
     console.warn('SKIP isolated route generation (no POSIX shell on Windows)');
     process.exit(0);
 }
+// The fallback cron entry rebuilt during a service restart must match the subscription editor.
+const cronBody=fn(service,"write_cron_job");
+const cronStart=cronBody.indexOf("if is_cron_int_range \"${ss_basic_node_update_hr}\"");
+const cronEnd=cronBody.indexOf("\n\t\t\tfi",cronStart);
+assert.ok(cronStart>=0 && cronEnd>cronStart);
+const cronFixture=[fn(service,"subscription_cron_weekday"),fn(service,"is_cron_int_range"),
+    "ss_basic_node_update_hr=6; echo_date() { :; }; cru() { echo \"$3\"; }",
+    "rebuild() { local sub_cron_day; ss_basic_node_update_day=$1;",
+    cronBody.slice(cronStart,cronEnd)+"\nfi\n}",
+    "for dow in 0 1 2 3 4 5 6 7 8 invalid; do rebuild \"$dow\"; done"].join("\n");
+const cronTest=run(["-s"],root,cronFixture);
+assert.equal(cronTest.status,0,cronTest.stderr);
+assert.deepEqual(cronTest.stdout.trim().split("\n"),["*","1","2","3","4","5","6","0"].map(d=>
+    "0 6 * * "+d+" /koolshare/scripts/ss_node_subscribe.sh fancyss 3"));
+console.log("PASS subscription schedule on service restart, including daily and Sunday");
 for (const file of sources) {
     const r=run(['-n',file],root);
     assert.equal(r.status,0,file+' '+(r.error || r.stderr));

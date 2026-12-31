@@ -9330,7 +9330,18 @@ is_cron_hour_csv() {
 	return 0
 }
 
+subscription_cron_weekday() {
+	# The UI stores daily as 0, Sunday as 7. BusyBox cron uses * and 0.
+	case "$1" in
+	0) printf '*\n' ;;
+	7) printf '0\n' ;;
+	[1-6]) printf '%s\n' "$1" ;;
+	*) return 1 ;;
+	esac
+}
+
 write_cron_job() {
+	local sub_cron_day=""
 	# 定时规则更新
 	sed -i '/ssupdate/d' /var/spool/cron/crontabs/* >/dev/null 2>&1
 	if [ "1" == "${ss_basic_rule_update}" ]; then
@@ -9350,12 +9361,11 @@ write_cron_job() {
 	else
 		sed -i '/ssnodeupdate/d;/ssnodeprof_/d' /var/spool/cron/crontabs/* >/dev/null 2>&1
 		if [ "${ss_basic_node_update}" == "1" ]; then
-			if is_cron_int_range "${ss_basic_node_update_hr}" 0 23 && is_cron_int_range "${ss_basic_node_update_day}" 0 7; then
-				if [ "${ss_basic_node_update_day}" == "0" ]; then
-					cru a ssnodeupdate "0 ${ss_basic_node_update_hr} * * * /koolshare/scripts/ss_node_subscribe.sh fancyss 3"
+			if is_cron_int_range "${ss_basic_node_update_hr}" 0 23 && sub_cron_day="$(subscription_cron_weekday "$ss_basic_node_update_day")"; then
+				cru a ssnodeupdate "0 ${ss_basic_node_update_hr} * * ${sub_cron_day} /koolshare/scripts/ss_node_subscribe.sh fancyss 3"
+				if [ "$ss_basic_node_update_day" = "0" ]; then
 					echo_date "⏰️fancyss定时更新订阅任务启用，每天${ss_basic_node_update_hr}点自动更新订阅。"
 				else
-					cru a ssnodeupdate "0 ${ss_basic_node_update_hr} * * ${ss_basic_node_update_day} /koolshare/scripts/ss_node_subscribe.sh fancyss 3"
 					echo_date "⏰️fancyss定时更新订阅任务启用，每周${ss_basic_node_update_day}的${ss_basic_node_update_hr}点自动更新订阅。"
 				fi
 			else
