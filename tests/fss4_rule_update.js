@@ -11,7 +11,7 @@ if(process.platform!=='linux'){
     process.exit(0);
 }
 
-const {fixture}=require('./fss4_retarget');
+const {fixture,singleService}=require('./fss4_retarget');
 const md5=data=>crypto.createHash('md5').update(data).digest('hex');
 const id=()=>({requestId:'RU_'+crypto.randomBytes(16).toString('hex')});
 const live='/koolshare/ss/rules/', online='/online/', marker='/rule-update.active';
@@ -60,6 +60,24 @@ function setup(name){
 }
 
 async function run(){
+    for (const kind of ['plain','hot','ssr','rollback']) {
+        const t=setup('single-'+kind);
+        singleService(t,kind);
+        // An otherwise valid manifest between the old 32 KiB and intended 64 KiB limits.
+        if(kind==='plain') t.put(online+'rules.json.js',t.read(online+'rules.json.js').toString().padEnd(40960));
+        if(kind==='rollback') t.put('/fail-first','1');
+        const plan=await t.preview();
+        assert.equal(plan.state,'ready',kind+': '+JSON.stringify(plan));
+        t.noWrites();
+        const result=await t.confirm(plan);
+        assert.equal(result.state,kind==='rollback'?'restored':'applied',kind+': '+JSON.stringify(result));
+        assert.equal(t.calls('/restarts').length,kind==='rollback'?2:1);
+        assert.equal(t.active(),false);
+        assert.deepEqual(await t.query(),result);
+        assert.deepEqual(t.env.dbusSets(),[]);
+        t.client.close();
+    }
+    console.log('PASS single-node rule updates, hot switch, SSR, manifest size and rollback');
     const x=setup('enabled');
     assert.deepEqual(await x.client.ruleUpdate('preview',{...x.request,url:'not-allowed'}),{error:'INVALID_REQUEST'});
     x.noWrites();

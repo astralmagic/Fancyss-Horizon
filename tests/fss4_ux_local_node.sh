@@ -137,7 +137,7 @@ dbus() {
 }
 jq -Rr '@base64d|fromjson|._source="subscribe"|._source_scope="profile_p1"|._profile_id="p1"|
 	._uid="stable-source"|._identity="source-one"|._source_url_hash="private-hash"|.group="travel"|
-	.xray_network_path="/old"|tojson|@base64' "$w/first" > "$w/db-fss_node_1"
+	.xray_show="0"|.xray_network_path="/old"|tojson|@base64' "$w/first" > "$w/db-fss_node_1"
 printf 1 > "$w/db-fss_node_current"
 jq --arg digest "$(rt_hash "$(rt_value fss_node_1)")" '.params.id="2" |
 	.params.copyFrom={id:"1",identity:"source-one",source:"p1",uid:"stable-source",blob:$digest} |
@@ -310,7 +310,7 @@ node_id=2
 jq '.schema=1|.params.id="2"' "$w/add" > "$input"
 legacy_reject duplicate
 cp "$w/legacy-live" "$w/single"
-printf '%s\n' ssconf_basic_group_1=travel >> "$w/legacy-live"
+printf '%s\n' ssconf_basic_group_1=travel ssconf_basic_xray_show_1=0 >> "$w/legacy-live"
 node_id=1
 orig_hash="$(legacy_hash)"
 node_id=2

@@ -23,7 +23,10 @@ ux_sync_job() {
 		elif .type=="4" then
 			if .interval_unit=="1" then "*/\(.interval_value) * * * *"
 			elif .interval_unit=="2" then "\(.minute) */\(.interval_value) * * *"
-			else "\(.minute) \(.hour) */\(.interval_value) * *" end
+			# BusyBox starts */N at day zero. Match the preview and gate from day one.
+			else (.interval_value|tonumber) as $step |
+				(if $step==1 then "*" else [range(1;32;$step)|tostring]|join(",") end) as $days |
+				"\(.minute) \(.hour) \($days) * *" end
 		elif .type=="5" then "\(.minute) \(.custom_hours) * * *" else empty end) +
 		" sleep 0; . /koolshare/scripts/ss_fss4_sync.sh && ux_sync_due "+$id
 	' "$2" > "$3" 2>/dev/null
@@ -89,17 +92,25 @@ ux_sync_transport() {
 	via=direct
 	if [ "$policy" != direct ] && [ "$(rt_value ss_basic_enable)" = 1 ]; then
 		mode="$(rt_value ss_basic_mode)" || return 1
-		if [ "$mode" = 7 ]; then
+		case "$mode" in
+		7)
 			[ "$(rt_value ss_basic_shunt_unified)" = 1 ] || return 1
-			target="$(rt_value ss_basic_shunt_default_node)" || return 1
-		else target="$(rt_value fss_node_current)" || return 1; fi
-		if [ "$target" != DIRECT ]; then
+			target="$(rt_value ss_basic_shunt_default_node)" || return 1 ;;
+		1|2|3|5)
+			# This proof covers both listeners, the active node and its config.
+			# Bind both digests to the plan, including for non-Xray services.
+			[ "$(rt_value ss_basic_status)" = 1 ] &&
+				owner="$(fss4_rt_single)" && [ -n "$owner" ] || return 1
+			via=proxy ;;
+		*) return 1 ;;
+		esac
+		if [ "$mode" = 7 ] && [ "$target" != DIRECT ]; then
 			case "$target" in ""|0*|*[!0-9]*) return 1 ;; esac
 			[ "$(rt_value ss_basic_status)" = 1 ] && owner="$(fss4_rt_owner)" && [ -n "$owner" ] || return 1
-			"$jq" -e --arg tag "proxy$target" --arg mode "$mode" '
+			"$jq" -e --arg tag "proxy$target" '
 				[.routing.rules[]|select(.ruleTag=="fss_default")|.outboundTag] as $out |
 				($out|length==1) and ($out[0]==$tag or ($out[0]|startswith($tag+"_d"))) and
-				($mode!="7" or ([.routing.rules[]|select(.ruleTag=="fss_in_socks")|.outboundTag]==$out)) and
+				([.routing.rules[]|select(.ruleTag=="fss_in_socks")|.outboundTag]==$out) and
 				([.outbounds[]|select(.tag==$out[0])]|length==1)
 			' "$config" >/dev/null 2>&1 || return 1
 			via=proxy
@@ -176,8 +187,12 @@ ux_sync_candidates() {
 		def decode($k): if has($k) and ._b64_mode!="raw" then .[$k] |= @base64d else . end;
 		def host: type=="string" and length<=253 and test("^[a-zA-Z0-9_.:-]+\\z");
 		def port: tostring|test("^[1-9][0-9]{0,4}\\z") and tonumber<=65535;
+		def ports: type=="string" and length>0 and length<=1024 and
+			all(split(",")[]; split("-") |
+				(length==1 or length==2) and all(.[];port) and
+				(length==1 or (.[0]|tonumber)<=(.[1]|tonumber)));
 		def endpoint:
-			if .type=="8" then (.hy2_server|host) and (.hy2_port|port)
+			if .type=="8" then (.hy2_server|host) and (.hy2_port|ports)
 			elif .type=="9" then (.anytls_server|host) and (.anytls_port|port)
 			elif .type=="6" then (.naive_server|host) and (.naive_port|port)
 			elif .type=="7" then (.tuic_json|fromjson|.relay.server|type=="string" and test("^[a-zA-Z0-9_.:\\[\\]-]+:[0-9]+\\z"))
@@ -188,7 +203,7 @@ ux_sync_candidates() {
 				(._identity_primary|test("^[a-f0-9]{8}\\z")) and (._identity_secondary|test("^[a-f0-9]{8}\\z")) and
 				._identity==(._identity_primary+"_"+._identity_secondary) and
 				(.name|type=="string" and length>0 and length<=128) and
-				((.type|IN("0","3","4","5")) or ($edition=="full" and (.type|IN("1","6","7","8","9")))) and
+				((.type|IN("0","1","3","4","5","8")) or ($edition=="full" and (.type|IN("6","7","9")))) and
 				(._dialer_proxy // "")=="" and (._clash_dialer_proxy_raw // "")=="" and
 				(.xray_json // "")=="" and (.v2ray_json // "")=="" and
 				(.xray_use_json|tostring)!="1" and (.v2ray_use_json|tostring)!="1") |
@@ -284,12 +299,15 @@ ux_profile_sync() {
 	fi
 	if [ "$method" = workspace.preview ]; then
 		rm -f "$cache" || return 1
-		if ! ux_sync_transport || ! ux_sync_fetch "$id"; then
+		if ! ux_sync_transport || ! cp "$w/via" "$w/download-via" || ! ux_sync_fetch "$id"; then
 			printf '%s' "$now" > "$w/sync-failure" && ux_sync_failure "$id" "$now"
 			return $?
 		fi
 	fi
 	ux_sync_transport && ux_sync_inventory "$id" || return 1
+	if [ "$method" = workspace.preview ]; then
+		cmp -s "$w/download-via" "$w/via" || return 1
+	fi
 	binding="$({ printf '%s\n' "$id" "$tok_hash" "$boot_id" "$digest" "$edition"; cat "$w/inventory" "$w/via"; } | rt_sha)" || return 1
 	if [ "$method" = workspace.preview ]; then
 		at="$now"

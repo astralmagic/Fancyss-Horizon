@@ -170,6 +170,15 @@ sp_epoch || echo refused
     set(node);const old=check(true,'plain Xray');
     proc(22,'xray',43);assert.notEqual(check(true,'new generation'),old);
     set({...node,server:'wrong.invalid'});check(false,'wrong outbound');
+    for(const l3 of ['wireguard','masque']) {
+        const tunnel={...node,type:'10',l3_proto:l3};
+        const settings=l3==='wireguard'?{peers:[{endpoint:node.server+':443'}]}:{address:node.server,port:443};
+        put('koolshare/ss/xray.json',JSON.stringify({...cfg,outbounds:[{tag:'proxy',protocol:l3,settings}]}));
+        set(tunnel);check(true,l3);
+        set({...tunnel,port:'444'});check(false,l3+' wrong endpoint');
+        set({...tunnel,l3_proto:l3==='wireguard'?'masque':'wireguard'});check(false,l3+' wrong protocol');
+    }
+    put('koolshare/ss/xray.json',JSON.stringify(cfg));
     set(node,{ss_basic_mode:'7'});check(false,'shunt needs API');
     const hot={ss_basic_xray_node_hot_switch:'1'};
     set(node,hot);check(false,'hot switch needs API');

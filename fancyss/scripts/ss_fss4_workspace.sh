@@ -434,6 +434,7 @@ ux_running() {
 	case "$action" in
 	exit|mode|power) ux_target || return 1 ;;
 	manualFailover) ux_target && ux_manual_verify || return 1 ;;
+	ruleUpdate) [ -n "$old_routes" ] && [ "$routes" = "$old_routes" ] || return 1 ;;
 	rule|preset) ux_rule_verify || return 1 ;;
 	device|list) ux_devices_verify || return 1 ;;
 	family) ux_family_verify || return 1 ;;

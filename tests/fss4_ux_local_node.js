@@ -121,7 +121,14 @@ for (const schema of ['1','2']) {
     assert.equal(p.fields.name,'Updated');
     for (const k of ['_identity','_source','xray_uuid','xray_network_path','xray_xhttp_mode']) assert.ok(!(k in p.fields));
 }
-const subscribed={...vless,_source:'subscribe',_source_scope:'profile_p1',_profile_id:'p1',_source_url_hash:'private-hash'};
+const subscribed={...vless,xray_show:'0',_source:'subscribe',_source_scope:'profile_p1',_profile_id:'p1',_source_url_hash:'private-hash'};
+for (const unsupported of [{xray_show:'1'},{type:'5',trojan_plugin:'ws'},{type:'5',trojan_obfs_host:'cdn.invalid'},
+        {type:'8',hy2_port:'20000-30000'},{type:'8',hy2_port:'443,8443'}]) {
+    const {doc,control,calls}=open({node:{...subscribed,...unsupported}});
+    doc.getElementById('ux-node-8').click();
+    assert.ok(!control('编辑本地副本'));
+    assert.equal(calls.length,0);
+}
 for (const schema of ['1','2']) {
     const {doc,win,click,set,field,control,preview,calls,u,fss}=open({schema,active:true,node:
         schema==='2'?subscribed:{...vless,group:'travel'}});

@@ -128,7 +128,7 @@ if (args[0]==='save') {
 async function subscriptionCopy(x,schema) {
     const {env}=x, sourceId='1', id=schema===1?'4':'7';
     const profile=schema===1?'group:travel':'travel';
-    const raw={type:'4',name:'Original',mode:'2',server:'travel.invalid',port:'443',xray_network:'xhttp',
+    const raw={type:'4',name:'Original',mode:'2',server:'travel.invalid',port:'443',xray_network:'xhttp',xray_show:'0',
         xray_xhttp_mode:'stream-one',xray_network_security:'tls',xray_network_security_alpn_h3:'1',
         xray_network_path:'/original',xray_uuid:'32670453-c6ed-4028-8389-4194126a5118'};
     const original={...env.readDbus(),ss_basic_shunt_default_node:'1',ss_basic_shunt_default_node_identity:'a'};

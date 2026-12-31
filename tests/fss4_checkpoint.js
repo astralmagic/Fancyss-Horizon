@@ -63,7 +63,8 @@ async function restoreScenario(schema,edition){
         '}',''
     ].join('\n'));
     const active={...x.initial,ss_basic_interval:'3',ss_basic_row:'16',ss_basic_mcore:'1',
-        ss_wan_white_domain:Buffer.from('example.invalid').toString('base64')};
+        ss_wan_white_domain:Buffer.from('example.invalid').toString('base64'),
+        ss_wan_white_ip:Buffer.from('2001:db8::/64\n192.0.2.2').toString('base64')};
     x.env.writeDbus(active);
     assert.equal((await x.confirm(await x.preview())).state,'verified');
     const slot=schema===1?'latest':'previous';
@@ -74,7 +75,8 @@ async function restoreScenario(schema,edition){
     }
     const expected={...active,ss_basic_enable:'0',ss_basic_status:'0'};
     const changed={...expected,ss_acl_default_ports:'443',ss_basic_interval:'4',ss_basic_row:'18',ss_basic_mcore:'0',
-        ss_wan_white_domain:Buffer.from('different.invalid').toString('base64')};
+        ss_wan_white_domain:Buffer.from('different.invalid').toString('base64'),
+        ss_wan_white_ip:Buffer.from('2001:db8::1').toString('base64')};
     const next=()=>'RS_'+crypto.randomBytes(16).toString('hex');
     let requestId=next();
     const call=(action,data={})=>x.client.restore(action,{requestId,...data});
@@ -86,10 +88,14 @@ async function restoreScenario(schema,edition){
     x.put('/proc/net/tcp','');
     assert.deepEqual(await preview(),{error:'SERVICE_ACTIVE'});
     x.put('/proc/22/comm','idle\n');
+    x.put('/proc/net/tcp','0: 00000000:0D05 0:0 0A 0 0 0 0 0 3\n');
+    assert.deepEqual(await preview(),{error:'SERVICE_ACTIVE'});
+    x.put('/proc/net/tcp','');
     x.put('/sys/class/net/br0/address','02:00:00:00:00:02\n');
     assert.deepEqual(await preview(),{error:'INCOMPATIBLE'});
     x.put('/sys/class/net/br0/address','02:00:00:00:00:01\n');
     for(const delta of [{ss_basic_mode:'1'},{ss_basic_day:'6'},{ss_acl_default_ports:'80;id'},
+        {ss_wan_white_ip:Buffer.from('2001:db8::/129').toString('base64')},
         schema===2?{fss_node_1:changed.fss_node_2}:{ssconf_basic_name_1:'another node'}]){
         x.env.writeDbus({...changed,...delta});
         assert.deepEqual(await preview(),{error:'INCOMPATIBLE'});
@@ -99,8 +105,8 @@ async function restoreScenario(schema,edition){
     assert.equal(plan.state,'ready',JSON.stringify(plan));
     assert.equal(plan.writes,0);
     assert.equal(plan.summary.slot,slot);
-    assert.equal(plan.summary.changed,5);
-    assert.deepEqual(plan.summary.counts,{preferences:1,checks:1,performance:1,devices:1,lists:1});
+    assert.equal(plan.summary.changed,6);
+    assert.deepEqual(plan.summary.counts,{preferences:1,checks:1,performance:1,devices:1,lists:2});
     assert.deepEqual(await call('query'),{error:'PENDING'});
     assert.deepEqual(await confirm({digest:'0'.repeat(64)}),{error:'REPLAN'});
     x.put('/cron','changed\n');

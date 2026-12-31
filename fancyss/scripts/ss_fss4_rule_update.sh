@@ -14,7 +14,8 @@ ru_source() {
 	# Do not read curlrc, follow redirects or honor a URL supplied by a client.
 	# Limit writes even when Transfer-Encoding is chunked on older curl builds.
 	status="$(
-		ulimit -f $((limit / 1024)) || exit 1
+		# BusyBox ash and dash count 512-byte blocks.
+		ulimit -f $(((limit + 511) / 512)) || exit 1
 		"$curl" -q --proto '=https' --silent --fail --max-filesize "$limit" --connect-timeout 8 \
 			--max-time "$seconds" --output "$out" --write-out '%{http_code}' \
 			"https://raw.githubusercontent.com/astralmagic/Fancyss-Horizon/lts/rules_ng/$file"
@@ -70,10 +71,18 @@ ru_capacity() {
 ru_live() {
 	[ "$(rt_value ss_basic_enable)" = "$enabled" ] || return 1
 	if [ "$enabled" = 0 ]; then ux_running before; return $?; fi
-	{
-		[ -x "$root/koolshare/bin/xapi-tool" ] && [ -f "$service" ] && [ ! -L "$service" ] &&
-			ux_running before
-	}
+	# ux_running checks the API only for shunt and hot-switch Xray.
+	[ -f "$service" ] && [ ! -L "$service" ] && ux_running before
+}
+ru_owner() {
+	local current=""
+	case "$(rt_value ss_basic_mode)" in
+	7) fss4_rt_owner ;;
+	1|2|3|5)
+		current="$(fss4_rt_single)" && [ -n "$current" ] || return 1
+		printf '%s\n' "${current% *}" ;;
+	*) return 1 ;;
+	esac
 }
 ru_collect() {
 	local key="" name="" expected="" actual="" staged=""
@@ -200,17 +209,17 @@ ru_install() {
 	done < "$w/install"
 	[ "$(ru_inventory "$live")" = "$after" ] && [ "$(ru_context)" = "$context" ] || return 1
 	if [ "$enabled" = 1 ]; then
-		[ "$(fss4_rt_owner)" = "$old_owner" ] || return 1
+		[ -n "$old_owner" ] && [ "$(ru_owner)" = "$old_owner" ] || return 1
 		restarted=yes
 		/bin/sh "$service" restart 9>&- 7>&- </dev/null >/dev/null 2>&1 &&
-			ux_running apply && [ "$(ux_routes_digest)" = "$old_routes" ] || return 1
+			ux_running apply || return 1
 	else
 		ru_live || return 1
 	fi
 	[ "$(ru_inventory "$live")" = "$after" ] && [ "$(ru_context)" = "$context" ]
 }
 ru_restore() {
-	local file="" failed_owner=""
+	local file="" failed_owner="" restored_owner=""
 	[ "$(ru_inventory "$backup")" = "$before" ] || return 1
 	rm -f "$live/.rule-$rid" || return 1
 	awk '{a[NR]=$0} END{for (i=NR;i>0;i--)print a[i]}' "$w/replaced" > "$w/reverse" || return 1
@@ -222,9 +231,10 @@ ru_restore() {
 	[ "$(ru_inventory "$live")" = "$before" ] && [ "$(ru_context)" = "$context" ] || return 1
 	if [ "$enabled" = 1 ]; then
 		if [ "$restarted" = yes ]; then
-			failed_owner="$(fss4_rt_owner)" || failed_owner=""
+			failed_owner="$(ru_owner)" || failed_owner=""
 			/bin/sh "$service" restart 9>&- 7>&- </dev/null >/dev/null 2>&1 &&
-				[ "$(fss4_rt_owner)" != "$failed_owner" ] || return 1
+				restored_owner="$(ru_owner)" && [ -n "$restored_owner" ] &&
+				[ "$restored_owner" != "$failed_owner" ] && [ "$restored_owner" != "$old_owner" ] || return 1
 		fi
 		ux_running restore || return 1
 	else

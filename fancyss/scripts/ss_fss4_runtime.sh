@@ -117,8 +117,11 @@ fss4_rt_single_node() {
 		if [ "$kind" = 7 ]; then
 			rt_value "ssconf_basic_tuic_json_$id" | "$jq" -Rce --arg id "$id" '{_id:$id,type:"7",tuic_json:(@base64d)}'
 		else
+			l3=""
+			if [ "$kind" = 10 ]; then l3="$(rt_value "ssconf_basic_l3_proto_$id")" || exit 1; fi
 			"$jq" -cn --arg id "$id" --arg type "$kind" --arg host "$(rt_value "ssconf_basic_${prefix}server_$id")" \
-				--arg port "$(rt_value "ssconf_basic_${prefix}port_$id")" '{_id:$id,type:$type,server:$host,port:$port}'
+				--arg port "$(rt_value "ssconf_basic_${prefix}port_$id")" --arg l3 "$l3" \
+				'{_id:$id,type:$type,server:$host,port:$port,l3_proto:$l3}'
 		fi ;;
 	*) exit 1 ;;
 	esac
@@ -138,6 +141,8 @@ fss4_rt_single_node() {
 	 elif $t=="7" then [tuic.relay.server,""]
 	 else [.server,.port] end) as [$host,$port] |
 	select(($host|type=="string" and length>0 and (test("[[:cntrl:]]")|not))) |
+	(if $t=="10" then select((.l3_proto|IN("wireguard","masque")) and
+		($port|tostring|test("^[1-9][0-9]{0,4}\\z") and tonumber<=65535)) | {l3:.l3_proto} else {} end) +
 	{id:(._id|tostring),type:$t,host:$host,port:($port|tostring),
 	 endpoint:(if $t=="7" then $host else
 		(if ($host|contains(":")) and ($host|startswith("[")|not) then "["+$host+"]" else $host end)
@@ -151,7 +156,7 @@ fss4_rt_single() (
 	kind="$(printf '%s' "$node" | "$jq" -er .type)" || exit 1
 	cfg=""; hot=0
 	case "$kind" in
-	0|3|4|5|8)
+	0|3|4|5|8|10)
 		core=xray; relay=xray; cfg="$root/koolshare/ss/xray.json"
 		hot="$(rt_value ss_basic_xray_node_hot_switch)" || exit 1
 		case "$hot" in 1) ;; ""|0) hot=0 ;; *) exit 1 ;; esac ;;
@@ -179,10 +184,15 @@ fss4_rt_single() (
 			else
 				.outbounds[0] as $ob |
 				($ob.settings.vnext[0] // $ob.settings.servers[0] // $ob.settings) as $ep |
-				$ep.address==$n.host and
-				(if $n.type=="8" then $ob.protocol=="hysteria" and ($ep.port|tostring)==($n.port|split(",")[0]|split("-")[0])
-				 else ($ep.port|tostring)==$n.port and
-				 ({"0":["shadowsocks"],"3":["vmess"],"4":["vless","vmess"],"5":["trojan"]}[$n.type]|index($ob.protocol)!=null) end) and
+				(if $n.type=="10" then
+					$ob.protocol==$n.l3 and
+					(if $n.l3=="wireguard" then
+						($ob.settings.peers|type=="array" and length==1 and .[0].endpoint==$n.endpoint)
+					 else $ob.settings.address==$n.host and ($ob.settings.port|tostring)==$n.port end)
+				 elif $n.type=="8" then $ep.address==$n.host and $ob.protocol=="hysteria" and
+					($ep.port|tostring)==($n.port|split(",")[0]|split("-")[0])
+				 else $ep.address==$n.host and ($ep.port|tostring)==$n.port and
+					({"0":["shadowsocks"],"3":["vmess"],"4":["vless","vmess"],"5":["trojan"]}[$n.type]|index($ob.protocol)!=null) end) and
 				any(.inbounds[]; .port==23456 and .protocol=="socks" and .listen=="127.0.0.1") and
 				any(.inbounds[]; .port==3333 and .protocol=="dokodemo-door") and
 				(if $hot=="1" then
