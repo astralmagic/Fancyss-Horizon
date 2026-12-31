@@ -4,6 +4,7 @@
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto');
 const fs=require('node:fs');
+const {execFileSync}=require('node:child_process');
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const shell=fs.readFileSync('fancyss/scripts/ss_fss4_manual_failover.sh','utf8');
 const workspace=fs.readFileSync('fancyss/scripts/ss_fss4_workspace.sh','utf8');
@@ -19,6 +20,7 @@ assert.ok(workspace.includes(keys.slice(18).join(' ')));
 assert.match(workspace,/manualFailover\) ux_target && ux_manual_verify/);
 assert.match(workspace,/ux_manual_sample \|\| ux_fault SAMPLE_EXPIRED[\s\S]*ux_apply_fields && saved=/);
 assert.match(shell,/sp_epoch[\s\S]*sp_fingerprint[\s\S]*\.binding==\$key/);
+assert.match(shell,/ss_basic_xray_node_hot_switch[\s\S]*if \$plain then[\s\S]*\.routing\.rules \/\/ \[\]/);
 assert.doesNotMatch(shell,/dbus\s+(?:set|save|remove)|ssconfig\.sh|ux_stage ss_failover_|webtest\.txt/);
 if(process.platform!=='linux'){
     console.log('Manual failover contract passed. Linux WS integration requires the /tmp router fixture.');
@@ -61,8 +63,18 @@ function router(name) {
     }
     function sample(target,patch={}) {
         const db=env.readDbus(),start=fs.readFileSync(root+'/proc/22/stat','utf8').trim().split(/\s+/)[21];
-        const epoch=hash([env.env.FSS4_BOOT_ID,root+'/proc/22 '+start+' 1 2',db.fss4_wan_epoch,'0','25',
-            'wan0 01010101 0003 5','',hash(fs.readFileSync(conf)),'192.0.2.1',db.fss_node_order,'2',''].join('\n'));
+        const epoch=db.ss_basic_mode==='7'?hash([env.env.FSS4_BOOT_ID,root+'/proc/22 '+start+' 1 2',db.fss4_wan_epoch,'0','25',
+            'wan0 01010101 0003 5','',hash(fs.readFileSync(conf)),'192.0.2.1',db.fss_node_order,'2',''].join('\n')):
+            execFileSync('/bin/sh',['-c',`
+                . ./fancyss/scripts/ss_fss4_retarget.sh
+                . ./fancyss/scripts/ss_fss4_runtime.sh
+                . ./fancyss/scripts/ss_fss4_speed.sh
+                jq=jq; root="$FSS4_TEST_ROOT"; boot_id="$FSS4_BOOT_ID"
+                rt_sha() { sha256sum | cut -d ' ' -f1; }
+                fss4_br_boot_id() { echo "$FSS4_BOOT_ID"; }
+                sp_epoch
+            `],{encoding:'utf8',env:env.env}).trim();
+        assert.match(epoch,/^[a-f0-9]{64}$/);
         const binding=hash(JSON.stringify([target.id,target.uid,target.source,target.identity,target.blob]));
         const data={requestId:'SP_manual000'+target.id,at:+env.env.FSS4_NOW_EPOCH,epoch,digest:hash('speed'),
             source:hash(db['fss_node_'+target.id]+'\n'),total:1,completed:1,url:'gstatic',state:'done',
@@ -77,7 +89,81 @@ function router(name) {
     }
     return {env,client,put,payload,read,update,sample,op,projection};
 }
+async function single(hot) {
+    const {env,client,put,payload,read,update,sample,op,projection}=router(hot?'hot':'plain');
+    const backup=JSON.parse(Buffer.from(env.readDbus().fss_node_2,'base64').toString());
+    backup.server='backup.invalid';
+    const blob=Buffer.from(JSON.stringify(backup)).toString('base64');
+    payload.after.blob=hash(blob);
+    update({ss_basic_mode:'2',fss_node_current_identity:'a',ss_basic_xray_node_hot_switch:hot?'1':'0',fss_node_2:blob});
+    const original=env.readDbus();
+    const config=id=>{
+        const tag=hot?'proxy'+id:'proxy',address=id==='1'?'hidden.invalid':backup.server;
+        const cfg={inbounds:[{port:23456,protocol:'socks',listen:'127.0.0.1'},
+            {port:3333,protocol:'dokodemo-door',listen:'0.0.0.0'}],
+            outbounds:[{tag,protocol:'vless',settings:{vnext:[{address,port:443}]}}]};
+        if(hot){
+            cfg.inbounds.push({port:10085,tag:'api-in',listen:'127.0.0.1'});
+            cfg.outbounds.push({tag:'api',protocol:'freedom'});
+            cfg.routing={rules:[{inboundTag:['api-in'],outboundTag:'api'},{ruleTag:'fss_default',outboundTag:tag}]};
+        }
+        return cfg;
+    };
+    for(const id of ['1','2'])put('/config'+id,JSON.stringify(config(id)));
+    put('/koolshare/ss/xray.json',JSON.stringify(config('1')));
+    put('/proc/net/tcp',(hot?'0: 0100007F:2765 0:0 0A 0 0 0 0 0 1\n':'')+
+        '1: 0100007F:5BA0 0:0 0A 0 0 0 0 0 2\n2: 00000000:0D05 0:0 0A 0 0 0 0 0 3\n');
+    fs.symlinkSync('socket:[3]',env.dir+'/proc/22/fd/3');
+    if(!hot)fs.unlinkSync(env.dir+'/koolshare/bin/xapi-tool');
+    else put('/koolshare/bin/xapi-tool',`#!/bin/sh
+[ "$1" = routing-list-rule ] || exit 1
+jq '{rules:[.routing.rules[]|{rule_tag:(.ruleTag // ""),tag:.outboundTag}]}' "$FSS4_TEST_ROOT/koolshare/ss/xray.json"
+`);
+    put('/koolshare/ss/ssconfig.sh',`#!/bin/sh
+set -e
+cd "$FSS4_TEST_ROOT"
+[ "$1" = restart ]
+id="$(dbus get fss_node_current)"
+cp "config$id" koolshare/ss/xray.json
+if [ "$id" = 2 ] && [ -f drift ]; then
+    jq '.routing.rules += [{ruleTag:"unexpected",outboundTag:"proxy"}]' "config$id" > koolshare/ss/xray.json
+fi
+awk '{$22=$22+1; print}' proc/22/stat > proc/22/next
+mv proc/22/next proc/22/stat
+`);
+    sample(payload.after);
+    assert.equal((await client.speed('query',{requestId:''})).state,'done');
+    const swap=op();
+    const ready=await swap('preview');
+    assert.equal(ready.state,'ready',JSON.stringify(ready));
+    assert.deepEqual(env.dbusSets(),[]);
+    const receipt=await swap('confirm');
+    assert.equal(receipt.state,'applied',JSON.stringify(receipt));
+    assert.equal(receipt.savedHash,projection());
+    assert.deepEqual(read(),config('2'));
+    assert.deepEqual(env.readDbus(),{...original,ssconf_basic_node:'2',fss_node_current:'2',fss_node_current_identity:'b',
+        fss_node_failover_backup:'1',fss_node_failover_identity:'local:a'});
+    assert.equal((await op(true)('preview')).error,'SAMPLE_EXPIRED');
+    sample(payload.before);
+    const reverse=op(true);
+    assert.equal((await reverse('preview')).state,'ready');
+    assert.equal((await reverse('confirm')).state,'applied');
+    assert.deepEqual(read(),config('1'));
+    assert.deepEqual(env.readDbus(),original);
+    if(!hot){
+        sample(payload.after);
+        put('/drift','1');
+        const drift=op();
+        assert.equal((await drift('preview')).state,'ready');
+        assert.equal((await drift('confirm')).state,'restored');
+        assert.deepEqual(env.readDbus(),original);
+        assert.deepEqual(read(),config('1'));
+    }
+    client.close();
+}
 async function run() {
+    await single(false);
+    await single(true);
     const {client,env,update,sample,payload,op,projection,read}=router('swap');
     const original=env.readDbus(), initialRules=read().routing.rules;
     let request=op();

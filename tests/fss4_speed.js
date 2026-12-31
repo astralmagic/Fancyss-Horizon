@@ -200,9 +200,22 @@ echo '{"rules":[{"rule_tag":"fss_default","tag":"proxy2"}]}'
     set({type:'7',tuic_json:JSON.stringify(tuic)});
     put('koolshare/ss/tuic.json',JSON.stringify({...tuic,local:{server:'127.0.0.1:23456'}}));
     check(true,'TUIC');
+    const encodeRelay=server=>Buffer.from(JSON.stringify({relay:{server}})).toString('base64');
+    const legacyTuic={type:'7',_source:'subscribe',_b64_mode:'base64',tuic_json:encodeRelay(tuic.relay.server)};
+    set(legacyTuic);check(true,'legacy subscription TUIC');
+    set({...legacyTuic,tuic_json:encodeRelay('other.invalid:443')});check(false,'legacy TUIC relay mismatch');
+    set({...legacyTuic,_b64_mode:'raw'});check(false,'raw TUIC must not be decoded twice');
+    set({...legacyTuic,_b64_mode:'raw',tuic_json:JSON.stringify(tuic)});check(true,'raw subscription TUIC');
+    set({},{fss_data_schema:'1',ssconf_basic_node:'1',ssconf_basic_type_1:'7',ssconf_basic_tuic_json_1:legacyTuic.tuic_json});
+    check(true,'schema 1 TUIC');
     proc(22,'anytls-zig');set({type:'9',anytls_server:node.server,anytls_port:'443'});
     put('proc/22/cmdline',['anytls-zig','-server','one.invalid:443','-l','127.0.0.1:23456',''].join('\0'));
     check(true,'AnyTLS');
+    set({type:'9',anytls_server:node.server,anytls_port:''});check(true,'AnyTLS blank port defaults to 443');
+    set({type:'9',anytls_server:node.server});check(true,'AnyTLS missing port defaults to 443');
+    set({type:'9',anytls_server:node.server,anytls_port:'8443'});check(false,'AnyTLS explicit port mismatch');
+    set({},{fss_data_schema:'1',ssconf_basic_node:'1',ssconf_basic_type_1:'9',ssconf_basic_anytls_server_1:node.server});
+    check(true,'schema 1 AnyTLS default port');
     link('proc/22/exe','/tmp/anytls-zig');check(false,'untrusted binary');
     proc(22,'anytls-zig');put('proc/net/tcp',socks);check(false,'missing transparent listener');
 }

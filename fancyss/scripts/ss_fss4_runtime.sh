@@ -123,11 +123,19 @@ fss4_rt_single_node() {
 	*) exit 1 ;;
 	esac
 	) | "$jq" -ce '
+	# Mirror ss_node_common: only pre-raw subscription records encode
+	# this field. A schema 1 record has already been decoded above.
+	def tuic:
+		.tuic_json as $value |
+		(if ._source=="subscribe" and ._b64_mode!="raw"
+		 then try ($value|@base64d) catch $value else $value end)
+		| try fromjson catch empty;
 	(.type|tostring) as $t |
 	(if $t=="6" then [.naive_server // .server,.naive_port // .port]
-	 elif $t=="9" then [.anytls_server // .server,.anytls_port // .port // "443"]
+	 elif $t=="9" then [.anytls_server // .server,
+		(.anytls_port // .port // "" | if .=="" then "443" else . end)]
 	 elif $t=="8" then [.hy2_server // .server,.hy2_port // .port]
-	 elif $t=="7" then [(.tuic_json | try fromjson catch empty).relay.server,""]
+	 elif $t=="7" then [tuic.relay.server,""]
 	 else [.server,.port] end) as [$host,$port] |
 	select(($host|type=="string" and length>0 and (test("[[:cntrl:]]")|not))) |
 	{id:(._id|tostring),type:$t,host:$host,port:($port|tostring),
