@@ -1370,7 +1370,7 @@ fss4_br_reload_dns_process() {
 	[ -f "${ssconfig}" ] && [ ! -L "${ssconfig}" ] || return 1
 	: > "${log_out}" 2>/dev/null || true
 	chmod 600 "${log_out}" 2>/dev/null || true
-	sh "${ssconfig}" reload_dns_process > "${log_out}" 2>&1 9>&-
+	/bin/sh "${ssconfig}" reload_dns_process > "${log_out}" 2>&1 9>&-
 }
 
 # Build and validate a strict 12-key v1 Receipt.
@@ -2016,6 +2016,8 @@ fss4_br_probe() (
 	fi
 
 	local has_ssconfig="false" has_dnsclient="false" has_nslookup="false" has_listener="false"
+	local has_dig=false
+	if fss4_which dig >/dev/null 2>&1; then has_dig=true; fi
 	local ksroot="${KSROOT:-/koolshare}" ssconfig_path=""
 	ssconfig_path="$(fss4_br_ssconfig_path)"
 	[ -f "${ssconfig_path}" ] && [ ! -L "${ssconfig_path}" ] && has_ssconfig="true"
@@ -2033,6 +2035,7 @@ fss4_br_probe() (
 		--argjson ttl "${FSS4_BR_TTL_SEC}" \
 		--argjson hasSs "${has_ssconfig}" \
 		--argjson hasDc "${has_dnsclient}" \
+		--argjson hasDig "${has_dig}" \
 		--argjson hasNs "${has_nslookup}" \
 		--argjson hasLs "${has_listener}" '
 		($live[0]) as $s | {
@@ -2075,6 +2078,7 @@ fss4_br_probe() (
 				tools: {
 					ssconfig: $hasSs,
 					dnsclient: $hasDc,
+					dig: $hasDig,
 					nslookup: $hasNs,
 					listenerCheck: $hasLs
 				}
