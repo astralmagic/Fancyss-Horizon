@@ -54,11 +54,13 @@ rt_node() {
 		"$jq" -cn --arg identity "$ident" --arg source "$source" --arg type "$type" --arg obfs "$obfs" \
 			'{identity:$identity,source:$source,type:$type,obfs:$obfs,uid:""}' > "$w/meta" || return 1
 	fi
-	"$jq" -ce --arg role "$role" --slurpfile req "$input" '
+	"$jq" -ce --arg role "$role" --arg single "${3:-}" --slurpfile req "$input" '
 		$req[0][$role] as $n |
 		select(.identity==$n.identity and .source==$n.source and
 			(if .uid!="" then .uid elif (.identity|contains(":")) then .identity else .source+":"+.identity end)==$n.uid) |
-		select((.type|IN("3","4","5","8")) or (.type=="0" and ((.obfs|tostring)|IN("","0","http"))))
+		select((.type|IN("3","4","5","8")) or (.type=="0" and ((.obfs|tostring)|IN("","0","http"))) or
+			($role=="target" and ($single|IN("full","lite")) and
+				(.type=="1" or ($single=="full" and (.type|IN("6","7","9"))))))
 	' "$w/meta" > "$w/$role"
 }
 rt_build() {

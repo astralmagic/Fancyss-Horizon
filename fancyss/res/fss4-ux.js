@@ -42,21 +42,48 @@
         var doc = win.document, nav = win.Fss4Nav, state = {}, routes = Object.create(null), positions = Object.create(null);
         var current, params = {}, startup = true, dialog, cancelFn, trigger, toastTimer, body, footer, bar, primary, secondary, banner, message;
         var lite = String(win.PKG_TYPE || '').toLowerCase() === 'lite';
-        var localPrefs = Object.create(null);
+        // Only these non-sensitive overrides may survive this browser session.
+        // In particular neither node order nor temporary privacy controls belong here.
+        var prefsKey = 'fss4.ux.display.v1', localPrefs = Object.create(null);
+        function validPref(key, value) {
+            if (typeof value !== 'string') return false;
+            if (key === 'ss_basic_row') return /^(1[0-9]|2[0-7])$/.test(value);
+            return /^ss_basic_(qrcode|dragable|node_cards|tablet|noserver)$/.test(key) && /^[01]$/.test(value);
+        }
+        try {
+            var stored = JSON.parse(win.localStorage.getItem(prefsKey));
+            if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+                Object.keys(stored).forEach(function (k) {
+                    if (validPref(k, stored[k])) localPrefs[k] = stored[k];
+                });
+            }
+        } catch (ignore) { /* Private browsing or malformed preferences. */ }
         function db() { return win.db_ss || {}; }
         function fss() { return win.db_fss || {}; }
         function saved(key, fallback) { return own(db(), key) ? db()[key] : fallback; }
         function pref(key, fallback) {
-            return own(localPrefs, key) ? localPrefs[key] : saved(key, fallback);
+            var device = String(saved(key, ''));
+            return own(localPrefs, key) ? localPrefs[key] : validPref(key, device) ? device : fallback;
         }
         function setPref(key, value) {
-            var base = saved(key);
-            if (equal(base, value)) delete localPrefs[key];
+            if (!validPref(key, value)) return;
+            if (String(saved(key)) === value) delete localPrefs[key];
             else localPrefs[key] = value;
-            render();
+            persistPrefs();
         }
         function hasPrefs() { return Object.keys(localPrefs).length > 0; }
-        function clearPrefs() { localPrefs = Object.create(null); render(); }
+        function persistPrefs() {
+            try {
+                if (hasPrefs()) win.localStorage.setItem(prefsKey, JSON.stringify(localPrefs));
+                else win.localStorage.removeItem(prefsKey);
+                state.prefsTemporary = false;
+            } catch (ignore) {
+                state.prefsTemporary = true;
+                toast('浏览器存储不可用，更改只在当前页面生效。');
+            }
+            render();
+        }
+        function clearPrefs() { localPrefs = Object.create(null); persistPrefs(); }
         var session = drafts(saved, drawFooter);
         function purge() { if (state.purgeNodeDrafts) state.purgeNodeDrafts(); if (state.purgeBackupDraft) state.purgeBackupDraft(); }
         function revert(key) { session.revert(key); purge(); }
@@ -217,7 +244,7 @@
                     linked.map(function(entry){return el('div',{},entry.label);})),
                     [btn('返回',review),btn('一起撤回',applyUndo,'danger')],review);
             }
-            var actions = [btn('返回',close)], compatNeeded = false;
+            var actions = [btn('返回',close)], needsEdit = false;
             var hasFail = all.some(function(i){ return i.page === 'fail' && i.scope === 'failover.settings'; });
             var rows = all.map(function (it) {
                 var apply = null;
@@ -225,7 +252,7 @@
                     if (state.previewRetarget && state.retargetDraft && state.retargetDraft(it.key)) {
                         apply = btn(all.length === 1 ? '应用分流' : '应用此项',function(){state.previewRetarget(it.key);},'primary');
                         if (all.length === 1) { actions.push(apply); apply = null; }
-                    } else compatNeeded = true;
+                    } else needsEdit = true;
                 }
                 return box(stack(row(el('strong',{},it.label || '设置变更'),btn('撤回此项',function(){
                     undo(it);
@@ -239,11 +266,10 @@
                         go(it.page);
                     },'link sm') : null, apply)));
             });
-            if (compatNeeded) actions.push(compat('rules',null,'去兼容管理编辑','ghost'));
             if (hasFail && state.saveFailoverDirect) actions.push(btn('保存故障策略',function(){ state.saveFailoverDirect(); },'primary'));
             if (all.some(function(i){ return i.key === 'ss_basic_dns_plan'; })) actions.push(btn(u.evidence().canWriteDns ? '应用 DNS' : '预览 DNS',u.dnsReview,'primary'));
             modal(all.length ? '待应用修改（' + all.length + ' 项）' : '变更预览',stack(
-                compatNeeded ? note('带兼容标记的变更需在兼容管理中保存。') : null,
+                needsEdit ? note('部分出口暂时不能应用。请返回编辑，重新核对规则和节点。','warn') : null,
                 rows.length ? rows : note('没有待处理的更改'),
                 details ? details.kept : null,
                 state.reviewNotes ? state.reviewNotes(all) : null),actions);
@@ -292,7 +318,7 @@
                 primaryBtn = btn(current === 'home' ? '管理规则' : '方案总览', function () { go(current === 'home' ? 'rules' : 'home'); }, 'ghost');
             }
             var titleText = count ? count + (applicableCount > 0 ? ' 项待应用' : ' 项草稿') : pending ? '结果待核对' :
-                state.syncRequired && state.syncRequired() ? '配置待同步' : '当前配置已同步';
+                state.syncRequired && state.syncRequired() ? '配置待同步' : '暂无待提交的更改';
             put(footer,[el('div',{},el('strong',{},titleText),
                 subText ? el('div',{class:'sub'},subText) : null),
                 tools(pending && count && state.queryOriginal ? btn('查询原任务', function () { state.queryOriginal(); }, 'sm ghost') : null,
@@ -302,14 +328,8 @@
                     primaryBtn)]);
         }
         function power() {
-            var active = String(saved('ss_basic_enable','0'))==='1';
-            var nodes = state.nodes ? state.nodes(true) : [];
-            modal('服务运行开关',stack(
-                line('当前开关',active ? '已设为启用' : '已设为停用'),
-                line('节点数量',nodes.length + ' 个已保存节点'),
-                note('服务启停暂在兼容管理中操作。')),
-                [cancel(), link(active ? '运行详情' : '首次配置', active ? 'status' : 'welcome'),
-                    compat('home', 'ss_basic_enable', active ? '去兼容管理停用' : '去兼容管理启用', 'primary')]);
+            if (state.openPower) return state.openPower();
+            toast('服务控制组件未加载，请刷新页面。');
         }
         var icons = {
             brand:'M6 12h12M8 5h6M10 19h6M8 5a2.5 2.5 0 1 0 0 .1M21 12a2.5 2.5 0 1 0 0 .1M10 19a2.5 2.5 0 1 0 0 .1M14 5l-4 7m4 0-4 7',
@@ -443,7 +463,7 @@
             if (session.items().length) { e.preventDefault(); e.returnValue=''; }
         });
         var initial=win.location.hash || (/[?&](?:tab|page)=/.test(win.location.search) ? win.location.search.slice(1) : '');
-        navigate(initial || (String(saved('ss_basic_tablet'))==='1' ? '#nodes' : '#home'),true);
+        navigate(initial || (pref('ss_basic_tablet','0')==='1' ? '#nodes' : '#home'),true);
         if (state.ensureAcl) state.ensureAcl();
         if (state.startReceipts) state.startReceipts();
         return u;
