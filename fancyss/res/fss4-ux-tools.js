@@ -51,7 +51,8 @@
                     e('p',{},'单节点模式使用当前节点。分流模式统一出口后，插件代理请求随未命中出口。'),
                     u.row(u.link('查看规则','rules'),u.link('版本与规则','update')))),
                 u.tools(external('版本说明',repo+'/releases'),external('更新日志',repo+'/blob/next/4.0/Changelog.txt'),
-                    external('插件帮助',repo),u.compat('home',null,'进入兼容管理','ghost'),
+                    external('插件帮助',repo),s.openSecureConnection ? u.btn('安全连接',s.openSecureConnection,'ghost') : null,
+                    u.compat('home',null,'进入兼容管理','ghost'),
                     e('a',{href:'/Module_Softcenter.asp',class:'ghost'},'返回软件中心')));
         }
         function library() {

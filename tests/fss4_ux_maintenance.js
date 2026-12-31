@@ -201,4 +201,62 @@ function setup(route, db={}, extra={}) {
     assert.equal(t.u.items().length,0);
     t.check();
 }
-console.log('UX-G4 · native schedule, restart and performance previews, isolated backup inspector passed');
+async function manualRuleFlow() {
+    const storage=new Map(), calls=[];
+    const t=setup('update',{ss_basic_enable:'1'},{
+        crypto:{getRandomValues(bytes){bytes.fill(12);}},
+        sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}
+    });
+    const tick=()=>new Promise(resolve=>setImmediate(resolve));
+    const item={date:'2026-12-30 06:05',count:'505',count_ip:'9999'};
+    t.u.state.ruleUpdate=async (op,data)=>{
+        calls.push([op,{...data}]);
+        const requestId=data.requestId;
+        if(op==='preview')return {requestId,state:'ready',files:['gfwlist.gz','chnroute.txt'],writes:0,reload:true,digest:'d'.repeat(64)};
+        if(op==='confirm'){
+            assert.equal(storage.size,1);
+            assert.equal([...storage.values()][0],requestId);
+            throw Error('interrupted');
+        }
+        return {requestId,state:'applied',stats:{gfwlist:item,chnroute:item,chnlist:item}};
+    };
+    t.u.set('unrelated','x',{base:'y',label:'其他草稿'});
+    t.u.render();
+    t.click('立即更新规则');await tick();
+    assert.match(t.text(),/确认更新 2 项规则/);
+    assert.match(t.text(),/将重启插件/);
+    t.click('取消');await tick();
+    assert.equal(storage.size,0);assert.deepEqual(calls.map(c=>c[0]),['preview']);
+    t.click('立即更新规则');await tick();
+    const confirm=t.button('确认更新');confirm.click();confirm.click();
+    await tick();await tick();
+    assert.deepEqual(calls.map(c=>c[0]),['preview','preview','confirm','query']);
+    assert.deepEqual(calls[2][1],{requestId:calls[1][1].requestId,digest:'d'.repeat(64)});
+    assert.deepEqual(calls[3][1],calls[1][1]);
+    assert.match(t.text(),/规则已更新，服务和 DNS 已核验/);
+    assert.match(t.text(),/2026-12-30 06:05/);
+    assert.equal(storage.size,0);
+    assert.equal(t.u.get('unrelated'),'x');
+    t.check();
+    t.u.state.ruleUpdate=async (op,data)=>({requestId:data.requestId,state:'ready',files:['../file'],writes:0,reload:true,digest:'d'.repeat(64)});
+    t.click('立即更新规则');await tick();
+    assert.match(t.text(),/无法核验规则清单/);
+    assert.doesNotMatch(t.text(),/\.\.\/file/);
+    t.click('取消');
+    let queries=0;
+    t.u.state.ruleUpdate=async (op,data)=>{
+        if(op==='preview')return {requestId:data.requestId,state:'ready',files:['gfwlist.gz'],writes:0,reload:false,digest:'a'.repeat(64)};
+        if(op==='confirm')throw Error('no reply');
+        return {error:++queries===1?'PENDING':'NOT_FOUND'};
+    };
+    t.click('立即更新规则');await tick();
+    t.click('确认更新');await tick();
+    assert.match(t.text(),/尚未收到安装回执/);
+    assert.equal(storage.size,1);
+    t.click('查询规则更新');await tick();
+    assert.match(t.text(),/未找到安装记录/);
+    assert.equal(storage.size,0);
+    t.check();
+}
+manualRuleFlow().then(()=>console.log('UX-G4 · native rule updates, schedule, restart, performance and backup inspector passed'),
+    error=>{console.error(error);process.exitCode=1;});

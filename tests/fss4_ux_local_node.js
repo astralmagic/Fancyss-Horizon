@@ -16,13 +16,20 @@ const vless = {type:'4',mode:'2',name:'Fixture',server:'demo.invalid',port:'443'
 const b64 = value=>Buffer.from(value).toString('base64');
 function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
     const {win,doc} = createMiniWindow({hash:'#'+route}), calls=[], stored=[];
-    const fss = {fss_data_schema:schema,fss_node_order:node?'8':''};
-    if (node) fss.fss_node_8=b64(JSON.stringify({_id:'8',_schema:2,_b64_mode:'raw',_identity:'fixture-8',
+    const ss = {ss_basic_mode:'7'}, fss = {fss_data_schema:schema};
+    if (schema==='1') {
+        if (node) for (const [key,val] of Object.entries({_identity:'fixture-8',...node}))
+            ss['ssconf_basic_'+key+'_8']=['password','naive_pass','tuic_json'].includes(key)?b64(val):val;
+        if (active) ss.ssconf_basic_node='8';
+    } else {
+        fss.fss_node_order=node?'8':'';
+        if (node) fss.fss_node_8=b64(JSON.stringify({_id:'8',_schema:2,_b64_mode:'raw',_identity:'fixture-8',
         _source:'manual',_source_scope:'local',...node}));
-    if (active) fss.fss_node_current='8';
+        if (active) fss.fss_node_current='8';
+    }
     Object.assign(win,{Fss4Nav:require('../fancyss/res/fss4-nav'), Fss4Nodes:require('../fancyss/res/fss4-nodes'),
         Fss4NodeEditor:require('../fancyss/res/fss4-node-editor'), Fss4Imports:require('../fancyss/res/fss4-imports'),
-        Fss4Dualstack:require('../fancyss/res/fss4-dualstack'), db_ss:{ss_basic_mode:'7'}, db_fss:fss,
+        Fss4Dualstack:require('../fancyss/res/fss4-dualstack'), db_ss:ss, db_fss:fss,
         requestAnimationFrame(fn){fn();}, PKG_TYPE:lite?'lite':'full',
         localStorage:{getItem(){},setItem(k,v){stored.push([k,v]);}},
         FileReader:class {readAsText(file) {this.result=file.contents; this.onload({target:this});}}});
@@ -83,8 +90,8 @@ function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
     assert.ok(!control('添加第 1 行'));assert.equal(calls.length,0);
     assert.equal(doc.querySelector('a.ux-compat'),null);
 }
-{
-    const {click,set,preview,calls,doc} = open();
+for (const schema of ['1','2']) {
+    const {click,set,preview,calls,doc} = open({schema});
     click('新增节点');
     click('核对节点');
     assert.ok(doc.getElementById('ux-local-error').textContent);
@@ -115,24 +122,22 @@ function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
     for (const k of ['_identity','_source','xray_uuid','xray_network_path','xray_xhttp_mode']) assert.ok(!(k in p.fields));
 }
 for (const opts of [{node:vless,active:true},{node:{...vless,_profile_id:'profile',_source:'subscribe'}},
-    {node:{...vless,xray_use_json:'1'}},{node:vless,schema:'1'}]) {
+    {node:{...vless,xray_use_json:'1'}},{node:vless,schema:'1',active:true},{node:{...vless,_identity:''},schema:'1'}]) {
     const {doc,control,calls,click}=open(opts);
-    if (opts.schema==='1') assert.ok(!control('新增节点'));
-    else {
-        doc.getElementById('ux-node-8').click();
-        assert.ok(!control('编辑节点'));
-        click('查看参数');
-        assert.equal(doc.querySelector('a.ux-compat'),null);
-        assert.ok(!control('编辑节点'));
-        if (opts.active) assert.ok(control('查看方案'));
-        if (opts.node._profile_id) assert.ok(control('订阅档案'));
-        if (opts.node.xray_use_json) assert.ok(control('新增节点'));
-    }
+    assert.ok(control('新增节点'));
+    doc.getElementById('ux-node-8').click();
+    assert.ok(!control('编辑节点'));
+    click('查看参数');
+    assert.equal(doc.querySelector('a.ux-compat'),null);
+    assert.ok(!control('编辑节点'));
+    if (opts.active) assert.ok(control('查看方案'));
+    if (opts.node._profile_id) assert.ok(control('订阅档案'));
+    if (opts.node.xray_use_json) assert.ok(control('新增节点'));
     assert.equal(calls.length,0);
 }
 const uri='vless://'+uuid+'@demo.invalid:443?type=xhttp&mode=stream-one&security=tls&alpn=h3&path=%2Ftest&sni=example.invalid#Fixture';
-for (const input of [uri,b64(uri),uri+'\n'+uri]) {
-    const {doc,click,set,control,preview}=open({route:'imports'});
+for (const schema of ['1','2']) for (const input of [uri,b64(uri),uri+'\n'+uri]) {
+    const {doc,click,set,control,preview}=open({route:'imports',schema});
     set(doc.getElementById('ux-submgr_uri_input'),input);
     click('检查链接 / 文件');
     assert.ok(!control('添加第 2 行'));
@@ -144,7 +149,7 @@ const vmess='vmess://'+b64(JSON.stringify({v:'2',ps:'Fixture',add:'demo.invalid'
     aid:'0',scy:'auto',net:'ws',type:'none',host:'host.invalid',path:'/test',tls:'tls',sni:'peer.invalid'}));
 const ssr='ssr://'+b64('demo.invalid:443:origin:aes-256-cfb:plain:'+b64('secret-sample')+'/?remarks='+b64('Fixture'));
 const tuic='tuic://'+uuid+':secret-sample@demo.invalid:443?congestion_control=bbr&alpn=h3#Fixture';
-for (const [type,values] of [
+for (const schema of ['1','2']) for (const [type,values] of [
     ['0',{server:'host.invalid',port:'443',password:'secret-sample'}],
     ['1',{server:'host.invalid',port:'443',password:'secret-sample',rss_protocol_param:'secret-sample'}],
     ['3',{server:'host.invalid',port:'443',v2ray_uuid:uuid}],
@@ -154,7 +159,7 @@ for (const [type,values] of [
     ['8',{hy2_server:'host.invalid',hy2_pass:'secret-sample'}],
     ['9',{anytls_server:'host.invalid',anytls_pass:'secret-sample'}]
 ]) {
-    const {click,set,preview}=open();
+    const {click,set,preview}=open({schema});
     click('新增节点');
     set('type',type,'change');
     set('name','Manual');
@@ -163,7 +168,7 @@ for (const [type,values] of [
     assert.equal(fields.type,type);
     for (const [k,v] of Object.entries(values)) assert.equal(fields[k],v,k);
 }
-for (const [type,input,secret] of [
+for (const schema of ['1','2']) for (const [type,input,secret] of [
     ['0','ss://'+b64('aes-256-gcm:secret-sample')+'@host.invalid:443#Fixture','password'],
     ['1',ssr,'password'],
     ['3',vmess,'v2ray_uuid'],
@@ -173,7 +178,7 @@ for (const [type,input,secret] of [
     ['8','hysteria2://secret-sample@host.invalid:443#Fixture','hy2_pass'],
     ['9','anytls://secret-sample@host.invalid:443#Fixture','anytls_pass']
 ]) {
-    const {doc,click,set,preview}=open({route:'imports'});
+    const {doc,click,set,preview}=open({route:'imports',schema});
     set(doc.getElementById('ux-submgr_uri_input'),input);
     click('检查链接 / 文件');
     click('添加第 1 行');
@@ -219,8 +224,8 @@ for (const raw of [uri.replace('#Fixture','&unknown=ignored#Fixture'),tuic.repla
     assert.ok(!control('添加第 1 行'));
     assert.ok(control('添加第 2 行'));
 }
-{
-    const {doc,click,set,preview,field}=open({node:{name:'Fixture',type:'7',mode:'2',
+for (const schema of ['1','2']) {
+    const {doc,click,set,preview,field}=open({schema,node:{name:'Fixture',type:'7',mode:'2',
         tuic_json:JSON.stringify({relay:{server:'demo.invalid:443',uuid,password:'secret-sample',alpn:['h3']}})}});
     doc.getElementById('ux-node-8').click();
     click('编辑节点');
@@ -247,5 +252,51 @@ for (const raw of [uri.replace('#Fixture','&unknown=ignored#Fixture'),tuic.repla
     click('检查链接 / 文件');
     click('添加第 2 行');
     assert.equal(preview().fields.trojan_uuid,'secret-sample');
+}
+{
+    const {u,win,doc,click,set,preview,field}=open({schema:'1',node:vless});
+    const ss=win.db_ss;
+    assert.equal(u.state.legacyNodeProjection({ssconf_basic_name_1:'例子',ssconf_basic_node:'2',ssconf_basic_mode_1:'',
+        ssconf_basic__identity_1:'a=b=',ssconf_basic_name_2:'Other'}, '1'),
+        'ssconf_basic__identity_1=a=b=\nssconf_basic_name_1=例子\n');
+    doc.getElementById('ux-node-8').click(); click('编辑节点');
+    assert.equal(field('xray_uuid').value,'');
+    set('name','Updated');
+    const p=preview();
+    const raw=Object.keys(ss).filter(k=>k.startsWith('ssconf_basic_')).sort().map(k=>k+'='+ss[k]+'\n').join('');
+    assert.equal(p.before,createHash('sha256').update(raw).digest('hex'));
+    assert.equal(p.id,'8');
+    assert.ok(!p.fields.xray_uuid);
+}
+{
+    const {u,win,click,set,preview}=open({schema:'1',node:vless});
+    win.db_ss.ssconf_basic_name_14='Other';
+    win.db_ss.ssconf_basic_type_14='0';
+    u.render();
+    click('新增节点');
+    for (const k of ['name','server','port','xray_uuid']) set(k,vless[k]);
+    assert.equal(preview().id,'15');
+}
+{
+    const {doc,click,win,u,calls}=open({schema:'1',node:vless});
+    Object.assign(win.db_ss,{ssconf_basic_name_12:'Other',ssconf_basic_type_12:'0',ssconf_basic__identity_12:'other'});
+    u.render();
+    doc.getElementById('ux-node-8').click(); click('删除节点');
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].action,'removeNode');
+    const p=calls[0].params;
+    assert.equal(p.uid,'local:fixture-8');
+    assert.equal(p.identity,'fixture-8');
+    assert.equal(p.id,'8');
+    assert.equal(p.before,createHash('sha256').update(u.state.legacyNodeProjection(win.db_ss,'8')).digest('hex'));
+    assert.doesNotMatch(JSON.stringify(p),/32670453|secret-sample/);
+}
+{
+    const {doc,click,set,win,calls}=open({schema:'1',node:vless});
+    doc.getElementById('ux-node-8').click(); click('编辑节点'); set('name','Updated');
+    win.db_ss.ssconf_basic__identity_8='replacement';
+    click('核对节点');
+    assert.match(doc.getElementById('ux-local-error').textContent,/节点已变化/);
+    assert.equal(calls.length,0);
 }
 console.log('PASS #281/#282 local editor, credential retention, identity guards, nine protocol imports and YAML preview');

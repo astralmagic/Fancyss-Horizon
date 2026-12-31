@@ -25,10 +25,119 @@
         function savedVal(key, fallback) { return String(u.saved(key, fallback)); }
         function resourceStats(key, fallback) {
             var legacy = w.fss4_legacy_rule_stats || {};
+            if (Object.prototype.hasOwnProperty.call(ruleStats,key)) return ruleStats[key];
             return u.saved(key, legacy[key] == null ? fallback : legacy[key]);
         }
+        var ruleStats={}, ruleKey='fss4.ruleUpdate.request.v1', ruleId='', ruleBusy=false, ruleResult='';
+        var ruleNames={'gfwlist.gz':'GFWList','chnlist.gz':'CHNList','chnroute.txt':'CHNRoute','chnroute6.txt':'CHNRoute IPv6',
+            'udplist.txt':'UDP','rotlist.txt':'路由器','white_list.txt':'默认直连','black_list.txt':'默认代理',
+            'block_list.txt':'默认拦截','apple_china.txt':'Apple','google_china.txt':'Google','cdn_test.txt':'CDN'};
+        try {
+            var lastRule=w.sessionStorage.getItem(ruleKey);
+            if (/^RU_[0-9a-f]{32}$/.test(lastRule)) ruleId=lastRule;
+        } catch (ignore) {}
+        function rememberRule(id) {
+            ruleId=id;
+            try {
+                if (id) w.sessionStorage.setItem(ruleKey,id);
+                else w.sessionStorage.removeItem(ruleKey);
+            } catch (ignore) {}
+        }
+        function drawRules() { if (u.route()==='update') u.render(); }
+        function ruleError(code) {
+            return ({REPLAN:'预检已过期，请重新检查。',STALE_RULES:'规则或配置已变化，请重新检查。',
+                BASE_NOT_LOADED:'当前服务或 DNS 无法核验。',DURABILITY_UNAVAILABLE:'请检查可用空间和文件权限。',
+                PROTECTED:'写入保护中，请先核对原任务。',BUSY:'另一项任务正在执行，请稍后重试。',
+                DOWNLOAD_FAILED:'下载或校验失败，保留原规则。',TOOL_UNAVAILABLE:'更新组件不可用。'})[code] || '未执行，请检查连接后重试。';
+        }
+        function ruleRequest(op,payload) {
+            return Promise.resolve().then(function(){return S.ruleUpdate(op,payload);});
+        }
+        function checkRuleReceipt(id,op,payload) {
+            if (ruleBusy || ruleId!==id) return;
+            ruleBusy=true;
+            ruleResult=op==='confirm'?'正在安装规则…':'正在查询…';
+            drawRules();
+            function interrupted() {
+                if (ruleId!==id) return;
+                ruleBusy=false;
+                if (op==='confirm') return checkRuleReceipt(id,'query',{requestId:id});
+                ruleResult='结果尚未核实，请查询原任务。';
+                drawRules();
+            }
+            return ruleRequest(op,payload).then(function(r){
+                if (ruleId!==id) return;
+                if (op==='confirm' && r && r.error && r.error!=='CONFLICT') {
+                    ruleBusy=false;rememberRule('');ruleResult=ruleError(r.error);drawRules();return;
+                }
+                if (op==='query' && r && (r.error==='NOT_FOUND' || r.error==='PENDING')) {
+                    ruleBusy=false;
+                    if (r.error==='NOT_FOUND') {
+                        rememberRule('');
+                        ruleResult='未找到安装记录，请重新检查规则。';
+                    } else ruleResult='尚未收到安装回执，请在 3 分钟后查询。';
+                    drawRules();return;
+                }
+                if (!r || r.requestId!==id || !/^(running|restored|protected|saved|applied)$/.test(r.state)) return interrupted();
+                ruleBusy=false;
+                if (r.state==='applied' || r.state==='saved') {
+                    if (!r.stats || !resources.every(function(row){
+                        var item=r.stats[row[0]];
+                        return item && /^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(item.date) && count(item.count) &&
+                            (row[0]!=='chnroute' || count(item.count_ip));
+                    })) return interrupted();
+                    resources.forEach(function(row){
+                        var k=row[0], item=r.stats[k];
+                        ruleStats['update_'+k]=item.date;
+                        ruleStats[k+'_numbers']=item.count;
+                    });
+                    ruleStats.chnroute_ips=r.stats.chnroute.count_ip;
+                }
+                ruleResult=({running:'规则正在更新，请稍后查询。',restored:'更新失败，已恢复原规则。',
+                    protected:'恢复未核实，已保护配置。原任务 '+id,
+                    saved:'已保存规则，启用插件后加载。',applied:'规则已更新，服务和 DNS 已核验。'})[r.state];
+                if (r.state!=='running' && r.state!=='protected') rememberRule('');
+                drawRules();
+            },interrupted);
+        }
+        function manualRules() {
+            if (ruleBusy || !S.ruleUpdate) return;
+            if (ruleId) return checkRuleReceipt(ruleId,'query',{requestId:ruleId});
+            if (!w.crypto || !w.crypto.getRandomValues) return u.toast('当前浏览器不能创建安全任务。');
+            var bytes=new Uint8Array(16), cancelled=false, sent=false;
+            w.crypto.getRandomValues(bytes);
+            var id='RU_'+Array.prototype.map.call(bytes,function(b){return ('0'+b.toString(16)).slice(-2);}).join('');
+            function cancel(){cancelled=true;ruleBusy=false;drawRules();}
+            ruleBusy=true;ruleResult='';
+            u.modal('检查规则更新',u.note('正在下载并校验规则…'),[u.cancel()],cancel);
+            ruleRequest('preview',{requestId:id}).then(function(r){
+                if (cancelled) return;
+                ruleBusy=false;
+                if (u.route()!=='update') return;
+                if (!r || r.requestId!==id || r.writes!==0 || !/^(ready|unchanged)$/.test(r.state)) {
+                    return u.modal('检查失败',u.note(ruleError(r && r.error),'warn'),[u.cancel()]);
+                }
+                if (r.state==='unchanged') { u.close();ruleResult='规则已是最新。';drawRules();return; }
+                if (typeof r.reload!=='boolean' || !/^[a-f0-9]{64}$/.test(r.digest) || !Array.isArray(r.files) ||
+                    !r.files.length || r.files.length>12 || !r.files.every(function(name,i){
+                        return Object.prototype.hasOwnProperty.call(ruleNames,name) && r.files.indexOf(name)===i;
+                    })) return u.modal('检查失败',u.note('无法核验规则清单。','warn'),[u.cancel()]);
+                u.modal('确认更新 '+r.files.length+' 项规则',stack(box(r.files.map(function(name){return el('div',{},ruleNames[name]);})),
+                    r.reload?u.note('将重启插件，连接会短暂中断。','warn'):u.note('仅保存，启用插件后加载。')),
+                    [u.cancel(),btn('确认更新',function(){
+                        if (cancelled || sent || ruleBusy || ruleId || u.route()!=='update') return;
+                        sent=true;u.close();rememberRule(id);
+                        checkRuleReceipt(id,'confirm',{requestId:id,digest:r.digest});
+                    },'primary')],cancel);
+            },function(){
+                if (cancelled) return;
+                ruleBusy=false;
+                if (u.route()==='update') u.modal('检查失败',u.note('请检查管理连接。','warn'),[u.cancel()]);
+            });
+        }
         function ruleInfo(kind) {
-            var parts = [], version = safeVersion(resourceStats('update_' + kind));
+            var parts = [], raw = resourceStats('update_' + kind);
+            var version = /^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(raw) ? raw : safeVersion(raw);
             if (version !== '未读取') parts.push(version);
             function add(key, fallback, unit) {
                 var amount = count(resourceStats(key, fallback));
@@ -85,7 +194,9 @@
                 u.form('update',{only:keys}),
                 row(btn('撤销修改',function(){keys.forEach(u.revert);u.render();},'ghost',{disabled:!dirty}),
                     btn('保存规则计划',saveSchedule,'primary',{disabled:!S.nativeAction || !dirty})),
-                u.tools(u.compat('update', 'updatelist(2)', '立即更新规则', 'ghost'),
+                ruleResult ? u.note(ruleResult) : null,
+                u.tools(btn(ruleId?'查询规则更新':'立即更新规则',manualRules,'ghost',
+                    Object.assign(fieldId('updatelist(2)'),{disabled:ruleBusy || !S.ruleUpdate})),
                     u.link('内置合集', 'library'), taskLink()));
         }
 

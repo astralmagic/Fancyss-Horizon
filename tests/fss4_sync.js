@@ -1,0 +1,132 @@
+// #292/#293. Linux CI uses real jq, a private DBus fixture and offline feeds.
+'use strict';
+const assert=require('node:assert/strict'), fs=require('node:fs'), path=require('node:path');
+const {spawnSync}=require('node:child_process');
+const cwd=path.resolve(__dirname,'..');
+const file=fs.readFileSync(path.join(cwd,'fancyss/scripts/ss_fss4_sync.sh'),'utf8');
+assert.doesNotMatch(file,/dbus (set|remove|save)|ss_node_subscribe\.sh|--insecure|ssconfig\.sh/);
+assert.match(file,/--config -/);assert.match(file,/ux_sync_authorized "\$id"/);
+assert.match(file,/fss4_workspace > "\$w\/reply"/);
+assert.ok(file.trimEnd().endsWith('}'));
+console.log('PASS native profile sync library and workspace dispatch boundary');
+if(process.platform==='linux'){
+const script=String.raw`set -eu
+umask 077
+FSS4_BR_SCRIPT_DIR="$PWD/fancyss/scripts"
+. "$FSS4_BR_SCRIPT_DIR/ss_fss4_sync.sh"
+. "$FSS4_BR_SCRIPT_DIR/ss_fss4_profiles.sh"
+. "$FSS4_BR_SCRIPT_DIR/ss_fss4_schedule.sh"
+w="$(mktemp -d)"
+trap 'rm -rf "$w"' EXIT
+root="$w"
+txn="$w"
+jq=jq
+schema=2
+edition=full
+profile_id=a1
+action=profile
+method=workspace.preview
+tok_hash=fixture
+boot_id=boot
+digest=request
+mkdir "$w/recovery" "$w/tmp" "$w/koolshare" "$w/koolshare/bin"
+printf '%s' '1' > "$w/db-ss_basic_enable"
+fss4_br_check_dir_path() { mkdir -p "$1"; }
+fss4_br_atomic_copy_json() { jq -c . "$2" > "$1"; }
+fss4_br_now_epoch() { printf 1800000000; }
+rt_sha() { sha256sum|cut -d' ' -f1; }
+rt_hash() { printf '%s' "$1" | rt_sha; }
+rt_value() { if [ -f "$w/db-$1" ]; then cat "$w/db-$1"; fi; }
+fss4_br_dbus_key_exists() { [ -f "$w/db-$1" ]; }
+ux_stage() { printf '%s=%s\n' "$1" "$2" >> "$w/changes"; }
+dbus() { [ "$1 $2" = 'list fss_node_' ] && cat "$w/rows"; }
+cru() { [ "$1" = l ] && cat "$w/jobs"; }
+deny() { if "$@"; then echo "unexpected acceptance $1"; exit 1; fi; }
+cat > "$w/profile-old" <<'EOF'
+{"id":"a1","version":1,"enabled":true,"url":"https://fixture.invalid/private-token","download":{"policy":"direct"},"schedule":{"native":true,"enabled":true,"type":"4","week":"7","day":"7","minute":"5","hour":"3","interval_unit":"1","interval_value":"1","custom_hours":""}}
+EOF
+ux_sync_job a1 "$w/profile-old" "$w/jobs"
+grep -q '^[*]/1 [*] [*] [*] [*] sleep 0; .*ux_sync_due a1$' "$w/jobs"
+for mutation in '.schedule.hour="2;bad"' '.schedule.minute="60"' '.schedule.week="8"' '.schedule.type="5"' '.schedule.interval_value="0"' '.schedule.native=false' '.id="b2"'; do
+    jq "$mutation" "$w/profile-old" > "$w/mutated"
+    deny ux_sync_job a1 "$w/mutated" "$w/bad"
+done
+sed -i 's/$/ #ssnodeprof_a1#/' "$w/jobs"
+ux_profile_cron_read "$w/profile-cron"
+h="$(rt_hash fixture)"
+deny ux_sync_authorized a1 "$h"
+printf '"%s"' "$h" > "$w/recovery/profile-a1-$h.ticket"
+ux_sync_authorized a1 "$h"
+deny ux_sync_authorized a1 "$h"
+deny ux_sync_authorized b2 "$h"
+printf '0 3 * * * true #ssnodeprof_a1#\n' >> "$w/jobs"
+deny ux_profile_cron_read "$w/live"
+REMOTE_ADDR=127.0.0.1 deny ux_sync_due a1
+deny ux_sync_due 'a1;bad'
+deny ux_sync_tick a1
+cat > "$w/koolshare/bin/curl-fancyss" <<'EOF'
+#!/bin/sh
+case "$*" in *private-token*) exit 2 ;; esac
+grep -q 'private-token' || exit 1
+while [ "$1" != --output ]; do shift; done
+echo 'feed' > "$2"
+echo fetch >> "$FIXTURE/downloads"
+printf 200
+EOF
+cat > "$w/koolshare/bin/sub-tool" <<'EOF'
+#!/bin/sh
+while [ "$1" != --output ]; do shift; done
+cp "$FIXTURE/nodes" "$2"
+EOF
+chmod +x "$w/koolshare/bin/"*
+export FIXTURE="$w"
+cat > "$w/good" <<'EOF'
+{"name":"A","type":"0","mode":"2","server":"example.invalid","port":"443","password":"YWJj","method":"aes-256-gcm","_profile_id":"a1","_source_scope":"profile_a1","_identity_primary":"aabbccdd","_identity_secondary":"01234567","_identity":"aabbccdd_01234567"}
+EOF
+: > "$w/rows"
+: > "$w/changes"
+: > "$w/nodes"
+deny ux_profile_sync a1
+jq '._profile_id="b2"' "$w/good" > "$w/nodes"
+deny ux_profile_sync a1
+cat "$w/good" "$w/good" > "$w/nodes"
+deny ux_profile_sync a1
+[ ! -s "$w/changes" ] && [ ! -f "$w/db-fss_node_order" ] || exit 1
+cp "$w/good" "$w/nodes"
+ux_profile_sync a1
+jq -e '.=={added:1,updated:0,removed:0,kept:0}' "$w/sync-summary" >/dev/null
+cp "$w/changes" "$w/previewed"
+: > "$w/changes"
+: > "$w/nodes"
+method=workspace.confirm
+digest=other
+deny ux_profile_sync a1
+digest=request
+ux_profile_sync a1
+cmp "$w/previewed" "$w/changes"
+deny ux_profile_sync a1
+[ "$(wc -l < "$w/downloads")" = 4 ]
+grep '^fss_node_1=' "$w/changes" > "$w/rows"
+cut -d= -f2- "$w/rows" > "$w/db-fss_node_1"
+jq -Re '@base64d|fromjson|.password=="abc" and ._source=="subscribe" and ._id=="1"' "$w/db-fss_node_1" >/dev/null
+printf 1 > "$w/db-fss_node_order"
+printf 2 > "$w/db-fss_node_next_id"
+method=workspace.preview
+: > "$w/changes"
+cp "$w/good" "$w/nodes"
+ux_profile_sync a1
+jq -e '.kept==1 and .added==0 and .updated==0' "$w/sync-summary" >/dev/null
+jq '._identity_secondary="01234568" | ._identity="aabbccdd_01234568" | .port="8443"' "$w/good" > "$w/nodes"
+printf 1 > "$w/db-fss_node_current"
+: > "$w/changes"
+deny ux_profile_sync a1
+[ ! -s "$w/changes" ]
+: > "$w/db-fss_node_current"
+ux_profile_sync a1
+jq -e '.updated==1 and .removed==0' "$w/sync-summary" >/dev/null
+echo 'PASS per-profile planned synchronization, clock guard, identity, failures, references and single-use binding'
+`;
+const r=spawnSync('/bin/sh',['-s'],{cwd,input:script,encoding:'utf8'});
+assert.equal(r.status,0,r.stderr||r.stdout||'profile sync failed');
+process.stdout.write(r.stdout);
+}

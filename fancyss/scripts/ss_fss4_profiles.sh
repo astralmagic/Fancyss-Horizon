@@ -1,8 +1,60 @@
 #!/bin/sh
 # Loaded under the workspace writer lock. Never pass an address, user-agent
-# or profile document in a process argument. This action has no sync path.
+# or profile document in a process argument.
+ux_profile_cron_read() {
+	local jobs="" id="$profile_id"
+	jobs="$(cru l 2>/dev/null)" || return 1
+	printf '%s\n' "$jobs" | awk -v id="$id" '
+		BEGIN { job=substr("ssnodeprof_" id,1,31) }
+		/#ssnodeupdate#/ {exit 1}
+		/ss_node_subscribe[.]sh|ss_fss4_sync[.]sh/ && !/#ssnodeprof_[A-Za-z0-9._-]+#/ {exit 1}
+		index($0,"#" job "#") {
+			if (++n != 1 || !sub("[ \t]*#" job "#[ \t]*$", "")) exit 1
+			for (i=1; i<=5; i++) if ($i !~ /^[0-9*,\/]+$/ || length($i)>90) exit 1
+			if ($6!="sleep" || $7!~/^[0-9]+;$/) exit 1
+			if (NF==11 && $8=="FSS_SUBSCRIBE_LOCK_WAIT=1" && $9=="/koolshare/scripts/ss_node_subscribe.sh" && $10=="3" && ("_" $11)==("_" id)) {}
+			else if (NF==12 && $8=="." && $9=="/koolshare/scripts/ss_fss4_sync.sh" && $10=="&&" && $11=="ux_sync_due" && ("_" $12)==("_" id)) {}
+			else exit 1
+			$1=$1
+			print
+		}
+	' > "$1"
+}
+
+ux_profile_schedule() {
+	local profile_id="$1" enabled="" ticket=""
+	if ! "$jq" -e '.schedule.enabled==true' "$w/profile-old" >/dev/null &&
+		{ [ "$2" = remove ] || ! "$jq" -e '.schedule.enabled==true' "$w/profile-next" >/dev/null; }; then
+		[ ! -s "$w/profile-cron" ]
+		return $?
+	fi
+	[ "${#profile_id}" -le 20 ] &&
+		"$jq" -e --arg id "$profile_id" 'all(.[];.id==$id or .id[:20]!=$id)' "$w/profile-index" >/dev/null || return 1
+	. "$FSS4_BR_SCRIPT_DIR/ss_fss4_schedule.sh" || return 1
+	cron_job="ssnodeprof_$profile_id"
+	cp "$w/profile-cron" "$w/schedule.before" && : > "$w/schedule.after" || return 1
+	[ "$2" != remove ] || return 0
+	"$jq" -e '.schedule.enabled' "$w/profile-next" >/dev/null || return 0
+	[ "$schema" = 2 ] && . "$FSS4_BR_SCRIPT_DIR/ss_fss4_sync.sh" || return 1
+	ux_sync_job "$profile_id" "$w/profile-next" "$w/sync-job" || return 1
+	# Authorize the precise administrator-confirmed document, never an
+	# arbitrary profile supplied through dbus. A ticket has no effect until
+	# both the saved bytes and the installed cron line match.
+	if [ "$method" = workspace.confirm ] && "$jq" -e '.enabled' "$w/profile-next" >/dev/null; then
+		ticket="$(rt_hash "$after")" && [ "${#ticket}" = 64 ] &&
+			printf '"%s"\n' "$ticket" > "$w/ticket" &&
+			fss4_br_atomic_copy_json "$txn/recovery/profile-$profile_id-$ticket.ticket" "$w/ticket" || return 1
+	fi
+	enabled="$(rt_value ss_basic_enable)" || return 1
+	case "$enabled" in
+	1) if "$jq" -e '.enabled' "$w/profile-next" >/dev/null; then cp "$w/sync-job" "$w/schedule.after" || return 1; fi ;;
+	0|"") ;;
+	*) return 1 ;;
+	esac
+}
+
 ux_profile_guard() {
-	local lock="" jobs="" job=""
+	local lock="" profile_id="$1"
 	# Probe the legacy writer without creating files during preview. On confirm,
 	# keep a shared lock until workspace exits. This also permits legacy_busy()
 	# to continue its shared, read-only probes during staging and compensation.
@@ -14,14 +66,7 @@ ux_profile_guard() {
 		"$FSS4_BR_FLOCK" -s -n 7 || return 1
 	fi
 	fss4_br_legacy_busy && return 1
-	# No cron mutation. Fail closed if a global job or the selected profile
-	# job exists, including a stale job no longer reflected in the profile.
-	jobs="$(cru l 2>/dev/null)" || return 1
-	job="$(printf 'ssnodeprof_%s' "$1" | cut -c1-31)" || return 1
-	printf '%s\n' "$jobs" | awk -v job="$job" '
-		/#ssnodeupdate#/ || index($0,"#" job "#") {exit 1}
-		/ss_node_subscribe[.]sh/ && !/#ssnodeprof_[A-Za-z0-9._-]+#/ {exit 1}
-	' || return 1
+	ux_profile_cron_read "$w/profile-cron"
 }
 
 ux_profile_build() {
@@ -40,6 +85,8 @@ ux_profile_build() {
 		def validate:
 			all(to_entries[]; .key as $k | .value |
 				if $k=="enabled" then type=="boolean"
+				elif $k=="schedule" then .=={enabled:false} or (type=="object" and .enabled==true and
+					keys==["custom_hours","day","enabled","hour","interval_unit","interval_value","minute","type","week"])
 				elif $k=="name" then safe and length<=80 and test("[^[:space:]]")
 				elif $k=="url" then url
 				elif $k=="subscribe_mode" then IN("1","2","3","5")
@@ -56,6 +103,7 @@ ux_profile_build() {
 			reduce ($f|to_entries[]) as $pair (.;
 				$pair.key as $k | $pair.value as $v |
 				if $k=="download_policy" then .download.policy=$v
+				elif $k=="schedule" then .schedule=(.schedule+$v+{native:true})
 				elif ($k|startswith("ua_")) then .ua[($k|ltrimstr("ua_"))]=$v
 				elif ($k|startswith("hy2_")) then .hy2[($k|ltrimstr("hy2_"))]=$v
 				elif ($k|IN("include","exclude")) then .filter[$k]=$v
@@ -69,7 +117,7 @@ ux_profile_build() {
 				schedule:{enabled:false,type:"1",week:"1",day:"7",hour:"3",minute:"5",
 					interval_value:"1",interval_unit:"2",custom_hours:""}}
 		end) | merge_patch($f) |
-		select(.!=$old and .id==$p.id and (.enabled|type=="boolean") and .schedule.enabled==false and
+		select(.!=$old and .id==$p.id and (.enabled|type=="boolean") and (.schedule.enabled==false or .schedule.native==true) and
 			(.url|url) and (.ua.mode!="custom" or (.ua.custom|ua)))
 	' "$input" > "$w/profile-next" 2>/dev/null
 }
@@ -109,7 +157,7 @@ ux_profile_prepare() {
 		(.before|digest) and (.stateBefore|digest) and (.fields|type=="object") and
 		(if .op=="add" then (.id|test("^[0-9a-f]{12}\\z")) and .before=="" and .stateBefore==""
 		elif .op=="edit" then .before!=""
-		elif .op=="remove" then .before!="" and .fields=={} else false end)
+		elif (.op|IN("remove","sync")) then .before!="" and .fields=={} else false end)
 	' "$input" >/dev/null 2>&1 || return 1
 	id="$("$jq" -er .params.id "$input")" && op="$("$jq" -er .params.op "$input")" &&
 		before="$("$jq" -er .params.before "$input")" && state_before="$("$jq" -er .params.stateBefore "$input")" || return 1
@@ -150,7 +198,7 @@ ux_profile_prepare() {
 		[ -n "$old" ] && [ "$(rt_hash "$old")" = "$before" ] || return 1
 		printf '%s' "$old" | "$jq" -Rjer '@base64d' > "$w/profile-old" 2>/dev/null &&
 			rt_valid_json "$w/profile-old" &&
-			"$jq" -e --arg id "$id" 'type=="object" and .version==1 and .id==$id and .schedule.enabled==false
+			"$jq" -e --arg id "$id" 'type=="object" and .version==1 and .id==$id and (.schedule.enabled|type=="boolean")
 				and (.url|type=="string" and length>0)' "$w/profile-old" >/dev/null 2>&1 || return 1
 		if [ -n "$state" ]; then
 			[ "$(rt_hash "$state")" = "$state_before" ] || return 1
@@ -161,6 +209,11 @@ ux_profile_prepare() {
 			[ -z "$state_before" ] || return 1
 			if fss4_br_dbus_key_exists "$state_key"; then return 1; fi
 		fi
+	fi
+	if [ "$op" = sync ]; then
+		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_sync.sh" || return 1
+		ux_profile_sync "$id"
+		return $?
 	fi
 	if [ "$op" = remove ]; then
 		next_ids="$(printf '%s' "$ids" | "$jq" -Rjer --arg id "$id" 'split(",")-[$id]|join(",")')" || return 1
@@ -186,6 +239,7 @@ ux_profile_prepare() {
 				last_error:"",last_url_hash:"",last_group:""}|tojson|@base64')" || return 1
 		fi
 	fi
+	ux_profile_schedule "$id" "$op" || return 1
 	if [ -z "$ids" ] || [ -z "$next_ids" ]; then
 		# Crossing between zero and one profile changes legacy migration
 		# semantics. Do not hide or reactivate an old list of subscriptions.

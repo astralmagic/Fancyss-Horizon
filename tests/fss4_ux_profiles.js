@@ -131,7 +131,35 @@ for(const other of [{url:''},{schedule:{enabled:true}},{schedule:{}},{version:2}
     saved.ss_subprof_a1=b64({...first,url:'https://changed.invalid/private-token'});
     click('核对档案');assert.equal(calls.length,0);assert.match(doc.body.textContent,/档案已变化/);
 }
-console.log('PASS #292 isolated profile editor, hidden credentials, stale reads and scheduled-profile guards');
+{
+    const {click,calls,check,doc,saved}=open();
+    assert.equal(doc.querySelector('a.ux-compat'),null);
+    click('立即同步');
+    const spec=calls[0];
+    assert.equal(spec.params.op,'sync');assert.equal(spec.params.id,'a1');
+    assert.equal(spec.params.before,sha(saved.ss_subprof_a1));
+    assert.deepEqual(Object.keys(spec.params.fields),[]);
+    assert.equal(spec.previewDetails({}),null);
+    assert.equal(spec.previewDetails({summary:{added:0,updated:1,removed:1,kept:0}}),null);
+    assert.match(spec.previewDetails({summary:{added:2,updated:1,removed:0,kept:3}}).textContent,/新增2 个.*更新1 个.*保留3 个/);
+    check();
+}
+{
+    const {click,calls,set,check}=open();
+    click('编辑档案');
+    set('schedule_enabled',true,'change');set('schedule_type','5','change');
+    set('schedule_custom_hours','2,24');click('核对档案');assert.equal(calls.length,0);
+    set('schedule_custom_hours','2,8');click('核对档案');
+    assert.equal(calls[0].params.fields.schedule.custom_hours,'2,8');
+    assert.equal(calls[0].params.fields.schedule.enabled,true);
+    check();
+}
+{
+    const {click,calls,set}=open({ss_subprof_a1:b64({...first,schedule:{enabled:true,type:'1',native:true}})});
+    click('编辑档案');set('schedule_enabled',false,'change');click('核对档案');
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0].params.fields)),{schedule:{enabled:false}});
+}
+console.log('PASS #292/#293 native profile preview, hidden credentials, stale reads and schedule guards');
 if(process.platform==='linux'){
     const script=String.raw`set -eu
 umask 077

@@ -163,7 +163,7 @@
 			var parsed = imp.parseSingleUriLine(uri);
 			if (!parsed || !parsed.ok || !parsed.node || text(parsed.node.type) !== t || !importOptions(parsed,uri)) return '';
 			if (t === '7') {
-				var oldRelay = tuicRelay(d.tuic_json), outRelay = tuicRelay(parsed.node.tuic_json);
+				var oldRelay = tuicRelay(d.tuic_json, true), outRelay = tuicRelay(parsed.node.tuic_json);
 				if (!oldRelay || !outRelay || Object.keys(oldRelay).some(function (key) {
 					return key === 'skip_cert_verify' ? !!oldRelay[key] !== !!outRelay[key] :
 						JSON.stringify(oldRelay[key]) !== JSON.stringify(outRelay[key]);
@@ -419,18 +419,47 @@
 		// redacted view model or store credentials in the shared draft/history.
 		var localTypes = ['4', '3', '0', '1', '5', '6', '7', '8', '9'];
 		function schemaTwo() { return text(u.fss().fss_data_schema) === '2'; }
+		// Match ux_legacy_projection byte for byte. Hash only in memory, never in the receipt UI.
+		var legacyField = /^ssconf_basic_[A-Za-z0-9_]+_([1-9][0-9]{0,8})$/;
+		u.state.legacyNodeProjection = function (ss, id) {
+			return Object.keys(ss).sort().map(function (k) {
+				var match = legacyField.exec(k);
+				return match && (!id || match[1] === id) && text(ss[k]) ? k + '=' + text(ss[k]) + '\n' : '';
+			}).join('');
+		};
+		function nextLocalId() {
+			if (!schemaTwo()) return text(Object.keys(u.db()).reduce(function (max, k) {
+				var match = legacyField.exec(k);
+				return match ? Math.max(max, Number(match[1])) : max;
+			}, 0) + 1);
+			var source = u.fss(), next = text(source.fss_node_next_id);
+			if (next && next !== '0') return next;
+			return text(text(source.fss_node_order).split(',').reduce(function (max, s) {
+				return Math.max(max, Number(s));
+			}, 0) + 1);
+		}
+		function localHash(id) {
+			return win.Fss4Dualstack.sha256Hex(schemaTwo() ? u.fss()['fss_node_' + id] || '' :
+				u.state.legacyNodeProjection(u.db(), id));
+		}
 		function secureWrite() {
 			return !!(u.state.profileTransportSecure && u.state.profileTransportSecure() === true);
 		}
-		function secureNotice() { return u.note('请通过 HTTPS 打开管理页，并为同一主机配置 WSS。','warn'); }
+		function secureNotice(prefix) {
+			return stack(u.note((prefix || '') + '修改凭据需要 HTTPS 和 WSS，或已核对的 SSH 转发。','warn'),
+				u.state.openSecureConnection ? btn('安全连接',u.state.openSecureConnection,'ghost sm') : null);
+		}
 		function localWrite() {
-			return !!(editor && u.state.nativeAction && win.Fss4Dualstack && schemaTwo());
+			var schema = text(u.fss().fss_data_schema || u.db().fss_data_schema);
+			return !!(editor && u.state.nativeAction && win.Fss4Dualstack &&
+				(schemaTwo() || schema === '1' || (!schema && !u.fss().fss_node_order)));
 		}
 		function supported(t) {
 			return localTypes.indexOf(text(t)) >= 0 && !(u.lite && editor.PROTOCOLS[t].fullOnly);
 		}
-		function tuicRelay(raw) {
+		function tuicRelay(raw, stored) {
 			try {
+				if (stored && !schemaTwo()) raw = imp.decodeBase64Utf8Once(raw);
 				var obj = JSON.parse(raw), relay = obj.relay;
 				if (Object.keys(obj).length !== 1 || !relay || !relay.server || !relay.uuid || !relay.password ||
 					Object.keys(relay).some(function (key) {
@@ -446,9 +475,9 @@
 			if (!localWrite()) return ['编辑组件不可用，请重新加载页面。'];
 			if (!valid(n) || n.uidFallback || savedNodes().indexOf(n) < 0)
 				return [n.capabilities.unsupportedInLite ? '此协议需要 Full 包。' : '节点身份待确认，请刷新节点库。'];
-			if (!supported(n.typeStr) || doc._b64_mode !== 'raw' || text(doc.xray_use_json) === '1' || doc.xray_xhttp_extra ||
+			if (!supported(n.typeStr) || (schemaTwo() ? doc._b64_mode !== 'raw' : doc._b64_mode || doc._uid || doc.uid) || text(doc.xray_use_json) === '1' || doc.xray_xhttp_extra ||
 				doc._dialer_proxy || doc._dialer_proxy_identity || doc._clash_dialer_proxy_raw || text(doc.v2ray_use_json) === '1' ||
-				(n.typeStr === '7' && !tuicRelay(doc.tuic_json)) || (doc.xray_prot && doc.xray_prot !== 'vless'))
+				(n.typeStr === '7' && !tuicRelay(doc.tuic_json, true)) || (doc.xray_prot && doc.xray_prot !== 'vless'))
 				return ['含暂不支持编辑的参数，可另建节点。','新增节点',u.state.newNode];
 			var single = [u.fss().fss_node_current,u.saved('ssconf_basic_node')].map(text).indexOf(id) >= 0;
 			var split = [u.saved('ss_basic_shunt_default_node'),u.saved('ss_basic_shunt_default_dialer_node')].map(text).indexOf(id) >= 0;
@@ -468,9 +497,8 @@
 			if (usages.length) return ['请先解除引用（' + usages.join('、') + '）','管理规则','rules'];
 			return null;
 		}
-		function editable(n) { return schemaTwo() && !editRestriction(n); }
+		function editable(n) { return !editRestriction(n); }
 		function editControl(n) {
-			if (!schemaTwo()) return u.compat('config',null,'在兼容管理中编辑 / 删除','sm ghost');
 			var reason = editRestriction(n);
 			if (!reason) return btn('编辑节点', function () { localEditor(n); }, 'sm primary');
 			var action = reason[2];
@@ -481,15 +509,14 @@
 		}
 		function removeControl(n) {
 			if (!editable(n)) return null;
-			var id = text(n.locator), hash = win.Fss4Dualstack.sha256Hex;
-			var before = hash(u.fss()['fss_node_' + id] || '');
+			var id = text(n.locator), before = localHash(id);
 			return btn('删除节点',function () {
 				var raw = u.fss(), all = savedNodes();
 				function blocked(reason) { u.modal('暂不能删除',u.note(reason,'warn'),[u.cancel()]); }
 				if (u.items().length) return blocked('请先处理未保存的改动。');
 				if (all.length < 2) return blocked('请先保留一个可用节点。');
-				if (!editable(n) || !n.identity || !n.uid || hash(raw['fss_node_' + id] || '') !== before ||
-					text(raw.fss_node_order) !== all.map(function (item) { return item.locator; }).join(',') ||
+				if (!editable(n) || !n.identity || !n.uid || localHash(id) !== before ||
+					(schemaTwo() && text(raw.fss_node_order) !== all.map(function (item) { return item.locator; }).join(',')) ||
 					all.some(function (item) { return item !== n && (item.uid === n.uid || item.identity === n.identity ||
 						item.dialerProxyIdentity === n.identity); }))
 					return blocked('请同步节点列表并核对引用。');
@@ -500,11 +527,9 @@
 			},'ghost sm');
 		}
 		function addControl() {
-			return schemaTwo() ? btn('新增节点', u.state.newNode, 'primary sm') :
-				u.compat('nodes', null, '新增 / 管理节点', 'primary sm');
+			return btn('新增节点', u.state.newNode, 'primary sm');
 		}
 		u.state.newNode = function () {
-			if (!schemaTwo()) return u.go('config');
 			if (!localWrite()) return u.modal('无法新增节点',u.note('编辑组件不可用，请重新加载页面。','warn'),[u.cancel()]);
 			localEditor(null);
 		};
@@ -525,14 +550,11 @@
 		}
 		function localEditor(n, imported, batch) {
 			if (!n && !secureWrite()) return u.modal('新增节点需要加密连接',secureNotice(),[u.cancel()]);
-			var source = u.fss(), id = n ? text(n.locator) : text(source.fss_node_next_id);
-			if (!id || id === '0') id = text(text(source.fss_node_order).split(',').reduce(function (max, s) {
-				return Math.max(max, Number(s));
-			}, 0) + 1);
-			if (!localWrite() || !/^[1-9][0-9]{0,8}$/.test(id) || (n ? !editable(n) : own(source, 'fss_node_' + id))) {
+			var id = n ? text(n.locator) : nextLocalId();
+			if (!localWrite() || !/^[1-9][0-9]{0,8}$/.test(id) || (n ? !editable(n) : own(u.fss(), 'fss_node_' + id))) {
 				return u.toast('节点列表已变化，请同步配置。');
 			}
-			var before = n ? win.Fss4Dualstack.sha256Hex(source['fss_node_' + id]) : '';
+			var before = n ? localHash(id) : '';
 			var fields = editor.TABLE_ONLY_FIELDS.concat(editor.SYNONYM_FIELDS).filter(function (f) {
 				return /^(mode|name|server|port|method|password|ss_obfs|ss_obfs_host|(?:xray|trojan|hy2|anytls|rss|v2ray|naive)_.+)$/.test(f.canonical) &&
 					!/^(xray|v2ray)_(use_json|json|show)$/.test(f.canonical);
@@ -549,7 +571,7 @@
 				if (!supported(type) || !(n ? store.openEdit({uid:n.uid,locator:n.locator}) : store.openAdd(Number(type))).ok)
 					return u.toast('无法编辑此节点。');
 				if (type === '7') {
-					relay = n || imported ? tuicRelay((n ? n._doc : imported).tuic_json) : {server:''};
+					relay = n || imported ? tuicRelay((n ? n._doc : imported).tuic_json, !!n) : {server:''};
 					if (!relay) return rejectImport();
 					if (imported) {
 						changed.tuic_uuid = relay.uuid;
@@ -626,7 +648,7 @@
 			function uuidFormat(value) { return /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value || ''); }
 			function draw() {
 				var vm = store.getViewModel(), controls = [];
-				if (!secureWrite()) controls.push(u.note('修改凭据需要同一主机的 HTTPS 和 WSS 连接。','warn'));
+				if (!secureWrite()) controls.push(secureNotice());
 				if (!n && !imported) controls.push(u.field('协议', u.select(localTypes.filter(supported).map(function (t) {
 					return [t, editor.PROTOCOLS[t].shortName];
 				}), type, function (v) {
@@ -675,7 +697,7 @@
 				if (invalid) return error(invalid);
 				var validation = store.validate(), vm = store.getViewModel();
 				if (validation.errors.length) return error(validation.errors[0].message);
-				if (n && (!editable(n) || win.Fss4Dualstack.sha256Hex(u.fss()['fss_node_' + id] || '') !== before))
+				if (n ? !editable(n) || localHash(id) !== before : id !== nextLocalId())
 					return error('节点已变化，请同步后重试。');
 				fields.forEach(function (fd) {
 					var k = fd.canonical;
@@ -803,13 +825,14 @@
 				win.Fss4Dualstack && imp && win.crypto && win.crypto.getRandomValues);
 		}
 		function profileEditable(p) {
-			if (!profileReady() || p.schedule_enabled || p.isLocalImport || !/^[A-Za-z0-9_]{1,32}$/.test(p.id) ||
+			if (!profileReady() || p.isLocalImport || !/^[A-Za-z0-9_]{1,32}$/.test(p.id) ||
 				p.id === 'ids' || /_state$/.test(p.id)) return false;
 			var snap = profileRead.kv;
 			if (text(snap.ss_subprof_ids).split(',').indexOf(p.id) < 0) return false;
 			try {
 				var obj = JSON.parse(imp.decodeBase64Utf8Once(snap['ss_subprof_' + p.id]));
-				return obj.version === 1 && obj.id === p.id && obj.schedule && obj.schedule.enabled === false;
+				return obj.version === 1 && obj.id === p.id && obj.schedule && (obj.schedule.enabled === false ||
+					(obj.schedule.enabled === true && /^[1-5]$/.test(obj.schedule.type) && p.id.length <= 20));
 			} catch (_) { return false; }
 		}
 		function profileId() {
@@ -830,9 +853,19 @@
 				if (!profileReady() || raw !== profileRead.kv || version !== profileRead.version ||
 						(raw[key] ? hash(raw[key]) : '') !== before || (raw[key + '_state'] ? hash(raw[key + '_state']) : '') !== stateBefore)
 					return u.modal('档案已变化',u.note('请刷新后重新核对。','warn'),[u.cancel()]);
-				u.state.nativeAction({action:'profile',params:{op:op,id:id,before:before,stateBefore:stateBefore,fields:fields},
-					profileKv:raw,title:title,details:box(lines),label:label,onSuccess:readProfiles});
+				var spec = {action:'profile',params:{op:op,id:id,before:before,stateBefore:stateBefore,fields:fields},
+					profileKv:raw,title:title,details:box(lines),label:label,onSuccess:readProfiles};
+				if (op === 'sync') spec.previewDetails = function (r) {
+					var s = r.summary;
+					if (!s || s.removed !== 0 || ['added','updated','kept'].some(function (key) {
+						return typeof s[key] !== 'number' || !(s[key] >= 0 && s[key] <= 512 && Math.floor(s[key]) === s[key]);
+					})) return null;
+					return box(lines.concat([u.line('新增',s.added + ' 个'),u.line('更新',s.updated + ' 个'),
+						u.line('保留',s.kept + ' 个'),u.note('保留订阅中已消失的节点。运行出口不变。')]));
+				};
+				u.state.nativeAction(spec);
 			}
+			if (op === 'sync') return send({},'核对订阅变更','确认同步',[u.line('档案',p.name)]);
 			if (op === 'remove') {
 				if (count || text(u.fss().fss_data_schema) !== '2')
 					return u.modal('暂不能删除',u.note(count ? '档案仍绑定节点，请先停用。' : '无法核对节点归属，请先停用。','warn'),[u.cancel()]);
@@ -876,6 +909,32 @@
 			var custom = input('ua_custom','自定义 UA',true);
 			function updateUa() { preset.hidden = fieldValue('ua_mode') !== 'fixed'; custom.hidden = fieldValue('ua_mode') !== 'custom'; }
 			updateUa();
+			var s = {enabled:false,type:'1',week:'1',day:'7',hour:'3',minute:'5',interval_unit:'2',interval_value:'1',custom_hours:''};
+			if (p) Object.keys(s).forEach(function (k) { if (p['schedule_' + k] != null) s[k] = p['schedule_' + k]; });
+			var original = JSON.stringify(s), clocks = {}, group;
+			function visibility() {
+				var interval = s.type === '4';
+				group.hidden = !s.enabled;
+				clocks.week.hidden = s.type !== '2';
+				clocks.day.hidden = s.type !== '3';
+				clocks.interval_unit.hidden = clocks.interval_value.hidden = !interval;
+				clocks.hour.hidden = s.type === '5' || (interval && s.interval_unit !== '3');
+				clocks.minute.hidden = interval && s.interval_unit === '1';
+				clocks.custom_hours.hidden = s.type !== '5';
+			}
+			function clock(k,label,options) {
+				var attrs = attr('schedule_' + k);
+				function change(value) { s[k] = value; visibility(); }
+				attrs.oninput = function (e) { change(e.target.value); };
+				return clocks[k] = u.field(label,options ? u.select(options,s[k],change,attrs) : u.input(s[k],change,attrs));
+			}
+			group = stack(clock('type','频率',[['1','每天'],['2','每周'],['3','每月'],['4','按间隔'],['5','指定小时']]),
+				clock('week','星期',[['1','周一'],['2','周二'],['3','周三'],['4','周四'],['5','周五'],['6','周六'],['7','周日']]),
+				clock('day','日期 (1–31)'),clock('interval_value','间隔'),
+				clock('interval_unit','单位',[['1','分钟'],['2','小时'],['3','天']]),clock('custom_hours','指定小时 (如 3,8,12)'),
+				clock('hour','小时 (0–23)'),clock('minute','分钟 (0–59)'));
+			visibility();
+			var migrate = p && p.schedule_enabled && JSON.parse(imp.decodeBase64Utf8Once(raw[key])).schedule.native !== true;
 			function review() {
 				var fields = Object.assign({},changes), mode = fieldValue('ua_mode');
 				function invalid(s) { errors.textContent = s; }
@@ -894,16 +953,34 @@
 				if (['name','include','exclude'].some(function (k) { return own(fields,k) &&
 					(fields[k].length > 300 || /[\x00-\x1f\x7f]|:\/\/|(?:token|password|authorization|cookie)=/i.test(fields[k])); }))
 					return invalid('请检查名称和过滤条件，不能包含链接或凭据。');
+				if (migrate || original !== JSON.stringify(s)) {
+					if (s.enabled) {
+						if (id.length > 20 || text(u.fss().fss_data_schema) !== '2' || !/^https:/.test(fields.url || displayUrl(p)))
+							return invalid('定时同步需要新版节点库和 HTTPS 订阅。');
+						if (!sub.computeNextRun(s).scheduled || !/^(0|[1-9]\d?)$/.test(s.minute) || Number(s.minute) > 59 ||
+							!/^(0|[1-9]\d?)$/.test(s.hour) || Number(s.hour) > 23 || !/^([1-9]|[12]\d|3[01])$/.test(s.day) ||
+							!/^[1-7]$/.test(s.week) || !/^[1-9]\d?$/.test(s.interval_value) ||
+							Number(s.interval_value) > [0,59,23,30][s.interval_unit] ||
+							(s.type === '5' && (!s.custom_hours || s.custom_hours.split(',').some(function (v,i,all) {
+								return !/^(0|[1-9]|1\d|2[0-3])$/.test(v) || all.indexOf(v) !== i;
+							})))) return invalid('请检查更新频率和时间。');
+					}
+					fields.schedule = s.enabled ? Object.assign({},s,{custom_hours:s.type === '5' ? s.custom_hours : ''}) : {enabled:false};
+				}
 				if (!Object.keys(fields).length) return invalid('没有改动。');
 				var lines = [u.line('档案',fields.name || p.name),u.line('编号',id),
 					u.line('状态',fieldValue('enabled') ? '已启用' : '停用'),u.line('订阅链接',fields.url ? (p ? '替换' : '新增') : '保持原值')];
 				if (p) lines.push(u.line('保留节点',count + ' 个'));
+				if (fields.schedule || s.enabled) {
+					lines.push(u.line('定时更新',!s.enabled ? '已关闭' : !fieldValue('enabled') ? '档案停用时暂停' : sub.computeNextRun(s).summary));
+					if (s.enabled) lines.push(u.note('启用后自动同步，保留旧节点，不重启服务。'));
+				}
 				if (fields.url && /^http:/.test(fields.url)) lines.push(u.note('HTTP 链接传输时不加密。','warn'));
 				if (p && fields.url) lines.push(u.note('替换链接会重置该档案的同步记录。','warn'));
 				send(fields,p ? '确认修改订阅' : '确认新增订阅','仅保存',lines);
 			}
 			u.modal(p ? '编辑订阅档案' : '新增订阅档案',stack(
-				!secure ? u.note('修改订阅链接或自定义 UA 需要同一主机的 HTTPS 和 WSS 连接。','warn') : null,
+				!secure ? secureNotice() : null,
 				u.toggle('启用档案',fieldValue('enabled'),function (on) { set('enabled',on); },attr('enabled')),
 				input('name','档案名称'),p && ssLinksBound(p) ? quiet('ssLinks 账号绑定链接') : input('url','订阅链接',true),
 				choose('download_policy','下载方式',[['auto','自动'],['direct','直连'],['proxy','未命中出口']]),
@@ -913,6 +990,7 @@
 				el('details',{},el('summary',{},'HY2 参数'),stack(input('hy2_up','上行速率 (Mbps)'),input('hy2_dl','下行速率 (Mbps)'),
 					choose('hy2_tfo_switch','TCP 快速打开',[['0','关闭'],['1','开启'],['2','跟随订阅']]),
 					choose('hy2_cg_opt','拥塞控制',[['bbr','BBR'],['reno','Reno'],['brutal','Brutal'],['force-brutal','Force Brutal']]))),
+				u.toggle('定时更新',s.enabled,function (value) { s.enabled = value; visibility(); },attr('schedule_enabled')),group,
 				errors),[u.cancel(),btn('核对档案',review,'primary')]);
 		}
 		function subscriptions() {
@@ -921,8 +999,7 @@
 			return stack(
 				u.top('订阅档案', '', u.tools(
 					btn(profileRead.status === 'loading' ? '读取中…' : '刷新档案', readProfiles, 'sm ghost', {disabled: profileRead.status === 'loading'}),
-					profileReady() ? btn('新增档案',function () { profileAction(null,0,'add'); },'primary sm') : null,
-					u.compat('profiles', 'open_subscription_manager', '同步与计划', 'ghost sm'))),
+					profileReady() ? btn('新增档案',function () { profileAction(null,0,'add'); },'primary sm') : null)),
 				profileRead.status === 'loading' && !list.length ? u.note('正在读取已保存的订阅档案…') : null,
 				profileRead.status === 'error' ? row(u.note('档案读取失败。', 'warn'), btn('重试', readProfiles, 'sm')) : null,
 				profileRead.status === 'ready' && !profileRead.validIndex ? u.note('档案编号与列表不一致，已暂停修改。','warn') : null,
@@ -935,7 +1012,10 @@
 						quiet((displayUrl(p) || '未设置链接') + ' · ' + count + ' 个节点'),
 						u.line('最近同步', p.last_error_ts > p.last_ok_ts ? '失败 · ' + timestamp(p.last_error_ts) : timestamp(p.last_ok_ts)),
 						u.line('定时更新', scheduleInfo(p)),
-						profileEditable(p) ? u.tools(btn('编辑档案',function () { profileAction(p,count,'edit'); },'ghost sm'),
+						profileEditable(p) ? u.tools(
+							p.enabled ? (text(u.fss().fss_data_schema) === '2' && /^https:/.test(displayUrl(p)) ?
+								btn('立即同步',function () { profileAction(p,count,'sync'); },'primary sm') : quiet('同步需要新版节点库和 HTTPS 订阅')) : null,
+							btn('编辑档案',function () { profileAction(p,count,'edit'); },'ghost sm'),
 							count || text(u.fss().fss_data_schema) !== '2' ?
 								quiet(count ? '仍有绑定节点，可在编辑中停用' : '无法核对节点归属') :
 								btn('删除档案',function () { profileAction(p,count,'remove'); },'ghost sm')) :
@@ -1095,7 +1175,7 @@
 				importNotice(),
 				quiet('可导入 ' + counts.added + ' · 重复 ' + counts.duplicate + ' · 跳过 ' + counts.skipped + ' · 不兼容 ' +
 					counts.incompatible + ' · 待修复 ' + counts.needsFix + ' · 失败 ' + counts.failed), preview),
-				[u.cancel(), result.rows.some(function (entry) { return entry.classification === 'added' && (!schemaTwo() || (localWrite() && !supported(entry.protocolType))); }) ?
+				[u.cancel(), result.rows.some(function (entry) { return entry.classification === 'added' && localWrite() && !supported(entry.protocolType); }) ?
 					u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '其他协议导入', 'ghost') : null]);
 		}
 		function ssLinksBound(p) {
@@ -1120,7 +1200,8 @@
 			return ctx === importState && ctx.tab === 'account' && u.route() === 'imports';
 		}
 		function ssLinksSecure() {
-			return win.isSecureContext === true && win.location.protocol === 'https:' && win.fetch && win.AbortController &&
+			return win.isSecureContext === true && (win.location.protocol === 'https:' ||
+				(win.location.origin === 'http://127.0.0.1:18080' && secureWrite())) && win.fetch && win.AbortController &&
 				win.Fss4Dualstack && win.crypto && win.crypto.getRandomValues;
 		}
 		function profileSecure() {
@@ -1272,9 +1353,8 @@
 				btn('登录 ssLinks',confirm,'primary',wired('submit_sslinks_login')));
 		}
 		function importNotice() {
-			if (!schemaTwo()) return null;
 			if (!localWrite()) return u.note('仅可本地预检，编辑组件不可用。','warn');
-			return secureWrite() ? null : u.note('仅可本地预检，保存节点需要同一主机的 HTTPS 和 WSS 连接。','warn');
+			return secureWrite() ? null : secureNotice('仅可本地预检。');
 		}
 		function imports() {
 			if (!importState) {
@@ -1297,8 +1377,7 @@
 				}), ctx.tab !== 'account' ? importNotice() : null, input,
 				ctx.tab !== 'account' ? tools(btn(ctx.lastId ? '继续导入' : '检查链接 / 文件', function () { parseImport(ctx); }, 'primary', {disabled: ctx.busy}),
 					ctx.lastId ? u.link('查看新节点', 'config', {node:text(ctx.lastId)}) : null,
-					ctx.text ? btn('清空', function () { newImport(ctx.tab); u.render(); }, 'link') : null,
-					!schemaTwo() ? u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '在兼容管理中导入', 'ghost') : null) : null);
+					ctx.text ? btn('清空', function () { newImport(ctx.tab); u.render(); }, 'link') : null) : null);
 		}
 		function speedSchedule(locked) {
 			var enabled=text(u.saved('ss_basic_lt_cru_opts'))==='1', interval=text(u.saved('ss_basic_lt_cru_time'));

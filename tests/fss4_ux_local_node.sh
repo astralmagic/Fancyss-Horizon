@@ -64,6 +64,31 @@ for record in '{"type":"0","server":"test.invalid","port":"443","method":"aes-25
 	printf '%s' "$record" > "$w/protocol"
 	jq --slurpfile p "$w/protocol" '.params.fields=($p[0]+{mode:"2",name:"fixture"})' "$w/add" > "$input"
 	ux_local_prepare
+	# All supported legacy records use the same canonical input as schema 2.
+	# Only declared base64 fields change representation on disk.
+	(
+		schema=1
+		node_id=1
+		action=localNode
+		dbus() { [ "$1" = list ] && [ "$2" = ssconf_basic_ ]; }
+		ux_stage() {
+			case "$1" in fss_node_catalog_ts|fss_node_config_ts) ;; *) ux_legacy_key "$1" || exit 1 ;; esac
+			printf '%s' "$2" > "$w/legacy-$1"
+		}
+		jq '.schema=1' "$input" > "$w/legacy-input"
+		input="$w/legacy-input"
+		ux_local_prepare
+		case "$(cat "$w/legacy-ssconf_basic_type_1")" in
+		0|1) [ "$(cat "$w/legacy-ssconf_basic_password_1")" = Zml4dHVyZQ== ] ;;
+		3) [ "$(cat "$w/legacy-ssconf_basic_v2ray_uuid_1")" = 32670453-c6ed-4028-8389-4194126a5118 ] ;;
+		5) [ "$(cat "$w/legacy-ssconf_basic_trojan_uuid_1")" = fixture ] ;;
+		6) [ "$(cat "$w/legacy-ssconf_basic_naive_pass_1")" = Zml4dHVyZQ== ] ;;
+		7) jq -Re '@base64d|fromjson|.relay.password=="fixture" and .relay.alpn==["h3"]' "$w/legacy-ssconf_basic_tuic_json_1" >/dev/null ;;
+		8) [ "$(cat "$w/legacy-ssconf_basic_hy2_pass_1")" = fixture ] ;;
+		9) [ "$(cat "$w/legacy-ssconf_basic_anytls_pass_1")" = fixture ] ;;
+		*) exit 1 ;;
+		esac
+	)
 	if jq -e '.params.fields.type=="7"' "$input" >/dev/null; then
 		jq -Re '@base64d|fromjson|.tuic_password==null and (.tuic_json|fromjson|.relay.alpn==["h3"] and .relay.password=="fixture")' "$w/next-fss_node_1" >/dev/null
 		jq '.params.fields.tuic_json="{}"' "$input" > "$w/altered"
@@ -153,3 +178,122 @@ jq -Rr '@base64d|fromjson|._dialer_proxy="1"|tojson|@base64' "$w/db-fss_node_2" 
 cp "$w/changed" "$w/db-fss_node_2"
 reject_remove dialer
 echo "PASS removal preview order, inventory, UID and inactive reference guards"
+
+# Schema 1 uses one numbered key per field, never a node blob. Keep a
+# separate inventory to exercise creation, recovery and stale rebinding.
+schema=1
+action=localNode
+node_id=1
+rt_sha() { sha256sum | awk '{print $1}'; }
+dbus() {
+	[ "$1" = list ] && [ "$2" = ssconf_basic_ ] || return 1
+	cat "$w/legacy-live"
+}
+ux_stage() {
+	case "$1" in fss_node_catalog_ts|fss_node_config_ts) ;; *) ux_legacy_key "$1" || exit 1 ;; esac
+	printf '%s' "$2" > "$w/next-$1"
+}
+legacy_reject() {
+	rm -f "$w"/next-*
+	if [ "$action" = removeNode ]; then
+		if ux_local_remove_prepare; then echo "accepted legacy removal: $1" >&2; exit 1; fi
+	else
+		if ux_local_prepare; then echo "accepted legacy mutation: $1" >&2; exit 1; fi
+	fi
+	[ ! -f "$w/next-fss_node_catalog_ts" ]
+}
+legacy_hash() {
+	ux_legacy_projection > "$w/legacy-all"
+	awk -F= -v id="$node_id" '$1 ~ ("_" id "$")' "$w/legacy-all" | rt_sha
+}
+legacy_commit() {
+	for f in "$w"/next-ssconf_basic_*; do
+		printf '%s=%s\n' "${f##*/next-}" "$(cat "$f")" >> "$w/legacy-live"
+	done
+	rm -f "$w"/next-*
+}
+for key in ssconf_basic_node ssconf_basic_name_2 ssconf_basic_name_01 ssconf_basic_name_1_1 \
+	ssconf_basic_group_1 ssconf_basic__profile_id_1 ssconf_basic_xray_json_1 fss_node_1; do
+	if ux_legacy_key "$key"; then echo "unsafe legacy field: $key" >&2; exit 1; fi
+done
+ux_legacy_key ssconf_basic__identity_1
+rm -f "$w"/next-*
+: > "$w/legacy-live"
+: > "$w/db-fss_node_current"
+: > "$w/db-ss_basic_enable"
+jq '.schema=1' "$w/add" > "$input"
+ux_local_prepare
+[ "$(cat "$w/next-ssconf_basic_name_1")" = Example ]
+[ "$(cat "$w/next-ssconf_basic_xray_network_security_alpn_h3_1")" = 1 ]
+[ "$(cat "$w/next-ssconf_basic_xray_xhttp_mode_1")" = stream-one ]
+[ "$(cat "$w/next-ssconf_basic_xray_prot_1")" = vless ]
+[ -s "$w/next-ssconf_basic__identity_1" ]
+[ ! -f "$w/next-fss_node_1" ] && [ ! -f "$w/next-ssconf_basic_node" ]
+[ ! -f "$w/next-ssconf_basic__schema_1" ]
+legacy_commit
+legacy_reject occupied
+node_id=2
+jq '.schema=1|.params.id="2"' "$w/add" > "$input"
+legacy_reject duplicate
+jq '.schema=1|.params.id="2"|.params.fields={type:"0",mode:"2",name:"Two",server:"another.invalid",port:"443",
+	method:"aes-256-gcm",password:"sample=",ss_obfs:"http",ss_obfs_host:"host.invalid"}' "$w/add" > "$input"
+ux_local_prepare
+[ "$(cat "$w/next-ssconf_basic_password_2")" = "c2FtcGxlPQ==" ]
+identity="$(cat "$w/next-ssconf_basic__identity_2")"
+legacy_commit
+cp "$w/legacy-live" "$w/legacy-pair"
+hash="$(legacy_hash)"
+jq --arg hash "$hash" '.schema=1|.params.id="2"|.params.before=$hash|.params.fields={type:"0",name:"Edited",ss_obfs_host:""}' \
+	"$w/add" > "$w/legacy-edit"
+cp "$w/legacy-edit" "$input"
+ux_local_prepare
+[ "$(cat "$w/next-ssconf_basic_password_2")" = "c2FtcGxlPQ==" ]
+[ "$(cat "$w/next-ssconf_basic_name_2")" = Edited ]
+[ "$(cat "$w/next-ssconf_basic__identity_2")" != "$identity" ]
+[ -f "$w/next-ssconf_basic_ss_obfs_host_2" ] && [ ! -s "$w/next-ssconf_basic_ss_obfs_host_2" ]
+printf 2 > "$w/db-ssconf_basic_node"
+legacy_reject active
+printf 1 > "$w/db-ssconf_basic_node"
+printf '%s' "$identity" > "$w/db-ss_basic_shunt_default_node_identity"
+legacy_reject identity
+: > "$w/db-ss_basic_shunt_default_node_identity"
+jq -nr '[{ipv6_dialer_node_id:"2"}]|tojson|@base64' > "$w/db-ss_basic_shunt_rules"
+legacy_reject shunt
+: > "$w/db-ss_basic_shunt_rules"
+printf '%s\n' 'ssconf_basic__dialer_proxy_1=2' >> "$w/legacy-live"
+legacy_reject chain
+sed 's/^ssconf_basic_name_2=.*/ssconf_basic_name_2=Changed/' "$w/legacy-pair" > "$w/legacy-live"
+legacy_reject stale
+printf '%s\n' 'ssconf_basic_ping_2=200' >> "$w/legacy-live"
+printf '%s\n' '[{"key":"ssconf_basic_name_2","before":"Two","exists":true},{"key":"ssconf_basic_ping_2","before":"","exists":false}]' > "$w/image"
+ux_legacy_projection recover > "$w/legacy-recovered"
+LC_ALL=C sort -t= -k1,1 "$w/legacy-pair" > "$w/legacy-sorted"
+cmp "$w/legacy-recovered" "$w/legacy-sorted"
+cp "$w/legacy-pair" "$w/legacy-live"
+printf '%s\n' 'ssconf_basic_group_2=Subscription' >> "$w/legacy-live"
+jq --arg hash "$(legacy_hash)" '.params.before=$hash' "$w/legacy-edit" > "$input"
+legacy_reject subscription
+sed '/^ssconf_basic__identity_2=/d' "$w/legacy-pair" > "$w/legacy-live"
+jq --arg hash "$(legacy_hash)" '.params.before=$hash' "$w/legacy-edit" > "$input"
+legacy_reject anonymous
+cp "$w/legacy-pair" "$w/legacy-live"
+action=removeNode
+printf 1 > "$w/db-ss_basic_enable"
+jq -n --arg hash "$hash" --arg ident "$identity" '{action:"removeNode",schema:1,
+	params:{id:"2",before:$hash,identity:$ident,uid:("local:"+$ident)}}' > "$w/legacy-remove"
+jq '.params.uid="local:wrong"' "$w/legacy-remove" > "$input"
+legacy_reject uid
+cp "$w/legacy-remove" "$input"
+printf '%s\n' 'ssconf_basic_ping_2=' >> "$w/legacy-live"
+legacy_reject empty_key
+cp "$w/legacy-pair" "$w/legacy-live"
+printf 2 > "$w/db-ss_failover_s4_3"
+legacy_reject backup
+: > "$w/db-ss_failover_s4_3"
+ux_local_remove_prepare
+[ ! -f "$w/next-ssconf_basic_name_1" ]
+while IFS='=' read -r key rest; do
+	case "$key" in *_2) [ -f "$w/next-$key" ] && [ ! -s "$w/next-$key" ] ;; esac
+done < "$w/legacy-live"
+[ -s "$w/next-fss_node_catalog_ts" ] && [ -s "$w/next-fss_node_config_ts" ]
+echo "PASS legacy local node creation, scoped field writes, credential preservation, recovery and removal guards"

@@ -243,15 +243,61 @@
             return win.Fss4Transport.createRouterTransport(Object.assign({}, win.FSS4_REAL_DNS_TRANSPORT_OPTS || {},
                 {wsTimeoutMs:120000}));
         }
+        var localUntil=0, checkGeneration=0;
+        function tunnelPage() {
+            var options=win.FSS4_REAL_DNS_TRANSPORT_OPTS || {};
+            return !!(win.location && win.location.origin==='http://127.0.0.1:18080' && win.isSecureContext===true &&
+                !options.wsFactory && !options.WebSocket && !options.httpPost && !options.wsUrl &&
+                !options.allowCustomOrigin && !options.apiUrl);
+        }
+        state.openSecureConnection=function(){
+            var generation=++checkGeneration, local=tunnelPage();
+            function cancel(){if (generation===checkGeneration) ++checkGeneration;}
+            function test() {
+                if (!tunnelPage() || generation!==checkGeneration || !win.crypto || !win.crypto.getRandomValues ||
+                    !win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return;
+                var c=routeClient(), id=requestId('LT');
+                function result(ok){
+                    c.close();
+                    if (generation!==checkGeneration) return;
+                    localUntil=ok && tunnelPage() ? Date.now()+600000 : 0;
+                    u.close();u.render();
+                    u.toast(localUntil?'本地转发已核对，可在 10 分钟内提交凭据。':'连接核对失败，请检查两条 SSH 转发和登录状态。');
+                }
+                u.modal('核对本地转发',u.note('正在核对路由器会话…'),[u.cancel()],cancel);
+                return c.tunnelCheck(id).then(function(r){result(r && r.requestId===id && r.loopback===true && r.writes===0);},
+                    function(){result(false);});
+            }
+            if (local && localUntil>Date.now()) return u.modal('已核对本地转发',u.note('请保持 SSH 连接，使用完毕后关闭终端。'),
+                [u.cancel(),u.btn('停止提交凭据',function(){localUntil=0;u.close();u.render();})]);
+            var host=win.location && win.location.hostname, port=win.location && win.location.port;
+            if (local || !/^[0-9a-zA-Z.-]+$/.test(host||'')) host='ROUTER';
+            if (local || win.location.protocol!=='http:' || !/^[1-9][0-9]{0,4}$/.test(port||'')) port='80';
+            var command='ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:'+port+
+                ' -L 127.0.0.1:18083:127.0.0.1:803 -p SSH_PORT USER@'+host;
+            var instructions=local ? u.note('请确认两个本机端口均由你启动的同一条 SSH 连接转发至此路由器。浏览器只能核对路由器会话和回环地址。','warn') :
+                u.stack(u.note('使用同主机 HTTPS 和 WSS，或在已启用局域网 SSH 的设备上转发两个端口。'),
+                    u.el('code',{style:'display:block;white-space:pre-wrap;overflow-wrap:anywhere'},command),
+                    u.note('替换 SSH_PORT、USER 和路由器地址，并核对 HTTP 管理端口。确认 SSH 主机指纹后保持终端打开。'),
+                    u.el('div',{},'在本机打开 http://127.0.0.1:18080/Module_shadowsocks.asp ，登录后进入「使用帮助 → 安全连接」。'));
+            u.modal('安全连接',instructions,[u.cancel(),local?u.btn('已建立隧道，核对连接',test,'primary'):null]);
+        };
         state.profileTransportSecure=function() {
             var opts=win.FSS4_REAL_DNS_TRANSPORT_OPTS || {};
+            if (tunnelPage()) return localUntil>Date.now();
             if (!win.location || win.location.protocol!=='https:' || !win.location.hostname ||
-                typeof opts.wsUrl!=='string' || !/^wss:\/\//i.test(opts.wsUrl) || opts.wsFactory || opts.WebSocket) return false;
+                typeof opts.wsUrl!=='string' || !/^wss:\/\//i.test(opts.wsUrl) || opts.wsFactory || opts.WebSocket || opts.httpPost) return false;
             try {
                 var socket=new win.URL(opts.wsUrl);
                 return socket.protocol==='wss:' && !socket.username && !socket.password &&
                     socket.hostname.toLowerCase()===win.location.hostname.toLowerCase();
             } catch (ignore) {return false;}
+        };
+        state.ruleUpdate=function(op,data) {
+            if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
+            var c=routeClient();
+            return Promise.resolve().then(function(){return c.ruleUpdate(op,data);}).then(
+                function(result){c.close();return result;},function(err){c.close();throw err;});
         };
         state.speedRequest=function(op,data) {
             if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
@@ -354,7 +400,10 @@
                     .concat('ss_basic_udpall ss_wan_white_ip ss_wan_white_domain ss_wan_black_ip ss_wan_black_domain ss_basic_block_quic ss_basic_dns_hijack'.split(' '));
                 if (action==='family') keys=keys.concat('ss_basic_proxy_ipv6_node_identity ss_basic_proxy_ipv6_priority ss_basic_block_webrtc ss_basic_block_webrtc_action ss_basic_block_webrtc_node ss_basic_block_webrtc_node_identity ss_basic_block_webrtc_ports ss_basic_block_webrtc_ipv6'.split(' '));
                 break;
-            case 'localNode':case 'removeNode': keys=['fss_node_order','fss_node_next_id','fss_node_catalog_ts','fss_node_config_ts'];break;
+            case 'localNode':case 'removeNode':
+                keys=['fss_node_catalog_ts','fss_node_config_ts'];
+                if (String(fss.fss_data_schema)==='2') keys=['fss_node_order','fss_node_next_id'].concat(keys);
+                break;
             case 'rule':case 'preset':
                 keys=routingKeys.concat(String(fss.fss_data_schema)==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]).concat(['ss_basic_shunt_rule_ts']);break;
             case 'power':case 'exit':case 'mode':case 'restart':
@@ -365,6 +414,11 @@
                 var v=(k.indexOf('fss_')===0 ? fss : ss)[k];
                 return String(v==null?'':v)+'\n';
             }).join('');
+            if ((action==='localNode' || action==='removeNode') && String(fss.fss_data_schema)!=='2') {
+                var legacy=state.legacyNodeProjection && state.legacyNodeProjection(ss);
+                if (typeof legacy!=='string') return null;
+                body+=legacy;
+            }
             if (action==='device') Object.keys(ss).sort().forEach(function(k){
                 if (/^ss_acl_(default_(mode|mode_format|ports|udp|quic)|(ip|mac|mode|match|name|port|udp|quic)_[1-9][0-9]*)$/.test(k) &&
                     ss[k]!=null && String(ss[k])!=='') body+=k+'='+ss[k]+'\n';
@@ -420,9 +474,21 @@
             function verify(ss,fss){
                 if (task!==pending) return;
                 if (Number(fss.fss_data_schema||1)!==r.schema || projection(r.action,ss,fss,r.profileId)!==r.savedHash) return stale();
-                if (r.action==='localNode' && (!/^[1-9][0-9]{0,8}$/.test(r.nodeId) ||
+                if (r.action==='profile' && r.nodeHash) {
+                    var nodes=Object.keys(fss).filter(function(k){
+                        return /^fss_node_([1-9][0-9]*|order|next_id|catalog_ts|config_ts)$/.test(k);
+                    }).sort().map(function(k){return k+'='+fss[k]+'\n';}).join('');
+                    if (r.schema!==2 || win.Fss4Dualstack.sha256Hex(nodes)!==r.nodeHash) return stale();
+                }
+                if (r.schema===1 && (r.action==='localNode' || r.action==='removeNode')) {
+                    if (!/^[1-9][0-9]{0,8}$/.test(r.nodeId)) return stale();
+                    if (r.action==='localNode' ? !ss['ssconf_basic_name_'+r.nodeId] : Object.keys(ss).some(function(k){
+                        return /^ssconf_basic_.+_[1-9][0-9]*$/.test(k) && k.slice(k.lastIndexOf('_')+1)===r.nodeId;
+                    })) return stale();
+                }
+                if (r.schema===2 && r.action==='localNode' && (!/^[1-9][0-9]{0,8}$/.test(r.nodeId) ||
                     !fss['fss_node_'+r.nodeId] || win.Fss4Dualstack.sha256Hex(fss['fss_node_'+r.nodeId])!==r.nodeHash)) return stale();
-                if (r.action==='removeNode' && (!/^[1-9][0-9]{0,8}$/.test(r.nodeId) ||
+                if (r.schema===2 && r.action==='removeNode' && (!/^[1-9][0-9]{0,8}$/.test(r.nodeId) ||
                     Object.prototype.hasOwnProperty.call(fss,'fss_node_'+r.nodeId) ||
                     String(fss.fss_node_order||'').split(',').indexOf(r.nodeId)!==-1)) return stale();
                 win.db_ss=ss;win.db_fss=fss;
@@ -456,7 +522,7 @@
             var params=spec.params || {}, fields=params.fields || {};
             var sensitive=spec.action==='profile' && (params.sslinks || fields.url || fields.ua_custom) ||
                 spec.action==='localNode' && (!params.before || Object.keys(fields).some(state.nodeFieldSensitive));
-            if (sensitive && !state.profileTransportSecure()) return u.toast('提交节点密钥或订阅凭据需要同主机的 HTTPS 和 WSS 连接。');
+            if (sensitive && !state.profileTransportSecure()) return u.toast('请先在使用帮助中核对安全连接。');
             if (busy || blocked || pending) {
                 return u.modal('操作暂不可用',u.note(blocked?'请先同步配置。':pending?'请先查询上次操作。':'正在处理其他任务。'),
                     [u.cancel(),blocked?u.btn('同步配置',function(){u.close();syncSavedState();}):
@@ -500,7 +566,12 @@
             return c.nativeAction('preview',data).then(function(r){
                 if (cancelled) return;
                 if (!r || r.state!=='ready' || r.writes!==0 || r.requestId!==task.id || r.action!==task.action) return fail(r && r.error);
-                u.modal(spec.title,spec.details,[u.cancel(),u.btn(spec.label || '确认并应用',confirm,'primary')],cancel);
+                var details=spec.details;
+                if (spec.previewDetails) {
+                    try {details=spec.previewDetails(r);} catch(ignore){return fail('INVALID_REQUEST');}
+                    if (!details) return fail('INVALID_REQUEST');
+                }
+                u.modal(spec.title,details,[u.cancel(),u.btn(spec.label || '确认并应用',confirm,'primary')],cancel);
             },function(){fail();});
         };
         // Single-modal preflight + confirm flow for shunt rule exit retargeting.
