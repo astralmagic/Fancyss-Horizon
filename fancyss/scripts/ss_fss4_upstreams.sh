@@ -1,5 +1,6 @@
 #!/bin/sh
-# #291. Save-only workspace action. dns.plan has its own grant and version.
+# #291. The active engine can also request verified application.
+# dns.plan has its own grant and version and remains read-only here.
 # Keep this projection in Fss4DnsConfig.FIELD_KEYS order followed by the
 # read-only routing context. Never import browser-supplied key names.
 ux_upstreams_keys() {
@@ -91,13 +92,14 @@ ux_upstreams_prepare() {
 				if ($addr|address($net)) and
 					($group!="trust" or $net!="udp" or $v.ss_basic_mode!="7" or $v.ss_basic_shunt_unified!="1" or
 						(($v.ss_basic_shunt_default_node|test("\\A[1-9][0-9]{0,8}\\z")) and $v.ss_basic_shunt_default_node_identity!=""))
-				then {active:true,keys:([$chk,$typ,$opt]+(if $custom then [$usr] else [] end))}
+				then {active:true,endpoint:[$net,$addr],keys:([$chk,$typ,$opt]+(if $custom then [$usr] else [] end))}
 				else error("endpoint") end
 			else error("slot") end;
 		def china($v;$fields):
 			[range(1;4)|chinaSlot($v;"china";.)] as $direct |
 			[range(1;4)|chinaSlot($v;"trust";.)] as $proxy |
 			any($direct[];.active) and any($proxy[];.active) and
+			all([$direct,$proxy][]; map(select(.active)|.endpoint) | length==(unique|length)) and
 			($v.ss_basic_chng|strategy($v.ss_basic_mode)) and
 			(($fields|has("ss_basic_chng_ipv6_drop_direc")|not) or ($fields.ss_basic_chng_ipv6_drop_direc|bit)) and
 			(($fields|has("ss_basic_chng_ipv6_drop_proxy")|not) or
@@ -108,7 +110,12 @@ ux_upstreams_prepare() {
 		($saved|split("\n")|.[:-1]) as $values |
 		select(($keys|length)==($values|length)) |
 		(reduce range(0;$keys|length) as $i ({}; .[$keys[$i]]=$values[$i])) as $old |
-		.params | select(type=="object" and keys==["fields","route"]) |
+		.params | select(type=="object" and (keys==["fields","route"] or
+			(keys==["apply","fields","route"] and .apply==true and
+				((.route=="china" and $old.ss_basic_dns_plan=="1") or
+				 (.route=="smart" and $old.ss_basic_dns_plan=="2")) and
+				($old.ss_basic_mode!="7" or $old.ss_basic_shunt_unified!="1" or
+				 (($old.ss_basic_shunt_default_node|test("^[1-9][0-9]{0,8}$")) and $old.ss_basic_shunt_default_node_identity!=""))))) |
 		.fields as $f | select($f|type=="object" and length>0 and all(.[];type=="string" and (test("[[:cntrl:]]")|not))) |
 		select((($f|keys)-$keys)==[]) |
 		($old+$f) as $v |
@@ -125,6 +132,10 @@ ux_upstreams_prepare() {
 				else false end))
 		else false end) | $f
 	' "$input" > "$w/upstream.fields" 2>/dev/null || return 1
+	if "$jq" -e '.params.apply==true' "$input" >/dev/null; then
+		[ "$(rt_value ss_basic_enable)" = 1 ] && [ "$(rt_value ss_basic_status)" = 1 ] || return 1
+		reload=yes
+	fi
 	"$jq" -er 'to_entries[]|.key+" "+.value' "$w/upstream.fields" > "$w/upstream.values" || return 1
 	while IFS=' ' read -r field value; do
 		ux_stage "$field" "$value" || return 1

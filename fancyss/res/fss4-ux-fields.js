@@ -662,7 +662,16 @@
                     u.field(edit.net==='dot'?'域名@引导 IP':'IP 与可选端口',u.input(edit.address,function(v){edit.address=v;},attrs(id+'-addr')))):null,
                 u.tools(u.btn('添加到 '+group,add,'ghost',{disabled:items.length>=D.SMARTDNS_GROUP_LIMIT}))));
             }
-            function save() {
+            function canApply() {
+                return (route==='china' || route==='smart') && saved('ss_basic_enable')==='1' &&
+                    (u.win.FSS4_REAL_DNS_TRANSPORT_ENABLED===undefined || u.win.FSS4_REAL_DNS_TRANSPORT_ENABLED===true) &&
+                    saved('ss_basic_dns_plan')===(route==='china'?'1':'2') &&
+                    !(route==='china' && saved('ss_basic_airport_dns_active')==='1') &&
+                    !(saved('ss_basic_mode')==='7' && saved('ss_basic_shunt_unified')==='1' &&
+                        saved('ss_basic_shunt_default_node')==='DIRECT');
+            }
+            function save(apply) {
+                if (apply && !canApply()) return error('当前引擎未运行，请重新核对 DNS 主方案。');
                 if (snapshot()!==draft.base) return error('设备配置已变化，请取消后重新编辑。');
                 if (!Object.keys(draft.values).length) return error('没有需要保存的修改。');
                 var keys=[], changes={}, names=[], mode=saved('ss_basic_mode');
@@ -709,9 +718,11 @@
                 });
                 if (!names.length) return error('没有需要保存的修改。');
                 if (!u.state.nativeAction) return error('操作组件未加载，请刷新。');
-                u.state.nativeAction({action:'upstreams',params:{route:route,fields:changes},title:'确认 DNS 设置',label:'仅保存',
+                var params={route:route,fields:changes};
+                if (apply) params.apply=true;
+                u.state.nativeAction({action:'upstreams',params:params,title:'确认 DNS 设置',label:apply?'保存并重启插件':'仅保存',
                     details:u.stack(u.box(names.map(function(name){return u.el('div',{},name);})),
-                        u.note('仅保存，未重载服务。下次启动生效。')),
+                        apply ? u.note('将重启插件并加载已保存的配置，连接会短暂中断。','warn') : u.note('仅保存，未重载服务。')),
                     onSuccess:function(){delete upstreamDrafts[route];}});
             }
             function paint() {
@@ -720,7 +731,8 @@
                     u.stack(u.box(strategy('ss_basic_smrt')),smart('chn'),smart('gfw')),
                     draft.error?u.note(draft.error,'warn'):null,
                     u.tools(u.btn('取消修改',function(){delete upstreamDrafts[route];u.render();},'ghost'),
-                        u.btn('保存 DNS 设置',save,'primary')),u.el('div',{class:'sub'},'仅保存，未重载服务。下次启动生效。')));
+                        u.btn('保存 DNS 设置',function(){save(false);},canApply()?'ghost':'primary'),
+                        canApply()?u.btn('保存并加载',function(){save(true);},'primary'):null)));
             }
             paint();
             return host;
