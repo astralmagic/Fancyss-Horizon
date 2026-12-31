@@ -42,9 +42,12 @@ if (args[0]==='save') {
     ];
     return {...x,rows,existing};
 }
-function op(x,rows=x.rows) {
+const legacyRows=db=>Object.keys(db).filter(k=>/^ssconf_basic_.+_[1-9][0-9]*$/.test(k) && db[k])
+    .sort().map(k=>k+'='+db[k]+'\n').join('');
+const legacyProjection=db=>hash([db.fss_node_catalog_ts,db.fss_node_config_ts,legacyRows(db)].join('\n'));
+function op(x,rows=x.rows,schema=2) {
     const requestId='UX_'+crypto.randomBytes(12).toString('hex');
-    const data={requestId,schema:2,action:'batchNodes',base:projection(x.env.readDbus()),params:{at:stamp,rows}};
+    const data={requestId,schema,action:'batchNodes',base:(schema===1?legacyProjection:projection)(x.env.readDbus()),params:{at:stamp,rows}};
     const call=verb=>x.client.nativeAction(verb,verb==='query'||verb==='recover'?{requestId}:data);
     return {requestId,call,async preview() {
         const db=x.env.readDbus();
@@ -58,6 +61,68 @@ function privateResult(env,r) {
     assert.doesNotMatch(fs.readFileSync(env.dir+'/dbus.log','utf8'),/set fss_node_[0-9]|new-fixture|next-fixture|old-fixture|eyJ/);
     assert.deepEqual(env.reloads(),[]);
     assert.equal(fs.existsSync(env.dir+'/restarts'),false);
+}
+async function legacy() {
+    const x=require('./fss4_retarget').fixture('batch-legacy',1), {env}=x;
+    env.writeDbus({...env.readDbus(),fss_node_catalog_ts:'10',fss_node_config_ts:'20'});
+    const original=env.readDbus();
+    fs.appendFileSync(env.dir+'/bin/dbus',`
+if (args[0]==='save') {
+    const key=args[1];
+    if (args.length!==2 || !/^ssconf_basic_[A-Za-z0-9_]+_[45]$/.test(key) || !process.env[key] ||
+        Object.keys(process.env).filter(k=>k.startsWith('ssconf_basic_')).length!==1) process.exit(1);
+    const fail=${JSON.stringify(env.dir+'/fail-second')};
+    if (key==='ssconf_basic_name_5' && fs.existsSync(fail)) {fs.unlinkSync(fail);process.exit(1);}
+    st[key]=process.env[key];
+    fs.writeFileSync(${JSON.stringify(env.dir+'/dbus.json')},JSON.stringify(st));
+}
+`);
+    const rows=[add('4','Four','four.invalid','next-fixture='),add('5','Five','five.invalid','new-fixture')];
+    const open=list=>op(x,list||rows,1);
+    for(const list of [[rows[1]],[rows[0],{...rows[0],id:'5'}],
+        [{...rows[0],before:hash('other'),identity:'other',uid:'local:other'}],
+        Array.from({length:5},(_,i)=>add(String(i+4),'Test '+i,'host'+i+'.invalid','key'))]) {
+        assert.equal((await open(list).call('preview')).error,'INVALID_REQUEST');
+        assert.deepEqual(env.readDbus(),original);
+    }
+    const race=open();
+    await race.preview();
+    const changed={...original,ssconf_basic_name_2:'Edited'};
+    env.writeDbus(changed);
+    assert.equal((await race.call('confirm')).error,'STALE_RULES');
+    assert.deepEqual(env.readDbus(),changed);
+    env.writeDbus(original);
+    const failed=open();
+    await failed.preview();x.put('/fail-second','1');
+    const undo=await failed.call('confirm');
+    assert.equal(undo.state,'restored',JSON.stringify(undo));
+    assert.deepEqual(env.readDbus(),original);
+    const req=open();
+    await req.preview();
+    const saved=await req.call('confirm'), db=env.readDbus();
+    assert.equal(saved.state,'saved',JSON.stringify(saved));
+    assert.equal(saved.nodeHash,hash(legacyRows(db)));
+    assert.equal(saved.savedHash,legacyProjection(db));
+    assert.equal(db.ssconf_basic_name_4,'Four');
+    assert.equal(db.ssconf_basic_trojan_uuid_4,'next-fixture=');
+    assert.equal(db.ssconf_basic_name_5,'Five');
+    assert.equal(db.fss_node_catalog_ts,'11');
+    assert.equal(db.fss_node_config_ts,'21');
+    assert.equal(db.ss_basic_shunt_rules,original.ss_basic_shunt_rules);
+    assert.deepEqual(await req.call('confirm'),saved);
+    assert.deepEqual(await req.call('query'),saved);
+    assert.deepEqual(env.readDbus(),db);
+    const active=env.txn+'/workspace.active', task=env.txn+'/recovery/ux-'+hash(req.requestId)+'.receipt';
+    const marker={...JSON.parse(fs.readFileSync(task,'utf8')),state:'running',savedHash:'',nodeHash:''};
+    fs.writeFileSync(active,JSON.stringify(marker),{mode:0o600});
+    fs.copyFileSync(active,task);
+    env.writeDbus({...original,ssconf_basic_name_4:'Four'});
+    const recovered=await req.call('recover');
+    assert.equal(recovered.state,'restored',JSON.stringify(recovered));
+    assert.deepEqual(env.readDbus(),original);
+    privateResult(env,recovered);
+    x.client.close();
+    console.log('PASS schema 1 authenticated batch additions, conflicts, readback, recovery and rollback');
 }
 async function run() {
     const x=setup('mixed'), {env,rows,existing}=x;
@@ -136,6 +201,7 @@ async function run() {
     assert.deepEqual(z.env.readDbus(),external);
     assert.deepEqual(z.env.dbusSets(),[]);
     z.client.close();
+    await legacy();
     console.log('PASS #282/#283 authenticated batch WS, mixed additions and replacement, conflicts, idempotency, recovery and rollback');
 }
 if (require.main===module) run().catch(e=>{console.error(e);process.exitCode=1;});

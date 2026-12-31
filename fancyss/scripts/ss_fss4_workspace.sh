@@ -98,14 +98,14 @@ ux_projection() {
 		fi
 	fi
 	case "$schema:$action" in
-	1:localNode|1:removeNode) ux_legacy_projection "${1:-}" >> "$w/projection" || return 1 ;;
+	1:localNode|1:removeNode|1:batchNodes) ux_legacy_projection "${1:-}" >> "$w/projection" || return 1 ;;
 	esac
 	rt_sha < "$w/projection"
 }
 
 ux_extra_node_key() {
 	case "$schema:$action" in
-	1:localNode|1:removeNode) ux_legacy_key "$1" ;;
+	1:localNode|1:removeNode|1:batchNodes) ux_legacy_key "$1" ;;
 	2:batchNodes) ux_batch_key "$1" ;;
 	2:localNode|2:removeNode) [ -n "$node_id" ] && [ "$1" = "fss_node_$node_id" ] ;;
 	2:profile)
@@ -189,7 +189,9 @@ ux_configure() {
 		[ "$action" != schedule ] || cron_job=ss_reboot
 		ux_schedule_prepare
 		return $? ;;
-	batchNodes) ux_batch_prepare; return $? ;;
+	batchNodes)
+		if [ "$schema" = 1 ]; then ux_legacy_batch; else ux_batch_prepare; fi
+		return $? ;;
 	localNode|removeNode)
 		if [ "$action" = removeNode ]; then ux_local_remove_prepare; return $?; fi
 		ux_local_prepare
@@ -461,6 +463,7 @@ ux_restore() {
 # Profile metadata alone cannot attest a multi-row sync. Verify all staged
 # node fields against one fresh snapshot and bind the receipt to that list.
 ux_sync_readback() {
+	if [ "$schema:$action" = 1:batchNodes ]; then ux_legacy_batch_readback; return $?; fi
 	dbus list fss_node_ > "$w/sync-live" 2>/dev/null &&
 		"$jq" -Rnej --slurpfile image "$w/image" '
 			[inputs|select(test("^fss_node_([1-9][0-9]*|order|next_id|catalog_ts|config_ts)="))
@@ -576,6 +579,7 @@ ux_recovery_load() {
 
 ux_recovery_check() {
 	local key="" now="" current=""
+	[ "$schema:$action" != 1:batchNodes ] || ux_legacy_batch_recover || return 1
 	if [ "$action" = profile ]; then
 		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_profiles.sh" || return 1
 		# Hold the subscription lock across preflight and compensation.
@@ -708,15 +712,11 @@ fss4_workspace() (
 	checks) keys="ss_basic_status_mode ss_basic_interval ss_failover_s5 ss_basic_furl ss_basic_curl" ;;
 	schedule) keys="ss_reboot_check ss_basic_week ss_basic_day ss_basic_inter_min ss_basic_inter_hour ss_basic_inter_day ss_basic_inter_pre ss_basic_custom ss_basic_time_hour ss_basic_time_min ss_basic_enable" ;;
 	performance) keys="ss_basic_mcore ss_basic_tfo ss_basic_shunt_hot_reload ss_basic_xray_node_hot_switch ss_basic_nonetcheck ss_basic_nochnipcheck ss_basic_nofrnipcheck ss_basic_noruncheck ss_basic_mode ss_basic_shunt_unified" ;;
-	batchNodes)
-		[ "$schema" = 2 ] || ux_fault INVALID_REQUEST
-		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_local_node.sh" || ux_fault TOOL_UNAVAILABLE
-		keys="fss_node_order fss_node_next_id fss_node_catalog_ts fss_node_config_ts" ;;
-	localNode|removeNode)
+	batchNodes|localNode|removeNode)
 		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_local_node.sh" || ux_fault TOOL_UNAVAILABLE
 		keys="fss_node_catalog_ts fss_node_config_ts"
 		[ "$schema" != 2 ] || keys="fss_node_order fss_node_next_id $keys"
-		node_id="$("$jq" -er .params.id "$input")" || ux_fault INVALID_REQUEST ;;
+		[ "$action" = batchNodes ] || node_id="$("$jq" -er .params.id "$input")" || ux_fault INVALID_REQUEST ;;
 	*)
 		keys="ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_shunt_ingress_mode ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_shunt_default_dialer_node ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node"
 		[ "$schema" != 2 ] || keys="$keys fss_node_current fss_node_current_identity fss_node_order"

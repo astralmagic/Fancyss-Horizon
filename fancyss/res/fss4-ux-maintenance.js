@@ -174,6 +174,8 @@
                 CORE_MISSING:'未找到可回退的本机核心。',VERIFY_FAILED:'核心校验失败，未替换。',CORRUPT:'恢复点已损坏。',
                 NOT_FOUND:'未找到记录。',PENDING:'尚未收到回执，请稍后查询。',PROTECTED:'写入已受保护，请核对原任务。',
                 DOWNLOAD_FAILED:'下载未完成，请稍后重新检查。',DURABILITY_UNAVAILABLE:'空间不足或无法保存恢复点。',
+                JOURNAL_SPACE:'设备空间不足，无法记录维护任务。',DOWNLOAD_SPACE:'临时目录空间不足，无法下载核心。',
+                CORE_SPACE:'核心所在分区空间不足，无法保留回退文件。',
                 REPLAN:'预检过期或配置已变化，请重新检查。',TOOL_UNAVAILABLE:'当前设备缺少所需组件。',
                 BUSY:'设备正忙，请稍后再试。'
             };

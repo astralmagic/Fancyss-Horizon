@@ -421,7 +421,7 @@
                 var v=(k.indexOf('fss_')===0 ? fss : ss)[k];
                 return String(v==null?'':v)+'\n';
             }).join('');
-            if ((action==='localNode' || action==='removeNode') && String(fss.fss_data_schema)!=='2') {
+            if ((action==='localNode' || action==='removeNode' || action==='batchNodes') && String(fss.fss_data_schema)!=='2') {
                 var legacy=state.legacyNodeProjection && state.legacyNodeProjection(ss);
                 if (typeof legacy!=='string') return null;
                 body+=legacy;
@@ -482,7 +482,9 @@
                 if (task!==pending) return;
                 if (Number(fss.fss_data_schema||1)!==r.schema || projection(r.action,ss,fss,r.profileId)!==r.savedHash) return stale();
                 if (r.action==='manualFailover' && r.state!=='applied') return stale();
-                if (r.action==='batchNodes' || (r.action==='profile' && r.nodeHash)) {
+                if (r.schema===1 && r.action==='batchNodes') {
+                    if (win.Fss4Dualstack.sha256Hex(state.legacyNodeProjection(ss))!==r.nodeHash) return stale();
+                } else if (r.action==='batchNodes' || (r.action==='profile' && r.nodeHash)) {
                     var nodes=Object.keys(fss).filter(function(k){
                         return /^fss_node_([1-9][0-9]*|order|next_id|catalog_ts|config_ts)$/.test(k);
                     }).sort().map(function(k){return k+'='+fss[k]+'\n';}).join('');

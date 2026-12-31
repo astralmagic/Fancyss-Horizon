@@ -142,8 +142,15 @@ async function run(){
             x.env.env.FSS4_NOW_EPOCH=String(Number(x.env.env.FSS4_NOW_EPOCH)+181);
             assert.deepEqual(await x.confirm(ready),{error:'REPLAN'});
             x.env.env.FSS4_FREE_BYTES='1';
-            assert.deepEqual(await x.preview(),{error:'DURABILITY_UNAVAILABLE'});
+            assert.deepEqual(await x.preview(),{error:'JOURNAL_SPACE'});
             x.env.env.FSS4_FREE_BYTES='25000000';
+            const attempts=x.attempts();
+            x.put('/bin/df','#!/bin/sh\nprintf "disk 100 99 1 99%% /tmp\\n"\n');
+            assert.deepEqual(await x.preview(),{error:'DOWNLOAD_SPACE'});
+            x.put('/bin/df','#!/bin/sh\ncase "$2" in */tmp/*) free=50000;; *) free=1;; esac\necho "disk 60000 1 $free 1% /"\n');
+            assert.deepEqual(await x.preview(),{error:'CORE_SPACE'});
+            assert.deepEqual(x.attempts(),attempts);
+            fs.unlinkSync(root+'/bin/df');
             fs.mkdirSync(root+'/tmp/fancyss_xray_install.lock');
             assert.deepEqual(await x.preview(),{error:'BUSY'});
             fs.rmdirSync(root+'/tmp/fancyss_xray_install.lock');

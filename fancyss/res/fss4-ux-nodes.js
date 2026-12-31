@@ -550,7 +550,7 @@
 		}
 		// Batch imports reuse the same editor normalization, without opening or submitting a form.
 		function localEditor(n, imported, batch, collect) {
-			if (collect && (!imported || n || !schemaTwo() || !secureWrite() || !localWrite())) return null;
+			if (collect && (!imported || n || !secureWrite() || !localWrite())) return null;
 			if (!n && !secureWrite()) return u.modal('新增节点需要加密连接',secureNotice(),[u.cancel()]);
 			var id = n ? text(n.locator) : nextLocalId();
 			if (!collect && (!localWrite() || !/^[1-9][0-9]{0,8}$/.test(id) || (n ? !editable(n) : own(u.fss(), 'fss_node_' + id)))) {
@@ -1147,8 +1147,8 @@
 			// Re-parse only the chosen record. The public preflight result has
 			// masked credentials and must never be used as the data to persist.
 			var original = ctx.text, gen = fileGeneration, eligible = result.rows.filter(selectable);
-			var canBatch = schemaTwo() && eligible.length > 0 && !u.items().length;
-			var selected = Object.create(null), targets = Object.create(null), limit = 12;
+			var modern = schemaTwo(), canBatch = eligible.length > 0 && !u.items().length;
+			var selected = Object.create(null), targets = Object.create(null), limit = modern ? 12 : 4;
 			var count = quiet(''), warning = u.note('','warn'), review = btn('核对批量导入', checkBatch, 'primary');
 			function selectable(entry) {
 				return localWrite() && secureWrite() && !ctx.done[entry.lineNo] && entry.classification === 'added' && supported(entry.protocolType);
@@ -1191,7 +1191,7 @@
 				})});
 			}
 			function target(entry) {
-				if (!entry.sameNameDifferentIdentity || privacy.hideName) return null;
+				if (!modern || !entry.sameNameDifferentIdentity || privacy.hideName) return null;
 				var matches = savedNodes().filter(function (n) { return n.name === entry.name; });
 				if (matches.length !== 1) return null;
 				var n = matches[0], d = n._doc || {};
@@ -1204,7 +1204,7 @@
 				var total = Object.keys(selected).length;
 				count.textContent = '已选 ' + total + ' / ' + limit;
 				review.disabled = !total || total > limit;
-				warning.textContent = total > limit ? '每批最多 12 条，请减少选择。' : '';
+				warning.textContent = total > limit ? '每批最多 ' + limit + ' 条，请减少选择。' : '';
 				warning.hidden = total <= limit;
 			}
 			function selection(entry) {
@@ -1229,11 +1229,11 @@
 			}
 			function checkBatch() {
 				function reject(message) { warning.textContent = message; warning.hidden = false; }
-				if (stale() || !canBatch || !schemaTwo() || !secureWrite() || u.items().length)
+				if (stale() || !canBatch || schemaTwo() !== modern || !secureWrite() || u.items().length)
 					return reject('内容或连接已变化，请重新检查。');
 				var entries = eligible.filter(function (e) { return selected[e.lineNo]; });
 				if (!entries.length || entries.length > limit || entries.length !== Object.keys(selected).length)
-					return reject('请选 1 至 12 条节点。');
+					return reject('请选 1 至 ' + limit + ' 条节点。');
 				var params = {at:text(Date.now()),rows:[]}, details = [], next = Number(nextLocalId());
 				var ids = Object.create(null), lines = [], unsafe = false, replacements = 0, read, line;
 				try {
@@ -1291,7 +1291,7 @@
 			u.modal('导入预检结果', stack(
 				importNotice(),
 				canBatch ? tools(btn('选择本页可新增项',selectPage,'sm'),btn('清空选择',function () { selected = Object.create(null); page(offset); },'sm'),count) : null,
-				canBatch ? warning : schemaTwo() && eligible.length && u.items().length ? u.note('批量导入前请先处理未保存的改动。','warn') : null,
+				canBatch ? warning : eligible.length && u.items().length ? u.note('批量导入前请先处理未保存的改动。','warn') : null,
 				quiet('可导入 ' + counts.added + ' · 重复 ' + counts.duplicate + ' · 跳过 ' + counts.skipped + ' · 不兼容 ' +
 					counts.incompatible + ' · 待修复 ' + counts.needsFix + ' · 失败 ' + counts.failed), preview),
 				[u.cancel(), canBatch ? review : null, result.rows.some(function (entry) { return entry.classification === 'added' && localWrite() && !supported(entry.protocolType); }) ?

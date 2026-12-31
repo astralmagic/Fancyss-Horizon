@@ -78,6 +78,13 @@ async function beta() {
 }
 async function run() {
     await beta();
+    for(const [error,label] of [['JOURNAL_SPACE','无法记录维护任务'],['DOWNLOAD_SPACE','临时目录空间不足'],['CORE_SPACE','核心所在分区空间不足']]) {
+        const t=fixture('update',async()=>({error}));
+        t.click('更新 Xray');await tick();
+        assert.ok(t.text().includes(label));
+        assert.ok(!t.button('确认替换核心'));
+        assert.deepEqual(t.calls.map(c=>c.op),['preview']);
+    }
     for(const [route,method,button,ok,slot] of [
         ['update','coreUpdate','更新 Xray','确认替换核心',null],
         ['backup','restore','还原最近一份','确认还原设置','latest'],
