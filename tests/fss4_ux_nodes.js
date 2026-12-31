@@ -42,7 +42,7 @@ function open(route='nodes', schema=2, lite=false, second=standby) {
     win.SHUNT_PRESET_MANIFEST = manifest.SHUNT_PRESET_MANIFEST;
     const root = doc.createElement('div');doc.body.appendChild(root);
     const u = shell.create(win,root);
-    u.state.references = id => id === '2' ? ['系统代理'] : [];
+    u.state.references = id => id === '2' ? ['未命中出口'] : [];
     u.render();
     const label = name => Array.from(doc.querySelectorAll('button')).filter(b=>b.textContent===name || b.getAttribute('aria-label')===name);
     function button(name,index=0) {
@@ -71,7 +71,8 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     assert.match(doc.body.textContent,/命中 1\/2/);
     click('列表');click('SS-08 · 查看用途');
     assert.match(doc.body.textContent,/节点详情/);
-    assert.ok(doc.querySelector('.ux-dialog a.ux-compat'));
+    assert.equal(doc.querySelector('.ux-dialog a.ux-compat'),null);
+    if (schema===2) assert.match(doc.body.textContent,/由订阅管理/);
     click('取消');assert.equal(u.items().length,0);
     assert.match(doc.body.textContent,/命中 1\/2/);
     click('卡片');click('有引用');assert.match(doc.body.textContent,/命中 0\/2/);
@@ -82,13 +83,13 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     assert.doesNotMatch(doc.body.textContent,/SS-08|香港 02|example.invalid/);
     click('取消');click('显示名称');click('显示地址');
     click('香港 02 · 查看用途');
-    assert.match(doc.body.textContent,/系统代理/);
+    assert.match(doc.body.textContent,/未命中出口/);
     click('查看参数');
     assert.equal(u.route(),'config');
     assert.match(doc.body.textContent,/香港 02/);
     checkPrivate();
     u.go('speed');
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
     assert.equal(u.items().length,0);
     checkPrivate();
     assert.equal(win.db_ss.ssconf_basic_node,'2');
@@ -99,7 +100,8 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     click('检查链接 / 文件');
     assert.match(doc.body.textContent,/可导入 1 · 重复 1/);assert.match(doc.body.textContent,/失败 1/);
     assert.equal(u.items().length,0,'preflight import check must not create fake un-saveable drafts');
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
+    assert.match(doc.body.textContent,/仅可本地预检/);
     checkPrivate();
 }
 {
@@ -107,7 +109,7 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     assert.equal(requests.length,1);
     requests[0].success({result:[{ss_subprof_p1:b64({name:'Source',enabled:false,url:'https://example.invalid/token'})}]});
     assert.match(doc.body.textContent,/Source/);
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
     // Profiles stay cached across route switches; manual refresh triggers a new GET with race protection.
     u.go('nodes');u.go('profiles');
     assert.equal(requests.length,1,'profiles cache should survive route switch');
@@ -124,7 +126,7 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
 }
 {
     const {u,doc,click,set,checkPrivate} = open('imports');
-    click('本地 YAML');
+    click('本地文件');
     const reader = [];
     u.win.FileReader = class {
         readAsText(file) {reader.push(this);this.result=file.content;}

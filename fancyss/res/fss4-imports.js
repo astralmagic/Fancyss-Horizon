@@ -5446,6 +5446,7 @@
 		normalizePortForProtocol: normalizePortForProtocol,
 		evaluateCertificateAndXhttpPolicy: evaluateCertificateAndXhttpPolicy,
 		parseSingleUriLine: parseSingleUriLine,
+		parseWireGuardConfBlock: parseWireGuardConfBlock,
 		parseUriBlock: parseUriBlock,
 		buildShareUriForNode: buildShareUriForNode,
 		buildClashYamlForNodes: buildClashYamlForNodes,

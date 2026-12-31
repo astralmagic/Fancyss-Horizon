@@ -2021,8 +2021,8 @@
 				cronJobs.push({
 					id: 'ss_node_update',
 					kind: 'subscribe',
-					expression: '0 ' + nstr(rawKv.ss_basic_node_update_hr || '3') + ' * * ' + nstr(rawKv.ss_basic_node_update_day || '6'),
-					command: '/bin/sh /koolshare/scripts/ss_online_update.sh 3'
+					expression: '0 ' + nstr(rawKv.ss_basic_node_update_hr || '3') + ' * * ' + ({0:'*',7:'0'}[nstr(rawKv.ss_basic_node_update_day)] || nstr(rawKv.ss_basic_node_update_day || '6')),
+					command: '/koolshare/scripts/ss_node_subscribe.sh fancyss 3'
 				});
 			}
 			if (nstr(rawKv.ss_basic_rule_update) === '1') {

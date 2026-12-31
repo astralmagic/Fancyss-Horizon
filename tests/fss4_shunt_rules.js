@@ -1086,3 +1086,8 @@ for (const value of ['', '0', '1']) {
 }
 
 console.log('tests/fss4_shunt_rules.js: all checks passed');
+if (require.main === module) {
+	for (const suite of ['fss4_unified_route', 'fss4_family_routes']) {
+		require('node:child_process').execFileSync(process.execPath,[require.resolve('./'+suite)],{stdio:'inherit'});
+	}
+}

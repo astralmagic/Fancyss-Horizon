@@ -8465,7 +8465,9 @@ creat_shunt_json() {
 	local shunt_config="/koolshare/ss/xray.json"
 
 	current_id="$(fss_shunt_get_default_node_id)"
-	[ -n "${current_id}" ] || current_id="${ssconf_basic_node}"
+	if [ "${ss_basic_shunt_unified:-0}" != 1 ]; then
+		[ -n "${current_id}" ] || current_id="${ssconf_basic_node}"
+	fi
 	echo_date "创建xray分流配置文件到${shunt_config}"
 	rm -f /koolshare/ss/start-obfs.sh >/dev/null 2>&1
 	rm -f "${shunt_config}"
@@ -9328,7 +9330,18 @@ is_cron_hour_csv() {
 	return 0
 }
 
+subscription_cron_weekday() {
+	# The UI stores daily as 0, Sunday as 7. BusyBox cron uses * and 0.
+	case "$1" in
+	0) printf '*\n' ;;
+	7) printf '0\n' ;;
+	[1-6]) printf '%s\n' "$1" ;;
+	*) return 1 ;;
+	esac
+}
+
 write_cron_job() {
+	local sub_cron_day=""
 	# 定时规则更新
 	sed -i '/ssupdate/d' /var/spool/cron/crontabs/* >/dev/null 2>&1
 	if [ "1" == "${ss_basic_rule_update}" ]; then
@@ -9348,12 +9361,11 @@ write_cron_job() {
 	else
 		sed -i '/ssnodeupdate/d;/ssnodeprof_/d' /var/spool/cron/crontabs/* >/dev/null 2>&1
 		if [ "${ss_basic_node_update}" == "1" ]; then
-			if is_cron_int_range "${ss_basic_node_update_hr}" 0 23 && is_cron_int_range "${ss_basic_node_update_day}" 0 7; then
-				if [ "${ss_basic_node_update_day}" == "0" ]; then
-					cru a ssnodeupdate "0 ${ss_basic_node_update_hr} * * * /koolshare/scripts/ss_node_subscribe.sh fancyss 3"
+			if is_cron_int_range "${ss_basic_node_update_hr}" 0 23 && sub_cron_day="$(subscription_cron_weekday "$ss_basic_node_update_day")"; then
+				cru a ssnodeupdate "0 ${ss_basic_node_update_hr} * * ${sub_cron_day} /koolshare/scripts/ss_node_subscribe.sh fancyss 3"
+				if [ "$ss_basic_node_update_day" = "0" ]; then
 					echo_date "⏰️fancyss定时更新订阅任务启用，每天${ss_basic_node_update_hr}点自动更新订阅。"
 				else
-					cru a ssnodeupdate "0 ${ss_basic_node_update_hr} * * ${ss_basic_node_update_day} /koolshare/scripts/ss_node_subscribe.sh fancyss 3"
 					echo_date "⏰️fancyss定时更新订阅任务启用，每周${ss_basic_node_update_day}的${ss_basic_node_update_hr}点自动更新订阅。"
 				fi
 			else
@@ -13169,6 +13181,9 @@ detect_ip(){
 	elif [ "${METHOD}" == "1" ];then
 		# 检测代理ip
 		local SOCKS5_OPEN=$(fss_socks5_open_bin 2>/dev/null)
+		if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+			[ -n "$SOCKS5_OPEN" ] && [ "${ss_basic_shunt_default_node:-DIRECT}" != DIRECT ] || return 1
+		fi
 		if [ -n "${SOCKS5_OPEN}" ];then
 			local IP=$(run curl-fancyss ${CURL_IP_FLAG} -s -x socks5h://127.0.0.1:23456 -m ${TIMEOUT} ${SUBJECT} 2>&1 | grep -v "Terminated")
 		else
@@ -13181,6 +13196,11 @@ detect_ip(){
 }
 
 check_frn_public_ip(){
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ] &&
+		[ "${ss_basic_shunt_default_node:-DIRECT}" = DIRECT ]; then
+		echo_date "未命中出口为直连，代理出口检测不可用。"
+		return 0
+	fi
 	echo_date "开始代理出口ip检测..."
 
 	local SOCKS5_OPEN=$(fss_socks5_open_bin 2>/dev/null)
@@ -15215,6 +15235,12 @@ reload_node_only() {
 
 # Run under koolss.lock. Configuration generation reads the candidate locally until recovery succeeds.
 failover_switch() {
+	# The legacy switch commits two independent references and cannot
+	# represent a confirmed unified route. Keep this path notification-only.
+	if [ "${ss_basic_mode:-}:${ss_basic_shunt_unified:-0}" = 7:1 ]; then
+		echo_date "[failover] 统一出口已启用，跳过旧版自动切换。"
+		return 1
+	fi
 	local reason="$1" previous="$2" target="$3"
 	local next_rule_ts="" actual_node=""
 	local FSS_FAILOVER_TARGET_NODE="" default_spec=""

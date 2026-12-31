@@ -46,6 +46,7 @@
 .ux4 .uxp-routes .route > *, .ux4 .uxp-identity > div { min-width:0; }
 .ux4 .uxp-routes .route > .tools { gap:3px; display:flex; justify-content:flex-start; }
 .ux4 .uxp-routes .route > .tools .sm { padding:4px; min-width:25px; min-height:26px; }
+.ux4 .uxp-identity .tools { flex-wrap:wrap; gap:4px 10px; }
 .ux4 .uxp-identity b { display:block; margin-bottom:2px; }
 .ux4 .uxp-identity button.sm { font-size:12px; padding:0; text-align:left; min-height:22px; white-space:normal; }
 .ux4 .uxp-badge { width:30px; height:30px; display:grid; place-items:center; border-radius:8px; flex:none; }

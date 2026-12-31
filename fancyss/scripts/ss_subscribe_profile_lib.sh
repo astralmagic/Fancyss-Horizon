@@ -871,7 +871,7 @@ subprof_profile_schedule_tsv() {
 	printf '%s' "${profile_json}" | "$(subprof_jq_bin)" -r 'select((.url // "") | test("^https?://"; "i")) | [
 		(if .enabled == null then true else .enabled end),
 		(if .schedule.enabled == null then true else .schedule.enabled end),
-		(.schedule.type // "1"),
+		(if .schedule.native==true then "native" else (.schedule.type // "1") end),
 		(.schedule.week // "1"),
 		(.schedule.day // "7"),
 		(.schedule.hour // "3"),
@@ -929,6 +929,17 @@ EOF
 		IFS="${old_ifs}"
 		[ "${profile_enabled}" = "true" ] || continue
 		[ "${schedule_enabled}" = "true" ] || continue
+		if [ "${schedule_type}" = native ]; then
+			# Keep native jobs on the workspace transaction path after restart.
+			job_name="$(subprof_cron_job_name "$profile_id")" || return 1
+			command_text="$(
+				. /koolshare/scripts/ss_fss4_sync.sh || exit 1
+				jq="$(subprof_jq_bin)" || exit 1
+				subprof_dbus_get_json_by_key "$(subprof_profile_key "$profile_id")" | ux_sync_job "$profile_id" - /dev/stdout
+			)" || return 1
+			[ -n "$command_text" ] && "$SUBPROF_CRU_BIN" a "$job_name" "$command_text" >/dev/null 2>&1 || return 1
+			continue
+		fi
 		schedule_minute="$(subprof_cron_minute "${schedule_minute}")"
 		schedule_hour="$(subprof_cron_hour "${schedule_hour}")"
 		case "${schedule_type}" in

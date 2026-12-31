@@ -90,14 +90,20 @@ async function test() {
         assert.equal(hits,1);
         assert.match(html(),/存在重叠设备例外/);
         assert.match(html(),/东京/);
-        assert.match(html(),/Xray 运行中 · 路由一致/);
+        assert.match(html(),/Xray 运行中 · 路由顺序一致/);
         const priorRuntime=u.state.latestRuntime;
         u.state.latestRuntime=()=>({...priorRuntime(),order:'unknown'});
         u.state.refreshDiagnosticRuntime();
         assert.match(html(),/路由未核实/);
-        assert.doesNotMatch(html(),/路由一致/);
+        assert.doesNotMatch(html(),/路由顺序一致/);
         u.state.latestRuntime=priorRuntime;
         u.state.refreshDiagnosticRuntime();
+        assert.match(html(),/60 秒内有效/);
+        u.state.latestRuntime=()=>({...priorRuntime(),sampledAt:Math.floor(Date.now()/1000)-61});
+        u.state.refreshDiagnosticRuntime();
+        assert.match(html(),/采样已过期/);
+        assert.doesNotMatch(html(),/路由顺序一致/);
+        u.state.latestRuntime=priorRuntime;
         // Default device synthesizes non-matching LAN host without forcing manual IP/MAC.
         control('diag-device','default');
         click('检查路径');
@@ -112,12 +118,24 @@ async function test() {
         control('diag-target','电影','input');
         click('检查路径');
         assert.match(html(),/拒绝/);
+        control('diag-family','4');
+        control('diag-target','unmatched.example','input');
+        u.state.pathCompiler=()=>({traceDualstackDomain:()=>({ipv4:{family:'4',entered:true,ruleId:'def',
+            source:'fallback',reason:'NO_SERVICE_MATCH',path:['A'],action:'proxy'}})});
+        click('检查路径');
+        assert.match(html(),/未命中，使用默认出口/);
+        assert.match(html(),/出口路径东京/);
+        control('diag-target','changed.example','input');
+        assert.doesNotMatch(html(),/出口路径东京/);
         u.revert('unrelated');
         assert.equal(u.items().length,0);
     }
     for(const schema of ['1','2']) {
-        const {u,doc,click,control,html}=fixture('fail',{},schema);
+        const {u,doc,click,control,html}=fixture('fail',{ss_failover_enable:'1'},schema);
         assert.doesNotMatch(html(),/自动处理 · 仅演练/);
+        control('演练样本','失败 失败');
+        click('计算触发条件');
+        assert.match(html(),/样本不足/);
         control('演练样本','失败 失败 失败');
         click('计算触发条件');
         assert.match(html(),/命中：连续失败/);
@@ -136,8 +154,17 @@ async function test() {
         };
         control('ss_failover_s1','4');
         u.go('checks');
-        assert.equal(doc.getElementById('ux-ss_basic_interval'),null,'checks is read-only under Scheme A');
-        assert.ok(doc.querySelector('a.ux-compat'));
+        assert.ok(doc.getElementById('ux-ss_basic_interval'));
+        assert.equal(doc.querySelector('a.ux-compat'),null);
+        let check;
+        u.state.nativeAction=s=>{check=s;};
+        control('ss_basic_interval','5');
+        control('ss_basic_furl','http://cp.cloudflare.com');
+        click('保存检测设置');
+        assert.equal(check.action,'checks');
+        assert.deepEqual(JSON.parse(JSON.stringify(check.params)),{ss_basic_interval:'5',ss_basic_furl:'http://cp.cloudflare.com'});
+        check.onSuccess();
+        assert.equal(u.get('ss_failover_s1'),'4');
         u.set('ss_basic_dns_plan','2',{base:'1',page:'dns'});
         u.go('fail');
         click('保存故障策略');
@@ -168,10 +195,16 @@ async function test() {
         click('执行 DIG');
         assert.equal(attempts,1);
         const result={schema:1,kind:'dns-sample',group:'custom',type:'A',writes:0,loadedRevision:12,
-            sampledAt:12345,upstream:'external',plan:'1',count:1,elapsedMs:52,result:'ok'};
+            sampledAt:Math.floor(Date.now()/1000),upstream:'external',plan:'1',count:1,elapsedMs:52,result:'ok'};
         finish(result); await turns();
         assert.match(html(),/52 ms/);
+        assert.match(html(),/路由器 DIG/);
+        assert.doesNotMatch(html(),/兼容管理/);
         assert.equal(u.items().length,1);
+        click('执行 DIG');
+        finish({...result,sampledAt:result.sampledAt-90}); await turns();
+        assert.match(html(),/采样已过期/);
+        assert.doesNotMatch(html(),/52 ms|有应答/);
         click('执行 DIG');
         u.go('main'); u.go('dig');
         finish(result); await turns();
@@ -189,6 +222,12 @@ async function test() {
         assert.deepEqual(calls,[['/_temp/ss_log.txt','GET']]);
         assert.match(html(),/12:00:01/);
         assert(!html().includes(secret));
+        let downloaded;
+        win.Blob=Blob;
+        win.URL={createObjectURL(blob){downloaded=blob;return 'blob:local';},revokeObjectURL(){}};
+        click('下载脱敏记录');
+        assert.equal(await downloaded.text(),'20261222 12:00:01   成功');
+        assert.equal(calls.length,1);
         click('暂停刷新');
         assert.match(html(),/已暂停/);
         click('国内历史');
@@ -205,6 +244,22 @@ async function test() {
         click('查询原任务');
         assert.equal(count,1);
         assert.equal(u.items().length,0);
+        u.state.receipts=()=>[{id:'P2',pending:false,at:2,title:'更新',result:'成功'}];
+        u.render();
+        assert.match(html(),/历史回执/);
+        assert.match(html(),/尚未核实/);
+        assert.doesNotMatch(html(),/路由顺序一致|Xray 运行中/);
+        let reads=0;
+        win.Fss4Transport={observe(method){reads++;assert.equal(method,'runtime-read');return Promise.resolve('fixture');}};
+        win.Fss4Overview={runtimeReadback(raw) {
+            assert.equal(raw,'fixture');
+            return {owner:true,order:'matched',sampledAt:Math.floor(Date.now()/1000)};
+        }};
+        u.render();
+        click('读取运行状态');
+        await turns();
+        assert.equal(reads,1);
+        assert.match(html(),/路由顺序一致/);
     }
     for (const schema of ['1','2']) {
         const {u,win,doc,click,control}=fixture('fail',{ss_failover_s4_2:'1'},schema);
@@ -243,6 +298,96 @@ async function test() {
     // The real E compiler must receive the D snapshot, including list precedence.
     load('fss4-ux-network');
     load('fss4-ux-paths');
+    {
+        const {win,u,control,html}=fixture('fail',{ss_basic_shunt_unified:'1',
+            ss_basic_shunt_default_node:'1',ss_basic_shunt_default_node_identity:'u1',
+            ss_basic_shunt_rules:Buffer.from(JSON.stringify([{id:'movie',preset:'netflix',target_node_id:'1'}])).toString('base64')});
+        Object.assign(win.db_fss,{fss_node_current:'1',fss_node_order:'1,2'});
+        for (const id of ['1','2']) win.db_fss['fss_node_'+id]=Buffer.from(JSON.stringify({
+            _schema:2,_id:id,_identity:'u'+id,type:'4',name:'node'+id})).toString('base64');
+        const nodes=win.Fss4Network.extractNodesFromKv(win.db_fss,{schema:2,edition:'full'});
+        u.state.nodes=()=>nodes.map(n=>({...n,id:String(n.locator),shunt:n.capability.shunt,front:n.capability.front}));
+        u.state.speedRequest=()=>assert.fail('rendering must not start a check');
+        u.state.nativeAction=()=>assert.fail('rendering must not switch traffic');
+        u.render();assert.doesNotMatch(html(),/核对并切换备用/);
+        control('ss_failover_s4_3',nodes[1].uid);
+        assert.doesNotMatch(html(),/核对并切换备用/);
+        u.revert('diagnosis.backup');
+        Object.assign(win.db_fss,{fss_node_failover_backup:'2',fss_node_failover_identity:nodes[1].uid});
+        u.render();assert.match(html(),/核对并切换备用/);
+        control('ss_failover_s4_3','');assert.doesNotMatch(html(),/核对并切换备用/);
+    }
+    {
+        const {win,doc,u,control,click,html}=fixture('fail',{ss_basic_shunt_unified:'1',
+            ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'u2',
+            ss_basic_shunt_default_dialer_node:'3',ss_basic_shunt_default_dialer_node_identity:'u3',
+            ss_failover_s4_1:'0',ss_failover_s4_2:'3',ss_failover_enable:'1'});
+        const names=['Old','Landing','Front'];
+        Object.assign(win.db_fss,{fss_node_current:'1',fss_node_order:'1,2,3'});
+        names.forEach((name,index)=>{
+            const id=String(index+1);
+            win.db_fss['fss_node_'+id]=Buffer.from(JSON.stringify({_schema:2,_id:id,_identity:'u'+id,type:'4',name})).toString('base64');
+        });
+        u.state.nodes=()=>win.Fss4Network.extractNodesFromKv(win.db_fss,{schema:2,edition:'full'})
+            .map(n=>({...n,id:String(n.locator),shunt:n.capability.shunt,front:n.capability.front}));
+        const saves=[];
+        u.state.canSavePolicy=()=>true;
+        u.state.confirmPolicy=p=>saves.push(JSON.parse(JSON.stringify(p.fields)));
+        u.render();
+        assert.match(html(),/Front → Landing/);
+        assert.match(html(),/未授权，不自动切换或重启/);
+        assert.doesNotMatch(html(),/动作偏好|关闭插件|候选选择|最低延迟/);
+        const choices=Array.from(doc.getElementById('ux-ss_failover_s4_3').querySelectorAll('option'));
+        assert.deepEqual(choices.map(o=>o.textContent),['不指定备用','Old']);
+        control('ss_failover_s4_3',choices[1].value);
+        click('保存故障策略');
+        assert.deepEqual(saves[0],{fss_node_failover_backup:'1',fss_node_failover_identity:choices[1].value});
+        control('ss_failover_s4_3','');
+        win.db_ss.ss_basic_shunt_default_node_identity='replaced';
+        u.render();
+        assert.match(html(),/出口待核对/);
+        assert.equal(doc.getElementById('ux-ss_failover_s4_3'),null);
+        Object.assign(win.db_ss,{ss_basic_shunt_default_node:'DIRECT',ss_basic_shunt_default_node_identity:'',
+            ss_basic_shunt_default_dialer_node:'',ss_basic_shunt_default_dialer_node_identity:''});
+        Object.assign(win.db_fss,{fss_node_failover_backup:'3',fss_node_failover_identity:'gone'});
+        u.render();
+        assert.match(html(),/直连，暂停代理监控/);
+        assert.doesNotMatch(html(),/计算触发条件|备用节点|只提醒/);
+        click('关闭');click('保存故障策略');
+        assert.deepEqual(saves[1],{ss_failover_enable:'0'});
+    }
+    {
+        const {win,doc,u,control,click,html}=fixture('diag',{ss_basic_shunt_unified:'1',
+            ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'u2',
+            ss_basic_shunt_default_dialer_node:'3',ss_basic_shunt_default_dialer_node_identity:'u3',
+            ss_basic_proxy_ipv6:'1',ss_basic_proxy_ipv6_outbound:'node',
+            ss_basic_proxy_ipv6_node:'4',ss_basic_proxy_ipv6_node_identity:'u4'});
+        win.db_fss.fss_node_current='1';
+        u.state.nodes=()=>['Old','Landing','Front','IPv6Node'].map((name,i)=>({
+            name,id:String(i+1),uid:'N:'+(i+1),identity:'u'+(i+1),locator:i+1,type:4,shunt:true,front:true
+        }));
+        for (const key of ['socks','probe','relay']) {
+            control('diag-device',key);
+            click('检查路径');
+            assert.equal(doc.getElementById('ux-diag-target'),null);
+            assert.match(html(),/Front → Landing/);
+            assert.doesNotMatch(html(),/Old|兼容管理/);
+        }
+        control('diag-device','probe');
+        control('diag-family','6');
+        click('检查路径');
+        assert.match(html(),/IPv6 指定出口/);
+        assert.match(html(),/IPv6Node/);
+        assert.doesNotMatch(html(),/Front → Landing/);
+        win.db_ss.ss_basic_shunt_default_node='DIRECT';
+        win.db_ss.ss_basic_shunt_default_node_identity='';
+        win.db_ss.ss_basic_shunt_default_dialer_node='';
+        win.db_ss.ss_basic_shunt_default_dialer_node_identity='';
+        control('diag-device','socks');
+        click('检查路径');
+        assert.match(html(),/请求被阻止/);
+        assert.equal(u.items().length,0);
+    }
     {
         const rules=Buffer.from(JSON.stringify([{id:'movie',preset:'netflix',target_node_id:'2'}])).toString('base64');
         const {u,win,click,html}=fixture('diag',{ssconf_basic_node:'1',ss_basic_shunt_default_node:'1',ss_basic_shunt_rules:rules,

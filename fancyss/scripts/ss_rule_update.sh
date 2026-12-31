@@ -122,6 +122,22 @@ start_update(){
 	local rule_spec=""
 	local rule_key=""
 	local rule_enabled=""
+	local writer=""
+
+	# Share the workbench writer on installed systems. A scheduled invocation
+	# may not overwrite a batch being committed or an interrupted recovery.
+	if [ -f /koolshare/scripts/ss_fss4_rule_update.sh ] && [ "$RULE_SAVE_DIR" = /koolshare/ss/rules ]; then
+		writer=/var/lock/fss4.writer
+		if [ -d /tmp/var ] && [ ! -L /tmp/var ]; then writer=/tmp/var/lock/fss4.writer; fi
+		[ ! -L "$writer" ] && { [ ! -e "$writer" ] || [ -f "$writer" ]; } || return 1
+		exec 9>>"$writer" || return 1
+		if ! flock -n 9 || [ -e /koolshare/configs/fancyss/txn-v1/rule-update.active ] ||
+			[ -L /koolshare/configs/fancyss/txn-v1/rule-update.active ]; then
+			echo_date "规则任务正在运行或需恢复，已跳过本次更新。"
+			finish_rule_log_error
+			return 1
+		fi
+	fi
 
 	if [ ! -f "${RULE_FILE}" ];then
 		echo_date "没有找到规则版本号文件: rules.json.js！请尝试覆盖安装插件解决！退出！"
@@ -347,7 +363,7 @@ start_update(){
 	nvram set chnlist_numbers="${rule_chnlist_count}"
 	if [ "${reboot}" = "1" ] && [ "${FSS_SKIP_RESTART:-0}" != "1" ];then
 		echo_date "自动重启fancyss，以应用新的规则文件！请稍后！"
-		run sh /koolshare/ss/ssconfig.sh restart
+		run /bin/sh /koolshare/ss/ssconfig.sh restart 9>&-
 	fi
 	cleanup_rule_update
 	echo ==================================================================================================

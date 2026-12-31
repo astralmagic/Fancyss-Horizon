@@ -1516,3 +1516,7 @@ module.exports = {runScenario, runPr2FaultForCut, serverCtx, R12_META, backupWri
 if (require.main === module) {
     main().catch(err => { console.error(err); process.exit(1); });
 }
+
+if (require.main===module && !process.env.FSS4_HEALTH_JS_BUSYBOX) {
+    require('node:child_process').execFileSync(process.execPath,[require.resolve('./fss4_alert_policy')],{stdio:'inherit'});
+}
