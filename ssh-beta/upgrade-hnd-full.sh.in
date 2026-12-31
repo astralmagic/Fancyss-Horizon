@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fancyss Horizon · opt-in HND Full beta · m4
-# Launcher v4: check / install / resume-check / resume [local archive] / status.
+# Launcher v5: check / install / resume-check / resume [local archive] / status.
 PATH=/koolshare/bin:/koolshare/scripts:/bin:/usr/bin:/sbin:/usr/sbin
 export PATH
 unset FSS_INSTALL_KS_ROOT FSS_INSTALL_DATA_ROOT xri_data xri_bin ENV BASH_ENV
@@ -15,6 +15,8 @@ ks=/koolshare
 live=/tmp/shadowsocks
 lock=/tmp/fancyss_update.lock
 work=/tmp/fss4-m4.$$
+cache=/tmp/fss4-ssh-hnd-full-$archive_hash
+handoff=$cache/started
 mode="${1:-check}"
 die() { printf '%s\n' "$*" >&2; exit 1; }
 hash_file() {
@@ -35,6 +37,9 @@ show_status() {
         "$(dbus get softcenter_module_shadowsocks_version)" "$(dbus get ss_basic_enable)"
     if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then
         awk 'NR==1 && $1~/^[0-9]+-[0-9]+$/ && NF==8 {print "任务", $1, $2, $5, $6, $7, $8}' "$receipt"
+    fi
+    if [ "$mode" = status ] && [ ! -L "$cache" ] && [ -d "$handoff" ]; then
+        echo '上次安装尚未完成核验，请保留现场并核对原任务，勿重新提交。'
     fi
 }
 registered() {
@@ -100,12 +105,76 @@ eligible() {
             die '上次的安装回执未确认完成，请先核对。'
     fi
 }
+# A cache path is reusable only by the owner of our freshly created private
+# directory. Never let curl append through a symlink, a hard link or a FIFO.
+private_cache() {
+    owner="$(ls -nd "$work" | awk 'NR==1 && $1=="drwx------" && $3~/^[0-9]+$/{print $3}')" || return 1
+    [ -n "$owner" ] && [ ! -L "$cache" ] || return 1
+    [ -d "$cache" ] || mkdir "$cache" || return 1
+    [ ! -L "$cache" ] &&
+        ls -nd "$cache" | awk -v u="$owner" 'NR==1 && $1=="drwx------" && $3==u{ok=1} END{exit !ok}'
+}
+safe_part() {
+    [ ! -L "$part" ] || return 1
+    [ -e "$part" ] || return 0
+    [ -f "$part" ] &&
+        ls -nd "$part" | awk -v u="$owner" 'NR==1 && $1=="-rw-------" && $2==1 && $3==u{ok=1} END{exit !ok}'
+}
 download() {
-    local curl="$ks/bin/curl-fancyss"
+    local curl="$ks/bin/curl-fancyss" tries=0 limit=4 restarted=0 bytes=0 http="" rc=0 sum=""
     [ -x "$curl" ] || curl=curl
-    "$curl" -q -4fsSL --proto '=https' --proto-redir '=https' \
-        --connect-timeout 12 --max-time 240 --retry 2 --retry-delay 2 \
-        -o "$archive" "$url"
+    while [ "$tries" -lt "$limit" ]; do
+        safe_part || die '下载缓存权限或文件类型异常。'
+        bytes=0
+        if [ -s "$part" ]; then
+            bytes="$(wc -c < "$part" | awk '{print $1}')" || return 1
+            case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
+            [ "$bytes" -le 33554432 ] || die '缓存超出 HND Full 包大小限制。'
+            sum="$(hash_file "$part")" && [ -n "$sum" ] || return 1
+            if [ "$sum" = "$archive_hash" ]; then
+                echo '已核验本地 Beta 缓存，跳过下载。'
+                return 0
+            fi
+        fi
+        tries=$((tries + 1))
+        echo "下载独立 Beta HND Full，第 $tries 次，从 $bytes 字节继续。"
+        # -C - uses the actual file length. Retry here rather than letting
+        # curl truncate an interrupted response back to its initial offset.
+        http="$("$curl" -q -4fsSL --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 1800 --speed-limit 1024 --speed-time 60 \
+            --max-filesize 33554432 -C - -w '%{http_code}' -o "$part" "$url")"
+        rc=$?
+        safe_part || die '下载文件类型或权限异常。'
+        if [ -s "$part" ]; then
+            sum="$(hash_file "$part")" && [ -n "$sum" ] || return 1
+            [ "$sum" != "$archive_hash" ] || return 0
+        fi
+        if [ "$bytes" -gt 0 ] && [ "$restarted" = 0 ] &&
+            { [ "$rc" = 33 ] || [ "$http" = 416 ] || [ "$rc" = 0 ]; }; then
+            # A stale partial, changed response or ignored Range. Never
+            # unpack a concatenated response. Allow one fresh download.
+            rm -f "$part" || return 1
+            restarted=1
+            # Reserve one clean start even if Range failed on the final try.
+            [ "$tries" -lt "$limit" ] || limit=$((limit + 1))
+            echo '服务器无法续传或文件内容已变化，重新完整下载。'
+            continue
+        fi
+        case "$rc" in
+            0|63) rm -f "$part"; die '安装包大小异常或 SHA-256 不匹配，未解压。' ;;
+            6|7|18|28|52|55|56|92) [ "$tries" -ge "$limit" ] || sleep 2 ;;
+            *) return 1 ;;
+        esac
+    done
+    return 1
+}
+recovery_baseline() {
+    local service core
+    [ -f "$ks/ss/ssconfig.sh" ] && [ ! -L "$ks/ss/ssconfig.sh" ] &&
+        [ -s "$ks/bin/xray" ] && [ -x "$ks/bin/xray" ] || return 1
+    service="$(hash_file "$ks/ss/ssconfig.sh")" && [ -n "$service" ] &&
+        core="$(hash_file "$ks/bin/xray")" && [ -n "$core" ] || return 1
+    printf '%s %s\n' "$service" "$core"
 }
 cleanup() {
     [ "$held" = 1 ] && rmdir "$lock" 2>/dev/null
@@ -121,7 +190,7 @@ esac
 uid="$(awk '$1=="Uid:" && $3~/^[0-9]+$/{print $3; exit}' /proc/$$/status)" && [ "$uid" = 0 ] || die '需要路由器管理员 SSH 会话。'
 [ -r "$ks/scripts/base.sh" ] && [ -x "$ks/bin/httpdb" ] && [ -x /usr/bin/skipd ] ||
     die '软件中心环境不完整。'
-for cmd in dbus tar awk grep sed md5sum flock; do which "$cmd" >/dev/null 2>&1 || die "缺少命令 $cmd"; done
+for cmd in dbus tar awk grep sed md5sum flock ls wc; do which "$cmd" >/dev/null 2>&1 || die "缺少命令 $cmd"; done
 # Pin the source version across both preflight checks, including its receipt.
 old="$(cat "$ks/ss/version" 2>/dev/null)" || die '无法读取当前版本。'
 case "$old" in
@@ -131,6 +200,7 @@ esac
 eligible
 native_sum=0
 which sha256sum >/dev/null 2>&1 && native_sum=1
+baseline="$(recovery_baseline)" || die '原服务脚本或 Xray 核心无法核验，请先修复原版本。'
 enabled="$(dbus get ss_basic_enable)" || die '无法读取原启停值。'
 case "$enabled" in 0|1) ;; *) die '原启停值异常。';; esac
 before="$(awk 'NR==1{print $1}' "$receipt" 2>/dev/null)"
@@ -143,17 +213,31 @@ trap 'exit 2' HUP INT TERM
 mkdir "$lock" || die '有其他升级任务，保留其锁。'
 held=1
 (flock -n 9) 9>"$work/flock.test" || die '固件不支持安装器所需的文件锁。'
+private_cache || die '无法安全创建或复用下载缓存。'
+[ ! -e "$handoff" ] && [ ! -L "$handoff" ] || die '已有未核验的安装，请先查 status，勿重复安装。'
+part="$cache/hnd-full.part"
 archive="$work/hnd-full.tgz"
+# Leave 64 MiB for extraction/backup, plus the maximum retained archive.
+# An existing private partial already occupies space on this same tmpfs.
+reserve=98304
+if [ "$#" != 2 ] && [ -e "$part" ]; then
+    safe_part || die '下载缓存权限或文件类型异常。'
+    cached="$(wc -c < "$part" | awk '{print $1}')"
+    case "$cached" in ""|*[!0-9]*) die '无法核对下载缓存。';; esac
+    [ "$cached" -le 33554432 ] || die '缓存超出 HND Full 包大小限制。'
+    reserve=$((reserve - cached / 1024))
+fi
+[ "$free" -ge "$reserve" ] || die "解压和备份需要 /tmp 可用空间至少 $reserve KiB，已扣除可复用缓存。"
 if [ "$#" = 2 ]; then
     case "$2" in /*) ;; *) die '请使用本地包绝对路径。';; esac
     [ -f "$2" ] && [ ! -L "$2" ] && cp "$2" "$archive" || die '无法读取本地包。'
 else
-    echo '从独立 Beta 预发布版本下载 HND Full…'
-    download || die '下载失败。可用 SCP 传入已校验的同一安装包。'
+    archive="$part"
+    download || die '下载未完成。恢复网络后再次运行 check 续传，或用 SCP 传入同一安装包。'
 fi
 [ "$(hash_file "$archive")" = "$archive_hash" ] || die '安装包 SHA-256 不匹配，未解压。'
 (umask 022; tar -xzf "$archive" -C "$work") || die '解压失败。'
-rm -f "$archive"
+[ "$archive" = "$part" ] || rm -f "$archive"
 pkg="$work/shadowsocks"
 [ "$(hash_file "$pkg/install.sh")" = "$installer_hash" ] &&
     [ "$(hash_file "$pkg/ss/ssconfig.sh")" = "$service_hash" ] &&
@@ -180,6 +264,8 @@ echo "预检通过：$old → $version HND Full，原启用值 $enabled。"
 [ "$mode" = install ] || [ "$mode" = resume ] || { echo '仅预检，未运行安装脚本。'; exit 0; }
 eligible
 now="$(dbus get ss_basic_enable)" && [ "$now" = "$enabled" ] || die '启停状态已变，请重新检查。'
+current="$(recovery_baseline)" && [ "$current" = "$baseline" ] || die '服务或核心已变，请重新预检。'
+[ "$(awk 'NR==1{print $1}' "$receipt" 2>/dev/null)" = "$before" ] || die '安装任务已变，请先查 status。'
 if [ "$resume" = 1 ]; then
     saved=/tmp/fss4-previous-m4.$$
     mkdir "$saved" && mv "$live" "$saved/shadowsocks" ||
@@ -189,11 +275,21 @@ fi
 mkdir "$live" || die '安装目录已被占用。'
 mv "$pkg"/.valid "$pkg"/* "$live"/ || die '暂存交接失败，保留现场，请勿重试。'
 [ "$(hash_file "$live/install.sh")" = "$installer_hash" ] || die '交接后文件异常，请保留现场。'
+mkdir "$handoff" && printf '%s %s %s %s\n' "$old" "$enabled" "${before:-none}" "$baseline" > "$handoff/before" ||
+    die '无法保存升级前核验信息，停止安装。'
 echo '开始安装，请保持供电与 SSH 连接。'
 (umask 022; cd /tmp && /bin/sh "$live/install.sh")
 rc=$?
 show_status
-[ "$rc" = 0 ] || die "安装器返回 $rc，保留现场，请先查原任务，勿重复安装。"
+if [ "$rc" != 0 ]; then
+    if registered "$old" && package_type "$ks" &&
+        [ "$(dbus get ss_basic_enable)" = "$enabled" ] && [ "$(recovery_baseline)" = "$baseline" ]; then
+        echo '原版本登记、启停值、服务脚本和核心文件一致，运行状态仍需核验。'
+    else
+        echo '未能核实原版本恢复，请保留管理通道和现场。' >&2
+    fi
+    die "安装器返回 $rc，保留现场，请先查原任务，勿重复安装。"
+fi
 registered "$version" && package_type "$ks" &&
     [ "$(hash_file "$ks/ss/ssconfig.sh")" = "$service_hash" ] &&
     [ "$(dbus get ss_basic_enable)" = "$enabled" ] &&
@@ -205,4 +301,7 @@ registered "$version" && package_type "$ks" &&
         ($8=="unchanged" || $8=="pending") {ok=1}
         END {exit !(ok && NR==1)}' "$receipt" ||
     die '安装结果待核对，请勿重复执行。'
+rm -f "$handoff/before" && rmdir "$handoff" || die '回执已核验，清理标记失败，请查 status。'
+if safe_part; then rm -f "$part"; fi
+rmdir "$cache" 2>/dev/null || :
 echo '文件、登记、原启停和新任务回执已核对。请另行核实管理通信、DNS 和客户端实际出口。'
