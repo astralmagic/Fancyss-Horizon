@@ -24,6 +24,22 @@ UX_LOCAL_CONNECTION_JQ='
 		end;
 	def distinct_connection($c): (.type|tostring)!=$c.type or
 		(connection as $key | $key==null or $key!=($c|connection));
+	def settings:
+		with_entries(select((.key|startswith("_")|not) and .value!=null and .value!="")) |
+		del(.name,.mode,.group,.uid,.identity,.server_ip,.latency,.ping,.xray_prot,.xray_use_json,.v2ray_use_json) |
+		if .type=="7" then .tuic_json|=(try fromjson catch null) else . end;
+	def safe_peer($src;$c;$previous):
+		if $src==null then distinct_connection($c) or
+			($previous._identity!=null and
+			(._source=="subscribe" or (._schema==null and (.group // "")!="")) and
+			(distinct_connection($previous)|not) and settings!=($c|settings))
+		else
+			(._uid // .uid // "") as $uid |
+			($uid!=("local:"+$c._identity)) and
+			(if (._id|tostring)==$src.id then settings!=($c|settings)
+			 else $uid!=$src.uid and (._identity // .identity)!=$src.identity and
+				distinct_connection($c) end)
+		end;
 '
 
 ux_local_unreferenced() {
@@ -118,6 +134,73 @@ ux_local_revisions() {
 		next="$("$jq" -ner --arg old "${old:-0}" '$old|select(test("^[0-9]{1,15}\\z"))|tonumber+1|tostring')" || return 1
 		ux_stage "$key" "$next" || return 1
 	done
+}
+
+# The bridge holds the workspace writer lock. Interlock with the legacy
+# subscription writer as well, from confirmation through receipt/rollback.
+ux_copy_lock() {
+	local lock="" names=""
+	[ "$method" = workspace.confirm ] || return 0
+	names="$(fss4_br_legacy_lock_list)" || return 1
+	set -f; set -- $names; set +f
+	[ "$#" = 3 ] || return 1
+	lock="$(fss4_br_resolve_safe_path "$3")" || return 1
+	[ -n "$lock" ] && ! fss4_path_has_symlink "$lock" && [ ! -L "$lock" ] &&
+		{ [ ! -e "$lock" ] || [ -f "$lock" ]; } || return 1
+	exec 7>>"$lock" || return 1
+	"$FSS4_BR_FLOCK" -s -n 7 && ! fss4_br_legacy_busy
+}
+
+# Only a new allocation can reach this path. The request binds an existing
+# subscription record; all inherited data comes from the private live image.
+# Normal additions use an empty base, never another request's work file.
+ux_copy_seed() {
+	local src="$1" raw="" expected=""
+	if [ -z "$src" ]; then printf '{}' > "$w/local-old"; return $?; fi
+	expected="$("$jq" -er .params.copyFrom.blob "$input")" || return 1
+	if [ "$schema" = 1 ]; then
+		awk -F= -v id="$src" '$1 ~ ("_" id "$")' "$w/legacy-projection" > "$w/copy-fields" &&
+			[ -s "$w/copy-fields" ] && [ "$(rt_sha < "$w/copy-fields")" = "$expected" ] &&
+			"$jq" -ce --arg src "$src" '.[$src]' "$w/legacy-nodes" > "$w/copy-source" || return 1
+	else
+		case ",$order," in *",$src,"*) ;; *) return 1 ;; esac
+		dbus list fss_node_ > "$w/copy-index" 2>/dev/null &&
+			"$jq" -Rne --arg order "$order" '
+				[inputs|select(test("^fss_node_[0-9]+="))|.[9:index("=")]] |
+				sort==($order|split(",")|sort)
+			' "$w/copy-index" >/dev/null || return 1
+		raw="$(rt_value "fss_node_$src")" && [ -n "$raw" ] && [ "$(rt_hash "$raw")" = "$expected" ] &&
+			printf '%s' "$raw" | "$jq" -Rjer '@base64d' > "$w/copy-source" 2>/dev/null &&
+			rt_valid_json "$w/copy-source" || return 1
+	fi
+	"$jq" -ce --arg schema "$schema" --slurpfile req "$input" '
+		$req[0].params as $p | $p.copyFrom as $s |
+		select((._id|tostring)==$s.id and (.type|tostring)==$p.fields.type and
+			(._identity // .identity)==$s.identity and (.identity==null or .identity==$s.identity) and
+			(all((._uid,.uid); .==null or .=="" or .==$s.uid)) and
+			(if (._uid // .uid // "")!="" then (._uid // .uid)
+			 elif ($s.identity|contains(":")) then $s.identity else $s.source+":"+$s.identity end)==$s.uid and
+			(if $schema=="2" then
+				(._schema|tostring)=="2" and ._b64_mode=="raw" and ._source=="subscribe" and
+				._source_scope!="local" and
+				(if (._profile_id // "")!="" then ._profile_id==$s.source and
+					((._source_scope // "")=="" or ._source_scope==("profile_"+$s.source))
+				 else ._source_scope==$s.source end)
+			 else (.group|type=="string" and length>0) and ("group:"+.group)==$s.source and
+				all((._uid,.uid,._profile_id,._source,._source_scope,._b64_mode); .==null or .=="") end) and
+			all((._dialer_proxy,._dialer_proxy_identity,._dialer_proxy_name,._clash_dialer_proxy_raw,
+				.xray_json,.v2ray_json,.xray_xhttp_extra,.l3_finalmask_json); .==null or .=="") and
+			all((.xray_use_json,.v2ray_use_json,._dialer_proxy_unresolved); (. // ""|tostring|IN("","0"))) and
+			(.xray_prot // ""|IN("","vless")) and .wg_fm_mode!="custom") |
+		with_entries(select((.key|startswith("_")|not) and .value!=null)) |
+		del(.identity,.uid,.group,.server_ip,.latency,.ping,.xray_prot,.xray_use_json,.v2ray_use_json,
+			.xray_json,.v2ray_json,.xray_xhttp_extra,.l3_finalmask_json) |
+		(.type|=tostring) | .mode=(.mode // "2"|tostring)
+	' "$w/copy-source" > "$w/local-old" 2>/dev/null || return 1
+	if "$jq" -e '.type=="7"' "$w/local-old" >/dev/null; then
+		"$jq" -er '.tuic_json|select(type=="string")' "$w/local-old" > "$w/local-tuic" &&
+			rt_valid_json "$w/local-tuic" || return 1
+	fi
 }
 
 ux_local_build() {
@@ -236,7 +319,14 @@ ux_local_build() {
 			all($raw|to_entries[]|select(.key|test("(_ai|_tfo|_mux_enable|_skip_cert_verify|_alpn_(h2|h3|http))$")); .value|flag)) |
 		($raw | if .type=="7" then build_tuic($old[0]) else . end) as $fields |
 		(if $p.before=="" then
-			{_schema:2,_id:$p.id,_rev:1,_b64_mode:"raw",_source:"manual",
+			(if $p.copyFrom then
+				$old[0] | select(.type==$fields.type and .name!=$fields.name and ($fields.name|nonempty) and
+					((if .type=="7" then del(.tuic_json) else . end)|patch) and
+					all(.[];clean) and
+					(.type!="10" or (.l3_proto==($fields.l3_proto // .l3_proto) and
+						.masque_mode==($fields.masque_mode // .masque_mode))) and
+					((del(.name,.mode)|stored)!=((.+$fields)|del(.name,.mode)|stored)))
+			 else {} end) + {_schema:2,_id:$p.id,_rev:1,_b64_mode:"raw",_source:"manual",
 				_source_scope:"local",_airport_identity:"local",_source_url_hash:"",_created_at:$at}
 		else $old[0] |
 			select((._schema|tostring)=="2" and (._id|tostring)==$p.id and (._identity|nonempty)
@@ -329,7 +419,7 @@ ux_legacy_inventory() {
 }
 
 ux_legacy_prepare() {
-	local id="$1" before="$2" key="" line="" enabled="" active=""
+	local id="$1" before="$2" copy_id="${3:-}" key="" line="" enabled="" active=""
 	[ "$node_id" = "$id" ] || return 1
 	[ "$action" = batchNodes ] || ux_legacy_inventory || return 1
 	if [ -n "$before" ]; then
@@ -355,7 +445,7 @@ ux_legacy_prepare() {
 		{ [ "$action" = localNode ] || [ "$action" = batchNodes ]; } && [ "$id" -lt 999999999 ] &&
 			"$jq" -e --arg id "$id" 'length<512 and ((keys|map(tonumber)|max//0)+1|tostring)==$id' \
 				"$w/legacy-nodes" >/dev/null 2>&1 || return 1
-		printf '{}' > "$w/local-old" || return 1
+		ux_copy_seed "$copy_id" || return 1
 	fi
 	if [ "$action" = removeNode ]; then
 		enabled="$(rt_value ss_basic_enable)" && active="$(rt_value ssconf_basic_node)" || return 1
@@ -367,7 +457,7 @@ ux_legacy_prepare() {
 	else
 		ux_local_build && ux_local_unreferenced "$id" || return 1
 	fi
-	"$jq" -e --slurpfile old "$w/local-old" --slurpfile candidate "$w/local-node" --arg action "$action" "$UX_LOCAL_CONNECTION_JQ"'
+	"$jq" -e --slurpfile old "$w/local-old" --slurpfile candidate "$w/local-node" --slurpfile req "$input" --arg action "$action" "$UX_LOCAL_CONNECTION_JQ"'
 		$candidate[0] as $c | ([$old[0]._identity,$c._identity]|map(select(.!=null))) as $ids |
 		($ids|map(if contains(":") then . else "local:"+ . end)) as $uids |
 		all(.[]|select(._id!=$c._id);
@@ -377,7 +467,7 @@ ux_legacy_prepare() {
 				($uids|index($uid))==null) and
 			._dialer_proxy!=$c._id and (._clash_dialer_proxy_raw // "")=="" and
 			(._dialer_proxy_unresolved // ""|IN("","0")) and
-			($action=="removeNode" or distinct_connection($c)))
+			($action=="removeNode" or safe_peer($req[0].params.copyFrom;$c;$old[0])))
 	' "$w/legacy-nodes" >/dev/null 2>&1 || return 1
 	if [ "$action" = removeNode ]; then
 		# Hide the entry first. Rollback restores the name last.
@@ -446,16 +536,26 @@ ux_legacy_batch_readback() {
 }
 
 ux_local_prepare() {
-	local id="" before="" current="" order="" next="" item="" blob="" max=0
+	local id="" before="" current="" order="" next="" item="" blob="" max=0 copy_id=""
 	case "$schema" in 1|2) ;; *) return 1 ;; esac
-	"$jq" -e '.params|type=="object" and keys==["at","before","fields","id"] and
+	"$jq" -e '.params|type=="object" and
+		(keys==["at","before","fields","id"] or
+			(keys==["at","before","copyFrom","fields","id"] and .before=="" and .copyFrom.id!=.id and
+				(.copyFrom|type=="object" and keys==["blob","id","identity","source","uid"] and
+					(.id|type=="string" and test("^[1-9][0-9]{0,8}\\z")) and
+					(.blob|type=="string" and test("^[0-9a-f]{64}\\z")) and
+					(.source|IN("manual","local")|not) and
+					all((.uid,.identity,.source); type=="string" and length<=256 and test("[^[:space:]]") and
+						(test("[[:cntrl:]/?#@&=]")|not))))) and
 		(.id|type=="string" and test("^[1-9][0-9]{0,8}\\z")) and
 		(.at|type=="string" and test("^[1-9][0-9]{12}\\z")) and
 		(.before|type=="string" and test("^(|[0-9a-f]{64})\\z")) and (.fields|type=="object")' \
 		"$input" >/dev/null 2>&1 || return 1
 	id="$("$jq" -er .params.id "$input")" || return 1
 	before="$("$jq" -er .params.before "$input")" || return 1
-	if [ "$schema" = 1 ]; then ux_legacy_prepare "$id" "$before"; return $?; fi
+	copy_id="$("$jq" -er '.params.copyFrom.id // ""' "$input")" || return 1
+	[ -z "$copy_id" ] || ux_copy_lock || return 1
+	if [ "$schema" = 1 ]; then ux_legacy_prepare "$id" "$before" "$copy_id"; return $?; fi
 	order="$(rt_value fss_node_order)" && next="$(rt_value fss_node_next_id)" || return 1
 	case "$order" in *[!0-9,]*) return 1 ;; esac
 	[ -z "$order" ] || printf '%s\n' "$order" | "$jq" -Re 'split(",")|length<=512 and length==(unique|length) and
@@ -478,7 +578,7 @@ ux_local_prepare() {
 		done
 		case "$next" in ""|0) next=$((max + 1)) ;; esac
 		[ "$id" = "$next" ] && [ "$id" -gt "$max" ] || return 1
-		printf '{}' > "$w/local-old" || return 1
+		ux_copy_seed "$copy_id" || return 1
 	fi
 	ux_local_build && ux_local_unreferenced "$id" || return 1
 	# Refuse a collision, a duplicate connection, or a node already used by
@@ -487,14 +587,15 @@ ux_local_prepare() {
 	for item in $(printf '%s' "$order" | tr ',' ' '); do
 		[ "$item" != "$id" ] || continue
 		blob="$(rt_value "fss_node_$item")" && [ -n "$blob" ] || return 1
+		[ "$item" != "$copy_id" ] || [ "$(rt_hash "$blob")" = "$("$jq" -er .params.copyFrom.blob "$input")" ] || return 1
 		printf '%s %s\n' "$item" "$blob" >> "$w/local-others" || return 1
 	done
-	"$jq" -Rne --slurpfile candidate "$w/local-node" --slurpfile old "$w/local-old" "$UX_LOCAL_CONNECTION_JQ"'
+	"$jq" -Rne --slurpfile candidate "$w/local-node" --slurpfile old "$w/local-old" --slurpfile req "$input" "$UX_LOCAL_CONNECTION_JQ"'
 		$candidate[0] as $c | [inputs|split(" ")|.[0] as $id | .[1]|@base64d|fromjson|
 			((._id|tostring)==$id and (._schema|tostring)=="2" and (._identity // .identity)!=$c._identity and
 				($old[0]._identity==null or ((._identity // .identity)!=$old[0]._identity and ._dialer_proxy_identity!=$old[0]._identity)) and
 				(._dialer_proxy|tostring)!=$c._id and ._dialer_proxy_identity!=$c._identity and
-				(distinct_connection($c)))] |
+				safe_peer($req[0].params.copyFrom;$c;$old[0]))] |
 		all and (length<512)
 	' "$w/local-others" >/dev/null 2>&1 || return 1
 	blob="$("$jq" -er 'tojson|@base64' "$w/local-node" 2>/dev/null)" || return 1

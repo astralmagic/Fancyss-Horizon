@@ -127,6 +127,42 @@ cp "$w/first" "$w/db-fss_node_1"
 rid=UX_fixture_0002
 jq '.params.id="2"' "$w/add" > "$input"
 reject duplicate
+# The credential and unedited transport fields stay on the router. The
+# source can be active; only an unoccupied new local ID may be written.
+method=workspace.preview
+dbus() {
+	[ "$1" = list ] && [ "$2" = fss_node_ ] || return 1
+	printf 'fss_node_1=%s\n' "$(rt_value fss_node_1)"
+	if [ -f "$w/db-fss_node_2" ]; then printf 'fss_node_2=%s\n' "$(rt_value fss_node_2)"; fi
+}
+jq -Rr '@base64d|fromjson|._source="subscribe"|._source_scope="profile_p1"|._profile_id="p1"|
+	._uid="stable-source"|._identity="source-one"|._source_url_hash="private-hash"|.group="travel"|
+	.xray_network_path="/old"|tojson|@base64' "$w/first" > "$w/db-fss_node_1"
+printf 1 > "$w/db-fss_node_current"
+jq --arg digest "$(rt_hash "$(rt_value fss_node_1)")" '.params.id="2" |
+	.params.copyFrom={id:"1",identity:"source-one",source:"p1",uid:"stable-source",blob:$digest} |
+	.params.fields={type:"4",name:"Local copy",xray_network_path:"/new"}' "$w/add" > "$w/copy-request"
+cp "$w/copy-request" "$input"
+ux_local_prepare
+jq -Re '@base64d|fromjson|._source=="manual" and ._source_scope=="local" and ._id=="2" and ._rev==1 and
+	._uid==null and ._profile_id==null and .group==null and ._identity!="source-one" and
+	.xray_uuid=="32670453-c6ed-4028-8389-4194126a5118" and .xray_network_path=="/new" and .xray_xhttp_mode=="stream-one"' \
+	"$w/next-fss_node_2" >/dev/null
+cp "$w/next-fss_node_2" "$w/db-fss_node_2"
+reject orphan_copy
+rm -f "$w/db-fss_node_2"
+for change in '.params.copyFrom.id="2"' '.params.copyFrom.uid="mismatch"' '.params.copyFrom.source="other"' \
+	'.params.copyFrom.identity="changed"' '.params.copyFrom.blob=("0"*64)' '.params.before=("0"*64)' \
+	'.params.fields.xray_network_path="/old"' '.params.fields._profile_id="other"' '.params.copyFrom.fields={}' \
+	'.params.fields.type="5"'; do
+	jq "$change" "$w/copy-request" > "$input"
+	reject forged_copy
+done
+cp "$w/copy-request" "$input"
+cp "$w/first" "$w/db-fss_node_1"
+jq --arg digest "$(rt_hash "$(rt_value fss_node_1)")" '.params.copyFrom.blob=$digest' "$w/copy-request" > "$input"
+reject manual_source
+: > "$w/db-fss_node_current"
 # Ignore an opaque peer's endpoint, never its identity or dialer references.
 jq -nr '{_schema:2,_id:"1",_identity:"opaque",type:"4",xray_use_json:"1",xray_json:"{}"}|tojson|@base64' > "$w/db-fss_node_1"
 ux_local_prepare
@@ -271,6 +307,20 @@ node_id=2
 jq '.schema=1|.params.id="2"' "$w/add" > "$input"
 legacy_reject duplicate
 cp "$w/legacy-live" "$w/single"
+printf '%s\n' ssconf_basic_group_1=travel >> "$w/legacy-live"
+node_id=1
+orig_hash="$(legacy_hash)"
+node_id=2
+jq --arg hash "$orig_hash" --arg ident "$(sed -n 's/^ssconf_basic__identity_1=//p' "$w/legacy-live")" '
+	.schema=1|.params.copyFrom={id:"1",blob:$hash,identity:$ident,uid:("group:travel:"+$ident),source:"group:travel"}' \
+	"$w/copy-request" > "$input"
+ux_local_prepare
+[ "$(cat "$w/next-ssconf_basic_xray_uuid_2")" = 32670453-c6ed-4028-8389-4194126a5118 ]
+[ "$(cat "$w/next-ssconf_basic_xray_network_path_2")" = /new ]
+[ ! -e "$w/next-ssconf_basic_group_2" ]
+printf '%s\n' ssconf_basic_xray_network_path_1=/changed >> "$w/legacy-live"
+legacy_reject changed_source
+jq '.schema=1|.params.id="2"' "$w/add" > "$input"
 printf '%s\n' ssconf_basic_name_1=Opaque ssconf_basic_type_1=4 ssconf_basic_xray_use_json_1=1 \
 	ssconf_basic_xray_json_1=e30= ssconf_basic__identity_1=opaque > "$w/legacy-live"
 ux_local_prepare
