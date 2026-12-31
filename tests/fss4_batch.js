@@ -148,7 +148,8 @@ async function subscriptionCopy(x,schema) {
         return verb=>x.client.nativeAction(verb,verb==='query'?{requestId}:data);
     }
     const race=request(), writes=env.dbusSets();
-    assert.equal((await race('preview')).state,'ready');
+    const initial=await race('preview');
+    assert.equal(initial.state,'ready','copy schema '+schema+' '+JSON.stringify(initial));
     const other=schema===1?{...original,ssconf_basic_group_1:'other'}:
         {...original,fss_node_1:encode({...decode(original.fss_node_1),xray_network_path:'/drift'})};
     env.writeDbus(other);
@@ -170,7 +171,11 @@ async function subscriptionCopy(x,schema) {
         assert.equal(saved.nodeHash,hash(db.fss_node_7));
         assert.equal(copy._source,'manual');
         assert.equal(copy._source_scope,'local');
-        assert.equal(copy._profile_id,undefined);
+        assert.equal(copy._profile_id,'');
+        assert.equal(copy._source_url_hash,'');
+        assert.equal(copy._airport_identity,'local');
+        assert.equal(copy._uid,undefined);
+        assert.equal(copy.group,undefined);
         assert.notEqual(copy._identity,'a');
         assert.equal(copy._rev,1);
         assert.equal(copy.xray_uuid,raw.xray_uuid);
@@ -194,7 +199,9 @@ async function subscriptionCopy(x,schema) {
     const before=hash(schema===1?legacyRows(db).split('\n').filter(v=>/_4=/.test(v)).join('\n')+'\n':db.fss_node_7);
     const edit={requestId:'UX_'+crypto.randomBytes(12).toString('hex'),schema,action:'localNode',base:saved.savedHash,
         params:{id,before,at:stamp,fields:{type:'4',name:'Renamed copy'}}};
-    assert.equal((await x.client.nativeAction('preview',edit)).state,'ready');
+    const reopened=await x.client.nativeAction('preview',edit);
+    assert.equal(reopened.state,'ready','reopen schema '+schema+' '+JSON.stringify(reopened));
+    console.log('PASS authenticated subscription copy and reopen, schema',schema);
     assert.deepEqual(env.readDbus(),db);
     assert.doesNotMatch(JSON.stringify([env.wsCalls,env.httpCalls,ready,saved])+fs.readFileSync(env.dir+'/dbus.log','utf8'),
         /32670453|private-hash|travel\.invalid/);
