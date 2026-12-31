@@ -1,4 +1,4 @@
-"""Bind the opt-in dev.41 SSH kit to a verified M4 artifact. Never run the installer."""
+"""Bind the opt-in dev.42 SSH kit to a verified M4 artifact. Never run the installer."""
 import hashlib
 import json
 import os
@@ -9,7 +9,7 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "4.0.0-dev.41"
+VERSION = "4.0.0-dev.42"
 NAME = "fancyss_hnd_full.tar.gz"
 SCRIPT = "upgrade-hnd-full.sh"
 
