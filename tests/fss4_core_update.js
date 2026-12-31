@@ -147,7 +147,7 @@ async function run(){
             const attempts=x.attempts();
             x.put('/bin/df','#!/bin/sh\nprintf "disk 100 99 1 99%% /tmp\\n"\n');
             assert.deepEqual(await x.preview(),{error:'DOWNLOAD_SPACE'});
-            x.put('/bin/df','#!/bin/sh\ncase "$2" in */tmp/*) free=50000;; *) free=1;; esac\necho "disk 60000 1 $free 1% /"\n');
+            x.put('/bin/df','#!/bin/sh\ncase "$2" in "$FSS4_TEST_ROOT/tmp/fss4-core-update-v1") free=50000;; *) free=1;; esac\necho "disk 60000 1 $free 1% /"\n');
             assert.deepEqual(await x.preview(),{error:'CORE_SPACE'});
             assert.deepEqual(x.attempts(),attempts);
             fs.unlinkSync(root+'/bin/df');

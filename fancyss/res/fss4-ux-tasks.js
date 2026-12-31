@@ -523,7 +523,7 @@
         }
         state.nodeFieldSensitive=function(key) {
             var editor=win.Fss4NodeEditor;
-            if (/pass|uuid|token|secret|key|auth|json|param|tuic|naive_user|short_?id|seed/i.test(key)) return true;
+            if (/pass|uuid|token|secret|key|auth|json|param|tuic|naive_user|masque_user|short_?id|seed/i.test(key)) return true;
             return !!(editor && (editor.TABLE_ONLY_FIELDS || []).concat(editor.SYNONYM_FIELDS || []).some(function(field){
                 return field && field.canonical===key && field.sensitive;
             }));
