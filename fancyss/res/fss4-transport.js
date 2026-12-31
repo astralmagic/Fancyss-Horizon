@@ -1022,7 +1022,7 @@
 					return r.data;
 				});
 			}
-			return action==='confirm' && scope!=='ruleUpdate' ? Promise.resolve().then(function(){return send(lastProbe);}) : probe().then(send);
+			return action==='confirm' && scope!=='ruleUpdate' && scope!=='checkpoint' ? Promise.resolve().then(function(){return send(lastProbe);}) : probe().then(send);
 		}
 
 		function saveFailover(payload, callOpts) {
@@ -1344,6 +1344,7 @@
 			retarget: function(action,payload){return scopedAction('shunt',action,payload);},
 			nativeAction: function(action,payload){return scopedAction('workspace',action,payload);},
 			tunnelCheck: function(requestId){return scopedAction('tunnel','check',{requestId:requestId});},
+			checkpoint: function(action,payload){return scopedAction('checkpoint',action,payload);},
 			ruleUpdate: function(action,payload){return scopedAction('ruleUpdate',action,payload);},
 			speed: function(action,payload){return scopedAction('speed',action,payload);},
 			saveFailover: saveFailover,

@@ -548,10 +548,12 @@
 				u.go('config', {node:text(reply.nodeId)});
 			};
 		}
-		function localEditor(n, imported, batch) {
+		// Batch imports reuse the same editor normalization, without opening or submitting a form.
+		function localEditor(n, imported, batch, collect) {
+			if (collect && (!imported || n || !schemaTwo() || !secureWrite() || !localWrite())) return null;
 			if (!n && !secureWrite()) return u.modal('新增节点需要加密连接',secureNotice(),[u.cancel()]);
 			var id = n ? text(n.locator) : nextLocalId();
-			if (!localWrite() || !/^[1-9][0-9]{0,8}$/.test(id) || (n ? !editable(n) : own(u.fss(), 'fss_node_' + id))) {
+			if (!collect && (!localWrite() || !/^[1-9][0-9]{0,8}$/.test(id) || (n ? !editable(n) : own(u.fss(), 'fss_node_' + id)))) {
 				return u.toast('节点列表已变化，请同步配置。');
 			}
 			var before = n ? localHash(id) : '';
@@ -564,12 +566,13 @@
 				return !secureWrite() && (secret || (u.state.nodeFieldSensitive && u.state.nodeFieldSensitive(k)));
 			}
 			function rejectImport() {
+				if (collect) return null;
 				u.modal('无法完整导入', u.note('此节点包含不支持的参数，未保存。','warn'), [u.cancel()]);
 			}
 			function begin() {
 				store = editor.createNodeEditorStore({kv:kv(), edition:edition});
 				if (!supported(type) || !(n ? store.openEdit({uid:n.uid,locator:n.locator}) : store.openAdd(Number(type))).ok)
-					return u.toast('无法编辑此节点。');
+					return collect ? null : u.toast('无法编辑此节点。');
 				if (type === '7') {
 					relay = n || imported ? tuicRelay((n ? n._doc : imported).tuic_json, !!n) : {server:''};
 					if (!relay) return rejectImport();
@@ -591,6 +594,7 @@
 						return !/^tuic_/.test(k) && !visible[k] && !/^(0|none)$/.test(changed[k]);
 					})) return rejectImport();
 				}
+				if (collect) return review();
 				draw();
 			}
 			function set(k, value) {
@@ -690,7 +694,7 @@
 					[u.cancel(), btn('核对节点', review, 'primary')]);
 			}
 			function review() {
-				function error(message) { win.document.getElementById('ux-local-error').textContent = message; }
+				function error(message) { if (!collect) win.document.getElementById('ux-local-error').textContent = message; }
 				if (batch && (batch.gen !== fileGeneration || !importState || importState.done[batch.line]))
 					return error('内容已变化，请重新检查。');
 				var patch = {type:type}, invalid = type === '7' && tuicPatch(patch);
@@ -715,6 +719,7 @@
 					return error('请填写有效的 UUID。');
 				if (type === '8' && patch.hy2_port && !/^[0-9]+$/.test(patch.hy2_port))
 					return error('当前仅支持单一端口。');
+				if (collect) return patch;
 				var lines = [u.line('协议', editor.PROTOCOLS[type].shortName), u.line('节点', privacy.hideName ? '已隐藏' :
 					vm.fields.name), u.line('位置', n ? '更新本地节点' : '新增至节点库')];
 				if (type === '4') lines.push(u.line('传输', [vm.fields.xray_network,
@@ -728,7 +733,7 @@
 					title:n ? '确认修改节点' : '确认添加节点', details:box(lines), label:'确认保存',
 					onSuccess:nodeSaved(batch)});
 			}
-			begin();
+			return begin();
 		}
 
 		function nodeConfig() {
@@ -1116,6 +1121,20 @@
 			}
 			return true;
 		}
+		// Keep only non-sensitive selection state in the pending task.
+		function batchSaved(gen, lines, lastId, more) {
+			return function () {
+				if (gen !== fileGeneration || !importState || u.route() !== 'imports') return;
+				filters.text = filters.source = ''; filters.kind = 'all'; filters.scroll = 0;
+				if (more) {
+					lines.forEach(function (line) { importState.done[line] = true; });
+					importState.lastId = lastId;
+				} else {
+					newImport('uri');
+					u.go('nodes');
+				}
+			};
+		}
 		function parseImport(ctx) {
 			var existing = imp.extractExistingNodesFromKv(kv());
 			var options = {edition: edition, existingNodes: existing};
@@ -1127,33 +1146,130 @@
 			var preview = stack(), offset = 0, size = 40;
 			// Re-parse only the chosen record. The public preflight result has
 			// masked credentials and must never be used as the data to persist.
-			var original = ctx.text, gen = fileGeneration;
+			var original = ctx.text, gen = fileGeneration, eligible = result.rows.filter(selectable);
+			var canBatch = schemaTwo() && eligible.length > 0 && !u.items().length;
+			var selected = Object.create(null), targets = Object.create(null), limit = 12;
+			var count = quiet(''), warning = u.note('','warn'), review = btn('核对批量导入', checkBatch, 'primary');
 			function selectable(entry) {
 				return localWrite() && secureWrite() && !ctx.done[entry.lineNo] && entry.classification === 'added' && supported(entry.protocolType);
 			}
-			function choose(entry) {
-				if (ctx !== importState || gen !== fileGeneration || original !== ctx.text || ctx.busy || !selectable(entry))
-					return u.toast('内容已变化，请重新检查。');
-				var parsed, proxy, uri;
+			function stale() {
+				return ctx !== importState || gen !== fileGeneration || original !== ctx.text || ctx.busy;
+			}
+			function reader() {
+				var proxies, raw;
 				if (result.sourceFormat === 'yaml') {
-					var yaml = imp.parseClashYamlProxies(original);
-					var match = (yaml.proxies || []).filter(function (p) { return p.lineNo === entry.lineNo; });
-					if (match.length === 1) { proxy = match[0].proxy; parsed = imp.mapClashProxyToNode(proxy); }
+					proxies = imp.parseClashYamlProxies(original).proxies || [];
 				} else {
-					var raw = original.replace(/\r\n?/g,'\n').split('\n');
+					raw = original.replace(/\r\n?/g,'\n').split('\n');
 					if (/base64_bundle/.test(result.sourceFormat)) {
 						var b64 = raw.map(function (v) { return v.trim(); }).filter(function (v) { return v && v[0] !== '#'; }).join('');
 						raw = text(imp.decodeBase64Utf8Once(b64)).replace(/\r\n?/g,'\n').split('\n');
 					}
-					uri = text(raw[entry.lineNo - 1]).trim();
-					parsed = imp.parseSingleUriLine(uri);
 				}
-				if (!parsed || !parsed.ok || parsed.extraInvalid || !parsed.node || text(parsed.node.type) !== text(entry.protocolType) ||
-					!importOptions(parsed, uri, proxy))
-					return u.modal('无法完整导入',u.note('这条节点包含不支持的参数，未保存。','warn'),[u.cancel()]);
-				localEditor(null, parsed.node, {gen:gen, line:entry.lineNo, more:result.rows.some(function (other) {
+				return function (entry) {
+					var parsed, proxy, uri;
+					if (proxies) {
+						var match = proxies.filter(function (p) { return p.lineNo === entry.lineNo; });
+						if (match.length === 1) { proxy = match[0].proxy; parsed = imp.mapClashProxyToNode(proxy); }
+					} else {
+						uri = text(raw[entry.lineNo - 1]).trim();
+						parsed = imp.parseSingleUriLine(uri);
+					}
+					if (!parsed || !parsed.ok || parsed.extraInvalid || !parsed.node || text(parsed.node.type) !== text(entry.protocolType) ||
+						!importOptions(parsed, uri, proxy)) return null;
+					return parsed.node;
+				};
+			}
+			function choose(entry) {
+				if (stale() || !selectable(entry)) return u.toast('内容已变化，请重新检查。');
+				var node;
+				try { node = reader()(entry); } catch (_) { node = null; }
+				if (!node) return u.modal('无法完整导入',u.note('这条节点包含不支持的参数，未保存。','warn'),[u.cancel()]);
+				localEditor(null, node, {gen:gen, line:entry.lineNo, more:result.rows.some(function (other) {
 					return other.lineNo !== entry.lineNo && selectable(other);
 				})});
+			}
+			function target(entry) {
+				if (!entry.sameNameDifferentIdentity || privacy.hideName) return null;
+				var matches = savedNodes().filter(function (n) { return n.name === entry.name; });
+				if (matches.length !== 1) return null;
+				var n = matches[0], d = n._doc || {};
+				if (n.typeStr !== text(entry.protocolType) || !editable(n) || !/^(local|manual)$/.test(d._source) ||
+					d._uid || d.uid || d.identity || d.group || text(d._dialer_proxy_unresolved) === '1' ||
+					!n.identity || n.identity.length > 256 || !n.uid || n.uid.length > 256) return null;
+				return n;
+			}
+			function updateSelection() {
+				var total = Object.keys(selected).length;
+				count.textContent = '已选 ' + total + ' / ' + limit;
+				review.disabled = !total || total > limit;
+				warning.textContent = total > limit ? '每批最多 12 条，请减少选择。' : '';
+				warning.hidden = total <= limit;
+			}
+			function selection(entry) {
+				if (!canBatch) return null;
+				var line = entry.lineNo, options = [['','不导入'],['add','新增']];
+				if (!own(targets,line)) {
+					var n = target(entry);
+					targets[line] = n && {node:n,before:localHash(text(n.locator))};
+				}
+				if (targets[line]) options.push(['replace','替换本地节点 #' + targets[line].node.locator]);
+				return u.select(options,selected[line] || '',function (value) {
+					if (value) selected[line] = value;
+					else delete selected[line];
+					updateSelection();
+				},{'aria-label':'第 ' + line + ' 行批量操作',id:'ux-import-action-' + line});
+			}
+			function selectPage() {
+				result.rows.slice(offset,offset + size).forEach(function (entry) {
+					if (Object.keys(selected).length < limit && !selected[entry.lineNo] && selectable(entry)) selected[entry.lineNo] = 'add';
+				});
+				page(offset);
+			}
+			function checkBatch() {
+				function reject(message) { warning.textContent = message; warning.hidden = false; }
+				if (stale() || !canBatch || !schemaTwo() || !secureWrite() || u.items().length)
+					return reject('内容或连接已变化，请重新检查。');
+				var entries = eligible.filter(function (e) { return selected[e.lineNo]; });
+				if (!entries.length || entries.length > limit || entries.length !== Object.keys(selected).length)
+					return reject('请选 1 至 12 条节点。');
+				var params = {at:text(Date.now()),rows:[]}, details = [], next = Number(nextLocalId());
+				var ids = Object.create(null), lines = [], unsafe = false, replacements = 0, read, line;
+				try {
+					read = reader();
+					for (var i = 0; i < entries.length; i++) {
+						var entry = entries[i];
+						line = entry.lineNo;
+						var node = read(entry), patch = node && localEditor(null,node,null,true);
+						if (!selectable(entry) || !patch || !patch.name || patch.name.length > 128 || patch.name !== entry.name)
+							return reject('第 ' + line + ' 行需单独核对，未提交本批。');
+						var replace = selected[line] === 'replace', binding = targets[line], id, old;
+						if (replace) {
+							old = target(entry);
+							if (!old || !binding || binding.node !== old || localHash(text(old.locator)) !== binding.before)
+								return reject('第 ' + line + ' 行对应节点已变化，请重新检查。');
+							id = text(old.locator);
+							replacements++;
+						} else if (selected[line] === 'add') id = text(next++);
+						else return reject('请重新检查导入方式。');
+						if (ids[id] || !/^[1-9][0-9]{0,8}$/.test(id) || (!replace && own(u.fss(),'fss_node_' + id)))
+							return reject('第 ' + line + ' 行与其他节点冲突。');
+						ids[id] = true;
+						unsafe = unsafe || Object.keys(patch).some(function (k) { return /(_ai|_skip_cert_verify)$/.test(k) && patch[k] === '1'; });
+						params.rows.push({id:id,before:replace ? binding.before : '',identity:replace ? old.identity : '',
+							uid:replace ? old.uid : '',fields:patch});
+						lines.push(line);
+						details.push(u.line('第 ' + line + ' 行 · ' + entry.protocolShort, (replace ? '替换 #' + id : '新增') +
+							(privacy.hideName ? '' : ' · ' + entry.name)));
+					}
+					if (imp.utf8ByteLength(JSON.stringify(params)) > 49152) return reject('本批内容超过 48 KB，请减少选择。');
+				} catch (_) { return reject('导入内容无法完整读取，请单独核对。'); }
+				if (savedNodes().length + entries.length - replacements > 512) return reject('导入后节点数超过 512。');
+				if (unsafe) details.push(u.note('所选节点中包含跳过证书验证的设置。','warn'));
+				if (replacements) details.push(u.note('替换会覆盖原节点的全部连接设置和凭据。','warn'));
+				u.state.nativeAction({action:'batchNodes',params:params,title:'确认批量导入',label:'确认导入 ' + lines.length + ' 条',
+					details:box(details),onSuccess:batchSaved(gen,lines,params.rows[params.rows.length-1].id,eligible.length > lines.length)});
 			}
 			function page(start) {
 				offset = start;
@@ -1162,9 +1278,10 @@
 					var desc = [privacy.hideName ? '' : entry.name, entry.protocolShort, entry.classification === 'added' ? '' : entry.reason].filter(Boolean).join(' · ');
 					var status = ctx.done[entry.lineNo] ? '已导入' : labels[entry.classification] || '待修复';
 					return u.line('第 ' + entry.lineNo + ' 行 · ' + status, selectable(entry) ?
-						tools(desc,btn('添加此节点', function () { choose(entry); }, 'primary sm', {'aria-label':'添加第 ' + entry.lineNo + ' 行'})) : desc);
+						tools(desc,selection(entry),btn('添加此节点', function () { choose(entry); }, 'primary sm', {'aria-label':'添加第 ' + entry.lineNo + ' 行'})) : desc);
 				});
 				preview.appendChild(box(lines));
+				if (canBatch) updateSelection();
 				if (result.rows.length > size) preview.appendChild(row(
 					btn('上一页', function () { page(offset - size); }, 'sm', {disabled: offset === 0}),
 					quiet((offset + 1) + '–' + (offset + lines.length) + ' / ' + result.rows.length),
@@ -1173,9 +1290,11 @@
 			page(0);
 			u.modal('导入预检结果', stack(
 				importNotice(),
+				canBatch ? tools(btn('选择本页可新增项',selectPage,'sm'),btn('清空选择',function () { selected = Object.create(null); page(offset); },'sm'),count) : null,
+				canBatch ? warning : schemaTwo() && eligible.length && u.items().length ? u.note('批量导入前请先处理未保存的改动。','warn') : null,
 				quiet('可导入 ' + counts.added + ' · 重复 ' + counts.duplicate + ' · 跳过 ' + counts.skipped + ' · 不兼容 ' +
 					counts.incompatible + ' · 待修复 ' + counts.needsFix + ' · 失败 ' + counts.failed), preview),
-				[u.cancel(), result.rows.some(function (entry) { return entry.classification === 'added' && localWrite() && !supported(entry.protocolType); }) ?
+				[u.cancel(), canBatch ? review : null, result.rows.some(function (entry) { return entry.classification === 'added' && localWrite() && !supported(entry.protocolType); }) ?
 					u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '其他协议导入', 'ghost') : null]);
 		}
 		function ssLinksBound(p) {

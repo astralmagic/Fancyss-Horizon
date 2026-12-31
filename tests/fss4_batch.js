@@ -1,0 +1,141 @@
+'use strict';
+// Exercise real authenticated WS preview / confirm / query / recovery against
+// the private Linux router fixture. No service on a real device is contacted.
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const hash = s => crypto.createHash('sha256').update(s).digest('hex');
+const encode = node => Buffer.from(JSON.stringify(node)).toString('base64');
+const decode = blob => JSON.parse(Buffer.from(blob,'base64').toString());
+const stamp = '1798615902000';
+const fields = (name,server,password) => ({type:'5',mode:'2',name,server,port:'443',trojan_uuid:password});
+const add = (id,name,server,password) => ({id,before:'',identity:'',uid:'',fields:fields(name,server,password)});
+const projection = db => hash(['order','next_id','catalog_ts','config_ts'].map(k=>(db['fss_node_'+k]||'')+'\n').join(''));
+const proof = db => hash(Object.keys(db).filter(k=>/^fss_node_([1-9][0-9]*|order|next_id|catalog_ts|config_ts)$/.test(k))
+    .sort().map(k=>k+'='+db[k]+'\n').join(''));
+
+function setup(name) {
+    const x=require('./fss4_retarget').fixture('batch-'+name);
+    const {env}=x;
+    const existing={_schema:2,_id:'4',_source:'manual',_source_scope:'local',_b64_mode:'raw',
+        _identity:'fixture-four',_rev:4,_created_at:1720000000000,
+        ...fields('Existing','old.invalid','old-fixture'),trojan_sni:'previous.invalid'};
+    env.writeDbus({...env.readDbus(),fss_node_order:'1,2,3,4',fss_node_next_id:'7',fss_node_4:encode(existing),
+        fss_node_catalog_ts:'100',fss_node_config_ts:'201'});
+    // Extend only this fixture's DBus adapter. The real workspace must use
+    // dbus save KEY, exporting a single node field privately (never argv).
+    fs.appendFileSync(env.dir+'/bin/dbus',`
+if (args[0]==='save') {
+    const key=args[1];
+    if (args.length!==2 || !/^fss_node_[1-9][0-9]*$/.test(key) || !process.env[key] ||
+        Object.keys(process.env).filter(k=>k.startsWith('fss_node_')).length!==1) process.exit(1);
+    const fail=${JSON.stringify(env.dir+'/fail-second')};
+    if (key==='fss_node_7' && fs.existsSync(fail)) {fs.unlinkSync(fail);process.exit(1);}
+    st[key]=process.env[key];
+    fs.writeFileSync(${JSON.stringify(env.dir+'/dbus.json')},JSON.stringify(st));
+}
+`);
+    const rows=[
+        {id:'4',before:hash(encode(existing)),identity:'fixture-four',uid:'local:fixture-four',
+            fields:fields('Existing','changed.invalid','new-fixture=')},
+        add('7','Seven','next.invalid','next-fixture')
+    ];
+    return {...x,rows,existing};
+}
+function op(x,rows=x.rows) {
+    const requestId='UX_'+crypto.randomBytes(12).toString('hex');
+    const data={requestId,schema:2,action:'batchNodes',base:projection(x.env.readDbus()),params:{at:stamp,rows}};
+    const call=verb=>x.client.nativeAction(verb,verb==='query'||verb==='recover'?{requestId}:data);
+    return {requestId,call,async preview() {
+        const db=x.env.readDbus();
+        const response=await call('preview');
+        assert.deepEqual(response,{requestId,action:'batchNodes',state:'ready',writes:0});
+        assert.deepEqual(x.env.readDbus(),db);
+    }};
+}
+function privateResult(env,r) {
+    assert.doesNotMatch(JSON.stringify(r),/new-fixture|next-fixture|old-fixture|trojan|\.invalid/);
+    assert.doesNotMatch(fs.readFileSync(env.dir+'/dbus.log','utf8'),/set fss_node_[0-9]|new-fixture|next-fixture|old-fixture|eyJ/);
+    assert.deepEqual(env.reloads(),[]);
+    assert.equal(fs.existsSync(env.dir+'/restarts'),false);
+}
+async function run() {
+    const x=setup('mixed'), {env,rows,existing}=x;
+    const original=env.readDbus(), request=op(x);
+    await request.preview();
+    const saved=await request.call('confirm');
+    assert.equal(saved.state,'saved',JSON.stringify(saved));
+    const db=env.readDbus(), changed=decode(db.fss_node_4), next=decode(db.fss_node_7);
+    assert.equal(saved.nodeHash,proof(db));
+    assert.equal(saved.savedHash,projection(db));
+    assert.equal(db.fss_node_order,'1,2,3,4,7');
+    assert.equal(db.fss_node_next_id,'8');
+    assert.equal(db.fss_node_catalog_ts,'101');
+    assert.equal(db.fss_node_config_ts,'202');
+    assert.equal(db.ss_basic_shunt_rules,original.ss_basic_shunt_rules);
+    assert.equal(db.fss_node_current,original.fss_node_current);
+    assert.equal(db.fss_node_1,original.fss_node_1);
+    assert.equal(changed._created_at,existing._created_at);
+    assert.equal(changed._rev,5);
+    assert.equal(changed.trojan_uuid,'new-fixture=');
+    assert.equal(changed.trojan_sni,undefined);
+    assert.equal(next.trojan_uuid,'next-fixture');
+    assert.notEqual(changed._identity,existing._identity);
+    assert.notEqual(next._identity,changed._identity);
+    privateResult(env,saved);
+    const writes=env.dbusSets();
+    assert.deepEqual(await request.call('confirm'),saved);
+    assert.deepEqual(await request.call('query'),saved);
+    assert.deepEqual(env.dbusSets(),writes);
+    // Simulate interrupted publication after the first node was replaced.
+    const active=env.txn+'/workspace.active';
+    const task=env.txn+'/recovery/ux-'+hash(request.requestId)+'.receipt';
+    const marker={...JSON.parse(fs.readFileSync(task,'utf8')),state:'running',savedHash:'',nodeHash:''};
+    fs.writeFileSync(active,JSON.stringify(marker),{mode:0o600});
+    fs.copyFileSync(active,task);
+    env.writeDbus({...original,fss_node_4:db.fss_node_4});
+    const recovered=await request.call('recover');
+    assert.equal(recovered.state,'restored',JSON.stringify(recovered));
+    assert.deepEqual(env.readDbus(),original);
+    assert.deepEqual(await request.call('query'),recovered);
+    privateResult(env,recovered);
+    x.client.close();
+
+    const y=setup('failed'), orig=y.env.readDbus();
+    const failure=op(y);
+    await failure.preview();
+    y.put('/fail-second','1');
+    const undo=await failure.call('confirm');
+    assert.equal(undo.state,'restored',JSON.stringify(undo));
+    assert.deepEqual(y.env.readDbus(),orig);
+    assert.deepEqual(await failure.call('query'),undo);
+    privateResult(y.env,undo);
+    y.client.close();
+
+    const z=setup('rejected'), before=z.env.readDbus();
+    const reject=async (list,why)=>{
+        assert.equal((await op(z,list).call('preview')).error,'INVALID_REQUEST',why);
+        assert.deepEqual(z.env.readDbus(),before);
+        assert.deepEqual(z.env.dbusSets(),[]);
+    };
+    await reject([...rows,rows[1]],'duplicate id');
+    await reject([{...rows[0],uid:'local:other'}],'stale uid');
+    await reject([{...rows[1],id:'8'}],'wrong allocation');
+    await reject([rows[1],{...rows[1],id:'8'}],'duplicate candidate');
+    await reject([{...rows[1],fields:{...rows[1].fields,_source:'subscribe'}}],'metadata');
+    await reject(Array.from({length:13},(_,i)=>add(String(i+7),'Test '+i,'host'+i+'.invalid','key')),'too many rows');
+    z.env.writeDbus({...before,ss_failover_s4_3:'4'});
+    const used=await op(z).call('preview');
+    assert.equal(used.error,'INVALID_REQUEST');
+    z.env.writeDbus(before);
+    const race=op(z);
+    await race.preview();
+    const external={...before,fss_node_4:encode({...existing,_identity:'changed-elsewhere'})};
+    z.env.writeDbus(external);
+    assert.equal((await race.call('confirm')).error,'INVALID_REQUEST');
+    assert.deepEqual(z.env.readDbus(),external);
+    assert.deepEqual(z.env.dbusSets(),[]);
+    z.client.close();
+    console.log('PASS #282/#283 authenticated batch WS, mixed additions and replacement, conflicts, idempotency, recovery and rollback');
+}
+if (require.main===module) run().catch(e=>{console.error(e);process.exitCode=1;});

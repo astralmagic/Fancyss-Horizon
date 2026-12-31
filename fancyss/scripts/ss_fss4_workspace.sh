@@ -54,6 +54,13 @@ ux_validate() {
 				elif $a=="profile" then type=="object" and
 					(.id|type=="string" and test("^[A-Za-z0-9_]{1,32}\\z") and .!="ids" and (endswith("_state")|not)) and
 					(.op|IN("add","edit","remove","sync"))
+				elif $a=="batchNodes" then type=="object" and keys==["at","rows"] and (tojson|utf8bytelength<=49152) and
+					(.at|type=="string" and test("^[0-9]{13}\\z")) and
+					(.rows|type=="array" and length>=1 and length<=12 and length==(unique_by(.id)|length) and
+						all(.[];type=="object" and keys==["before","fields","id","identity","uid"] and
+							(.id|type=="string" and test("^[1-9][0-9]{0,8}\\z")) and (.fields|type=="object") and
+							(if .before=="" then .identity=="" and .uid=="" else
+								(.before|hash) and (.identity|text) and (.uid|text) end)))
 				elif $a=="localNode" or $a=="removeNode" then type=="object" and (.id|type=="string" and test("^[1-9][0-9]{0,8}\\z"))
 				else false end)
 			end)
@@ -95,6 +102,7 @@ ux_projection() {
 ux_extra_node_key() {
 	case "$schema:$action" in
 	1:localNode|1:removeNode) ux_legacy_key "$1" ;;
+	2:batchNodes) ux_batch_key "$1" ;;
 	2:localNode|2:removeNode) [ -n "$node_id" ] && [ "$1" = "fss_node_$node_id" ] ;;
 	2:profile)
 		[ "${profile_op:-}" = sync ] || return 1
@@ -177,6 +185,7 @@ ux_configure() {
 		[ "$action" != schedule ] || cron_job=ss_reboot
 		ux_schedule_prepare
 		return $? ;;
+	batchNodes) ux_batch_prepare; return $? ;;
 	localNode|removeNode)
 		if [ "$action" = removeNode ]; then ux_local_remove_prepare; return $?; fi
 		ux_local_prepare
@@ -292,6 +301,7 @@ ux_receipt() {
 		'{requestId:$requestId,state:$state,owner:$owner,digest:$digest,journal:$journal,action:$action,schema:($schema|tonumber),savedHash:$savedHash} +
 		(if $action=="localNode" then {nodeId:$nodeId,nodeHash:$nodeHash}
 		 elif $action=="removeNode" then {nodeId:$nodeId}
+		 elif $action=="batchNodes" then {nodeHash:$nodeHash}
 		 elif $action=="profile" then {profileId:$profileId} + (if $nodeHash!="" then {nodeHash:$nodeHash} else {} end)
 		 else {} end)' \
 		> "$w/result" && fss4_br_atomic_copy_json "${2:-$task}" "$w/result"
@@ -308,6 +318,7 @@ ux_reply() {
 		if $orphan then .state="protected" else . end |
 		{v:1,method:$m,kind:"response",data:({requestId,state,action,schema,savedHash} +
 			(if .action=="localNode" then {nodeId,nodeHash} elif .action=="removeNode" then {nodeId}
+			elif .action=="batchNodes" then {nodeHash}
 			elif .action=="profile" then {profileId} + (if .nodeHash then {nodeHash} else {} end)
 			else {} end))}
 	' "$task" || ux_fault UNKNOWN
@@ -482,8 +493,9 @@ ux_apply() {
 		{ [ "$schema:$action" != 2:removeNode ] || ! fss4_br_dbus_key_exists "fss_node_$node_id"; } &&
 		{ [ -z "$cron_job" ] || ux_schedule_apply apply; } &&
 		{ [ "$reload" = no ] || ux_service apply; } &&
-		{ [ "$profile_op" != sync ] || ux_sync_readback; } &&
-		ux_schema && [ "$(ux_projection)" = "$saved" ]; then
+		{ { [ "$profile_op" != sync ] && [ "$action" != batchNodes ]; } || ux_sync_readback; } &&
+		ux_schema && [ "$(ux_projection)" = "$saved" ] &&
+		{ [ -z "$ux_grant" ] || ux_profile_publish_grant; }; then
 		state=saved
 		[ "$reload" = no ] || state=applied
 	elif ux_restore; then
@@ -653,7 +665,7 @@ fss4_workspace() (
 	FSS4_BR_TXN_ROOT="$txn"
 	[ -f "$sess_file" ] && [ ! -L "$sess_file" ] && [ "$(fss4_br_boot_id)" = "$boot_id" ] || ux_fault UNAUTHORIZED
 	saved=""; old_routes=""; old_owner=""; node_id=""; node_hash=""; journal=""
-	cron_job=""; profile_id=""; profile_op=""; recovering=""
+	cron_job=""; profile_id=""; profile_op=""; recovering=""; ux_grant=""
 	if [ "$method" = workspace.recover ]; then
 		ux_recovery_load || ux_fault PROTECTED
 	else
@@ -689,6 +701,10 @@ fss4_workspace() (
 	checks) keys="ss_basic_status_mode ss_basic_interval ss_failover_s5 ss_basic_furl ss_basic_curl" ;;
 	schedule) keys="ss_reboot_check ss_basic_week ss_basic_day ss_basic_inter_min ss_basic_inter_hour ss_basic_inter_day ss_basic_inter_pre ss_basic_custom ss_basic_time_hour ss_basic_time_min ss_basic_enable" ;;
 	performance) keys="ss_basic_mcore ss_basic_tfo ss_basic_shunt_hot_reload ss_basic_xray_node_hot_switch ss_basic_nonetcheck ss_basic_nochnipcheck ss_basic_nofrnipcheck ss_basic_noruncheck ss_basic_mode ss_basic_shunt_unified" ;;
+	batchNodes)
+		[ "$schema" = 2 ] || ux_fault INVALID_REQUEST
+		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_local_node.sh" || ux_fault TOOL_UNAVAILABLE
+		keys="fss_node_order fss_node_next_id fss_node_catalog_ts fss_node_config_ts" ;;
 	localNode|removeNode)
 		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_local_node.sh" || ux_fault TOOL_UNAVAILABLE
 		keys="fss_node_catalog_ts fss_node_config_ts"

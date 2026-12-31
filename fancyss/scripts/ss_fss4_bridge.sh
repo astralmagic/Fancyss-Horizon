@@ -4135,6 +4135,7 @@ fss4_br_rpc() (
 	case "${method}" in
 		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query|workspace.preview|workspace.confirm|workspace.query|workspace.recover) ;;
 		speed.start|speed.query|speed.stop|speed.clear) ;;
+		checkpoint.preview|checkpoint.confirm|checkpoint.query) ;;
 		tunnel.check|ruleUpdate.preview|ruleUpdate.confirm|ruleUpdate.query) ;;
 		*)
 			fss4_br_emit_rpc_frame "$(fss4_br_static_fault "change.preview" "INVALID_REQUEST" "method" "repair")"
@@ -4254,6 +4255,12 @@ fss4_br_rpc() (
 
 	local resp_out="${FSS4_BR_WORK}/rpc_resp.json"
 	case "${method}" in
+		checkpoint.preview|checkpoint.confirm|checkpoint.query)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_checkpoint.sh" && fss4_checkpoint ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN checkpoint query null "" "" "" > "$resp_out"
+			fi
+			;;
 		tunnel.check)
 			# HTTP authentication above is still mandatory. Confirm that the
 			# forwarded socket ends on this router's loopback, without a write.

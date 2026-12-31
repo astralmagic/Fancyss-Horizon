@@ -581,8 +581,107 @@
                 }, fail);
             }, fail);
         }
+        var pointKey='fss4.checkpoint.request.v1', pointId='', pointBusy=false, pointMessage='', pointInfo=null;
+        try {
+            var pendingPoint=w.sessionStorage.getItem(pointKey);
+            if (/^CK_[a-f0-9]{32}$/.test(pendingPoint)) pointId=pendingPoint;
+        } catch (ignore) {}
+        function rememberPoint(id) {
+            pointId=id;
+            try {
+                if (id) w.sessionStorage.setItem(pointKey,id);
+                else w.sessionStorage.removeItem(pointKey);
+            } catch (ignore) {}
+        }
+        function pointSummary(s) {
+            if (!s || !/^[0-9][a-zA-Z0-9.+_-]{0,63}$/.test(s.version) || !/^hnd(_v8)?$/.test(s.arch) ||
+                !/^(full|lite)$/.test(s.edition) || [1,2].indexOf(s.schema)<0 || typeof s.legacySplit!=='boolean' ||
+                ![s.nodes,s.missing,s.fields].every(function(n){return typeof n==='number' && n>=0 && n<100000 && Math.floor(n)===n;}) ||
+                s.nodes>512 || s.missing>s.nodes) return null;
+            return stack(line('插件',s.version+' · '+s.arch+' '+s.edition),
+                line('配置','存储格式 '+s.schema+' · '+s.nodes+' 个节点 · '+s.fields+' 项设置'),
+                s.legacySplit?u.note('旧版插件出口与未命中出口不同。迁移后统一使用未命中出口。'):null,
+                s.missing?u.note(s.missing+' 个节点缺少稳定身份，恢复前需核对。','warn'):null);
+        }
+        function pointError(code) {
+            return ({NOT_FOUND:'未找到该恢复点。',PENDING:'尚未收到创建回执，请在 3 分钟后查询。',
+                CORRUPT:'恢复点校验失败，已保留原文件。',REPLAN:'预检已过期或配置已变化，请重新检查。',
+                STALE_RULES:'配置不完整或已变化，请同步后重试。',PROTECTED:'写入保护中，请先核对原任务。',
+                BUSY:'另一项任务正在运行，请稍后重试。',DURABILITY_UNAVAILABLE:'请检查可用空间和文件权限。'})[code] ||
+                '无法核验，请检查管理连接。';
+        }
+        function pointRender() { if (u.route()==='backup') u.render(); }
+        function pointRequest(op,data) {
+            return Promise.resolve().then(function(){return S.checkpoint(op,data);});
+        }
+        function checkPoint(id,digest) {
+            if (pointBusy || !S.checkpoint || (pointId && id!==pointId)) return;
+            pointInfo=null;pointBusy=true;
+            pointMessage=digest?'正在创建恢复点…':'正在核验恢复点…';
+            pointRender();
+            function lost() {
+                pointBusy=false;
+                if (digest) return checkPoint(id);
+                pointMessage=pointId?'结果尚未核实，请查询原任务。':'核验失败，请检查管理连接。';
+                pointRender();
+            }
+            var data=digest?{requestId:id,digest:digest}:{requestId:id};
+            return pointRequest(digest?'confirm':'query',data).then(function(r){
+                if (r && r.error) {
+                    if (digest && r.error==='CONFLICT') return lost();
+                    pointBusy=false;
+                    if ((digest || r.error==='NOT_FOUND') && pointId===id) rememberPoint('');
+                    pointMessage=pointError(r.error);pointRender();return;
+                }
+                if (!r || r.requestId!==id || r.state!=='verified' || !pointSummary(r.summary) ||
+                    typeof r.created!=='number' || r.created<1 || r.created>9999999999 ||
+                    [true,false,null].indexOf(r.compatible)<0 || [true,false,null].indexOf(r.matches)<0) return lost();
+                pointBusy=false;
+                if (pointId===id) rememberPoint('');
+                pointMessage=(id==='CK_previous'?'上一恢复点':id==='CK_latest'?'最近恢复点':'本机恢复点')+'已核验';
+                pointInfo=r;
+                pointRender();
+            },lost);
+        }
+        function createPoint() {
+            if (pointBusy || pointId || !S.checkpoint) return;
+            if (!w.crypto || !w.crypto.getRandomValues) return u.toast('当前浏览器不能创建安全任务。');
+            var bytes=new Uint8Array(16), ticket=++serial, sent=false;
+            w.crypto.getRandomValues(bytes);
+            var id='CK_'+Array.prototype.map.call(bytes,function(b){return ('0'+b.toString(16)).slice(-2);}).join('');
+            var progress=u.note('正在核对已保存配置…');
+            function fresh(){return ticket===serial && u.route()==='backup' && w.document.body.contains(progress);}
+            function cancel(){serial++;}
+            function failed(code){if(fresh())u.modal('无法创建恢复点',u.note(pointError(code),'warn'),[u.cancel()]);}
+            u.modal('本机恢复点',progress,[u.cancel()],cancel);
+            pointRequest('preview',{requestId:id}).then(function(r){
+                if (!fresh()) return;
+                if (!r || r.requestId!==id || r.state!=='ready' || r.writes!==0 || !pointSummary(r.summary) ||
+                    typeof r.rotates!=='boolean' || !/^[0-9a-f]{64}$/.test(r.digest)) return failed(r && r.error);
+                u.modal('创建本机恢复点',stack(box(pointSummary(r.summary)),
+                    u.note('仅核验已保存配置，含节点密钥和订阅地址。不会切换出口。','warn'),
+                    r.rotates?u.note('仅保留最近两份，最早一份将被替换。','warn'):null),
+                    [u.cancel(),btn('确认创建',function(){
+                        if (sent || ticket!==serial || pointBusy || pointId || u.route()!=='backup') return;
+                        sent=true;u.close();rememberPoint(id);checkPoint(id,r.digest);
+                    },'primary')],cancel);
+            },function(){failed();});
+        }
+        function checkpointPanel() {
+            var blocked=pointBusy || !S.checkpoint, p=pointInfo;
+            return box(stack(
+                u.tools(pointId?btn('查询创建结果',function(){checkPoint(pointId);},'primary',{disabled:blocked}):
+                    btn('创建恢复点',createPoint,'primary',{disabled:blocked}),
+                    btn('核验最近一份',function(){checkPoint('CK_latest');},'ghost',{disabled:blocked || !!pointId}),
+                    btn('核验上一份',function(){checkPoint('CK_previous');},'ghost',{disabled:blocked || !!pointId})),
+                pointMessage?u.note(pointMessage):null,
+                p?stack(line('创建时间',new Date(p.created*1000).toLocaleString()),pointSummary(p.summary),
+                    line('与当前配置对比',p.compatible===false?'版本、包型或存储格式不同':
+                        p.matches===true?'一致':p.matches===false?'配置已变化':'暂时无法比对')):null));
+        }
         function backup() {
             return stack(u.top('备份与恢复', '', taskLink()),
+                heading('本机恢复点'), checkpointPanel(),
                 heading('导出已保存配置'), box(stack(u.tools(exportTypes.map(function (item) {
                     var field = 'download_route_file(' + item[2] + ')';
                     return btn(item[1], function () { exportArchive(item[0]); }, item[0] === 'json' ? 'primary' : 'ghost', fieldId(field));

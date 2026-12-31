@@ -720,6 +720,7 @@ process.stdout.write(JSON.stringify({r, row, gfw, beforePlugin, afterPlugin: c.g
             "shadowsocks/scripts/ss_fss4_speed.sh",
             "shadowsocks/scripts/ss_fss4_rule_update.sh",
             "shadowsocks/scripts/ss_fss4_sync.sh",
+            "shadowsocks/scripts/ss_fss4_checkpoint.sh",
             "shadowsocks/scripts/ss_fss4_sslinks.sh",
             "shadowsocks/scripts/ss_fss4_local_node.sh",
             "shadowsocks/scripts/ss_fss4_schedule.sh",

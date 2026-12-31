@@ -267,7 +267,7 @@ legacy_reject stale
 printf '%s\n' 'ssconf_basic_ping_2=200' >> "$w/legacy-live"
 printf '%s\n' '[{"key":"ssconf_basic_name_2","before":"Two","exists":true},{"key":"ssconf_basic_ping_2","before":"","exists":false}]' > "$w/image"
 ux_legacy_projection recover > "$w/legacy-recovered"
-LC_ALL=C sort -t= -k1,1 "$w/legacy-pair" > "$w/legacy-sorted"
+LC_ALL=C sort -t '=' -k1,1 "$w/legacy-pair" > "$w/legacy-sorted"
 cmp "$w/legacy-recovered" "$w/legacy-sorted"
 cp "$w/legacy-pair" "$w/legacy-live"
 printf '%s\n' 'ssconf_basic_group_2=Subscription' >> "$w/legacy-live"
