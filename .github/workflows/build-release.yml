@@ -552,6 +552,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y busybox jq nodejs
 
+      - name: Install Chinese fonts for browser evidence
+        if: matrix.suite == 'nav-frontend'
+        run: |
+          sudo apt-get install -y fonts-noto-cjk fontconfig
+          test -n "$(fc-list :lang=zh-cn family)"
+
       - name: Run fss4 suite (${{ matrix.suite }})
         run: |
           set -euo pipefail

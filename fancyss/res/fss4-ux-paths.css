@@ -89,6 +89,7 @@
 .ux4 .uxp-editor .field select {height:42px}
 .ux4 .uxp-editor .box {padding:0}
 .ux4 .uxp-editor .line {align-items:flex-start;flex-direction:column;padding:12px 14px;gap:5px}
+.ux4 .uxp-editor .line > span.sub {max-width:none}
 .ux4 .uxp-editor .line + .line {border-top:1px solid var(--line)}
 .ux4 .uxp-editor .line>span {color:inherit;font-weight:600}
 .ux4 .uxp-editor .line>div {font-size:12px;color:var(--sub);text-align:left}
