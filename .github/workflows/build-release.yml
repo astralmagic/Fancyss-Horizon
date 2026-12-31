@@ -847,11 +847,11 @@ jobs:
           path: ${{ runner.temp }}/m4-candidate.json
           if-no-files-found: error
           retention-days: 7
-      - name: Prepare the opt-in dev.41 HND Full SSH kit from the verified M4 build
+      - name: Prepare the opt-in dev.42 HND Full SSH kit from the verified M4 build
         id: ssh_kit
         run: |
           set -euo pipefail
-          [[ "$(cat fancyss/ss/version)" == 4.0.0-dev.41 ]] || exit 0
+          [[ "$(cat fancyss/ss/version)" == 4.0.0-dev.42 ]] || exit 0
           if ! command -v busybox >/dev/null || ! command -v jq >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y busybox jq
@@ -861,7 +861,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.ssh_kit.outputs.ready == 'yes'
         with:
-          name: fancyss-4.0.0-dev.41-hnd-full-ssh
+          name: fancyss-4.0.0-dev.42-hnd-full-ssh
           path: ${{ runner.temp }}/ssh-beta/
           if-no-files-found: error
           compression-level: 0
