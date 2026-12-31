@@ -544,18 +544,60 @@ status_alert_settings() {
 	case "$ss_failover_s3_2" in [1-4][05]0|500|1000) ;; *) return 1 ;; esac
 }
 
+# Only a proxy check needs this witness. A single node may have no Xray
+# control API. Require exactly one loopback SOCKS listener, held by the
+# expected executable, and bind the sample to both process and socket birth.
+status_alert_socks_owner() (
+	local core="$1" root="" inode="" comm="" dir="" name="" start="" owner=""
+	root="$(fss4_rt_root)" || exit 1
+	inode="$(awk '
+		$4=="0A" && $2 ~ /:5BA0$/ {
+			if ($2!="0100007F:5BA0" || $10 !~ /^[1-9][0-9]*$/) bad=1
+			socks=$10; n++
+		}
+		END { if (bad || n!=1) exit 1; print socks }
+	' "$root/proc/net/tcp" "$root/proc/net/tcp6")" && [ -n "$inode" ] || exit 1
+	for comm in "$root"/proc/[0-9]*/comm; do
+		[ -r "$comm" ] && IFS= read -r name < "$comm" && [ "$name" = "$core" ] || continue
+		dir="${comm%/*}"
+		case "$(readlink "$dir/exe")" in
+			"/data/$core"|"/koolshare/bin/$core"|"/jffs/.koolshare/bin/$core") ;;
+			*) continue ;;
+		esac
+		start="$(awk -v core="$core" '$2=="(" core ")" && $22 ~ /^[0-9]+$/ {print $22}' "$dir/stat")" && [ -n "$start" ] || continue
+		ls -l "$dir/fd/" | awk -v fd="socket:[$inode]" '$NF==fd {found=1} END {exit !found}' || continue
+		[ -z "$owner" ] || exit 1
+		owner="$dir $start $core $inode"
+	done
+	[ -n "$owner" ] && printf '%s\n' "$owner"
+)
+
+# Local to this read-only alert capture. Never relax the control-API proof
+# used by the workspace, routing checks, helper daemons or other callers.
+status_alert_capture() (
+	local alert_core="$1"
+	if [ "$alert_core" != shunt ]; then
+		fss4_rt_owner() { status_alert_socks_owner "$alert_core"; }
+	fi
+	fss4_status_capture "$2"
+)
+
 status_alert_generation() {
-	local unit="" wan="" started="" addr="" routes="" mode="" unified="" id="" identity="" front="" ident="" config="" pid=""
+	local unit="" wan="" started="" addr="" routes="" mode="" unified="" id="" identity="" front="" ident=""
+	local root="" file="" config="" core="" process="" producer="" revision="" kind=""
+	root="$(fss4_rt_root)" || return 1
+	[ "$(dbus get ss_basic_enable)" = 1 ] && [ "$(dbus get ss_basic_status)" = 1 ] || return 1
 	unit="$(nvram get wan_unit)" || return 1
 	case "$unit" in ""|0) unit=0 ;; 1) ;; *) return 1 ;; esac
 	wan="$(dbus get fss4_wan_epoch)" && started="$(nvram get "wan${unit}_uptime")" &&
 		addr="$(nvram get "wan${unit}_ipaddr")" || return 1
 	case "$wan" in ""|0|*[!0-9]*) case "$started" in ""|0|*[!0-9]*) return 1 ;; esac ;; esac
-	routes="$(awk 'NR>1 && $2=="00000000" {print $1,$3,$4,$7}' /proc/net/route)" && [ -n "$routes" ] || return 1
+	routes="$(awk 'NR>1 && $2=="00000000" {print $1,$3,$4,$7}' "$root/proc/net/route")" && [ -n "$routes" ] || return 1
 	mode="$(dbus get ss_basic_mode)" && [ -n "$mode" ] || return 1
 	unified="$(dbus get ss_basic_shunt_unified)" || return 1
 	case "$unified" in ""|0|1) ;; *) return 1 ;; esac
 	if [ "$mode" = 7 ] && [ "$unified" = 1 ]; then
+		type fss_shunt_unified_identity_matches >/dev/null 2>&1 || return 2
 		id="$(dbus get ss_basic_shunt_default_node)" && [ "$id" != DIRECT ] &&
 			identity="$(dbus get ss_basic_shunt_default_node_identity)" &&
 			fss_shunt_unified_identity_matches "$id" "$identity" || return 1
@@ -572,8 +614,29 @@ status_alert_generation() {
 		esac
 	fi
 	case "$id" in ''|0*|*[!0-9]*) return 1 ;; esac
-	config="$(stat -c %i:%s:%Y /koolshare/ss/xray.json)" && pid="$(pidof xray status-tool)" && [ -n "$pid" ] || return 1
-	printf '%s\n' "$unit" "$wan" "$started" "$addr" "$routes" "$mode" "$id" "$identity" "$front" "$ident" "$config" "$pid" \
+	revision="$(dbus get fss_node_config_ts)" || return 1
+	case "$mode" in
+		7) core=shunt; file=/koolshare/ss/xray.json
+			process="$(fss4_rt_owner)" || return 1 ;;
+		1|2|3|5)
+			kind="$(fss_get_node_field_plain "$id" type)" || return 1
+			case "$kind" in
+				0|3|4|5|8|10) core=xray; file=/koolshare/ss/xray.json ;;
+				1) core=rss-local; file=/koolshare/ss/ssr.json ;;
+				6) core=naive; file=/tmp/naive.json ;;
+				7) core=tuic-client; file=/koolshare/ss/tuic.json ;;
+				9) core=anytls-zig ;; # launched with arguments, no JSON config
+				*) return 1 ;;
+			esac
+			process="$(status_alert_socks_owner "$core")" || return 1 ;;
+		*) return 1 ;;
+	esac
+	if [ -n "$file" ]; then
+		[ -s "$root$file" ] && [ ! -L "$root$file" ] && config="$(stat -c %i:%s:%Y "$root$file")" || return 1
+	fi
+	[ -n "$process" ] && producer="$(fss4_status_producer)" && [ -n "$producer" ] || return 1
+	printf '%s\n' "$core" "$unit" "$wan" "$started" "$addr" "$routes" "$mode" "$unified" "$id" "$identity" "$front" "$ident" \
+		"$revision" "$kind" "$config" "$process" "$producer" \
 		"$ss_failover_c1:$ss_failover_s1:$ss_failover_c2:$ss_failover_s2_1:$ss_failover_s2_2:$ss_failover_c3:$ss_failover_s3_1:$ss_failover_s3_2"
 }
 
@@ -606,18 +669,33 @@ status_alert_accept() {
 }
 
 status_alert_tick() {
-	local jq_bin="" generation="" info="" row=""
-	[ -n "${alert_dir:-}" ] && jq_bin="$(pick_jq_bin)" && generation="$(status_alert_generation)" || return 1
-	info="$(fss4_status_capture "$alert_dir/input")" || return 1
+	local jq_bin="" generation="" info="" row="" core=""
+	[ -n "${alert_dir:-}" ] && jq_bin="$(pick_jq_bin)" || return 1
+	generation="$(status_alert_generation)" || {
+		if [ "$?" = 2 ] && [ "${FSS4_ALERT_MISSING_UNIFIED:-0}" != 1 ]; then
+			FSS4_ALERT_MISSING_UNIFIED=1
+			LOGM "$LOGTIME1 fancyss：缺少统一出口身份核验组件，已暂停分流告警，请更新完整插件包。"
+		fi
+		return 1
+	}
+	FSS4_ALERT_MISSING_UNIFIED=0
+	core="$(printf '%s\n' "$generation" | head -n 1)"
+	info="$(status_alert_capture "$core" "$alert_dir/input")" || return 1
 	set -- $info
 	case "$1" in daemon|serve) ;; *) return 1 ;; esac
 	row="$("$jq_bin" -er '
-		def one($name): [.results[] | objects | select(.name==$name)] | select(length==1) | .[0];
-		def ok: .ok==true and (.status_code==200 or .status_code==204);
+		def diagnostic: .==null or (type=="string" and
+			(test("framework|invalid (url|proxy|argument)|unsupported (protocol|scheme)|missing (url|proxy)";"i")|not));
+		def one($name): [.results[] | objects | select(.name==$name)] | select(length==1) | .[0] |
+			select((.ok|type)=="boolean" and (.elapsed_ms|type=="number" and .>=0 and .<=999999) and
+				(.status_code|type=="number" and .==floor and (.==0 or (.>=100 and .<=599))) and
+				(.failure|diagnostic) and (.error|diagnostic));
+		def ok: .ok==true and (.status_code==200 or .status_code==204) and
+			(.error // "")=="" and (.failure // "")=="";
+		select((.results|type)=="array") |
 		select(one("china") | ok) | one("foreign4") |
-		select((.elapsed_ms|type)=="number" and .elapsed_ms>=0 and .elapsed_ms<=999999) |
 		if ok then "204 OK ⏱ \(.elapsed_ms|round) ms"
-		elif .ok==false and .status_code==0 and .elapsed_ms>0 then "failed"
+		elif .ok==false and .status_code!=200 and .status_code!=204 then "failed"
 		else empty end' "$alert_dir/input")" || return 1
 	[ "$generation" = "$(status_alert_generation)" ] && [ "$(dbus get ss_failover_enable)" = 1 ] || return 1
 	status_alert_accept "$generation" "$2" "$row" "${3:-10}"
