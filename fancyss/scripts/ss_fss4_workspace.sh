@@ -160,13 +160,18 @@ ux_nodes() {
 }
 
 ux_target() {
-	local id="" role="" node_input="$input"
+	local id="" role="" node_input="$input" target_mode="" single=""
 	"$jq" -ce .params "$input" > "$w/params" || return 1
 	input="$w/params"
+	case "$action" in
+	mode) target_mode="$("$jq" -er .mode "$input")" || return 1 ;;
+	exit|power) target_mode="$(rt_value ss_basic_mode)" || return 1 ;;
+	esac
+	case "$target_mode" in 1|2|3|5) single="$edition" ;; esac
 	for role in target front; do
 		id="$("$jq" -r ".$role | if type==\"object\" then .id else empty end" "$input")"
 		[ -n "$id" ] || continue
-		rt_node "$id" "$role" || return 1
+		rt_node "$id" "$role" "$single" || return 1
 	done
 	input="$node_input"
 }
@@ -259,7 +264,17 @@ ux_configure() {
 			front="$(rt_value ss_basic_shunt_default_dialer_node)"
 			fid="$(rt_value ss_basic_shunt_default_dialer_node_identity)"
 		fi
-		ux_rule_chain "$target" "$ident" "$front" "$fid" || ux_fault INVALID_CHAIN
+		if [ "$mode" != 7 ] && "$jq" -e '.type|IN("1","6","7","9")' "$w/target" >/dev/null; then
+			[ -z "$front" ] || ux_fault INVALID_CHAIN
+			if [ "$schema" = 2 ]; then
+				"$jq" -e '[._dialer_proxy,._dialer_proxy_identity,._clash_dialer_proxy_raw,._dialer_proxy_unresolved] |
+					all(.[]; (. // ""|tostring|IN("","0")))' "$w/node" >/dev/null || ux_fault INVALID_CHAIN
+			else
+				[ -z "$(rt_value "ssconf_basic__dialer_proxy_$target")" ] || ux_fault INVALID_CHAIN
+			fi
+		else
+			ux_rule_chain "$target" "$ident" "$front" "$fid" || ux_fault INVALID_CHAIN
+		fi
 	fi
 	if [ "$action" = power ]; then
 		if [ "$mode" = 7 ] && [ "$(rt_value ss_basic_shunt_unified)" = 1 ]; then
@@ -335,33 +350,45 @@ ux_routes_digest() {
 	"$jq" -ceS '.routing.rules|map([(.ruleTag // ""),.outboundTag])' "$config" > "$w/tags" && rt_sha < "$w/tags"
 }
 ux_running() {
-	local owner="" tag="" internal="" front="" id="" mode=""
+	local owner="" tag="" internal="" front="" id="" mode="" evidence="" routes=""
 	if [ "$(rt_value ss_basic_enable)" != 1 ]; then
 		[ "$(rt_value ss_basic_status)" != 1 ] && awk '
-			$4=="0A" && $2 ~ /:(2765|5BA0)$/ {bad=1} END {exit bad?1:0}
+			$4=="0A" && $2 ~ /:(2765|5BA0|0D05)$/ {bad=1} END {exit bad?1:0}
 		' "$root/proc/net/tcp" "$root/proc/net/tcp6"
 		return $?
 	fi
 	[ "$(rt_value ss_basic_status)" = 1 ] || return 1
-	owner="$(fss4_rt_owner)" && [ -n "$owner" ] || return 1
-	fss4_rt_compare "$jq" > "$w/live" && "$jq" -e '.order=="matched"' "$w/live" >/dev/null || return 1
+	mode="$(rt_value ss_basic_mode)" || return 1
+	case "$mode" in
+	7)
+		owner="$(fss4_rt_owner)" && [ -n "$owner" ] || return 1
+		fss4_rt_compare "$jq" > "$w/live" && "$jq" -e '.order=="matched"' "$w/live" >/dev/null || return 1
+		routes="$(ux_routes_digest)" || return 1 ;;
+	1|2|3|5)
+		evidence="$(fss4_rt_single)" || return 1
+		owner="${evidence% *}"; routes="${evidence#* }" ;;
+	*) return 1 ;;
+	esac
 	fss4_br_verify_dns_3stage "$(rt_value ss_basic_dns_plan)" || return 1
-	[ "$(fss4_rt_owner)" = "$owner" ] || return 1
+	if [ "$mode" = 7 ]; then
+		[ "$(fss4_rt_owner)" = "$owner" ] || return 1
+	else
+		[ "$(fss4_rt_single)" = "$evidence" ] || return 1
+	fi
 	if [ "$1" = before ]; then
-		old_routes="$(ux_routes_digest)" || return 1
+		old_routes="$routes"
 		old_owner="$owner"
 		case "$action" in device|list) ux_devices_snapshot before || return 1 ;; esac
 		[ "$action" != family ] || ux_family_snapshot before || return 1
 		return 0
 	fi
 	if [ "$1" = restore ]; then
-		[ -n "$old_routes" ] && [ "$(ux_routes_digest)" = "$old_routes" ] || return 1
+		[ -n "$old_routes" ] && [ "$routes" = "$old_routes" ] || return 1
 		case "$action" in device|list) ux_devices_snapshot restore || return 1 ;; esac
 		[ "$action" != family ] || ux_family_snapshot restore || return 1
 		return 0
 	fi
 	[ "$owner" != "$old_owner" ] || return 1
-	mode="$(rt_value ss_basic_mode)"
 	if [ "$mode" = 7 ] && [ "$(rt_value ss_basic_shunt_unified)" = 1 ]; then
 		id="$(rt_value ss_basic_shunt_default_node)"
 		front="$(rt_value ss_basic_shunt_default_dialer_node)"
@@ -384,13 +411,6 @@ ux_running() {
 			([$r[]|select(.ruleTag=="fss_in_status_probe" or .ruleTag=="fss_in_dns_udp")]|all(.outboundTag==$via)) and
 			([.outbounds[]|select(.tag==$out)]|length==1) and ([.outbounds[]|select(.tag==$via)]|length==1)
 		' "$config" >/dev/null || return 1
-	fi
-	if [ "$mode" != 7 ]; then
-		id="$(rt_value ssconf_basic_node)"
-		[ "$schema" != 2 ] || id="$(rt_value fss_node_current)"
-		"$jq" -e --arg out "proxy$id" '
-			([.routing.rules[]|select(.ruleTag=="fss_default")|.outboundTag]==[$out]) and
-			([.outbounds[]|select(.tag==$out)]|length==1)' "$config" >/dev/null || return 1
 	fi
 	case "$action" in
 	exit|mode|power) ux_target || return 1 ;;
@@ -579,6 +599,7 @@ ux_recovery_load() {
 
 ux_recovery_check() {
 	local key="" now="" current=""
+	[ "$action" != list ] || ux_lists_recover || return 1
 	[ "$schema:$action" != 1:batchNodes ] || ux_legacy_batch_recover || return 1
 	if [ "$action" = profile ]; then
 		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_profiles.sh" || return 1
@@ -744,7 +765,6 @@ fss4_workspace() (
 	[ -s "$w/changes" ] || [ "$action" = restart ] ||
 		{ [ -n "$cron_job" ] && ! cmp -s "$w/schedule.before" "$w/schedule.after"; } || ux_fault REPLAN
 	if [ "$reload" = yes ]; then
-		[ -x "$root/koolshare/bin/xapi-tool" ] || ux_fault TOOL_UNAVAILABLE
 		ux_running before || ux_fault BASE_NOT_LOADED
 	fi
 	fingerprint="$({ printf '%s\n' "$tok_hash $boot_id $digest $edition" "$old_routes" "$old_owner"; cat "$w/changes" "$w/schedule.before"; printf '\n'; cat "$w/schedule.after"; } | rt_sha)" || ux_fault TOOL_UNAVAILABLE

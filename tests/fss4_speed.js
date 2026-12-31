@@ -117,7 +117,97 @@ sp_measure 2
     assert.equal(exists('ran'),scenario!=='missing',scenario);
     assert.equal(exists('killed'),scenario==='racing',scenario);
 }
+// Execute the real epoch and workspace service checks, independent of the
+// speed worker fixture. The selected node is not the node under measurement.
+function serviceEvidence() {
+    const dir=file('service'), put=(p,v)=>fs.writeFileSync(path.join(dir,p),v,{mode:0o700});
+    for (const d of ['proc/net','proc/22/fd','proc/23/fd','koolshare/ss','koolshare/bin','tmp'])
+        fs.mkdirSync(path.join(dir,d),{recursive:true});
+    const probe=String.raw`
+. ./fancyss/scripts/ss_fss4_retarget.sh
+. ./fancyss/scripts/ss_fss4_runtime.sh
+. ./fancyss/scripts/ss_fss4_workspace.sh
+. ./fancyss/scripts/ss_fss4_speed.sh
+jq=jq; root="$FSS4_TEST_ROOT"; w="$root/tmp"; config="$root/koolshare/ss/xray.json"
+action=restart; boot_id=fixture; schema=2
+rt_value() { jq -r --arg k "$1" '.[$k] // ""' "$root/db"; }
+rt_sha() { sha256sum | cut -d ' ' -f1; }
+fss4_br_boot_id() { echo fixture; }
+fss4_br_verify_dns_3stage() { [ "$1" = 1 ]; }
+nvram() { case "$2" in wan_unit) echo 0;; wan0_uptime) echo 42;; esac; }
+if ux_running before; then echo ok; else echo refused; fi
+sp_epoch || echo refused
+`;
+    function check(want, label) {
+        const r=spawnSync('/bin/sh',['-c',probe],{encoding:'utf8',env:{...process.env,FSS4_TEST_MODE:'1',FSS4_TEST_ROOT:dir}});
+        assert.equal(r.status,0,r.stderr);
+        const [ux,speed]=r.stdout.trim().split('\n');
+        assert.equal(ux,want?'ok':'refused',label+' '+r.stderr);
+        assert.match(speed,want?/^[a-f0-9]{64}$/:/^refused$/,label+' '+r.stderr);
+        return speed;
+    }
+    const db={ss_basic_enable:'1',ss_basic_status:'1',ss_basic_dns_plan:'1',fss_data_schema:'2',fss_node_current:'1',
+        ss_basic_mode:'2',ss_basic_xray_node_hot_switch:'0'};
+    const set=(node,opts={})=>put('db',JSON.stringify({...db,...opts,
+        fss_node_1:Buffer.from(JSON.stringify({_id:'1',_schema:2,...node})).toString('base64')}));
+    put('proc/net/route','Iface Destination Gateway Flags RefCnt Use Metric\nwan0 00000000 01010101 0003 0 0 5\n');
+    put('proc/net/tcp6','');
+    const socks='0: 0100007F:5BA0 0:0 0A 0 0 0 0 0 2\n', relay='1: 00000000:0D05 0:0 0A 0 0 0 0 0 3\n',
+        api='2: 0100007F:2765 0:0 0A 0 0 0 0 0 1\n';
+    const link=(p,to)=>{fs.rmSync(path.join(dir,p),{force:true});fs.symlinkSync(to,path.join(dir,p));};
+    function proc(pid,name,started=42) {
+        put('proc/'+pid+'/comm',name+'\n');
+        put('proc/'+pid+'/stat',[pid,'('+name+')',...Array(19).fill(1),started].join(' ')+'\n');
+        link('proc/'+pid+'/exe','/data/'+name);
+    }
+    proc(22,'xray');
+    for(const id of [1,2,3]) link('proc/22/fd/'+id,'socket:['+id+']');
+    put('proc/net/tcp',socks+relay);
+    const node={type:'4',server:'one.invalid',port:'443'};
+    const cfg={outbounds:[{tag:'proxy',protocol:'vless',settings:{vnext:[{address:node.server,port:443}]}}],
+        inbounds:[{port:23456,protocol:'socks',listen:'127.0.0.1'},{port:3333,protocol:'dokodemo-door'}]};
+    put('koolshare/ss/xray.json',JSON.stringify(cfg));
+    set(node);const old=check(true,'plain Xray');
+    proc(22,'xray',43);assert.notEqual(check(true,'new generation'),old);
+    set({...node,server:'wrong.invalid'});check(false,'wrong outbound');
+    set(node,{ss_basic_mode:'7'});check(false,'shunt needs API');
+    const hot={ss_basic_xray_node_hot_switch:'1'};
+    set(node,hot);check(false,'hot switch needs API');
+    put('proc/net/tcp',socks+relay+api);
+    cfg.inbounds.push({port:10085,tag:'api-in',listen:'127.0.0.1'});
+    cfg.outbounds[0].tag='proxy1';cfg.routing={rules:[{ruleTag:'fss_default',outboundTag:'proxy1'}]};
+    put('koolshare/ss/xray.json',JSON.stringify(cfg));
+    put('koolshare/bin/xapi-tool',`#!/bin/sh
+echo '{"rules":[{"rule_tag":"fss_default","tag":"proxy1"}]}'
+`);
+    check(true,'hot switch');
+    put('koolshare/bin/xapi-tool',`#!/bin/sh
+echo '{"rules":[{"rule_tag":"fss_default","tag":"proxy2"}]}'
+`);
+    check(false,'wrong live rule');
+    fs.unlinkSync(path.join(dir,'koolshare/ss/xray.json'));
+    fs.unlinkSync(path.join(dir,'proc/22/fd/3'));
+    link('proc/23/fd/3','socket:[3]');
+    put('proc/net/tcp',socks+relay);
+    proc(22,'rss-local');proc(23,'rss-redir');
+    set({...node,type:'1'});put('koolshare/ss/ssr.json',JSON.stringify({server:node.server,server_port:443,local_port:3333}));
+    check(true,'SSR without Xray');
+    proc(23,'ipt2socks');check(false,'SSR requires rss-redir');
+    proc(22,'naive');set({type:'6',naive_server:node.server,naive_port:'443'});
+    put('tmp/naive.json',JSON.stringify({listen:'socks://127.0.0.1:23456',proxy:'https://u:p@one.invalid:443'}));
+    check(true,'naive');
+    proc(22,'tuic-client');const tuic={relay:{server:'one.invalid:443'}};
+    set({type:'7',tuic_json:JSON.stringify(tuic)});
+    put('koolshare/ss/tuic.json',JSON.stringify({...tuic,local:{server:'127.0.0.1:23456'}}));
+    check(true,'TUIC');
+    proc(22,'anytls-zig');set({type:'9',anytls_server:node.server,anytls_port:'443'});
+    put('proc/22/cmdline',['anytls-zig','-server','one.invalid:443','-l','127.0.0.1:23456',''].join('\0'));
+    check(true,'AnyTLS');
+    link('proc/22/exe','/tmp/anytls-zig');check(false,'untrusted binary');
+    proc(22,'anytls-zig');put('proc/net/tcp',socks);check(false,'missing transparent listener');
+}
 try {
+    serviceEvidence();
     for (const scenario of ['missing','racing','recycled']) childProbe(scenario);
     for(const d of ['tmp','koolshare/bin','koolshare/configs/fancyss/node_json_cache','request','txn']) fs.mkdirSync(file(d),{recursive:true});
     for(const b of ['node-tool','curl-fancyss','xray']){
@@ -126,7 +216,8 @@ try {
     write('auth','test');write('epoch','one');write('ss_fss4_runtime.sh',':\n');
     const db={fss_data_schema:'2',fss_node_order:'2,8'};
     const nodes=['2','8'].map(id=>{
-        const node={_schema:'2',_id:id,_identity:'n'+id,server:'server.invalid',password:'test-password',type:'4'};
+        const node={_schema:'2',_id:id,_identity:'n'+id,password:'test-password',
+            ...(id==='8'?{type:'8',hy2_server:'server.invalid'}:{type:'4',server:'server.invalid'})};
         const raw=JSON.stringify(node);write('koolshare/configs/fancyss/node_json_cache/'+id+'.json',raw);
         const b64=Buffer.from(raw).toString('base64');db['fss_node_'+id]=b64;
         return {id,uid:'local:n'+id,source:'local',identity:'n'+id,blob:sha(b64)};
@@ -158,6 +249,7 @@ try {
     let seen;
     waitUntil(()=>{seen=rpc('query',second);return seen.state==='done';});
     assert.equal(seen.completed,2);assert.equal(seen.results[0].ms,42);assert.equal(seen.results[1].status,'failed');
+    assert.equal(fs.readFileSync(file('calls'),'utf8').trim().split('\n').at(-1),'8','schema 2 HY2 reached measurement');
     assert.equal(seen.results[0].binding,sha(JSON.stringify(['2','local:n2','local','n2',nodes[0].blob])));
     assert.equal(rpc('clear',first).error,'NOT_FOUND');
     write('epoch','two');assert.equal(rpc('query',second).state,'stale');

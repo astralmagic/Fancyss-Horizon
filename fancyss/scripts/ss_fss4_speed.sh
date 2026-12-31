@@ -27,13 +27,21 @@ sp_validate() {
 sp_epoch() {
 	local live="" wan="" unit="" started="" routes="" ts="" gen="" boot=""
 	[ "$(rt_value ss_basic_enable)" = 1 ] && [ "$(rt_value ss_basic_status)" = 1 ] || return 1
-	boot="$(fss4_br_boot_id)" && [ "$boot" = "$boot_id" ] && live="$(fss4_rt_owner)" && [ -n "$live" ] || return 1
+	boot="$(fss4_br_boot_id)" && [ "$boot" = "$boot_id" ] || return 1
+	case "$(rt_value ss_basic_mode)" in
+	7)
+		live="$(fss4_rt_owner)" && [ -n "$live" ] && gen="$(rt_sha < "$root/koolshare/ss/xray.json")" || return 1 ;;
+	1|2|3|5)
+		live="$(fss4_rt_single)" || return 1
+		gen="${live#* }"; live="${live% *}" ;;
+	*) return 1 ;;
+	esac
 	unit="$(nvram get wan_unit)" || return 1
 	case "$unit" in ""|0) unit=0 ;; 1) ;; *) return 1 ;; esac
 	wan="$(rt_value fss4_wan_epoch)" && started="$(nvram get "wan${unit}_uptime")" || return 1
 	case "$wan" in ""|0|*[!0-9]*) case "$started" in ""|0|*[!0-9]*) return 1 ;; esac ;; esac
 	routes="$(awk 'NR>1 && $2=="00000000" {print $1,$3,$4,$7}' "$root/proc/net/route")" && [ -n "$routes" ] || return 1
-	ts="$(rt_value fss_node_config_ts)" && gen="$(rt_sha < "$root/koolshare/ss/xray.json")" || return 1
+	ts="$(rt_value fss_node_config_ts)" || return 1
 	{ printf '%s\n' "$boot" "$live" "$wan" "$unit" "$started" "$routes" "$ts" "$gen"
 		nvram get "wan${unit}_ipaddr"; rt_value fss_node_order; rt_value fss_data_schema; } | rt_sha
 }
@@ -55,7 +63,8 @@ sp_source() (
 		([._dialer_proxy,._clash_dialer_proxy_raw,._dialer_proxy_identity,.v2ray_use_json,.xray_use_json,.ss_obfs] |
 			all(.[]; (. // "" | tostring | IN("","0"))))' "$cached" >/dev/null || return 1
 	# Require the saved server, not an unresolved local helper.
-	"$jq" -er '.server|select(type=="string" and test("^[a-zA-Z0-9:._-]+\\z") and
+	"$jq" -er '(if (.type|tostring)=="8" then (.hy2_server // .server) else .server end) |
+		select(type=="string" and test("^[a-zA-Z0-9:._-]+\\z") and
 		(test("^(127\\.|0\\.|::1$|localhost$)";"i")|not))' "$cached" > "$w/server"
 )
 

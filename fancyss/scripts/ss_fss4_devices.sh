@@ -242,6 +242,18 @@ ux_acl_verify() {
 	done
 }
 
+# Recovery gets a new private work directory. The sealed device snapshot
+# contains one heading per requested list, including unchanged lists that
+# ux_stage correctly omitted from the journal's changed fields.
+ux_lists_recover() {
+	"$jq" -er --arg reload "$reload" --rawfile old "$w/old-devices" '
+		def list_key: IN("ss_wan_white_ip","ss_wan_white_domain","ss_wan_black_ip","ss_wan_black_domain");
+		map(.key) as $changed | select(($changed|length)>0 and all($changed[];list_key)) |
+		(if $reload=="yes" then $old|split("\n")|map(select(list_key)) else $changed end) |
+		select(.==unique and ($changed-.)==[]) | .[]
+	' "$w/image" > "$w/list-keys" && [ -s "$w/list-keys" ]
+}
+
 # Domain files also contain built-in rules and IP sets include provider DNS.
 # Compare additions and removals for user entries, not the entire mixed set.
 ux_lists_capture() {

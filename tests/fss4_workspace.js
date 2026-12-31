@@ -145,6 +145,65 @@ async function run() {
         assert.deepEqual(env.dbusSets(),after);
         x.client.close();
     }
+    // Start with live split routing, switch to default non-API Xray, then
+    // to an SSR node. A saved target alone cannot prove either transition.
+    {
+        const x=fixture('singlemode'),{env,put}=x;
+        const root=env.dir;
+        const ssr=Buffer.from(JSON.stringify({_schema:2,_id:'3',_identity:'c',type:'1',
+            name:'SSR',server:'ssr.invalid',port:'443'})).toString('base64');
+        env.writeDbus({...env.readDbus(),ss_basic_xray_node_hot_switch:'0',fss_node_3:ssr});
+        const other={...x.six,blob:hash(ssr)};
+        const plain={inbounds:[{port:23456,protocol:'socks',listen:'127.0.0.1'},{port:3333,protocol:'dokodemo-door'}],
+            outbounds:[{tag:'proxy',protocol:'vless',settings:{vnext:[{address:'hidden.invalid',port:443}]}}]};
+        put('/plain',JSON.stringify(plain));
+        put('/listens','0: 0100007F:5BA0 0:0 0A 0 0 0 0 0 2\n1: 00000000:0D05 0:0 0A 0 0 0 0 0 3\n');
+        put('/ssr',JSON.stringify({server:'ssr.invalid',server_port:443,local_port:3333}));
+        fs.mkdirSync(root+'/proc/23/fd',{recursive:true});
+        put('/koolshare/ss/ssconfig.sh',`#!/bin/sh
+set -e
+cd "$FSS4_TEST_ROOT"
+[ "$1" = restart ]
+cp listens proc/net/tcp
+case "$(dbus get fss_node_current)" in
+2)
+    cp plain koolshare/ss/xray.json
+    ln -sf 'socket:[3]' proc/22/fd/3
+    awk '{$22=$22+1; print}' proc/22/stat > proc/22/next
+    mv proc/22/next proc/22/stat ;;
+3)
+    rm -f koolshare/ss/xray.json proc/22/fd/3
+    cp ssr koolshare/ss/ssr.json
+    for spec in 22:rss-local 23:rss-redir; do
+        pid=$(echo "$spec"|cut -d: -f1)
+        name=$(echo "$spec"|cut -d: -f2)
+        echo "$name" > "proc/$pid/comm"
+        ln -sf "/data/$name" "proc/$pid/exe"
+        awk -v p="$pid" -v n="$name" '{$1=p; $2="(" n ")"; $22=$22+1; print}' proc/22/stat > "proc/$pid/next"
+        mv "proc/$pid/next" "proc/$pid/stat"
+    done
+    ln -sf 'socket:[3]' proc/23/fd/3 ;;
+*) exit 1 ;;
+esac
+`);
+        assert.equal((await op(x,'exit',{target:other,front:''}).call('preview')).error,'IDENTITY_MISMATCH');
+        const single=op(x,'mode',{mode:'2',ingress:'2',target:x.payload.after,front:''});
+        await single.preview();
+        const applied=await single.call('confirm');
+        assert.equal(applied.state,'applied',JSON.stringify(applied));
+        assert.equal(env.readDbus().fss_node_current,'2');
+        fs.unlinkSync(root+'/koolshare/bin/xapi-tool');
+        put('/koolshare/webs/Module_shadowsocks.asp','var PKG_TYPE="lite"\n');
+        const swap=op(x,'exit',{target:other,front:''});
+        await swap.preview();
+        const switched=await swap.call('confirm');
+        assert.equal(switched.state,'applied',JSON.stringify(switched));
+        assert.equal(env.readDbus().fss_node_current,'3');
+        await op(x,'restart',{}).preview();
+        fs.unlinkSync(root+'/proc/23/fd/3');
+        assert.equal((await op(x,'restart',{}).call('preview')).error,'BASE_NOT_LOADED');
+        x.client.close();
+    }
     for(const scenario of ['success','fault','identity','failure']) {
         const x=fixture('switch'+scenario), {env,put}=x;
         installUnified(x);

@@ -70,6 +70,7 @@ def walk_chain($map; $cur; $seen; $depth):
 FSS4_BAK_JQ_NORM_JSON='
 def allowed_top: ["acl","created_at","format","global","node_current","node_failover_backup","node_next_id","node_order","nodes","plugin_version","schema_version","storage_schema"];
 def isIdKey: test("^(ss|ssconf|fss)_[A-Za-z0-9_]{1,124}$");
+def isProfileKey: test("^ss_subprof_[A-Za-z0-9_.-]{1,64}\\z") and (endswith("_state") | not);
 def nodeFieldKey: test("^[A-Za-z_][A-Za-z0-9_]{0,120}$");
 if (length != 1 or (.[0] | type) != "object") then {ok:false, path:"format"}
 else
@@ -81,7 +82,7 @@ else
 		(if (((($d | keys) - allowed_top) | length) > 0) then "format" else empty end),
 		(if (($d.global | type) != "object") then "global" else empty end),
 		(if ((($d.acl // {}) | type) != "object") then "global" else empty end),
-		(if (([$gk0[], $ak0[]] | map(select(isIdKey | not)) | length) > 0) then "global" else empty end),
+		(if (([$gk0[] | select((isIdKey or isProfileKey) | not)] + [$ak0[] | select(isIdKey | not)] | length) > 0) then "global" else empty end),
 		(if (([(($d.global // {}) | if type == "object" then .[] else empty end), (($d.acl // {}) | if type == "object" then .[] else empty end)] | map(select(isGlobalVal | not)) | length) > 0) then "global" else empty end),
 		(if ([$d | .. | strings | select(contains("\u0000"))] | length) > 0 then "format" else empty end),
 		(if (($d.storage_schema // "2" | tostring) as $ss | ($ss != "1" and $ss != "2")) then "storage_schema" else empty end),
@@ -587,7 +588,8 @@ fss4_backup_parse_legacy() {
 			eq = index(rest, "=")
 			if (eq <= 1) exit 10
 			key = substr(rest, 1, eq - 1)
-			if (key !~ /^(ss|ssconf|fss)_[A-Za-z0-9_]+$/ || length(key) > 128) exit 10
+			profile_key = (key ~ /^ss_subprof_[A-Za-z0-9_.-]+$/ && length(key) <= 75 && key !~ /_state$/)
+			if ((!profile_key && key !~ /^(ss|ssconf|fss)_[A-Za-z0-9_]+$/) || length(key) > 128) exit 10
 			if (seen[key]++) exit 11
 			val = substr(rest, eq + 1)
 			sub(/[ \t]+$/, "", val)

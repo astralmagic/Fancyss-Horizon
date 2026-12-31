@@ -16,7 +16,7 @@ function fixture({schema=2,edit,hold=false}={}) {
     const {win,doc}=createMiniWindow({hash:'#backup'});
     const ss={ss_basic_enable:'1',ss_basic_version_local:'4.0.0-dev.41',ss_basic_mode:'7',ss_basic_shunt_default_node:'2',
         ss_reboot_check:'1',ss_basic_time_min:'5',ss_basic_time_hour:'4',ss_online_links:'secret-subscription',
-        ss_subprof_ids:'abc',ss_subprof_abc:B.b64EncodeUtf8('{"id":"abc"}'),ss_subprof_abc_state:ephemeral,
+        ss_subprof_ids:'abc,old.v1-2','ss_subprof_old.v1-2':B.b64EncodeUtf8('{"id":"old.v1-2"}'),ss_subprof_abc:B.b64EncodeUtf8('{"id":"abc"}'),ss_subprof_abc_state:ephemeral,
         ss_acl_default_port:'80,443',ssconf_basic_node:'1',ss_basic_action:ephemeral,ss_basic_status:ephemeral,
         ss_basic_password:ephemeral,ss_node_table_password:ephemeral,ss_subscribe_profile_payload:ephemeral,
         ss_fss4_token:ephemeral,ssid_wireless:ephemeral,ss_basic_token:ephemeral};
@@ -145,12 +145,14 @@ async function run() {
         assert.equal(parsed.summary.nodeCount,2);
         assert.equal(parsed.summary.current,'1');
         assert.equal(parsed.summary.fallback,'2');
+        assert.match(raw,/ss_subprof_old\.v1-2/);
         if (json) {
             const doc=JSON.parse(raw);
             assert.equal(doc.nodes[0].password,secret);
             assert.equal(doc.global.ss_basic_mode,'7');
             assert.equal(doc.global.ss_basic_time_min,'5');
             assert.ok(doc.global.ss_subprof_abc);
+            assert.ok(doc.global['ss_subprof_old.v1-2']);
             assert.equal(doc.acl.ss_acl_default_ports,'80,443');
             if (schema===2) {
                 assert.equal(doc.nodes[0]._identity,'i2');
@@ -173,6 +175,8 @@ async function run() {
         (ss,fss)=>{fss.fss_node_1=fss.fss_node_2;},
         (ss,fss)=>{fss.fss_node_current='9';},
         (ss)=>{ss.ss_acl_default_port='53';},
+        (ss)=>{ss.ss_subprof_ids='abc,abc';},
+        (ss)=>{ss.ss_subprof_ids='bad;key';ss['ss_subprof_bad;key']='x';},
         (ss)=>{delete ss.ss_subprof_abc;}
     ]) {
         const t=fixture({edit});

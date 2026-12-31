@@ -686,9 +686,9 @@
                 legacy[m[2]] = true;
             });
             if (kv.ss_subprof_ids) kv.ss_subprof_ids.split(',').forEach(function (id) {
-                check(/^[A-Za-z0-9_]+$/.test(id) && id !== 'ids' && !/_state$/.test(id));
+                check(/^[A-Za-z0-9_.-]{1,64}$/.test(id) && id !== 'ids' && !/_state$/.test(id));
                 var k = 'ss_subprof_' + id;
-                check(!!ss[k]);
+                check(!!ss[k] && !Object.prototype.hasOwnProperty.call(kv, k));
                 add(k, ss[k]);
             });
             Object.keys(acl).sort().forEach(function (k) {

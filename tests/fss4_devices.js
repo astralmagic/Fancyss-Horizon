@@ -130,3 +130,62 @@ try {
     run('list',{whiteDomain:[]},{ss_wan_white_domain:Buffer.from('example.org').toString('base64')},1);
     console.log('PASS #287 / #288 typed plans and live chain/set checks');
 } finally { fs.rmSync(root,{recursive:true,force:true}); }
+
+// Interrupt the authenticated workspace worker *after* DBus writes. Recovery
+// is a different process with an empty work directory and only the journal.
+async function interruptedLists() {
+    const crypto=require('node:crypto');
+    const x=require('./fss4_retarget').fixture('interrupted-lists'),{env,put}=x;
+    const encode=v=>Buffer.from(v).toString('base64');
+    const original={...env.readDbus(),ss_wan_black_domain:encode('old.example'),ss_wan_white_domain:encode('same.example')};
+    env.writeDbus(original);
+    fs.mkdirSync(env.dir+'/tmp',{recursive:true});
+    put('/tmp/black_list.txt','old.example\n');
+    put('/tmp/white_list.txt','same.example\n');
+    put('/interrupt','1');
+    put('/koolshare/ss/ssconfig.sh',String.raw`#!/bin/sh
+set -eu
+[ "$1" = restart ] && [ "$FSS4_TEST_MODE" = 1 ] || exit 1
+cd "$FSS4_TEST_ROOT"
+dbus get ss_wan_black_domain | base64 -d > tmp/black_list.txt
+if [ -e interrupt ]; then
+    [ -s txn/workspace.active ] && [ "$PPID" -gt 1 ] || exit 1
+    tr "\000" " " < "/proc/$PPID/cmdline" | grep -q "ss_fss4_bridge.sh rpc workspace.confirm" || exit 1
+    rm interrupt
+    kill -KILL "$PPID"
+    exit 1
+fi
+awk '{$22=$22+1; print}' proc/22/stat > proc/22/next
+mv proc/22/next proc/22/stat
+`);
+    const keys=('ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_shunt_ingress_mode '+
+        'ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_shunt_default_dialer_node '+
+        'ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets '+
+        'ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node '+
+        'fss_node_current fss_node_current_identity fss_node_order ss_basic_udpall ss_wan_white_ip ss_wan_white_domain '+
+        'ss_wan_black_ip ss_wan_black_domain ss_basic_block_quic ss_basic_dns_hijack').split(' ');
+    const base=crypto.createHash('sha256').update(keys.map(k=>(original[k]||'')+'\n').join('')).digest('hex');
+    const requestId='UX_'+crypto.randomBytes(12).toString('hex');
+    const data={requestId,action:'list',schema:2,base,params:{blackDomain:['new.example'],whiteDomain:['same.example']}};
+    const call=verb=>x.client.nativeAction(verb,verb==='query'||verb==='recover'?{requestId}:data);
+    assert.equal((await call('preview')).state,'ready');
+    await assert.rejects(call('confirm'));
+    assert.ok(!fs.existsSync(env.dir+'/interrupt'));
+    assert.equal(env.readDbus().ss_wan_black_domain,encode('new.example'));
+    assert.equal((await call('query')).state,'protected');
+    // The unchanged requested list was captured but has no DBus diff.
+    put('/tmp/white_list.txt','wrong.example\n');
+    assert.equal((await call('recover')).state,'protected');
+    assert.ok(fs.existsSync(env.txn+'/workspace.active'));
+    put('/tmp/white_list.txt','same.example\n');
+    const result=await call('recover');
+    assert.equal(result.state,'restored',JSON.stringify(result));
+    assert.equal(result.savedHash,base);
+    assert.deepEqual(env.readDbus(),original);
+    assert.equal(fs.readFileSync(env.dir+'/tmp/black_list.txt','utf8'),'old.example');
+    assert.ok(!fs.existsSync(env.txn+'/workspace.active'));
+    assert.deepEqual(await call('query'),result);
+    x.client.close();
+    console.log('PASS authenticated list recovery after workspace process interruption');
+}
+interruptedLists().catch(err=>{console.error(err);process.exitCode=1;});
