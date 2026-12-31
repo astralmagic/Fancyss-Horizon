@@ -3260,12 +3260,19 @@ start_webtest(){
 	if ! latency_feature_enabled; then
 		return 0
 	fi
-	wt_kill_stale_batch_runners "$$"
+	[ "${1:-}" = scheduled ] || wt_kill_stale_batch_runners "$$"
 	if wt_has_active_test_runner "$$"; then
 		return 0
 	fi
 	# create lock
-	touch /tmp/webtest.lock
+	if [ "${1:-}" = scheduled ]; then
+		# Transfer exclusion to the normal marker before starting helpers.
+		# No background process may inherit the workspace or probe locks.
+		touch /tmp/webtest.lock || return 1
+		exec 6>&- 9>&-
+	else
+		touch /tmp/webtest.lock
+	fi
 	rm -f "${WT_WEBTEST_STOP_FLAG}"
 	echo "$$" > "${WT_WEBTEST_PID_FILE}"
 	WT_BATCH_ACTIVE=1
@@ -4620,6 +4627,26 @@ set_latency_job() {
 	fi
 }
 
+wt_run_scheduled_batch() {
+	# Never clean up or stop another run from cron. Both the standalone
+	# probe and this scheduler use the same runner -> writer lock order.
+	local dir=/tmp/fss4-speed-v1 writer=/var/lock/fss4.writer
+	if [ -d /tmp/var ] && [ ! -L /tmp/var ]; then writer=/tmp/var/lock/fss4.writer; fi
+	[ -d "$dir" ] || mkdir -m 700 "$dir" 2>/dev/null || return 1
+	[ ! -L "$dir" ] && [ ! -L "$dir/runner" ] && [ ! -L "$writer" ] &&
+		ls -nd "$dir" | awk '$1=="drwx------" && $3=="0" {ok=1} END{exit !ok}' || return 1
+	[ ! -e "$dir/runner" ] || [ -f "$dir/runner" ] || return 1
+	[ ! -e "$writer" ] || [ -f "$writer" ] || return 1
+	exec 6>>"$dir/runner" || return 1
+	flock -n 6 || return 0
+	exec 9>>"$writer" || return 1
+	flock -s -n 9 || return 0
+	[ "$(dbus get ss_basic_enable)" = 1 ] && [ "$(dbus get ss_basic_lt_cru_opts)" = 1 ] || return 0
+	latency_feature_enabled || return 0
+	wt_has_active_test_runner "$$" && return 0
+	start_webtest scheduled
+}
+
 wt_is_named_action() {
 	case "$1" in
 	schedule_warm|schedule_node_direct_refresh|warm_cache|ensure_cache_ids_file|node_direct_refresh|web_webtest|clear_webtest|cleanup_helpers|single_test|manual_webtest|close_latency_test|stop_webtest|ws_start_batch|ws_stop_batch|ws_clear_cache|ws_close_latency|ws_single_test|follow_webtest_ws|follow_webtest_single_ws)
@@ -4646,6 +4673,10 @@ fi
 case $1 in
 2)
 	# start webtest by cron
+	if [ "$#" -eq 1 ]; then
+		wt_run_scheduled_batch
+		exit $?
+	fi
 	clean_webtest
 	start_webtest
 	;;

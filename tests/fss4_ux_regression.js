@@ -106,8 +106,8 @@ test('02 policy save must leave unconfirmed checks in the draft',async()=>{
   const {u,doc,click,button}=fixture('checks',{bridge:{saveFailover:async p=>{
     sent=p.fields;return {ok:true,requestId:p.requestId,readbackVerified:true};
   }}});
-  // Checks page is read-only under Scheme A; even if unrelated drafts exist in session, policy save excludes them.
-  assert.equal(doc.getElementById('ux-ss_basic_interval'),null);
+  // A fault-policy submission must never include edits from checks.
+  assert(doc.getElementById('ux-ss_basic_interval'));
   u.set('ss_basic_interval','5',{base:'3',page:'checks',label:'检测间隔'});
   u.set('ss_failover_s5','4000',{base:'1000',page:'checks',label:'延迟上限'});
   u.go('fail');await next();

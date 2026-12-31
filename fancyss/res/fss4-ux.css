@@ -130,6 +130,7 @@ body.ux4-host table.content {max-width:100%}
 .ux4 .ux-banner .row {gap:10px}
 .ux4 .ux-body>div:not(:last-child) {margin-bottom:12px}
 .ux4 .ux-nav button:focus-visible {outline-offset:-3px}
+.ux4 pre.ux-beta-check {white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;user-select:all}
 .ux4 .ux-body pre {white-space:pre-wrap;max-height:46vh;overflow:auto}
 @container(max-width:670px) {
     .ux4 .ux-nav .ux-glyph {display:none}

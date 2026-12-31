@@ -12,6 +12,7 @@ for(const moduleName of ['fields','tools']){
 UX.register(u=>{
     u.state.pathModel=()=>({rules:[{preset:'netflix'}]});
     u.state.nodes=()=>[];
+    u.state.addRule=id=>{u.state.selectedPreset=id;};
     u.page('rules',()=>u.el('span',{},'分流与出口'));
 });
 assert.equal(UX.enabled({location:{search:'?view=classic'}}),false);
@@ -48,6 +49,9 @@ for(const pkg of ['full','lite']){
     for(const f of u.state.catalog) assert.ok(f.raw && f.n && Nav.PAGE_BY_HASH[f.p],JSON.stringify(f));
     assert.match(mount.textContent,/显示 40 \/ 40 组/);
     assert.doesNotMatch(mount.textContent,/bundled|清单不完整/);
+    byId('library-ai').click();
+    assert.equal(u.state.selectedPreset,'ai');
+    assert.equal(doc.querySelector('a.ux-compat'),null);
     edit('search-library','Netflix','input');
     assert.ok(byId('library-netflix'));
     byId('library-netflix').click();
@@ -58,19 +62,35 @@ for(const pkg of ['full','lite']){
     assert.doesNotMatch(mount.textContent,/ss_basic_server/);
     u.go('prefs');edit('ss_basic_row','12');
     assert.equal(u.pref('ss_basic_row'),'12');
+    assert.equal(doc.querySelector('a.ux-compat'),null);
     assert.equal(u.items().length,0,'display preference must not pollute business drafts');
     assert.equal(u.hasPrefs(),true);
     btn('恢复默认偏好').click();
     assert.equal(u.pref('ss_basic_row'),'11');
     assert.equal(u.hasPrefs(),false);
     u.go('defaults');
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
+    assert.equal(byId('ss_online_links'),null);
+    let spec;
+    u.state.nativeAction=v=>{spec=v;};
+    edit('ss_basic_online_ua','2');
+    btn('保存订阅默认值').click();
+    assert.equal(spec.action,'subDefaults');
+    assert.deepEqual(JSON.parse(JSON.stringify(spec.params)),{ss_basic_online_ua:'2'});
+    spec.onSuccess();
+    edit('ss_basic_node_update','1');
+    btn('保存订阅默认值').click();
+    assert.equal(spec.params.ss_basic_node_update_hr,'3');
+    assert.equal(spec.params.ss_basic_node_update_day,'6');
+    const days=Object.fromEntries(u.state.catalog.find(f=>f.raw==='ss_basic_node_update_day').o);
+    assert.equal(days[7],'周日'); assert.equal(days[0],'每天');
+    spec.onSuccess();
     u.go('rtc');
     assert.equal(byId('ss_basic_block_webrtc_node'),null);
     assert.equal(u.saved('ss_basic_block_webrtc_node'),'74');
     assert.ok(doc.querySelector('a.ux-compat'));
     // Zero-friction compat link when 0 drafts; warning modal only when business drafts exist.
-    u.go('prefs');
+    u.go('help');
     const compatLink=doc.querySelector('a.ux-compat');
     assert.ok(compatLink && compatLink.getAttribute('target')==='_blank');
     assert.match(compatLink.getAttribute('rel'),/noopener/);

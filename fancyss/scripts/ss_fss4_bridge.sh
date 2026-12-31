@@ -767,6 +767,10 @@ fss4_br_dbus_set_dns_plan() {
 }
 
 fss4_br_guard_state() {
+	[ ! -e "$1/workspace.active" ] && [ ! -L "$1/workspace.active" ] || { echo unknown; return 0; }
+	[ ! -e "$1/restore.active" ] && [ ! -L "$1/restore.active" ] || { echo unknown; return 0; }
+	[ ! -e "$1/core-update.active" ] && [ ! -L "$1/core-update.active" ] || { echo unknown; return 0; }
+	[ ! -e "$1/rule-update.active" ] && [ ! -L "$1/rule-update.active" ] || { echo unknown; return 0; }
 	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || { echo unknown; return 0; }
 	local txn="$1" st=""
 	if [ ! -e "${txn}/guard.json" ] && [ ! -L "${txn}/guard.json" ]; then
@@ -783,6 +787,10 @@ fss4_br_guard_state() {
 }
 
 fss4_br_guard_blocks() {
+	[ ! -e "$1/workspace.active" ] && [ ! -L "$1/workspace.active" ] || return 0
+	[ ! -e "$1/restore.active" ] && [ ! -L "$1/restore.active" ] || return 0
+	[ ! -e "$1/core-update.active" ] && [ ! -L "$1/core-update.active" ] || return 0
+	[ ! -e "$1/rule-update.active" ] && [ ! -L "$1/rule-update.active" ] || return 0
 	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || return 0
 	local txn="$1"
 	[ -e "${txn}/guard.json" ] || [ -L "${txn}/guard.json" ]
@@ -3561,6 +3569,15 @@ fss4_br_failover_save() (
 	fi
 
 	if [ -n "${backup_loc}" ]; then
+		local unified=0 binding="" front_id="" front_binding=""
+		fss4_br_fo_check_read ss_basic_mode || return 0
+		if [ "$FSS4_FO_VALUE" = 7 ]; then
+			fss4_br_fo_check_read ss_basic_shunt_unified || return 0
+			if [ "$FSS4_FO_VALUE" = 1 ]; then
+				unified=1
+				current_key=ss_basic_shunt_default_node
+			fi
+		fi
 		fss4_br_fo_check_read "${current_key}" || return 0
 		sys_loc="${FSS4_FO_VALUE}"
 		case "${sys_loc}" in
@@ -3571,6 +3588,26 @@ fss4_br_failover_save() (
 		if [ "${backup_loc}" = "${sys_loc}" ]; then
 			fss4_br_emit_fault "${method}" "INVALID_BACKUP" "backup" "repair" "0" "${rid}" "" "self"
 			return 0
+		fi
+		# On a migrated device the old current locator no longer identifies
+		# monitored traffic. Require the same binding as the running route.
+		if [ "$unified" = 1 ]; then
+			fss4_br_fo_check_read ss_basic_shunt_default_node_identity || return 0
+			binding="$FSS4_FO_VALUE"
+			fss4_br_fo_check_read ss_basic_shunt_default_dialer_node || return 0
+			front_id="$FSS4_FO_VALUE"
+			fss4_br_fo_check_read ss_basic_shunt_default_dialer_node_identity || return 0
+			front_binding="$FSS4_FO_VALUE"
+			# Validate inherited hops too. A backup cannot be any hop of its own monitored chain.
+			if ! (
+				w="$FSS4_BR_WORK"; jq="$FSS4_BR_JQ"
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_rule_edit.sh" &&
+				ux_rule_chain "$sys_loc" "$binding" "$front_id" "$front_binding" "$backup_loc"
+			); then
+				fss4_br_emit_fault "$method" INVALID_BACKUP backup repair 0 "$rid" "" "invalid_current"
+				return 0
+			fi
 		fi
 
 		local n_type="" l3_block_v6="false" l3_block_proto=""
@@ -4104,7 +4141,12 @@ fss4_br_rpc() (
 	umask 077
 	local method="${1:-}"
 	case "${method}" in
-		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query) ;;
+		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query|workspace.preview|workspace.confirm|workspace.query|workspace.recover) ;;
+		speed.start|speed.query|speed.stop|speed.clear) ;;
+		restore.preview|restore.confirm|restore.query|restore.recover) ;;
+		coreUpdate.preview|coreUpdate.confirm|coreUpdate.query|coreUpdate.recover) ;;
+		checkpoint.preview|checkpoint.confirm|checkpoint.query) ;;
+		tunnel.check|ruleUpdate.preview|ruleUpdate.confirm|ruleUpdate.query) ;;
 		*)
 			fss4_br_emit_rpc_frame "$(fss4_br_static_fault "change.preview" "INVALID_REQUEST" "method" "repair")"
 			return 0
@@ -4223,6 +4265,46 @@ fss4_br_rpc() (
 
 	local resp_out="${FSS4_BR_WORK}/rpc_resp.json"
 	case "${method}" in
+		restore.preview|restore.confirm|restore.query|restore.recover)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_checkpoint.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_restore.sh" && fss4_restore ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN restore query null "" "" "" > "$resp_out"
+			fi
+			;;
+		coreUpdate.preview|coreUpdate.confirm|coreUpdate.query|coreUpdate.recover)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_core_update.sh" && fss4_core_update ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN coreUpdate query null "" "" "" > "$resp_out"
+			fi
+			;;
+		checkpoint.preview|checkpoint.confirm|checkpoint.query)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_checkpoint.sh" && fss4_checkpoint ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN checkpoint query null "" "" "" > "$resp_out"
+			fi
+			;;
+		tunnel.check)
+			# HTTP authentication above is still mandatory. Confirm that the
+			# forwarded socket ends on this router's loopback, without a write.
+			local loopback=false
+			case "${REMOTE_ADDR:-}" in
+			127.0.0.1|::ffff:127.0.0.1)
+				[ "${HTTP_ORIGIN:-}" = http://127.0.0.1:18080 ] && loopback=true ;;
+			esac
+			"${FSS4_BR_JQ}" -ce --argjson localPeer "$loopback" '
+				select(keys==["data","kind","method","v"] and .v==1 and .kind=="request" and
+					(.data|keys==["requestId"]) and (.data.requestId|type=="string" and test("^[a-zA-Z0-9_.:-]{1,96}\\z"))) |
+				{v:1,method:.method,kind:"response",data:{requestId:.data.requestId,loopback:$localPeer,writes:0}}
+			' "${FSS4_BR_WORK}/env.raw" > "$resp_out" 2>/dev/null ||
+				fss4_br_static_fault "$method" INVALID_REQUEST tunnel repair > "$resp_out"
+			;;
+		ruleUpdate.preview|ruleUpdate.confirm|ruleUpdate.query)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && . "$FSS4_BR_SCRIPT_DIR/ss_fss4_workspace.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_rule_update.sh" && fss4_rule_update ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN ruleUpdate query null "" "" "" > "$resp_out"
+			fi
+			;;
 		dns.sample)
 			if ! (
 				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_runtime.sh" &&
@@ -4234,6 +4316,17 @@ fss4_br_rpc() (
 		change.confirm)   fss4_br_change_confirm   "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 		change.query)     fss4_br_change_query     "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
 		change.reconcile) fss4_br_change_reconcile "${FSS4_BR_WORK}/env.raw" "${sess_op}" > "${resp_out}" ;;
+		speed.start|speed.query|speed.stop|speed.clear)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && . "$FSS4_BR_SCRIPT_DIR/ss_fss4_rule_edit.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_speed.sh" && fss4_speed ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN speed query null "" "" "" > "$resp_out"
+			fi
+			;;
+		workspace.preview|workspace.confirm|workspace.query|workspace.recover)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && . "$FSS4_BR_SCRIPT_DIR/ss_fss4_workspace.sh" && fss4_workspace ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN workspace query null "" "" "" > "$resp_out"
+			fi
+			;;
 		shunt.preview|shunt.confirm|shunt.query)
 			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && fss4_retarget ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
 				fss4_br_emit_fault "$method" UNKNOWN retarget query null "" "" "" > "$resp_out"
@@ -4351,7 +4444,7 @@ fss4_br_web_dispatch() (
 		install-query)
 			case "$arg1" in
 				''|*[!0-9-]*) fss4_br_static_fault "install.query" "INVALID_REQUEST" "requestId" "query" > "$out" ;;
-				*) if ! printf '%s\n' "$arg1" | sh "$FSS4_BR_SCRIPT_DIR/ss_fss4_update_read.sh" install-query > "$out" 2>/dev/null; then
+				*) if ! printf '%s\n' "$arg1" | /bin/sh "$FSS4_BR_SCRIPT_DIR/ss_fss4_update_read.sh" install-query > "$out" 2>/dev/null; then
 					fss4_br_static_fault "install.query" "UNKNOWN" "requestId" "query" > "$out"
 				fi ;;
 			esac

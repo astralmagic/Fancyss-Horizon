@@ -244,7 +244,13 @@ do
 	"sh /koolshare/scripts/ss_webtest.sh follow_webtest_ws")
 		run_allowed_script "ss_webtest.sh" "follow_webtest_ws"
 		;;
-	"fss4_rpc change.preview"|"fss4_rpc change.confirm"|"fss4_rpc change.query"|"fss4_rpc dns.sample"|"fss4_rpc change.reconcile"|"fss4_rpc failover.save"|"fss4_rpc shunt.preview"|"fss4_rpc shunt.confirm"|"fss4_rpc shunt.query")
+	"fss4_rpc change.preview"|"fss4_rpc change.confirm"|"fss4_rpc change.query"|"fss4_rpc dns.sample"|"fss4_rpc change.reconcile"|"fss4_rpc failover.save"|"fss4_rpc shunt.preview"|"fss4_rpc shunt.confirm"|"fss4_rpc shunt.query"|\
+	"fss4_rpc workspace.preview"|"fss4_rpc workspace.confirm"|"fss4_rpc workspace.query"|"fss4_rpc workspace.recover"|\
+	"fss4_rpc restore.preview"|"fss4_rpc restore.confirm"|"fss4_rpc restore.query"|"fss4_rpc restore.recover"|\
+	"fss4_rpc coreUpdate.preview"|"fss4_rpc coreUpdate.confirm"|"fss4_rpc coreUpdate.query"|"fss4_rpc coreUpdate.recover"|\
+	"fss4_rpc checkpoint.preview"|"fss4_rpc checkpoint.confirm"|"fss4_rpc checkpoint.query"|\
+	"fss4_rpc tunnel.check"|"fss4_rpc ruleUpdate.preview"|"fss4_rpc ruleUpdate.confirm"|"fss4_rpc ruleUpdate.query"|\
+	"fss4_rpc speed.start"|"fss4_rpc speed.query"|"fss4_rpc speed.stop"|"fss4_rpc speed.clear")
 		_fss4_method="${MSG#fss4_rpc }"
 		if ! is_allowed_fss4_origin; then
 			printf '__FSS4_RPC_BEGIN__{"v":1,"method":"%s","kind":"error","data":{"code":"UNAUTHORIZED","path":"origin","retry":"repair","writes":0,"requestId":null,"expected":null,"observed":null}}__FSS4_RPC_END__\n' "${_fss4_method}"

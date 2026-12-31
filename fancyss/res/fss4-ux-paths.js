@@ -1,6 +1,5 @@
-/* UX-E · one projection for the seven service-path pages.
- * Direct writes stay strictly scoped to existing enabled rule exits (shunt.retarget).
- * Non-writable topology edits link directly to classic management without dead-end drafts. */
+/* UX-E · shared path projection. Exit, mode and power have dedicated actions.
+ * A rule retarget still only changes a single existing enabled branch. */
 (function () {
     'use strict';
     window.Fss4UX.register(function (u) {
@@ -9,7 +8,7 @@
         var modes = [['2', '大陆白名单'], ['5', '全局代理'], ['3', '游戏模式'], ['1', 'GFW 黑名单']];
         var ingress = [['2', '大陆白名单'], ['5', '全量引流']];
         var allModes = [['7', '按规则分流']].concat(modes);
-        var globalModes = [['follow', '跟随系统或规则'], ['node', '指定出口节点'], ['reject', '拒绝并回退 IPv4'], ['direct', '直连']];
+        var globalModes = [['follow', '跟随 IPv4'], ['node', '指定出口节点'], ['reject', '拒绝并回退 IPv4'], ['direct', '直连']];
         var priorities = [['override', '统一继承'], ['fallback', '仅兜底']];
         var manifest = Array.isArray(u.win.SHUNT_PRESET_MANIFEST) ? u.win.SHUNT_PRESET_MANIFEST : [];
         var catalog = S.normalizeBuiltInManifest(manifest);
@@ -133,15 +132,23 @@
                     state: n.blocked ? 'invalid' : 'ready'}));
                 node.id = str(n.id);
                 node.shunt = n.shunt; node.front = n.front; node.blocked = n.blocked; node.temporary = !!n.temporary;
+                node.standalone = n.single === true && !n.blocked && !n.temporary && !n.dialerId && !n.dialerIdentity &&
+                    (str(n.type) === '1' || (!u.lite && /^(6|7|9)$/.test(str(n.type))));
                 return node;
             });
             var schema2 = str(fss.fss_data_schema || db.fss_data_schema) === '2';
             var sys = ref(schema2 ? fss.fss_node_current || db.fss_node_current : db.ssconf_basic_node, '',
                 fss.fss_node_current_identity || db.fss_node_current_identity || db.fss_current_node_identity);
-            var fallback = savedRef(m, ref(db.ss_basic_shunt_default_node || 'FOLLOW', '', db.ss_basic_shunt_default_node_identity));
+            m.unified = str(db.ss_basic_shunt_unified) === '1';
+            // Only an old, empty binding means "use the original node". A missing
+            // migrated binding or an orphaned identity always needs explicit repair.
+            var raw = str(db.ss_basic_shunt_default_node), identity = str(db.ss_basic_shunt_default_node_identity);
+            if (raw === 'FOLLOW' && (m.unified || identity)) raw = '';
+            if (!raw && !m.unified && !identity) raw = 'FOLLOW';
+            var fallback = savedRef(m, ref(raw, '', identity));
             fallback.front = savedRef(m, ref(db.ss_basic_shunt_default_dialer_node, '', db.ss_basic_shunt_default_dialer_node_identity));
             m.savedSystem = savedRef(m, sys);
-            m.system = m.savedSystem;
+            m.system = m.mode === '7' && m.unified ? fallback : m.savedSystem;
             m.savedFallback = fallback;
             m.fallback = fallback;
             var saved6 = savedRef(m, ref(db.ss_basic_proxy_ipv6_node || '', '', db.ss_basic_proxy_ipv6_node_identity));
@@ -170,7 +177,7 @@
         function chain(m, target, front, family) {
             if (target.id === 'DIRECT') return {text: '直连'};
             if (target.id === 'REJECT' || target.id === 'BLOCK') return {text: '拒绝'};
-            if (target.id === 'FOLLOW') target = m.system;
+            if (target.id === 'FOLLOW') target = m.savedSystem;
             var node = lookup(m, target);
             if (!node || !node.shunt) return {error: '落地节点不可用，请重新选择', text: '引用待修复'};
             var result = D.resolveFrontChain(m.nodes, target, front || ref(''), {family: family, edition: u.lite ? 'lite' : 'full'});
@@ -207,13 +214,18 @@
             return {text: fallbackText(m, m.fallback)};
         }
         function fallbackText(m, fb) {
-            return (fb.id === 'FOLLOW' ? '跟随 · ' : '') + chain(m, fb, fb.front, '4').text;
+            return chain(m, fb, fb.front, '4').text;
         }
         function effective(m, rules) {
             return rules.filter(function (r) { return r.enabled && path(m, r).valid; }).length;
         }
         function quota(m, rules) { return D.computeDualstackQuota(rules, m.nodes, {entry6: m.entry6}); }
-        function guard(m, rules) { return m.fallback.id === 'DIRECT' && !effective(m, rules); }
+        function hasProxyRule(m, rules) {
+            return rules.some(function (r) {
+                return r.enabled && /^[1-9][0-9]{0,8}$/.test(str(r.target_node_id)) && path(m, r).valid;
+            });
+        }
+        function guard(m, rules) { return m.fallback.id === 'DIRECT' && !hasProxyRule(m, rules); }
         function overlaps(m, rules) {
             var result = S.analyzeOverlaps(rules, {manifestById: catalog.byId, customById: m.customById, nodes: m.nodes,
                 entry6: m.entry6, policy6: m.policy6, global6: m.global6});
@@ -223,10 +235,10 @@
             });
         }
 
-        function nodeIdentity(m, r) {
+        function nodeIdentity(m, r, single) {
             var schema = str(u.fss().fss_data_schema) === '2' ? 2 : 1;
             var n = lookup(m, r);
-            if (!n || n.temporary || !n.shunt || !n.uid || !n.source || !n.identity || n.id !== r.id) return null;
+            if (!n || n.temporary || (!n.shunt && !(single && n.standalone)) || !n.uid || !n.source || !n.identity || n.id !== r.id) return null;
             var blob = u.fss()['fss_node_' + n.id];
             if (schema === 2 && !blob) return null;
             return {id:n.id, uid:n.uid, source:n.source, identity:n.identity, blob:schema === 2 ? D.sha256Hex(blob) : ''};
@@ -240,12 +252,11 @@
         }
         function retargetBlockReason(m, r) {
             if (m.error) return m.error;
-            if (str(u.saved('ss_basic_enable')) !== '1') return '服务未启用，修改规则请前往兼容管理。';
-            if (m.mode !== '7') return '当前为单节点模式，分流规则请在兼容管理中编辑。';
-            if (!r || !r.enabled) return '已停用的规则暂需在兼容管理中编辑或启用。';
-            if (/^old_/.test(r.id)) return '该规则为旧格式（缺少规则 ID），请在兼容管理中保存一次。';
-            if (r.action !== 'proxy' && (!m.entry6 || r.ipv6_mode !== 'node')) return '直连或拒绝规则暂需在兼容管理中调整。';
-            return '当前出口节点缺少稳定身份，暂需在兼容管理中编辑。';
+            if (!r || !r.enabled) return '已停用的规则可在规则管理启用。';
+            if (/^old_/.test(r.id)) return '原规则缺少稳定编号。';
+            if (str(u.saved('ss_basic_enable')) !== '1' || m.mode !== '7') return '当前分流未运行。';
+            if (r.action !== 'proxy' && (!m.entry6 || r.ipv6_mode !== 'node')) return '当前规则未指定代理节点。';
+            return '当前出口节点缺少稳定身份，请重新选择。';
         }
         function stage(key, value, base, name, describe, page, id) {
             u.set(key, value, {base: base, label: name, page: page || 'rules', objectId: id || key,
@@ -294,9 +305,9 @@
             });
             return changedKeys;
         }
-        function retargetableNodes(m) {
+        function retargetableNodes(m, single) {
             return m.nodes.filter(function (n) {
-                return !!nodeIdentity(m, ref(n.id, n.uid, n.identity));
+                return !!nodeIdentity(m, ref(n.id, n.uid, n.identity), single);
             }).map(function (n) { return [n.id, n.name]; });
         }
         function select(opts, val, onselect, id) {
@@ -309,16 +320,11 @@
             if (six) writeRef(r, 'ipv6_node', choose(m, v));
             else writeRef(r, 'target_node', choose(m, v));
         }
-        // Focused exit editor: direct apply in 1 confirm step for retargetable rules;
-        // honest read-only detail + 1-click classic link for non-retargetable rules.
         function ruleEditor(id, choice) {
             var m = snapshot(), saved = snapshot(true), existing = id && findId(m.rules, id), savedRule = id && findId(saved.rules, id);
             var spec = choice || {};
             if (m.error) return u.toast(m.error);
-            if (!existing || !savedRule) {
-                return u.modal('分流规则', u.note('请前往兼容管理新增或调整规则。'),
-                    [u.cancel(), u.compat('rules', null, '在兼容管理中编辑', 'primary')]);
-            }
+            if (!existing || !savedRule) return notify('规则已变化，请重新选择。');
             var caps = retargetBranches(saved, savedRule);
             if (!caps.any) {
                 var p0 = path(saved, savedRule);
@@ -326,7 +332,7 @@
                     box(line('状态', savedRule.enabled ? '已启用' : '已停用'),
                         line('IPv4 路径', p0.v4), line('IPv6 路径', p0.v6)),
                     u.note(retargetBlockReason(saved, savedRule))),
-                    [u.cancel(), u.compat('rules', null, '在兼容管理中编辑', 'primary')]);
+                    [u.cancel(), btn('编辑规则', function () { editRule(id); }, 'primary')]);
             }
             var r = copy(existing);
             if (spec.node) {
@@ -374,7 +380,7 @@
                     if (changedKeys.length) u.toast('已加入待应用草稿');
                 }
                 var actions = [
-                    u.compat('rules', null, '修改前置 / 开关', 'sm link'),
+                    btn('编辑规则', function () { editRule(id); }, 'sm link'),
                     u.cancel(),
                     btn('加入草稿', function () { commit(false); }, canDirectApply ? 'ghost' : 'primary', {disabled: !!error}),
                     canDirectApply ? btn('立即应用', function () { commit(true); }, 'primary') : null
@@ -395,10 +401,360 @@
             }).filter(Boolean);
         };
 
-        function readOnlySlotModal(titleText, rows, field, route) {
-            u.modal(titleText, stack(box(rows), u.note('该项调整暂在兼容管理中保存。')),
-                [u.cancel(), u.compat(route || 'rules', field || null, '在兼容管理中修改', 'primary')]);
+        function exitLabel(m) { return m.mode === '7' ? '未命中出口' : '当前节点'; }
+        function exitText(m) { return m.mode === '7' ? fallbackText(m, m.fallback) : nodeName(m, m.savedSystem); }
+        function modeText(m) { return m.mode === '7' ? '按规则分流 · ' + label(ingress, m.entry) : label(modes, m.mode); }
+        function splitTarget(m) { return m.fallback.id === 'FOLLOW' ? m.savedSystem : m.fallback; }
+        function exitValue(m, target, single) {
+            return target.id === 'DIRECT' ? (!target.identity && !target.uid ? 'DIRECT' : null) : nodeIdentity(m, target, single);
         }
+        function frontValue(m, front) {
+            if ((front.id === '' || front.id === 'NONE') && !front.identity && !front.uid) return front.id;
+            var n = lookup(m, front);
+            return n && n.front ? nodeIdentity(m, front) : null;
+        }
+        function ruleError(m) {
+            if (m.error) return m.error;
+            if (!quota(m, m.rules).ok) return '分流规则数量或目标数超出限制';
+            var invalid = first(m.rules, function (r) { return r.enabled && !path(m, r).valid; });
+            return invalid ? title(m, invalid) + ' 的路径待修复' : '';
+        }
+        function exitError(m, multi, target, front) {
+            if (!multi && target.id === 'DIRECT') return '请选择可用节点';
+            if (multi) {
+                var error = ruleError(m);
+                if (error) return error;
+                if (target.id === 'DIRECT') {
+                    if (!exitValue(m, target)) return '原引用待核实，请重选出口';
+                    if (!hasProxyRule(m, m.rules)) return '未命中直连至少需要一条启用的 IPv4 代理规则';
+                } else if (frontValue(m, front) === null) return '请重新选择前置';
+            }
+            if (!multi && nodeIdentity(m, target, true) && lookup(m, target).standalone) return '';
+            if (target.id !== 'DIRECT' && !nodeIdentity(m, target)) return '请重新选择可用节点';
+            var four = chain(m, target, front, '4');
+            if (four.error) return four.error;
+            if (m.entry6) {
+                var six = m.global6.mode === 'follow' ? chain(m, target, front, '6') : globalPath(m);
+                if (six.error) return 'IPv6 · ' + six.error;
+            }
+            return '';
+        }
+        function editorBase(m) {
+            return S.sha256Hex([m.mode, m.entry, m.unified, m.entry6, m.global6, m.policy6, m.savedSystem,
+                m.fallback, m.rules, m.customPresets, m.nodes, str(u.saved('ss_basic_enable')), deviceSummary(true)]);
+        }
+        function dispatch(data) {
+            if (!u.state.nativeAction) return u.modal('设备未就绪', u.note('无法连接配置服务，请刷新后重试。'), [u.cancel()]);
+            return u.state.nativeAction(data);
+        }
+        // A reciprocal swap is another independent action. Keep only a label
+        // hint after a verified receipt, never a grant or reusable speed result.
+        var previousSwap = null, checkNumber = 0;
+        function simpleNode(m, n) {
+            if (!n || m.nodes.filter(function (x) { return x.uid === n.uid; }).length !== 1) return false;
+            var doc;
+            try { doc = JSON.parse(S.base64DecodeUtf8(u.fss()['fss_node_' + n.id])); } catch (ignore) { return false; }
+            return doc && /^[03458]$/.test(str(doc.type)) &&
+                ['_dialer_proxy','_dialer_proxy_identity','_clash_dialer_proxy_raw','ss_obfs','v2ray_use_json','xray_use_json']
+                    .every(function (key) { return /^(0|)$/.test(str(doc[key])); });
+        }
+        function switchPlan(backup) {
+            var m = snapshot(true), split = m.mode === '7', fss = u.fss(), db = u.db();
+            if (str(fss.fss_data_schema) !== '2' || str(db.ss_basic_enable) !== '1' || m.entry6 ||
+                !/^[12357]$/.test(m.mode) || (split && (!m.unified || m.system.id === 'DIRECT' ||
+                    m.fallback.front.id || m.fallback.front.identity))) return null;
+            var selected = choose(m,backup.id), before = nodeIdentity(m,m.system), target = nodeIdentity(m,selected);
+            if (!simpleNode(m,before) || !simpleNode(m,target) || before.uid === target.uid || before.id === target.id ||
+                str(split ? db.ss_basic_shunt_default_node : fss.fss_node_current) !== before.id ||
+                (split ? db.ss_basic_shunt_default_node_identity : fss.fss_node_current_identity) !== before.identity ||
+                str(fss.fss_node_failover_backup) !== target.id || fss.fss_node_failover_identity !== target.uid ||
+                target.uid !== backup.uid || exitError(m,split,m.system,ref('')) || exitError(m,split,selected,ref(''))) return null;
+            return {before:before,target:target,label:exitLabel(m),from:nodeName(m,m.system),to:nodeName(m,selected),
+                base:editorBase(m),split:split};
+        }
+        function speedRow(result, n) {
+            var age = Math.floor(Date.now()/1000) - (result && result.at);
+            if (!result || result.state !== 'done' || !/^SP_[A-Za-z0-9_-]{8,70}$/.test(result.requestId) ||
+                !/^(google|gstatic|cloudflare)$/.test(result.url) || typeof result.at !== 'number' ||
+                result.at !== Math.floor(result.at) || !(age >= 0 && age < 900) || !Array.isArray(result.results) ||
+                result.total !== result.results.length || result.completed !== result.total) return null;
+            var rows = result.results.filter(function (x) { return x && x.id === n.id; }), r = rows[0];
+            var key = D.sha256Hex(JSON.stringify([n.id,n.uid,n.source,n.identity,n.blob]));
+            return rows.length === 1 && r.binding === key && r.status === 'ok' && typeof r.ms === 'number' &&
+                isFinite(r.ms) && r.ms === Math.floor(r.ms) && r.ms >= 0 ? r : null;
+        }
+        u.state.manualFailover = function (backup) {
+            var state = u.state;
+            function clear() {
+                return u.route() === 'fail' && !u.items().length && !u.hasPrefs() &&
+                    !(state.syncRequired && state.syncRequired()) && !(state.maintenancePending && state.maintenancePending()) &&
+                    !(state.receipts && state.receipts().some(function (r) { return r.pending; }));
+            }
+            if (!clear() || !state.nativeAction || !state.speedRequest) return null;
+            var plan = switchPlan(backup);
+            if (!plan) return u.note('手动互换需要已启用的 IPv4 出口和两个身份已核对、无前置的测速节点。');
+            var back = previousSwap && same(previousSwap.before,plan.target) && same(previousSwap.target,plan.before);
+            function check() {
+                var seq = ++checkNumber;
+                function active() { return checkNumber === seq && u.route() === 'fail'; }
+                function unchanged() { return active() && clear() && same(plan,switchPlan(backup)); }
+                function unavailable() {
+                    if (active()) u.modal('请先测速',u.note('请在 15 分钟内成功测试「' + plan.to + '」，再回到故障转移。'),
+                        [u.cancel(),u.link('节点测速','speed')]);
+                }
+                if (!unchanged() || (state.maintenanceBlocked && state.maintenanceBlocked())) return u.toast('请先同步配置或核对任务。');
+                u.modal('核对备用节点',u.note('正在读取最近一次测速…'),[u.cancel()],function () { checkNumber++; });
+                return state.speedRequest('query',{requestId:''}).then(function (r) {
+                    if (!active()) return;
+                    if (!unchanged()) return u.modal('配置已变化',u.note('请重新核对备用节点。'),[u.cancel()]);
+                    var measured = speedRow(r,plan.target);
+                    if (!measured) return unavailable();
+                    return dispatch({action:'manualFailover',title:back ? '确认切回原节点' : '确认主备互换',
+                        label:back ? '切回并重启' : '切换并重启',
+                        params:{before:plan.before,target:plan.target,front:'',sample:r.requestId},
+                        canSwitch:function () { return unchanged() && !!speedRow(r,plan.target); },
+                        details:stack(box(line(plan.label,plan.from + ' → ' + plan.to),line('新备用节点',plan.from),
+                            line('备用测速',r.url + ' · ' + measured.ms + ' ms · ' + new Date(r.at*1000).toLocaleString()),
+                            plan.split ? line('固定分流规则','保持不变') : null),
+                            u.note('插件将重启，连接会短暂中断。切回时需重新测速并确认。','warn')),
+                        onSuccess:function () { previousSwap = back ? null : {before:plan.before,target:plan.target}; }});
+                },unavailable);
+            }
+            return row(u.link('节点测速','speed'),btn(back ? '核对并切回原节点' : '核对并切换备用',check,'sm ghost'));
+        };
+        // Local changes stay inside this dialog. Switching modes restores the saved
+        // branch for that mode. Only the chosen branch is sent to the device.
+        function exitEditor(switching, selected, uid) {
+            var m = snapshot(true), baseline = editorBase(m), mode = m.mode, entry = m.entry;
+            var split = splitTarget(m), single = m.savedSystem, front = m.fallback.front;
+            var nodes = retargetableNodes(m);
+            var fronts = [['', '继承节点前置'], ['NONE', '不使用前置']].concat(nodes.filter(function (pair) {
+                return findId(m.nodes, pair[0]).front;
+            }));
+            if (selected != null) {
+                var picked = choose(m, str(selected));
+                if ((uid && uid !== picked.uid) || !nodeIdentity(m, picked, mode !== '7')) {
+                    return u.modal('无法选择节点', u.note('节点身份已变化或不支持此模式。', 'warn'), [u.cancel(), u.link('节点库', 'nodes')]);
+                }
+                if (mode === '7') split = picked;
+                else single = picked;
+            }
+            function draw(focus) {
+                var multi = mode === '7', target = multi ? split : single;
+                var direct = multi && target.id === 'DIRECT', dialer = multi && !direct ? front : ref('');
+                var migration = multi && !m.unified;
+                var landing = exitValue(m, target, !multi), hop = frontValue(m, dialer);
+                var name = multi ? '未命中出口' : '当前节点';
+                var error = exitError(m, multi, target, dialer);
+                if (!first(allModes, function (o) { return o[0] === mode; }) ||
+                    (multi && !first(ingress, function (o) { return o[0] === entry; }))) error = '请选择有效的模式和入口';
+                var changed = migration || mode !== m.mode || (multi && entry !== m.entry) ||
+                    !same(landing, exitValue(m, multi ? splitTarget(m) : m.savedSystem, !multi)) ||
+                    (multi && !direct && !same(hop, frontValue(m, m.fallback.front)));
+                var destination = !multi && landing && lookup(m, target).standalone ? nodeName(m, target) : chain(m, target, dialer, '4').text;
+                var via6 = m.entry6 ? (m.global6.mode === 'follow' ? destination : globalPath(m).text) : '未启用';
+                var widened = (multi ? entry : mode) === '5' && (m.mode === '7' ? m.entry : m.mode) !== '5';
+                function summary() {
+                    return stack(box(
+                        switching ? line('使用方式', modeText(m) + ' → ' + modeText({mode:mode,entry:entry})) : null,
+                        line(name, exitText(m) + ' → ' + destination),
+                        line('IPv6', via6),
+                        migration ? line('内部请求', nodeName(m, m.savedSystem) + ' → ' + destination) : null,
+                        switching ? line('分流规则及前置', m.rules.length + ' 条 · ' + (multi ? '保留并使用' : '保留，暂停使用')) :
+                            multi ? line('固定规则', '保持不变') : null,
+                        switching ? line('设备例外', deviceSummary(true) + ' · 保留') : null),
+                        widened ? u.note('入口将扩大到全部流量，请核对设备范围。', 'warn') : null,
+                        direct ? u.note('未命中流量将直连，必须使用代理的内部请求将不可用。', 'warn') : null);
+                }
+                function preview() {
+                    if (error || !changed) return;
+                    if (baseline !== editorBase(snapshot(true))) return u.modal('配置已变化', u.note('请重新选择出口。'), [u.cancel()]);
+                    var params = {target: landing, front: hop};
+                    if (switching) { params.mode = mode; params.ingress = multi ? entry : m.entry; }
+                    dispatch({action:switching ? 'mode' : 'exit', params:params,
+                        title:switching ? '确认切换模式' : migration ? '确认统一出口' : '确认更换' + name,
+                        details:summary(), label:'确认并应用'});
+                }
+                // An invalid original locator must not preselect its replacement.
+                var options = multi ? nodes.concat([['DIRECT', '直连']]) : retargetableNodes(m, true);
+                var key = multi ? 'shunt_default_target' : 'ssconf_basic_node';
+                u.modal(switching ? '切换模式' : name, stack(
+                    switching ? u.field('使用方式', select(allModes, mode, function (v) { mode = v; draw('ss_basic_mode'); }, 'ss_basic_mode')) : null,
+                    switching && multi ? u.field('分流入口', select(ingress, entry, function (v) { entry = v; draw('ss_basic_shunt_ingress_mode'); }, 'ss_basic_shunt_ingress_mode')) : null,
+                    u.field(name, select(options, landing ? target.id : '', function (v) {
+                        if (multi) split = v === 'DIRECT' ? ref('DIRECT') : choose(m, v);
+                        else single = choose(m, v);
+                        draw(key);
+                    }, key)),
+                    multi && !direct ? u.field('前置', select(fronts, hop === null ? 'invalid' : dialer.id, function (v) {
+                        front = !v || v === 'NONE' ? ref(v) : choose(m, v);
+                        draw('shunt_default_dialer');
+                    }, 'shunt_default_dialer')) : null,
+                    error ? u.note(error, 'warn') : changed ? summary() : null),
+                    [u.cancel(), error ? u.link('检查节点', 'nodes') : null,
+                        btn(migration ? '预检统一出口' : '预检变更', preview, 'primary', {disabled:!!error || !changed})]);
+                if (focus) u.focus('ux-' + focus);
+            }
+            draw();
+        }
+        u.state.openExit = function (id, uid) { exitEditor(false, id, uid); };
+        u.state.openMode = function () { exitEditor(true); };
+        u.state.openPower = function () {
+            var m = snapshot(true), enabled = str(u.saved('ss_basic_enable', '0')), stopping = enabled === '1';
+            if (!stopping && enabled !== '0') return u.modal('服务状态待核实', u.note('请刷新配置后重试。'), [u.cancel()]);
+            if (!stopping && !m.nodes.length) return u.modal('添加首个节点', u.note('请先添加或导入节点。'),
+                [u.cancel(), u.link('新增节点', 'config'), u.link('导入节点', 'imports')]);
+            if (!stopping && !canEnable(m)) return u.modal('启动前检查', u.note('请核对当前出口和分流规则。', 'warn'),
+                [u.cancel(), u.link('查看规则', 'rules'), btn('选择出口', function () { u.state.openExit(); }, 'primary')]);
+            dispatch({action:'power', params:{enable:stopping ? '0' : '1', target:stopping ? '' : exitValue(m, m.system, m.mode !== '7')},
+                title:stopping ? '停用服务' : '启用服务', label:stopping ? '确认停用' : '确认启用',
+                details:stack(box(line('使用方式', modeText(m)), line(exitLabel(m), exitText(m)), line('设备范围', deviceSummary(true))),
+                    stopping ? u.note('受管设备会停止代理，配置和草稿保留。', 'warn') :
+                    m.mode === '7' && !m.unified ? u.note('按原配置启动，内部请求尚未切换到未命中出口。') : null)});
+        };
+
+        function createId(prefix) {
+            if (!u.win.crypto || !u.win.crypto.getRandomValues) return '';
+            var bytes = new Uint8Array(12), hex = '';
+            u.win.crypto.getRandomValues(bytes);
+            for (var i = 0; i < bytes.length; i++) hex += ('0' + bytes[i].toString(16)).slice(-2);
+            return prefix + hex;
+        }
+        function notify(text) {
+            return u.modal('请检查设置', u.note(text, 'warn'), [u.cancel()]);
+        }
+        function needsMigration(m) {
+            return m.mode === '7' && str(u.saved('ss_basic_enable')) === '1' && !m.unified;
+        }
+        function migrationPrompt() {
+            return u.modal('统一出口', u.note('请先确认未命中出口，再调整运行中的分流规则。'),
+                [u.cancel(), btn('查看出口', function () { u.state.openExit(); }, 'primary')]);
+        }
+        function ruleTools(m, r, index, length) {
+            function act(op, label, disabled) {
+                return btn(label, function () { changeRule(r.id, op); }, 'sm link',
+                    {disabled:!!disabled, 'aria-label':label + ' ' + title(m, r)});
+            }
+            return tools(btn('编辑规则', function () { editRule(r.id); }, 'sm link'),
+                act('up', '上移', !index), act('down', '下移', index === length - 1),
+                r.enabled ? act('disable', '停用') : act('enable', '启用'), act('delete', '删除'));
+        }
+        function changeRule(id, op) {
+            var m = snapshot(true), rows = m.rules.slice(), r = findId(rows, id), index = rows.indexOf(r);
+            if (!r || m.error) return notify(m.error || '规则已变化，请重新选择。');
+            var next = copy(r);
+            if (op === 'delete') rows.splice(index, 1);
+            else if (op === 'up' || op === 'down') {
+                var offset = op === 'up' ? -1 : 1;
+                if (!rows[index + offset]) return;
+                rows.splice(index, 1);
+                rows.splice(index + offset, 0, r);
+            } else {
+                next.enabled = op === 'enable';
+                rows[index] = next;
+            }
+            submitRule(m, {op:op, id:id}, rows, next);
+        }
+        function submitRule(m, params, rows, r) {
+            if (needsMigration(m)) return migrationPrompt();
+            if (first(u.items(), function (it) { return it.scope === 'paths' && it.objectId === r.id; }))
+                return notify('请先处理这条规则的待应用修改。');
+            if (guard(m, rows)) return notify('请保留一条启用的 IPv4 代理规则，或先将未命中出口改为代理节点。');
+            var problem = ruleError(Object.assign({}, m, {rules:rows}));
+            if (problem) return notify(problem);
+            var op = params.op, label = ({new:'新增', edit:'修改', delete:'删除', up:'上移', down:'下移', enable:'启用', disable:'停用'})[op];
+            var before = findId(m.rules, r.id), after = findId(rows, r.id);
+            var from = before && path(m, before), to = after && path(m, after);
+            function delta(k) {
+                if (!from || !to || from[k] === to[k]) return (to || from)[k];
+                return from[k] + ' → ' + to[k];
+            }
+            var index = after ? rows.indexOf(after) : m.rules.indexOf(before);
+            dispatch({action:'rule',params:params,title:label + '规则 · ' + title(m, r),
+                details:stack(box(line('优先级', (op === 'up' || op === 'down' ? (m.rules.indexOf(before)+1) + ' → ' : '') + (index+1)),
+                    line('IPv4',delta('v4')),line('IPv6',delta('v6')),line('未命中出口', fallbackText(m,m.fallback))),
+                    m.mode !== '7' ? u.note('保存到分流方案，当前单节点模式不变。') :
+                        !effective(m,rows) ? u.note('所有分流流量将使用未命中出口。', 'warn') : null,
+                    overlaps(m, rows)),
+                label:m.mode === '7' && str(u.saved('ss_basic_enable')) === '1' ? '确认并应用' : '确认保存',
+                onSuccess:function () { focused = r.id; if (u.route() !== 'rules') u.go('rules'); }});
+        }
+        // Editing a branch always binds it to the complete saved identity. Null
+        // means preserve the original branch byte-for-byte, including inactive IPv6.
+        function editRule(id, presetId) {
+            var m = snapshot(true), baseline = editorBase(m), orig = id && findId(m.rules,id);
+            if (m.error || (id && !orig)) return notify(m.error || '规则已变化，请重新选择。');
+            if (!orig && m.rules.length >= 16) return notify('最多保留 16 条规则。');
+            var sources = m.sources.map(function (s) { return [s.id, s.label]; });
+            var opts = retargetableNodes(m), fronts = [['','继承节点前置'],['NONE','不使用前置']].concat(opts.filter(function (p) {
+                return findId(m.nodes,p[0]).front;
+            }));
+            var selected = orig ? orig.preset : presetId || '';
+            var r = orig ? copy(orig) : D.normalizeRule({id:createId('u'),preset:selected,enabled:'1',ipv6_mode:'inherit'},1);
+            var op4 = orig ? r.action : 'proxy', op6 = orig ? r.ipv6_mode : 'inherit';
+            var target4 = orig && op4 === 'proxy' ? readRef(r,'target_node') : ref('');
+            var dialer4 = readRef(r,'dialer_node'), target6 = readRef(r,'ipv6_node'), dialer6 = readRef(r,'ipv6_dialer_node');
+            var changed4 = !orig, changed6 = !orig;
+            function draw(focus) {
+                var candidate = copy(r), proxy = op4 === 'proxy', six = op6 === 'node';
+                var f4 = proxy ? frontValue(m, dialer4) : '', f6 = six ? frontValue(m, dialer6) : '';
+                var n4 = proxy ? nodeIdentity(m,target4) : op4 === 'direct' ? 'DIRECT' : 'REJECT';
+                var n6 = six ? nodeIdentity(m,target6) : '';
+                candidate.preset = selected;
+                candidate.action = op4;
+                writeRef(candidate, 'target_node', proxy ? target4 : ref(n4));
+                writeRef(candidate, 'dialer_node', proxy ? dialer4 : ref(''));
+                candidate.ipv6_mode = op6;
+                if (six) {
+                    writeRef(candidate, 'ipv6_node', target6);
+                    writeRef(candidate, 'ipv6_dialer_node', dialer6);
+                }
+                var result = path(m,candidate);
+                var error = !orig && !selected ? '请选择合集' :
+                    changed4 && (!n4 || f4 === null || ['proxy','direct','reject'].indexOf(op4)<0) ? '请选择 IPv4 出口及前置' :
+                    changed6 && ((six && !n6) || f6 === null || ['inherit','node','reject'].indexOf(op6)<0) ? '请选择 IPv6 出口及前置' :
+                    !result.valid ? result.error || '合集不可用' : '';
+                function change(key, callback) {
+                    return function (v) {
+                        callback(v);
+                        if (key.indexOf('ipv6') >= 0) changed6 = true;
+                        else changed4 = true;
+                        draw(key);
+                    };
+                }
+                function submit() {
+                    if (error || !(changed4 || changed6)) return;
+                    if (!orig && !(u.win.crypto && u.win.crypto.getRandomValues)) return notify('请使用支持安全随机数的浏览器。');
+                    if (baseline !== editorBase(snapshot(true))) return notify('配置已变化，请重新选择规则。');
+                    var params = {id:candidate.id,op:orig ? 'edit' : 'new',
+                        ipv4:changed4 ? {target:n4,front:f4} : null,
+                        ipv6:changed6 ? {mode:op6,target:n6,front:f6} : null};
+                    var rows = m.rules.slice();
+                    if (orig) rows[rows.indexOf(orig)] = candidate;
+                    else { params.preset = selected; rows.push(candidate); }
+                    submitRule(m,params,rows,candidate);
+                }
+                u.modal(orig ? '编辑规则 · ' + title(m,r) : '新增分流规则', stack(
+                    !orig ? u.field('选择合集',select(sources,selected,function (v) {
+                        selected = v; draw('shunt_rule_source');
+                    },'shunt_rule_source')) : null,
+                    u.field('IPv4 动作',select([['proxy','指定节点'],['direct','直连'],['reject','拒绝']],op4,
+                        change('shunt_rule_action',function (v) {op4 = v;}),'shunt_rule_action')),
+                    proxy ? u.grid(
+                        u.field('IPv4 出口',select(opts,n4 ? target4.id : '',change('shunt_rule_target',function (v) {target4=choose(m,v);}), 'shunt_rule_target')),
+                        u.field('IPv4 前置',select(fronts,f4===null ? 'invalid' : dialer4.id,change('shunt_rule_dialer',function (v) {dialer4=choose(m,v);}), 'shunt_rule_dialer'))) : null,
+                    m.entry6 ? u.field('IPv6 动作',select([['inherit','继承'],['node','指定节点'],['reject','拒绝']],op6,
+                        change('shunt_rule_ipv6_mode',function (v) {op6 = v;}),'shunt_rule_ipv6_mode')) : null,
+                    m.entry6 && six ? u.grid(
+                        u.field('IPv6 出口',select(opts,n6 ? target6.id : '',change('shunt_rule_ipv6_node',function (v) {target6=choose(m,v);}), 'shunt_rule_ipv6_node')),
+                        u.field('IPv6 前置',select(fronts,f6===null ? 'invalid' : dialer6.id,change('shunt_rule_ipv6_dialer',function (v) {dialer6=choose(m,v);}), 'shunt_rule_ipv6_dialer'))) : null,
+                    error ? u.note(error,'warn') : box(line('IPv4',result.v4),line('IPv6',result.v6))),
+                    [u.cancel(),btn('预检规则', submit, 'primary', {disabled:!!error || !(changed4 || changed6)})]);
+                if (focus) u.focus('ux-'+focus);
+            }
+            draw();
+        }
+        u.state.addRule = function (presetId) { editRule(null, presetId); };
 
         function icon(key) {
             var svg = u.win.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -436,6 +792,7 @@
                     el('div', {},
                         el('b', {}, name, dirty ? ' ' : '', dirty ? u.tag('待应用', 'ok') : null),
                         el('small', {}, r.enabled ? '优先级 ' + (i + 1) : '已停用'),
+                        u.route() === 'rules' ? ruleTools(saved, sr, i, m.rules.length) : null,
                         !dp.valid && r.enabled ? el('small', {class: 'warn'}, '待修复') : null));
                 var actionBtn = btn(caps.any ? '更换出口' : '查看', function () { ruleEditor(r.id); }, 'sm link', {
                     id: focusKey(r.id), 'aria-label': '编辑 ' + name, disabled: !!m.error});
@@ -446,11 +803,11 @@
                     tools(actionBtn));
             }));
         }
-        function serviceSummary(m, showCompat) {
+        function serviceSummary(m, editing) {
             var count = effective(m, m.rules), q = quota(m, m.rules);
             return row(h3('服务路径', u.tag(count + ' 条有效'),
-                showCompat ? u.tag(q.configuredTargets + ' / 8 目标') : null),
-                showCompat ? u.compat('rules', null, '新增 / 排序规则', 'ghost sm') : u.link('管理规则', 'rules'));
+                editing ? u.tag(q.configuredTargets + ' / 8 目标') : null),
+                editing ? null : u.link('管理规则', 'rules'));
         }
         function deviceSummary(saved) { return u.state.deviceSummary ? u.state.deviceSummary(saved) : '待核实'; }
 
@@ -617,8 +974,9 @@
             var saved = snapshot(true), m = snapshot(false), multi = saved.mode === '7';
             if (!saved.nodes.length) return welcome();
             var entry = label(multi ? ingress : modes, multi ? saved.entry : saved.mode);
-            function hero(name, value, hint, fn) {
-                return btn([el('span', {}, name), el('strong', {}, value), el('small', {}, hint)], fn, 'uxp-slot');
+            function hero(name, value, hint, fn, key) {
+                return btn([el('span', {}, name), el('strong', {}, value), el('small', {}, hint)], fn, 'uxp-slot',
+                    {'aria-label': name, 'data-ux-field': key});
             }
             return stack(
                 u.top('家庭网络方案', (multi ? '按规则分流' : '单节点') + ' · ' + entry + ' · ' + (saved.entry6 ? '双栈' : 'IPv4'),
@@ -632,58 +990,38 @@
                 }),
                 saved.error ? u.note(saved.error, 'warn') : null,
                 el('div', {class: 'hero uxp-hero'}, el('div', {class: 'hero-row'},
-                    hero('系统代理', nodeName(saved, saved.system), '点击查看', function () {
-                        readOnlySlotModal('系统代理', [
-                            line('当前节点', nodeName(saved, saved.system)),
-                            line('用途', '插件内部请求、连通性检测与部分 DNS 中继'),
-                            line('未命中联动', saved.fallback.id === 'FOLLOW' ? '未命中出口跟随系统代理' : '未命中出口独立指定')
-                        ], 'ssconf_basic_node', 'rules');
-                    }),
-                    hero(multi ? '未命中出口' : '单节点出口', multi ? fallbackText(saved, saved.fallback) : nodeName(saved, saved.system),
-                        '点击查看', function () {
-                            if (multi) readOnlySlotModal('未命中出口', [
-                                line('当前出口', fallbackText(saved, saved.fallback)),
-                                line('说明', '进入分流但未命中任何服务规则的流量使用此出口')
-                            ], 'shunt_default_target', 'rules');
-                            else readOnlySlotModal('单节点出口', [
-                                line('当前策略', label(modes, saved.mode)),
-                                line('当前节点', nodeName(saved, saved.system))
-                            ], 'ssconf_basic_node', 'rules');
-                        }),
+                    hero(exitLabel(saved), exitText(saved), multi && !saved.unified ? '待统一 · 查看变更' : '更换节点',
+                        function () { u.state.openExit(); }, multi ? 'shunt_default_target' : 'ssconf_basic_node'),
+                    hero('使用方式', modeText(saved), '切换模式', u.state.openMode, 'ss_basic_mode'),
                     hero('设备范围', deviceSummary(true), u.state.devicePorts ? u.state.devicePorts(true) : '协议待核实',
                         function () { u.go('devices'); }))),
-                multi ? serviceSummary(m, false) : row(u.note('当前为单节点模式，分流规则已保留。'), u.compat('rules', 'ss_basic_mode', '切换模式', 'ghost sm')),
+                multi ? serviceSummary(m, false) : null,
                 multi && !saved.error ? routeTable(m, saved) : null);
         }
         function canEnable(m) {
-            var n = lookup(m, m.system);
-            if (m.error || !n) return false;
-            if (m.mode !== '7') return D.SINGLE_MODES.indexOf(m.mode) >= 0;
-            return !!(n.shunt && !chain(m, m.system, null, '4').error &&
-                !chain(m, m.fallback, m.fallback.front, '4').error && !guard(m, m.rules) &&
-                quota(m, m.rules).ok && m.rules.every(function (r) { return !r.enabled || path(m, r).valid; }));
+            if (m.mode !== '7') return D.SINGLE_MODES.indexOf(m.mode) >= 0 &&
+                !exitError(m, false, m.savedSystem, ref(''));
+            if (['2', '5'].indexOf(m.entry) < 0 || exitError(m, true, splitTarget(m), m.fallback.front)) return false;
+            return m.unified || (!!nodeIdentity(m, m.savedSystem) && !exitError(m, false, m.savedSystem, ref('')));
         }
         function welcome() {
             var m = snapshot(true), empty = !m.nodes.length;
-            var multi = m.mode === '7', active = u.saved('ss_basic_enable', '0') === '1';
+            var active = u.saved('ss_basic_enable', '0') === '1';
             return stack(u.top(empty ? '从添加节点开始' : '当前方案概览', ''),
                 box(row(el('b', {}, '添加或导入节点'),
-                    tools(u.compat('config', null, '新增节点', 'primary sm'),
-                        u.link('导入预检', 'imports'), u.link('订阅档案', 'profiles')))),
-                empty ? u.note('添加至少一个可用节点后，即可在兼容管理中启用服务。') : box(
-                    line('使用方式', multi ? '按规则分流 · ' + label(ingress, m.entry) : '单节点 · ' + label(modes, m.mode)),
-                    line('系统代理', nodeName(m, m.system)),
-                    multi ? line('未命中出口', fallbackText(m, m.fallback)) : null,
+                    tools(u.link('新增节点', 'config'), u.link('导入节点', 'imports'), u.link('订阅档案', 'profiles')))),
+                empty ? null : box(
+                    line('使用方式', row(modeText(m), btn('切换模式', u.state.openMode, 'sm link'))),
+                    line(exitLabel(m), row(exitText(m), btn('选择出口', function () { u.state.openExit(); }, 'sm link'))),
                     line('设备范围', row(deviceSummary(true), u.link('查看入口', 'devices'))),
                     line('业务 IPv6', m.entry6 ? '开启' : '关闭')),
-                !empty && !canEnable(m) ? u.note('当前方案存在待修复项，请检查系统节点或失效规则。', 'warn') : null,
-                row(u.link('返回概览', 'home'),
-                    active ? u.link('管理规则', 'rules') : u.compat('home', 'ss_basic_enable', '去兼容管理启用服务', 'primary')));
+                !empty && !canEnable(m) ? u.note('请检查当前出口和分流规则。', 'warn') : null,
+                empty ? null : row(u.link('返回概览', 'home'),
+                    active ? u.link('管理规则', 'rules') : btn('启用服务', u.state.openPower, 'primary')));
         }
         var handled = null;
         function rules() {
             var saved = snapshot(true), m = snapshot(false), p = u.params(), multi = saved.mode === '7';
-            if (!saved.nodes.length) return welcome();
             if (saved.error) return stack(u.top('分流与出口', '规则载入异常'), u.note(saved.error, 'warn'), u.link('检查备份', 'backup'));
             if (p !== handled && p.preset) {
                 handled = p;
@@ -693,14 +1031,15 @@
                     u.win.setTimeout(function () { if (u.route() === 'rules') u.focus(focusKey(hit.id)); }, 0);
                 }
             }
-            return stack(u.top('分流与出口', '', u.compat('rules', null, '新增 / 排序 / 高级编辑', 'ghost sm')),
-                box(line('使用方式', (multi ? '按规则分流 · ' + label(ingress, saved.entry) : '单节点 · ' + label(modes, saved.mode))),
-                    line('系统代理', nodeName(saved, saved.system)),
-                    multi ? line('未命中出口', fallbackText(saved, saved.fallback)) : null),
-                multi ? serviceSummary(m, true) : u.note('当前为单节点模式，分流规则和前置已保留。'),
-                multi ? routeTable(m, saved) : null,
+            return stack(u.top('分流与出口', '', btn('新增规则', function () { editRule(); }, 'primary sm', fieldId('open_new_shunt_rule_editor'))),
+                box(line('使用方式', row(modeText(saved), btn('切换模式', u.state.openMode, 'sm link', {'data-ux-field': 'ss_basic_mode'}))),
+                    line(exitLabel(saved), row(exitText(saved),
+                        btn(multi && !saved.unified ? '统一出口' : '更换节点', function () { u.state.openExit(); },
+                            'sm link', {'data-ux-field':multi ? 'shunt_default_target' : 'ssconf_basic_node'})))),
+                multi ? serviceSummary(m, true) : u.note('单节点模式下仅保存分流方案。'),
+                routeTable(m, saved),
                 multi ? overlaps(m, m.rules) : null,
-                multi && guard(m, m.rules) ? u.note('未命中直连需至少一条有效规则，请在兼容管理中调整兜底。', 'warn') : null,
+                multi && guard(m, m.rules) ? u.note('未命中直连至少需要一条启用的 IPv4 代理规则，请更换出口。', 'warn') : null,
                 tools(u.link('内置合集', 'library'), u.link('定制规则', 'custom'), u.link('运行详情', 'status')));
         }
 
@@ -740,7 +1079,7 @@
                                 (reading ? '读取中…' : '暂无可核验的回执'))));
                 }),
                 box(line('运行模式', multi ? '按规则分流 · ' + label(ingress, m.entry) : '单节点 · ' + label(modes, m.mode)),
-                    line('系统代理', nodeName(m, m.system)),
+                    line(exitLabel(m), exitText(m)),
                     multi ? line('启用规则 / 去重目标', q.enabledRows + ' 条规则 · ' + q.configuredTargets + ' 个配置目标') : null),
                 u.tools(u.link('管理规则', 'rules'), u.link('路径诊断', 'diag'), u.link('历史与日志', 'logs'),
                     el('a', {href: 'https://ip.skk.moe/', target: '_blank', rel: 'noopener noreferrer',
@@ -751,7 +1090,7 @@
             return stack(u.top('分流状态', '已保存方案',
                 multi && str(u.saved('ss_basic_enable')) === '1' ? inspectButton(false) : null),
                 box(line('入口策略', multi ? label(ingress, m.entry) : '当前使用单节点'),
-                    line('系统代理', nodeName(m, m.system)), line('启用规则', q.enabledRows + ' / ' + q.storedRows),
+                    line(exitLabel(m), exitText(m)), line('启用规则', q.enabledRows + ' / ' + q.storedRows),
                     line('出口去重', q.configuredTargets + ' 个配置 · 预计活动 ' + q.runtimeTargets + ' 个'),
                     line('定制规则', u.link('定制规则 · ' + m.customPresets.length + ' 组', 'custom'))),
                 multi ? runtime(function (s) {
@@ -795,7 +1134,7 @@
                 return line(sp.name, row(sub(txt),
                     caps.v6 ? btn('更换出口', function () { ruleEditor(r.id); }, 'sm link', {'aria-label': '编辑 ' + sp.name}) : null));
             });
-            return stack(u.top('IPv6', '', u.compat('dual', null, '在兼容管理中修改 IPv6', 'ghost sm')),
+            return stack(u.state.familyPage ? u.state.familyPage('dual') : u.top('IPv6', '', u.compat('dual', null, '在兼容管理中修改 IPv6', 'ghost sm')),
                 box(line('IPv6 代理', enabled ? u.tag('已开启', 'ok') : u.tag('已关闭')),
                     enabled ? line('全局 IPv6 出口', label(globalModes, global.mode) + (global.mode === 'node' ? ' · ' + nodeName(saved, global.node) : '')) : null,
                     enabled && global.mode !== 'follow' ? line('继承分支优先级', label(priorities, saved.policy6)) : null,
@@ -811,23 +1150,83 @@
             var n = S.normalizeCustomPreset(p);
             return n.label + ' · 域名 ' + n.site_count + ' 条 · IP ' + n.ip_count + ' 条';
         }
+        function presetUses(m,id) {
+            return m.rules.filter(function (r) { return r.preset === id; });
+        }
+        function savePreset(m,params,baseline) {
+            if (baseline !== editorBase(snapshot(true))) return notify('配置已变化，请重新选择合集。');
+            var uses = presetUses(m,params.id), active = uses.some(function (r) {return r.enabled;});
+            if (active && needsMigration(m)) return migrationPrompt();
+            var old = findId(m.customPresets,params.id);
+            if (params.op === 'delete' && uses.length) return notify('请先移除引用此合集的规则。');
+            var running = active && m.mode === '7' && str(u.saved('ss_basic_enable')) === '1';
+            var name = params.op === 'delete' ? old.label : params.label;
+            dispatch({action:'preset',params:params,title:({new:'新增',edit:'修改',delete:'删除'})[params.op]+'合集 · '+name,
+                details:stack(box(old ? line('原合集',describePreset(old)) : null,
+                    params.op !== 'delete' ? line('变更后',describePreset(params)) : null,
+                    line('关联规则',uses.length ? uses.map(function (r) {return title(m,r)+(r.enabled?'':'（停用）');}).join('、') : '无'),
+                    running ? line('更新范围', (m.entry6 ? 'IPv4、IPv6' : 'IPv4') + ' 与 DNS') : line('运行影响','仅保存合集'))),
+                label:running?'确认并应用':'确认保存',
+                onSuccess:function () { selectedPreset=params.op==='delete'?'':params.id; }});
+        }
+        function presetEditor(id) {
+            var m=snapshot(true), original=id && findId(m.customPresets,id), baseline=editorBase(m);
+            if (m.error || (id && !original)) return notify(m.error || '合集已变化，请重新选择。');
+            var item=original || {id:createId('custom_'),label:'',description:'',domain_b64:'',ip_b64:'',policy:'proxy'};
+            var name=u.input(item.label,null,Object.assign(fieldId('shunt_custom_name'),{maxlength:64}));
+            var desc=u.input(item.description,null,Object.assign(fieldId('shunt_custom_desc'),{maxlength:256}));
+            var policy=select([['proxy','代理'],['direct','直连'],['neutral','手动指定']],item.policy,null,'shunt_custom_policy');
+            function area(value,key) {
+                return el('textarea',Object.assign({value:S.base64DecodeUtf8(value),rows:5,spellcheck:'false'},fieldId(key)));
+            }
+            var domains=area(item.domain_b64,'shunt_custom_domain'), ips=area(item.ip_b64,'shunt_custom_ip');
+            var error=el('div',{role:'alert',class:'warn'});
+            function issue(message) {error.textContent=message;}
+            function submit() {
+                if (!item.id) return issue('请使用支持安全随机数的浏览器。');
+                var label=name.value.trim(), description=desc.value.trim();
+                if (!label || /[\x00-\x1f|\x7f]/.test(label+description)) return issue('请检查名称和描述');
+                if (m.customPresets.some(function (p) {return p.id!==item.id && p.label===label;})) return issue('合集重名，请修改名称');
+                var d=S.parseDomainRulesText(domains.value), ip=S.parseIpRulesText(ips.value);
+                if (!d.valid || !ip.valid) return issue((!d.valid?'域名':'IP')+' 第 '+(!d.valid?d:ip).invalidLines[0].line+' 行格式有误');
+                if (!d.uniqueCount && !ip.uniqueCount) return issue('至少填写一个域名或 IP');
+                if (d.total!==d.uniqueCount || ip.total!==ip.uniqueCount) return issue('请先移除重复条目');
+                var params={op:original?'edit':'new',id:item.id,label:label,description:description,
+                    policy:policy.value,domains:d.canonicalEntries,ips:ip.canonicalEntries};
+                var next=m.customPresets.filter(function (p) {return p.id!==item.id;}).concat([params]);
+                if (!S.verifyCustomPresetsQuota(next).ok) return issue('合集超过 24 组或编码容量限制。');
+                if (same(original,S.serializeCustomPreset(params))) return issue('尚未修改');
+                savePreset(m,params,baseline);
+            }
+            u.modal(original?'编辑合集':'新增合集', stack(
+                u.grid(u.field('合集名称',name),u.field('建议动作',policy)),u.field('描述',desc),
+                u.field('域名（每行一条）',domains,'example.org · full:example.org · keyword:example'),
+                u.field('IP 或 CIDR（每行一条）',ips),error),
+                [u.cancel(),btn('预检合集',submit,'primary')]);
+        }
+        u.state.editPreset = function () { presetEditor(selectedPreset || undefined); };
         var selectedPreset = '';
         function custom() {
             var m = snapshot(true), list = m.customPresets;
             if (m.error) return stack(u.top('定制规则', '规则载入异常'), u.note(m.error, 'warn'));
             var selected = findId(list, selectedPreset) || list[0], capacity = S.verifyCustomPresetsQuota(list);
-            var uses = selected ? m.rules.filter(function (r) { return r.preset === selected.id; }) : [];
-            return stack(u.top('定制规则', '', u.compat('custom', null, '在兼容管理中编辑定制规则', 'primary sm')),
+            var uses = selected ? presetUses(m,selected.id) : [], baseline=editorBase(m);
+            selectedPreset = selected ? selected.id : '';
+            return stack(u.top('定制规则', '', btn('新增合集',function () {presetEditor();},'primary sm',
+                    {disabled:list.length>=24,'data-ux-field':'open_shunt_custom_presets_manager'})),
                 u.note(list.length + ' / 24 组 · 编码体积 ' + capacity.payloadBytes + ' / 65,515 字节' +
                     (capacity.warn ? ' · 接近上限' : ''), capacity.warn ? 'warn' : ''),
                 selected ? box(
                     u.field('查看合集', select(list.map(function (p) { return [p.id, p.label]; }),
                         selected.id, function (v) { selectedPreset = v; u.render(); }, 'shunt_custom_pick')),
                     line('匹配内容', describePreset(selected)),
-                    line('描述', selected.description || '未填写'),
-                    line('引用规则', uses.length + ' 条'),
-                    tools(uses.length ? u.link('定位分流规则', 'rules', {preset: selected.id}) : null,
-                        u.compat('custom', 'open_shunt_custom_presets_manager', '编辑或删除此合集', 'ghost sm'))) :
+                    selected.description ? line('描述', selected.description) : null,
+                    line('引用规则', uses.length ? uses.length + ' 条' : '未使用'),
+                    tools(uses.length ? u.link('定位分流规则','rules',{preset:selected.id}) : null,
+                        btn('添加到分流',function () {u.state.addRule(selected.id);},'primary sm'),
+                        btn('编辑合集',function () {presetEditor(selected.id);},'ghost sm'),
+                        btn('删除合集',function () {savePreset(m,{op:'delete',id:selected.id},baseline);},'ghost sm',
+                            Object.assign(fieldId('shunt_custom_delete'),{disabled:!!uses.length})))) :
                     u.note('暂无定制合集'),
                 u.link('返回规则与出口', 'rules'));
         }
@@ -835,8 +1234,7 @@
         u.state.pathModel = function (savedOnly) { return snapshot(!!savedOnly); };
         u.state.pathChanges = function (changes) {
             var m = snapshot(false), saved = snapshot(true), kept = [];
-            kept.push('系统代理 ' + nodeName(saved, saved.system));
-            kept.push('未命中 ' + fallbackText(saved, saved.fallback));
+            kept.push(exitLabel(saved) + ' ' + exitText(saved));
             return {
                 kept: kept.length ? line('保持不变', kept.join(' · ')) : null,
                 branch: function (it) {
@@ -869,10 +1267,9 @@
                 var node = lookup(m, reference);
                 if (node && node.id === str(id)) names.push(text);
             }
-            check(m.system, '系统代理');
-            if (m.fallback.id === 'FOLLOW') check(m.system, '未命中跟随');
-            else check(m.fallback, '固定兜底');
-            check(m.fallback.front, '兜底前置');
+            check(m.savedSystem, m.mode === '7' ? '单节点模式（保留）' : '当前节点');
+            check(splitTarget(m), m.mode === '7' ? '未命中出口' : '未命中出口（保留）');
+            check(m.fallback.front, '未命中前置');
             check(m.global6.node, '全局 IPv6');
             m.rules.forEach(function (r) {
                 ['target_node', 'dialer_node', 'ipv6_node', 'ipv6_dialer_node'].forEach(function (part, i) {

@@ -53,6 +53,39 @@ mv updated koolshare/ss/xray.json
     const query=()=>call('query',{requestId:payload.requestId});
     return {env,client,opts,kv,call,put,query,payload,rules,six};
 }
+// The standard fixture models a shunt. Single-node Xray need not expose the API,
+// and SSR gives its transparent listener to a separate process.
+function singleService(x, kind) {
+    const {env,put}=x, hot=kind==='hot', ssr=kind==='ssr';
+    const db=env.readDbus(), sock='0: 0100007F:5BA0 0:0 0A 0 0 0 0 0 2\n';
+    const node=JSON.parse(Buffer.from(db.fss_node_1,'base64'));
+    if (ssr) node.type='1';
+    env.writeDbus({...db,ss_basic_mode:'2',ss_basic_status:'1',ss_basic_enable:'1',
+        ss_basic_xray_node_hot_switch:hot?'1':'0',fss_node_1:encode(node)});
+    put('/proc/net/tcp',sock+'1: 00000000:0D05 0:0 0A 0 0 0 0 0 3\n'+
+        (hot?'2: 0100007F:2765 0:0 0A 0 0 0 0 0 1\n':''));
+    if (!hot) fs.unlinkSync(env.dir+'/koolshare/bin/xapi-tool');
+    if (ssr) {
+        fs.mkdirSync(env.dir+'/proc/23/fd',{recursive:true});
+        fs.unlinkSync(env.dir+'/proc/22/exe');
+        for (const [pid,name] of [[22,'rss-local'],[23,'rss-redir']]) {
+            put('/proc/'+pid+'/comm',name+'\n');
+            put('/proc/'+pid+'/stat',[pid,'('+name+')',...Array(19).fill(1),123].join(' ')+'\n');
+            fs.symlinkSync('/data/'+name,env.dir+'/proc/'+pid+'/exe');
+        }
+        fs.unlinkSync(env.dir+'/koolshare/ss/xray.json');
+        put('/koolshare/ss/ssr.json',JSON.stringify({server:node.server,server_port:443,local_port:3333}));
+    } else {
+        const config={inbounds:[{port:23456,protocol:'socks',listen:'127.0.0.1'},{port:3333,protocol:'dokodemo-door'}],
+            outbounds:[{protocol:'vless',tag:hot?'proxy1':'proxy',settings:{vnext:[{address:node.server,port:443}]}}]};
+        if (hot) {
+            config.inbounds.push({port:10085,tag:'api-in',listen:'127.0.0.1'});
+            config.routing={rules:[{ruleTag:'fss_default',outboundTag:'proxy1'}]};
+        }
+        put('/koolshare/ss/xray.json',JSON.stringify(config));
+    }
+    fs.symlinkSync('socket:[3]',env.dir+(ssr?'/proc/23':'/proc/22')+'/fd/3');
+}
 let uxLoaded=false;
 function loadUx() {
     const vm=require('node:vm'), UX=require('../fancyss/res/fss4-ux');
@@ -215,5 +248,26 @@ async function run(){
     }
     console.log('PASS scoped retarget, identity, CAS, duplicate, readback, restore, guard');
 }
-if(require.main===module)run().catch(e=>{console.error(e);process.exitCode=1;});
-module.exports={fixture,journey};
+if(require.main===module)run().then(()=>{
+    // Run each suite in a clean Node process so that DOM factories and test
+    // router environment overrides cannot leak into another workspace.
+    const {execFileSync}=require('node:child_process');
+    const failures=[];
+    function check(cmd,args){
+        try {execFileSync(cmd,args,{stdio:'inherit'});}
+        catch(err){failures.push(args.join(' '));console.error(err.message);}
+    }
+    for (const name of ['fss4_ux_native','fss4_workspace','fss4_rule_edit','fss4_ux_preferences','fss4_ux_parity_audit',
+        'fss4_schedule','fss4_ux_archive','fss4_devices','fss4_ux_devices','fss4_family','fss4_ux_local_node','fss4_ux_share',
+        'fss4_upstreams','fss4_ux_profiles','fss4_ux_sslinks','fss4_ux_speed','fss4_speed','fss4_tunnel','fss4_rule_update','fss4_sync','fss4_checkpoint','fss4_batch','fss4_core_update','fss4_manual_failover','fss4_ux_repair']) {
+        check(process.execPath,[require.resolve('./'+name)]);
+    }
+    for (const component of ['workspace','rule_edit','local_node','schedule','devices','family','upstreams','profiles','sslinks','speed','runtime','rule_update','sync','checkpoint','restore','core_update','manual_failover']) {
+        const script='fancyss/scripts/ss_fss4_'+component+'.sh';
+        check('sh',['-n',script]);
+        check('busybox',['ash','-n',script]);
+    }
+    check('sh',['tests/fss4_ux_local_node.sh']);
+    assert.deepEqual(failures,[], 'workspace suites failed: '+failures.join(', '));
+}).catch(e=>{console.error(e);process.exitCode=1;});
+module.exports={fixture,journey,singleService};
