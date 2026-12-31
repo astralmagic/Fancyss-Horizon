@@ -20,6 +20,7 @@ def source_contract():
     assert "--proto '=https' --proto-redir '=https'" in LAUNCHER
     assert "-C - " in LAUNCHER and "--max-time 240 " not in LAUNCHER
     assert "--max-filesize 33554432" in LAUNCHER
+    assert "reserve=98304" in LAUNCHER and "reserve - cached / 1024" in LAUNCHER
     assert LAUNCHER.count('/bin/sh "$live/install.sh"') == 1
     assert LAUNCHER.index('hash_file "$archive"') < LAUNCHER.index("tar -xzf") < LAUNCHER.index('mkdir "$handoff"')
     assert LAUNCHER.index("download || die") < LAUNCHER.index('hash_file "$archive"')
@@ -58,6 +59,11 @@ if case == "offline":
 if case == "timeout" and offset == 0:
     out.write_bytes(Path("payload").read_bytes()[:cut])
     sys.exit(28)
+if case in ("late33","late416") and offset:
+    if len(Path("calls").read_text().splitlines()) < 4:
+        sys.exit(28)
+    print("416" if case=="late416" else "200", end="")
+    sys.exit(22 if case=="late416" else 33)
 if case == "ignore" and offset:
     print("200", end="")
     sys.exit(33)
@@ -117,6 +123,9 @@ def exercise(shell):
         run("offline", [CUT] * 4, False)
         assert part.stat().st_size == CUT
         run("next-invocation", [CUT])
+        for late in ["late33","late416"]:
+            seed(data[:CUT])
+            run(late, [CUT]*4+[0])
         for case in ["range416", "ignore", "changed"]:
             seed(b"X"*CUT if case == "changed" else data[:CUT])
             run(case, [CUT, 0])
