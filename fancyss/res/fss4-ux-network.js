@@ -64,7 +64,7 @@
 				return {ok:false,message:'主方案读取异常，请先同步配置。'};
 			}
 			var result = dnsStore(false, String(plan)).validate();
-			return {ok:result.ok, message:result.ok ? '' : '所选方案的已保存参数不可用，请先在兼容管理检查上游配置。'};
+			return {ok:result.ok, message:result.ok ? '' : '所选方案的已保存参数不可用，请先检查上游配置。'};
 		};
 		function selectPlan(value) {
 			u.set(PLAN, value, {base:saved(PLAN, '1'), label:'DNS 主方案', page:'dns', describe:planName, scope:'dns.plan'});
@@ -100,12 +100,12 @@
 			}
 			return u.stack(
 				u.top('DNS 方案', '',
-					u.tools(u.btn(ev.canWriteDns ? '保存 / 应用 DNS' : '预览 DNS', function() { u.dnsReview(); }, current !== base ? 'primary sm' : 'ghost sm'),
-						u.compat('dns', null, '编辑详细参数', 'ghost sm'))),
+					u.tools(!ev.canWriteDns || current !== base || (ev.canLoadDns && ev.savedRevision !== ev.loadedRevision) ?
+						u.btn(ev.canWriteDns ? '保存 / 应用 DNS' : '预览 DNS', function() { u.dnsReview(); }, current !== base ? 'primary sm' : 'ghost sm') : null)),
 				block(line('DNS 主方案', ev.canWriteDns ? (current !== base ? '已修改（未应用）' : '') : '仅预览',
 					u.select(selected, current, selectPlan, field(PLAN, '选择 DNS 主方案', {disabled:invalid}))),
 					statusSlot = e('div', {class:'ux-net-status','aria-live':'polite'}, dnsStatus(ev, current, base))),
-				invalid ? u.note('无法识别已保存的主方案，请在兼容管理核对。','warn') : null,
+				invalid ? u.note('无法识别已保存的主方案，请同步后核对。','warn') : null,
 				block(plans.map(function(item) { return selectionRow(item, current); })),
 				block(roOption('ss_basic_node_ipv4_only','节点域名仅解析 IPv4',
 						'仅影响节点及前置域名，不影响业务 AAAA。'),
