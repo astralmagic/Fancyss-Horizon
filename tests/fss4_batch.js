@@ -121,8 +121,84 @@ if (args[0]==='save') {
     assert.equal(recovered.state,'restored',JSON.stringify(recovered));
     assert.deepEqual(env.readDbus(),original);
     privateResult(env,recovered);
+    await subscriptionCopy(x,1);
     x.client.close();
     console.log('PASS schema 1 authenticated batch additions, conflicts, readback, recovery and rollback');
+}
+async function subscriptionCopy(x,schema) {
+    const {env}=x, sourceId='1', id=schema===1?'4':'7';
+    const profile=schema===1?'group:travel':'travel';
+    const raw={type:'4',name:'Original',mode:'2',server:'travel.invalid',port:'443',xray_network:'xhttp',
+        xray_xhttp_mode:'stream-one',xray_network_security:'tls',xray_network_security_alpn_h3:'1',
+        xray_network_path:'/original',xray_uuid:'32670453-c6ed-4028-8389-4194126a5118'};
+    const original={...env.readDbus(),ss_basic_shunt_default_node:'1',ss_basic_shunt_default_node_identity:'a'};
+    if(schema===1){
+        for(const [key,v] of Object.entries({...raw,group:'travel'}))original['ssconf_basic_'+key+'_1']=v;
+    }else{
+        original.fss_node_1=encode({...raw,_id:'1',_schema:2,_identity:'a',_profile_id:profile,_b64_mode:'raw',
+            _source:'subscribe',_source_scope:'profile_travel',_source_url_hash:'private-hash',_rev:13});
+    }
+    env.writeDbus(original);
+    const blob=hash(schema===1?legacyRows(original).split('\n').filter(v=>/_1=/.test(v)).join('\n')+'\n':original.fss_node_1);
+    function request(target=id) {
+        const requestId='UX_'+crypto.randomBytes(12).toString('hex');
+        const data={requestId,schema,action:'localNode',base:(schema===1?legacyProjection:projection)(env.readDbus()),
+            params:{id:target,at:stamp,before:'',copyFrom:{id:sourceId,source:profile,identity:'a',uid:profile+':a',blob},
+                fields:{type:'4',name:'Copy',xray_network_path:'/changed'}}};
+        return verb=>x.client.nativeAction(verb,verb==='query'?{requestId}:data);
+    }
+    const race=request(), writes=env.dbusSets();
+    assert.equal((await race('preview')).state,'ready');
+    const other=schema===1?{...original,ssconf_basic_group_1:'other'}:
+        {...original,fss_node_1:encode({...decode(original.fss_node_1),xray_network_path:'/drift'})};
+    env.writeDbus(other);
+    assert.ok(['INVALID_REQUEST','STALE_RULES'].includes((await race('confirm')).error));
+    assert.deepEqual(env.dbusSets(),writes);
+    assert.deepEqual(env.readDbus(),other);
+    env.writeDbus(original);
+    const call=request(), ready=await call('preview');
+    assert.equal(ready.state,'ready',JSON.stringify(ready));
+    assert.equal(ready.writes,0);
+    assert.deepEqual(env.readDbus(),original);
+    const saved=await call('confirm');
+    assert.equal(saved.state,'saved',JSON.stringify(saved));
+    assert.equal(saved.nodeId,id);
+    const db=env.readDbus();
+    assert.equal(saved.savedHash,(schema===1?legacyProjection:projection)(db));
+    if(schema===2){
+        const copy=decode(db.fss_node_7);
+        assert.equal(saved.nodeHash,hash(db.fss_node_7));
+        assert.equal(copy._source,'manual');
+        assert.equal(copy._source_scope,'local');
+        assert.equal(copy._profile_id,undefined);
+        assert.notEqual(copy._identity,'a');
+        assert.equal(copy._rev,1);
+        assert.equal(copy.xray_uuid,raw.xray_uuid);
+        assert.equal(copy.xray_network_path,'/changed');
+        assert.equal(copy.xray_network_security_alpn_h3,'1');
+        assert.equal(db.fss_node_order,original.fss_node_order+',7');
+    } else {
+        assert.equal(db.ssconf_basic_group_4,undefined);
+        assert.notEqual(db.ssconf_basic__identity_4,'a');
+        assert.equal(db.ssconf_basic_xray_uuid_4,raw.xray_uuid);
+        assert.equal(db.ssconf_basic_xray_network_path_4,'/changed');
+    }
+    for(const key of Object.keys(original))if(!/^fss_node_(order|next_id|config_ts|catalog_ts)$/.test(key))
+        assert.equal(db[key],original[key],key);
+    assert.deepEqual(await call('query'),saved);
+    assert.deepEqual(await call('confirm'),saved);
+    assert.equal((await request(String(Number(id)+1))('preview')).error,'INVALID_REQUEST');
+    assert.deepEqual(env.readDbus(),db);
+    // A path-only copy shares host and credentials with the subscription.
+    // Reopening and editing it must not hit the ordinary endpoint collision.
+    const before=hash(schema===1?legacyRows(db).split('\n').filter(v=>/_4=/.test(v)).join('\n')+'\n':db.fss_node_7);
+    const edit={requestId:'UX_'+crypto.randomBytes(12).toString('hex'),schema,action:'localNode',base:saved.savedHash,
+        params:{id,before,at:stamp,fields:{type:'4',name:'Renamed copy'}}};
+    assert.equal((await x.client.nativeAction('preview',edit)).state,'ready');
+    assert.deepEqual(env.readDbus(),db);
+    assert.doesNotMatch(JSON.stringify([env.wsCalls,env.httpCalls,ready,saved])+fs.readFileSync(env.dir+'/dbus.log','utf8'),
+        /32670453|private-hash|travel\.invalid/);
+    privateResult(env,saved);
 }
 async function opaquePeers(schema) {
     const x=schema===1?require('./fss4_retarget').fixture('legacy-opaque',1):setup('opaque');
@@ -152,6 +228,9 @@ async function opaquePeers(schema) {
     x.client.close();
 }
 async function run() {
+    const copy=setup('copy-subscription');
+    await subscriptionCopy(copy,2);
+    copy.client.close();
     for(const schema of [1,2]) await opaquePeers(schema);
     const x=setup('mixed'), {env,rows,existing}=x;
     const original=env.readDbus(), request=op(x);

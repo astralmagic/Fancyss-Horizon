@@ -121,6 +121,51 @@ for (const schema of ['1','2']) {
     assert.equal(p.fields.name,'Updated');
     for (const k of ['_identity','_source','xray_uuid','xray_network_path','xray_xhttp_mode']) assert.ok(!(k in p.fields));
 }
+const subscribed={...vless,_source:'subscribe',_source_scope:'profile_p1',_profile_id:'p1',_source_url_hash:'private-hash'};
+for (const schema of ['1','2']) {
+    const {doc,win,click,set,field,control,preview,calls,u,fss}=open({schema,active:true,node:
+        schema==='2'?subscribed:{...vless,group:'travel'}});
+    const source=schema==='2'?'p1':'group:travel';
+    const blob=schema==='2'?fss.fss_node_8:u.state.legacyNodeProjection(win.db_ss,'8');
+    doc.getElementById('ux-node-8').click();
+    assert.ok(!control('编辑节点')&&!control('删除节点'));
+    click('编辑本地副本');
+    assert.equal(field('xray_uuid').value,'');
+    assert.match(field('name').value,/本地副本/);
+    click('核对节点');
+    assert.match(doc.getElementById('ux-local-error').textContent,/连接参数/);
+    assert.equal(calls.length,0);
+    set('xray_network_path','/copied');
+    const p=preview();
+    assert.equal(p.before,'');
+    assert.equal(p.id,'9');
+    assert.deepEqual({...p.copyFrom},{id:'8',source,uid:source+':fixture-8',identity:'fixture-8',
+        blob:createHash('sha256').update(blob).digest('hex')});
+    assert.deepEqual({...p.fields},{type:'4',name:'Fixture · 本地副本',xray_network_path:'/copied'});
+    assert.equal(calls[0].title,'确认保存本地副本');
+    assert.match(calls[0].details.textContent,/当前出口与引用.*保持不变/);
+    assert.doesNotMatch(JSON.stringify(p),/private-hash|32670453|demo\.invalid/);
+    assert.equal(schema==='2'?fss.fss_node_8:u.state.legacyNodeProjection(win.db_ss,'8'),blob);
+    calls[0].onSuccess({nodeId:'9'});
+    assert.match(win.location.hash,/config.*9/);
+}
+for(const scenario of ['unsafe','stale','cancel','reconnect']){
+    const {doc,click,set,field,u,fss,calls}=open({node:subscribed});
+    if(scenario==='unsafe')u.state.profileTransportSecure=()=>false;
+    doc.getElementById('ux-node-8').click();
+    click('查看参数');
+    click('编辑本地副本');
+    if(scenario==='unsafe') assert.ok(!field('name'));
+    else if(scenario==='cancel')click('取消');
+    else {
+        set('server','different.invalid');
+        if(scenario==='stale')fss.fss_node_8=b64(JSON.stringify({...subscribed,server:'changed.invalid'}));
+        else u.state.profileTransportSecure=()=>false;
+        click('核对节点');
+        assert.match(doc.getElementById('ux-local-error').textContent,/已变化/);
+    }
+    assert.equal(calls.length,0);
+}
 for (const opts of [{node:vless,active:true},{node:{...vless,_profile_id:'profile',_source:'subscribe'}},
     {node:{...vless,xray_use_json:'1'}},{node:vless,schema:'1',active:true},{node:{...vless,_identity:''},schema:'1'}]) {
     const {doc,control,calls,click}=open(opts);
