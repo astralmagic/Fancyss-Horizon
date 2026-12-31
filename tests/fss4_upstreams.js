@@ -44,6 +44,26 @@ function fixture(route,overrides={}) {
     return {field,set,save,click,html:()=>doc.body.textContent,spec:()=>spec,win,u};
 }
 const cases=[];
+for (const [route,plan,key] of [['china','1','ss_basic_chng'],['smart','2','ss_basic_smrt']]) {
+    const t=fixture(route,{ss_basic_enable:'1',ss_basic_dns_plan:plan});
+    t.set(key,'2');
+    t.click('保存并加载');
+    assert.equal(t.spec().params.apply,true);
+    assert.equal(t.spec().params.route,route);
+    assert.equal(t.spec().params.fields[key],'2');
+    assert.equal(t.spec().label,'保存并重启插件');
+    assert.match(t.spec().details.textContent,/短暂中断/);
+    assert.equal(t.win.db_ss[key],defaults[key]);
+    t.save();
+    assert.ok(!('apply' in t.spec().params));
+    for (const extra of [{ss_basic_enable:'0'},{ss_basic_dns_plan:plan==='1'?'2':'1'},
+        {ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT'}]) {
+        const inactive=fixture(route,{ss_basic_enable:'1',ss_basic_dns_plan:plan,...extra});
+        assert.doesNotMatch(inactive.html(),/保存并加载/);
+        assert.match(inactive.html(),/保存 DNS 设置/);
+    }
+}
+assert.doesNotMatch(fixture('dns',{ss_basic_enable:'1'}).html(),/保存并加载/);
 {
     const t=fixture('dns');
     assert.equal(t.field('ss_basic_dns_plan'),null);
@@ -147,6 +167,10 @@ try {
         assert.equal(staged,valid?Object.entries(params.fields).map(([k,v])=>k+'='+v).join('\n'):'');
     }
     cases.forEach(params=>run(params));
+    run({route:'dns',apply:true,fields:{ss_basic_dns_hijack:'1'}},false);
+    run({route:'smart',apply:true,fields:{ss_basic_smrt:'1'}},false);
+    run({route:'china',apply:'1',fields:{ss_basic_chng:'1'}},false);
+    run({route:'china',apply:true,fields:{ss_basic_chng:'1'}},false,{ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT'});
     run({route:'dns',fields:{ss_dnsmasq:''}});
     run({route:'dns',fields:{ss_dnsmasq:''}},false,{ss_dnsmasq:D.base64EncodeUtf8('advanced=preserve')});
     run({route:'china',fields:{ss_basic_chng_china_udp_1_opt:'99',ss_basic_chng_china_udp_1_usr:'[2606:4700:4700::1111]:53'}});
@@ -165,3 +189,65 @@ try {
         run({route:'smart',fields:{ss_basic_smrt_gfw_dns:bad}},false);
 } finally {fs.rmSync(dir,{force:true,recursive:true});}
 console.log('DNS workspace projection and validation OK');
+
+// Exercise the real authenticated workspace, including DBus readback and
+// rollback. Only the service, daemon command lines and /proc belong to a fixture.
+async function exerciseActive() {
+    const {fixture:make}=require('./fss4_retarget');
+    const hash=v=>require('node:crypto').createHash('sha256').update(v).digest('hex');
+    for (const scenario of ['china','smart','stale','foreign','query','wrong','reuse']) {
+        const smart=scenario==='smart', engine=smart?'smartdns':'chinadns-ng', plan=smart?'2':'1';
+        const {env,put,client}=make('upstream-'+scenario);
+        const key=smart?'ss_basic_smrt':'ss_basic_chng', file=smart?'/tmp/smartdns_fancyss.conf':'/tmp/chinadns_ng.conf';
+        const cfg=smart?'server 223.5.5.5 -group chn -blacklist-ip -exclude-default-group\nserver-tcp 8.8.8.8 -group gfw -proxy fancy_proxy\n':
+            'china-dns udp://223.5.5.5?count=0?life=0\ntrust-dns tcp://8.8.8.8\n';
+        const strategy=smart?'cache-file /tmp/smartdns_3.cache':'chnlist-first';
+        fs.mkdirSync(env.dir+'/tmp',{recursive:true});
+        fs.mkdirSync(env.dir+'/proc/33/fd',{recursive:true});
+        put('/proc/33/comm',engine+'\n');
+        put('/proc/33/stat',['33','('+engine+')',...Array(19).fill(1),123].join(' ')+'\n');
+        put('/proc/33/cmdline',[engine,smart?'-c':'-C',file,''].join('\0'));
+        fs.symlinkSync('/koolshare/bin/'+engine,env.dir+'/proc/33/exe');
+        for (const inode of [3,4]) fs.symlinkSync('socket:['+inode+']',env.dir+'/proc/33/fd/'+inode);
+        fs.appendFileSync(env.dir+'/proc/net/tcp','2: 00000000:1EE9 0:0 0A 0 0 0 0 0 3\n');
+        put('/proc/net/udp','0: 00000000:1EE9 0:0 07 0 0 0 0 0 4\n');
+        put('/proc/net/udp6','');
+        put(file,cfg+strategy+'\n');
+        put('/original',cfg+strategy+'\n');
+        put('/updated',cfg+(smart?'cache-file /tmp/smartdns_2.cache':scenario==='wrong'?'default-tag chn':'default-tag gfw')+'\n');
+        put('/koolshare/ss/ssconfig.sh',[
+            '#!/bin/sh','set -e','[ "$1" = restart ]','cd "$FSS4_TEST_ROOT"','echo restart >> restarts',
+            'for i in '+(scenario==='reuse'?'33':'22 33')+'; do awk \'{$22=$22+1;print}\' proc/$i/stat > proc/$i/next; mv proc/$i/next proc/$i/stat; done',
+            'if [ "$(dbus get '+key+')" = 2 ]; then',
+            scenario==='stale'?'  echo "# timestamp" >> .'+file:'  cp updated .'+file,
+            scenario==='query'?'  sed -i \'s/"query_ok":true/"query_ok":false/\' dns.json':'  :',
+            'else','  cp original .'+file,'  sed -i \'s/"query_ok":false/"query_ok":true/\' dns.json','fi',''
+        ].join('\n'));
+        const db={...env.readDbus(),...defaults,ss_basic_dns_plan:plan,[key]:'3'};
+        if (scenario==='reuse') db.ss_basic_fp_reuse_xray='1';
+        env.writeDbus(db);
+        env.writeDnsState({plan,daemon:engine,port:7913,udp_ok:true,tcp_ok:true,query_ok:true});
+        const base=hash(D.FIELD_KEYS.concat(context).map(k=>(db[k]||'')+'\n').join(''));
+        const requestId='UX_upstreams_'+scenario;
+        const data={requestId,schema:2,action:'upstreams',base,params:{route:smart?'smart':'china',fields:{[key]:'2'},apply:true}};
+        if (scenario==='foreign') fs.unlinkSync(env.dir+'/proc/33/fd/4');
+        const preview=await client.nativeAction('preview',data);
+        assert.deepEqual(env.readDbus(),db);
+        assert.equal(fs.existsSync(env.dir+'/restarts'),false);
+        if (scenario==='foreign') {
+            assert.equal(preview.error,'BASE_NOT_LOADED');
+            client.close();
+            continue;
+        }
+        assert.equal(preview.state,'ready',scenario+JSON.stringify(preview));
+        const result=await client.nativeAction('confirm',data);
+        const failed=['stale','query','wrong'].includes(scenario);
+        assert.equal(result.state,failed?'restored':'applied',scenario+JSON.stringify(result));
+        assert.deepEqual(env.readDbus(),failed?db:{...db,[key]:'2'});
+        assert.equal((await client.nativeAction('query',{requestId})).state,result.state);
+        assert.equal(fs.readFileSync(env.dir+'/restarts','utf8'),'restart\n'.repeat(failed?2:1));
+        client.close();
+    }
+    console.log('PASS authenticated upstream apply, both engines, stale config, listener ownership and DNS query rollback');
+}
+exerciseActive().catch(err=>{console.error(err);process.exitCode=1;});

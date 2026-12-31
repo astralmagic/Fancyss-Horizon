@@ -350,8 +350,9 @@ ux_routes_digest() {
 	"$jq" -ceS '.routing.rules|map([(.ruleTag // ""),.outboundTag])' "$config" > "$w/tags" && rt_sha < "$w/tags"
 }
 ux_running() {
-	local owner="" tag="" internal="" front="" id="" mode="" evidence="" routes=""
+	local owner="" tag="" internal="" front="" id="" mode="" evidence="" routes="" dns_proof="" dns_plan=""
 	if [ "$(rt_value ss_basic_enable)" != 1 ]; then
+		[ "$action" != upstreams ] || return 1
 		[ "$(rt_value ss_basic_status)" != 1 ] && awk '
 			$4=="0A" && $2 ~ /:(2765|5BA0|0D05)$/ {bad=1} END {exit bad?1:0}
 		' "$root/proc/net/tcp" "$root/proc/net/tcp6"
@@ -369,11 +370,29 @@ ux_running() {
 		owner="${evidence% *}"; routes="${evidence#* }" ;;
 	*) return 1 ;;
 	esac
-	fss4_br_verify_dns_3stage "$(rt_value ss_basic_dns_plan)" || return 1
+	dns_plan="$(rt_value ss_basic_dns_plan)" || return 1
+	if [ "$action" = upstreams ]; then
+		dns_proof="$(fss4_rt_upstream "$dns_plan")" || return 1
+	fi
+	fss4_br_verify_dns_3stage "$dns_plan" || return 1
 	if [ "$mode" = 7 ]; then
 		[ "$(fss4_rt_owner)" = "$owner" ] || return 1
 	else
 		[ "$(fss4_rt_single)" = "$evidence" ] || return 1
+	fi
+	if [ "$action" = upstreams ]; then
+		[ -n "$dns_proof" ] && [ "$(fss4_rt_upstream "$dns_plan")" = "$dns_proof" ] || return 1
+		# DNS must change generation. An explicitly reused Xray must retain
+		# its verified routing, and rollback also binds the DNS fingerprint.
+		if [ "$1" = apply ]; then
+			if [ "$owner" = "${old_owner%:*}" ]; then
+				[ "$(rt_value ss_basic_fp_reuse_xray)" = 1 ] && [ "$routes" = "${old_routes%:*}" ] || return 1
+			fi
+			[ "${dns_proof% *}" != "${old_owner##*:}" ] &&
+				[ "${dns_proof#* }" != "${old_routes##*:}" ] || return 1
+		fi
+		owner="$owner:${dns_proof% *}"
+		routes="$routes:${dns_proof#* }"
 	fi
 	if [ "$1" = before ]; then
 		old_routes="$routes"

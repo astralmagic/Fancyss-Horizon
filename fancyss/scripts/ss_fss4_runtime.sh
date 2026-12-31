@@ -328,3 +328,70 @@ fss4_runtime_read() (
 		$detail + {schema:1,kind:"xray-observation",sampledAt:$now,listenerOwner:$owner,
 			metrics:$metrics,traffic:$traffic,samples:$samples,writes:0}'
 ) 2>/dev/null
+
+# Active upstream application needs a real replacement process and a changed
+# resolver configuration. Keep the fingerprint local to the workspace journal.
+fss4_rt_upstream() (
+	case "$1" in
+	1) daemon=chinadns-ng; flag=-C; file=/tmp/chinadns_ng.conf; strategy="$(rt_value ss_basic_chng)" ;;
+	2) daemon=smartdns; flag=-c; file=/tmp/smartdns_fancyss.conf; strategy="$(rt_value ss_basic_smrt)" ;;
+	*) exit 1 ;;
+	esac
+	[ "$(fss4_br_dns_daemon_for_plan "$1")" = "$daemon" ] || exit 1
+	port="$(printf '%04X' "$(fss4_br_dns_port)")" || exit 1
+	proc="$root/proc"
+	cfg="$root$file"
+	[ -s "$cfg" ] && [ ! -L "$cfg" ] && [ -f "$cfg" ] && [ "$(wc -c < "$cfg")" -le 4194304 ] || exit 1
+	inodes="$(awk -v port=":$port" '
+		$2 ~ (port "$") {
+			if (FILENAME ~ /tcp6?$/ && $4=="0A") tcp++
+			else if (FILENAME ~ /udp6?$/ && $4=="07") udp++
+			else next
+			if ($10 !~ /^[1-9][0-9]*$/) bad=1
+			print $10
+		}
+		END {if (bad || !tcp || !udp || tcp+udp>128) exit 1}
+	' "$proc/net/tcp" "$proc/net/tcp6" "$proc/net/udp" "$proc/net/udp6")" || exit 1
+	for comm in "$proc"/[0-9]*/comm; do
+		[ -r "$comm" ] && IFS= read -r name < "$comm" && [ "$name" = "$daemon" ] || continue
+		dir="${comm%/*}"
+		exe="$(readlink "$dir/exe")" || continue
+		case "$exe" in "/data/$daemon"|"/koolshare/bin/$daemon"|"/jffs/.koolshare/bin/$daemon") ;; *) continue ;; esac
+		tr '\000' '\n' < "$dir/cmdline" | awk -v flag="$flag" -v cfg="$file" '
+			prev==flag {count++; if ($0!=cfg) bad=1} {prev=$0} END {exit (bad || count!=1)}
+		' || continue
+		start="$(awk -v n="($daemon)" '$2==n && $3!="Z" && $22 ~ /^[0-9]+$/ {print $22}' "$dir/stat")"
+		[ -n "$start" ] || continue
+		ls -l "$dir/fd/" | awk -v ids="$inodes" '
+			BEGIN {n=split(ids,a); for(i=1;i<=n;i++) need["socket:[" a[i] "]"]=1}
+			$NF in need {delete need[$NF]}
+			END {for(i in need) exit 1}
+		' || continue
+		# Do not mistake comments, timestamps or other plugin configuration
+		# for a DNS change. Include Xray relay targets behind loopback servers.
+		awk -v daemon="$daemon" -v strategy="$strategy" '
+			/^[[:space:]]*(#|$)/ {next}
+			$1=="default-tag" {mode=($2=="chn"?1:($2=="gfw"?2:0)); modes++}
+			$1=="chnlist-first" {mode=3; modes++}
+			$1=="cache-file" && $2==("/tmp/smartdns_" strategy ".cache") {cache=1}
+			$1=="china-dns" {china=1}
+			$1=="trust-dns" {trust=1}
+			$1 ~ /^server(-tcp|-tls)?$/ && / -group chn( |$)/ {chn=1}
+			$1 ~ /^server(-tcp|-tls)?$/ && / -group gfw( |$)/ {gfw=1}
+			{print}
+			END {
+				if (strategy !~ /^[123]$/) exit 1
+				if (daemon=="smartdns" ? !(chn && gfw && cache) : !(china && trust && modes==1 && mode==strategy)) exit 1
+			}
+		' "$cfg" > "$w/dns-effective" || exit 1
+		if [ -f "$config" ]; then
+			[ ! -L "$config" ] && [ "$(wc -c < "$config")" -le 4194304 ] &&
+				"$jq" -ceS '[.inbounds[]? | select((.tag // "") | startswith("dns_udp_")) |
+					[.port,.settings.address,.settings.port]]' "$config" >> "$w/dns-effective" || exit 1
+		fi
+		digest="$(rt_sha < "$w/dns-effective")" && [ -n "$digest" ] || exit 1
+		printf '%s %s\n' "${dir##*/}-$start" "$digest"
+		exit 0
+	done
+	exit 1
+) 2>/dev/null
