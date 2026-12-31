@@ -26,7 +26,7 @@ UX_LOCAL_CONNECTION_JQ='
 		(connection as $key | $key==null or $key!=($c|connection));
 	def settings:
 		with_entries(select((.key|startswith("_")|not) and .value!=null and .value!="")) |
-		del(.name,.mode,.group,.uid,.identity,.server_ip,.latency,.ping,.xray_prot,.xray_use_json,.v2ray_use_json) |
+		del(.name,.mode,.group,.uid,.identity,.server_ip,.latency,.ping,.xray_prot,.xray_show,.xray_use_json,.v2ray_use_json) |
 		if .type=="7" then .tuic_json|=(try fromjson catch null) else . end;
 	def safe_peer($src;$c;$previous):
 		if $src==null then distinct_connection($c) or
@@ -191,9 +191,9 @@ ux_copy_seed() {
 			all((._dialer_proxy,._dialer_proxy_identity,._dialer_proxy_name,._clash_dialer_proxy_raw,
 				.xray_json,.v2ray_json,.xray_xhttp_extra,.l3_finalmask_json); .==null or .=="") and
 			all((.xray_use_json,.v2ray_use_json,._dialer_proxy_unresolved); (. // ""|tostring|IN("","0"))) and
-			(.xray_prot // ""|IN("","vless")) and .wg_fm_mode!="custom") |
+			(.xray_show|IN(null,"","0")) and (.xray_prot // ""|IN("","vless")) and .wg_fm_mode!="custom") |
 		with_entries(select((.key|startswith("_")|not) and .value!=null)) |
-		del(.identity,.uid,.group,.server_ip,.latency,.ping,.xray_prot,.xray_use_json,.v2ray_use_json,
+		del(.identity,.uid,.group,.server_ip,.latency,.ping,.xray_prot,.xray_show,.xray_use_json,.v2ray_use_json,
 			.xray_json,.v2ray_json,.xray_xhttp_extra,.l3_finalmask_json) |
 		(.type|=tostring) | .mode=(.mode // "2"|tostring)
 	' "$w/copy-source" > "$w/local-old" 2>/dev/null || return 1
@@ -368,7 +368,7 @@ ux_legacy_key() {
 	v2ray_grpc_mode|v2ray_grpc_authority|v2ray_network_host|v2ray_network_path|v2ray_kcp_seed|v2ray_network_security|\
 	v2ray_network_security_ai|v2ray_network_security_alpn_h2|v2ray_network_security_alpn_http|v2ray_network_security_sni|\
 	v2ray_mux_enable|v2ray_mux_concurrency|trojan_uuid|trojan_ai|trojan_pcs|trojan_vcn|trojan_sni|trojan_tfo|\
-	xray_uuid|xray_prot|xray_use_json|xray_encryption|xray_flow|xray_network|xray_headtype_tcp|xray_headtype_kcp|xray_headtype_quic|\
+	xray_uuid|xray_prot|xray_show|xray_use_json|xray_encryption|xray_flow|xray_network|xray_headtype_tcp|xray_headtype_kcp|xray_headtype_quic|\
 	xray_grpc_mode|xray_grpc_authority|xray_xhttp_mode|xray_network_host|xray_network_path|xray_kcp_seed|xray_network_security|\
 	xray_network_security_ai|xray_pcs|xray_vcn|xray_network_security_alpn_h3|xray_network_security_alpn_h2|xray_network_security_alpn_http|\
 	xray_fingerprint|xray_network_security_sni|xray_publickey|xray_shortid|xray_spiderx|\

@@ -33,7 +33,7 @@ rs_stopped() {
 		[ -r "$file" ] && IFS= read -r name < "$file" || continue
 		[ "$name" != xray ] || return 1
 	done
-	awk '$4=="0A" && $2 ~ /:(2765|5BA0)$/ {bad=1} END{exit bad?1:0}' \
+	awk '$4=="0A" && $2 ~ /:(2765|5BA0|0D05)$/ {bad=1} END{exit bad?1:0}' \
 		"$root/proc/net/tcp" "$root/proc/net/tcp6"
 }
 rs_cron() {
@@ -81,9 +81,13 @@ rs_changes() {
 			test("^[1-9][0-9]{0,4}\\z") and tonumber<=65535));
 		def host: test("^[a-zA-Z0-9_.-]{1,253}\\z") and
 			(split(".")|all(.[]; length>0 and length<=63 and (startswith("-") or endswith("-")|not)));
-		def address: split("/") | length<=2 and
-			(.[0]|split(".")|length==4 and all(.[];test("^(0|[1-9][0-9]{0,2})\\z") and tonumber<=255)) and
-			(length==1 or (.[1]|test("^([1-9]|[12][0-9]|3[0-2])\\z")));
+		def ipv4: split(".")|length==4 and all(.[];test("^(0|[1-9][0-9]{0,2})\\z") and (tonumber<=255));
+		def ipv6: split("::") as $g | ($g|length)<=2 and
+			([$g[]|select(length>0)|split(":")[]] |
+				all(.[];test("^[a-fA-F0-9]{1,4}\\z")) and (if ($g|length)==1 then length==8 else length<8 end));
+		def address: type=="string" and test("^[a-fA-F0-9.:]+(/[1-9][0-9]{0,2})?\\z") and
+			(split("/") as $p | (($p[1] // "1")|tonumber) as $n |
+			if $p[0]|contains(":") then $n<=128 and ($p[0]|ipv6) else $n<=32 and ($p[0]|ipv4) end);
 		def list($k): . as $v | @base64d |
 			(@base64)==$v and (split("\n")|all(.[]; .=="" or (if $k|endswith("_ip") then address else host end)));
 		def valid($k):

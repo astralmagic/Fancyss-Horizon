@@ -47,6 +47,13 @@ cat > "$w/profile-old" <<'EOF'
 EOF
 ux_sync_job a1 "$w/profile-old" "$w/jobs"
 grep -q '^[*]/1 [*] [*] [*] [*] sleep 0; .*ux_sync_due a1$' "$w/jobs"
+for step in $(seq 1 30); do
+    jq --arg n "$step" '.schedule.interval_unit="3"|.schedule.interval_value=$n' "$w/profile-old" > "$w/by-day"
+    ux_sync_job a1 "$w/by-day" "$w/days"
+    expected="$(seq -s, 1 "$step" 31)"
+    if [ "$step" = 1 ]; then expected='*'; fi
+    [ "$(cut -d' ' -f1-5 "$w/days")" = "5 3 $expected * *" ] || exit 1
+done
 for mutation in '.schedule.hour="2;bad"' '.schedule.minute="60"' '.schedule.week="8"' '.schedule.type="5"' '.schedule.interval_value="0"' '.schedule.native=false' '.id="b2"'; do
     jq "$mutation" "$w/profile-old" > "$w/mutated"
     deny ux_sync_job a1 "$w/mutated" "$w/bad"
@@ -62,6 +69,24 @@ receipt="$w/recovery/ux-$(rt_hash UX_fixture).receipt"
 printf '{"requestId":"UX_fixture","action":"profile","profileId":"a1","owner":"fixture","schema":2,"state":"restored"}' > "$receipt"
 deny ux_sync_authorized a1 "$h"
 sed -i 's/restored/saved/' "$receipt"
+cp "$w/profile-old" "$w/every-minute"
+(
+    jq '.schedule.interval_unit="3"|.schedule.interval_value="2"' "$w/profile-old" > "$w/by-day"
+    cp "$w/by-day" "$w/profile-old"
+    ux_sync_job a1 "$w/profile-old" "$w/jobs"
+    sed -i 's/$/ #ssnodeprof_a1#/' "$w/jobs"
+    ux_profile_cron_read "$w/profile-cron"
+    date() { printf '05 03 %s 2 1700000000\n' "$today"; }
+    today=02
+    deny ux_sync_authorized a1 "$h"
+    today=03
+    ux_sync_authorized a1 "$h"
+)
+rm -f "$w/recovery/profile-a1.minute"
+cp "$w/every-minute" "$w/profile-old"
+ux_sync_job a1 "$w/profile-old" "$w/jobs"
+sed -i 's/$/ #ssnodeprof_a1#/' "$w/jobs"
+ux_profile_cron_read "$w/profile-cron"
 ux_sync_authorized a1 "$h"
 deny ux_sync_authorized a1 "$h"
 deny ux_sync_authorized b2 "$h"
@@ -91,6 +116,23 @@ cat > "$w/good" <<'EOF'
 EOF
 : > "$w/rows"
 : > "$w/changes"
+printf '%s\n' '{"rows":[],"order":[],"next":1}' > "$w/inventory"
+for edition in lite full; do
+    jq '.type="1"' "$w/good" > "$w/parsed"
+    ux_sync_candidates a1 1800000000
+    for p in '443' '20000-30000' '1,443,20000-30000,65535'; do
+        jq --arg p "$p" '.type="8"|.hy2_server=.server|.hy2_port=$p|del(.server,.port)' "$w/good" > "$w/parsed"
+        ux_sync_candidates a1 1800000000
+        jq -e --arg p "$p" '.writes[0].doc.hy2_port==$p' "$w/candidates" >/dev/null
+    done
+    for p in '0' '65536' '200-30' '80-' '80,22,' '443,,53' '5-6-7' '88/3'; do
+        jq --arg p "$p" '.type="8"|.hy2_server=.server|.hy2_port=$p' "$w/good" > "$w/parsed"
+        deny ux_sync_candidates a1 1800000000
+    done
+    jq '.type="9"|.anytls_server=.server|.anytls_port="443"' "$w/good" > "$w/parsed"
+    if [ "$edition" = lite ]; then deny ux_sync_candidates a1 1800000000; else ux_sync_candidates a1 1800000000; fi
+done
+echo 'PASS calendar days, SSR and HY2 port ranges on Lite and Full'
 : > "$w/nodes"
 deny ux_profile_sync a1
 jq '._profile_id="b2"' "$w/good" > "$w/nodes"
@@ -138,7 +180,7 @@ process.stdout.write(r.stdout);
 // Also cross the actual workspace and bridge. The isolated DBus client
 // reads credentials from its environment, like the firmware's save method.
 (async function syncOverWs() {
-    const {fixture}=require('./fss4_retarget');
+    const {fixture,singleService}=require('./fss4_retarget');
     const x=fixture('profile-sync'), dir=x.env.dir;
     const hash=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
     for (const p of ['/var/lock','/tmp']) fs.mkdirSync(dir+p,{recursive:true});
@@ -152,6 +194,7 @@ process.stdout.write(r.stdout);
     x.put('/bin/cru','#!/bin/sh\n[ "$1" = l ]\n');
     x.put('/koolshare/bin/curl-fancyss',[
         '#!/bin/sh', 'set -eu', 'grep -q private-token',
+        'if [ -f "$FIXTURE/proxied" ]; then case "$*" in *"--proxy socks5h://127.0.0.1:23456"*) ;; *) exit 1;; esac; fi',
         'while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done',
         'cp "$FIXTURE/feed" "$2"', 'echo fetch >> "$FIXTURE/downloads"', 'printf 200',''
     ].join('\n'));
@@ -189,6 +232,21 @@ process.stdout.write(r.stdout);
         assert.equal(q.nodeHash,result.nodeHash);
         assert.equal(fs.readFileSync(dir+'/downloads','utf8'),'fetch\n');
         assert.ok(!fs.existsSync(dir+'/restarts'));
+        singleService(x,'plain');
+        x.put('/proxied','');
+        for (const policy of ['auto','inherit','proxy']) {
+            const v=Buffer.from(JSON.stringify({...doc,download:{policy}})).toString('base64');
+            const start={...x.env.readDbus(),ss_subprof_a1:v,ss_basic_online_links_proxy:'1'};
+            delete start.ss_subprof_a1_state;
+            x.env.writeDbus(start);
+            const req={...data,requestId:'UX_sync_'+policy+'_0002',base:hash('a1\n'+v+'\n\n'),
+                params:{...data.params,before:hash(v)}};
+            const ready=await x.client.nativeAction('preview',req);
+            assert.equal(ready.state,'ready',policy+' '+JSON.stringify(ready));
+            assert.deepEqual(x.env.readDbus(),start);
+        }
+        assert.equal(fs.readFileSync(dir+'/downloads','utf8'),'fetch\n'.repeat(4));
+        console.log('PASS single-node proxy, auto and inherited subscription preview');
         console.log('PASS workspace sync WS with bundled sub-tool, stream-one/H3, single download and receipt lookup');
     } finally {x.client.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -472,6 +472,7 @@
 			var doc = n._doc || {}, id = text(n.locator);
 			if (!subscription(n) || !localWrite() || !valid(n) || n.uidFallback || !n.identity || !n.uid ||
 					savedNodes().indexOf(n) < 0 || !supportedParameters(n) ||
+					(doc.xray_show != null && doc.xray_show !== '' && doc.xray_show !== '0') ||
 					!/^[1-9][0-9]{0,8}$/.test(id) || doc._dialer_proxy_name ||
 					!/^(0|)$/.test(text(doc._dialer_proxy_unresolved)) || doc.xray_json || doc.v2ray_json) return null;
 			if (schemaTwo()) {
@@ -487,6 +488,10 @@
 		}
 		function supportedParameters(n) {
 			var doc = n._doc || {};
+			if (n.typeStr === '5' && Object.keys(doc).some(function (key) {
+				return /^(trojan_plugin$|trojan_obfs)/.test(key) && doc[key] != null;
+			})) return false;
+			if (n.typeStr === '8' && (!/^[1-9][0-9]{0,4}$/.test(text(doc.hy2_port)) || Number(doc.hy2_port) > 65535)) return false;
 			return supported(n.typeStr) && (schemaTwo() ? doc._b64_mode === 'raw' : !doc._b64_mode && !doc._uid && !doc.uid) &&
 				text(doc.xray_use_json) !== '1' && !doc.xray_xhttp_extra && !doc._dialer_proxy && !doc._dialer_proxy_identity &&
 				!doc._clash_dialer_proxy_raw && text(doc.v2ray_use_json) !== '1' &&
