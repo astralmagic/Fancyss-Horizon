@@ -18,6 +18,8 @@ body.ux4-host table.content {max-width:100%}
 .ux4 .row,.ux4 .stack,.ux4 .tools,.ux4 .tabs,.ux4 .line {display:flex;gap:10px;min-width:0}
 .ux4 .row,.ux4 .line {align-items:center;justify-content:space-between}
 .ux4 .line {padding:6px 0}
+/* Keep short labels readable next to long node names, including in dialogs. */
+.ux4 .line > span.sub {flex-shrink:0;max-width:45%}
 .ux4 .line>div {text-align:right}
 .ux4 .stack {flex-direction:column;gap:12px}
 .ux4 .tools,.ux4 .tabs {align-items:center;flex-wrap:wrap;gap:7px}

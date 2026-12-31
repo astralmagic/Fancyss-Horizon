@@ -99,6 +99,7 @@ table.content { margin: 8px auto; }
 `;
 
 function b64Json(obj) { return Buffer.from(JSON.stringify(obj), 'utf8').toString('base64'); }
+const longNodeName = '超长节点名称香港特别行政区精品专线-'.repeat(5) + '01';
 
 function buildDbSs(cfg, pkgArch, pkgType) {
     const mode = String(cfg.mode || '7');
@@ -116,7 +117,7 @@ function buildDbSs(cfg, pkgArch, pkgType) {
         ss_basic_row: '15', ss_basic_latency_val: '1', ss_basic_lt_cru_opts: '0', ss_basic_lt_web_time: '30',
         ss_basic_status_mode: 'serve', ss_basic_interval: '2',
         ss_basic_dns_plan: '1', ss_basic_chng: '3', ss_basic_smrt: '1', ss_basic_dig_opt: '1',
-        ss_basic_dns_hijack: '1', ss_basic_proxy_ipv6: '0', ss_basic_proxy_ipv6_outbound: 'follow',
+        ss_basic_dns_hijack: '1', ss_basic_proxy_ipv6: cfg.ipv6 ? '1' : '0', ss_basic_proxy_ipv6_outbound: 'follow',
         ss_basic_proxy_ipv6_priority: 'override', ss_basic_node_ipv4_only: '0', ss_basic_block_webrtc: '0',
         ss_basic_block_webrtc_action: 'reject', ss_basic_block_webrtc_ports: 'common',
         ss_basic_shunt_ingress_mode: '2', ss_basic_shunt_default_node: '2',
@@ -128,7 +129,7 @@ function buildDbSs(cfg, pkgArch, pkgType) {
         ss_basic_tfo: '0', ss_basic_nonetcheck: '0', ss_basic_nochnipcheck: '0', ss_basic_nofrnipcheck: '0', ss_basic_noruncheck: '0'
     };
     if (!isS2 && !cfg.zeroNodes) {
-        db.ssconf_basic_name_2 = cfg.longName ? '超长节点名称香港特别行政区精品专线-'.repeat(5) + '01' : '香港 HK-01';
+        db.ssconf_basic_name_2 = cfg.longName ? longNodeName : '香港 HK-01';
         db.ssconf_basic_type_2 = '4'; db.ssconf_basic_server_2 = 'hk1.example.invalid'; db.ssconf_basic_port_2 = '443';
         db.ssconf_basic_xray_network_2 = 'ws'; db.ssconf_basic_xray_network_security_2 = 'tls';
         db.ssconf_basic_method_2 = 'aes-256-gcm'; db.ssconf_basic_password_2 = Buffer.from('pass2').toString('base64');
@@ -141,10 +142,10 @@ function buildDbSs(cfg, pkgArch, pkgType) {
     }
     return db;
 }
-function buildS2Nodes(singleOnly) {
+function buildS2Nodes(singleOnly, longName) {
     return {
         fss_data_schema: '2', fss_node_order: singleOnly ? '2' : '2,8', fss_node_next_id: '9', fss_node_current: '2',
-        fss_node_2: b64Json({ _schema: 2, _id: '2', _b64_mode: 'raw', _identity: 'u2', type: '4', name: '香港 HK-01 (VLESS)', server: 'hk1.example.invalid', port: '443', method: 'aes-256-gcm', xray_network: 'ws', xray_network_security: 'tls', v2ray_uuid: 'uuid-demo-2' }),
+        fss_node_2: b64Json({ _schema: 2, _id: '2', _b64_mode: 'raw', _identity: 'u2', type: '4', name: longName ? longNodeName : '香港 HK-01 (VLESS)', server: 'hk1.example.invalid', port: '443', method: 'aes-256-gcm', xray_network: 'ws', xray_network_security: 'tls', v2ray_uuid: 'uuid-demo-2' }),
         fss_node_8: b64Json({ _schema: 2, _id: '8', _b64_mode: 'raw', _identity: 'u8', type: '0', name: '备用节点 SS-08', server: 'ss8.example.invalid', port: '8388', method: 'aes-256-gcm', password: Buffer.from('pass8').toString('base64') })
     };
 }
@@ -219,13 +220,13 @@ function makeServer(getPackages, workspaceFixture) {
         if (pathOnly === '/_api/fss_data') {
             const isS2 = state.migrationNotice || Number(state.schema) === 2;
             const fss = { fss_data_schema: isS2 ? '2' : '1' };
-            if (isS2) Object.assign(fss, buildS2Nodes(state.singleNode));
+            if (isS2) Object.assign(fss, buildS2Nodes(state.singleNode, state.longName));
             if (state.migrationNotice) fss.fss_data_migration_notice = '1';
             return json(res, { result: [fss] });
         }
         if (pathOnly === '/_api/fss_node') {
             const isS2 = state.migrationNotice || Number(state.schema) === 2;
-            if (isS2 && !state.zeroNodes) return json(res, { result: [buildS2Nodes(state.singleNode)] });
+            if (isS2 && !state.zeroNodes) return json(res, { result: [buildS2Nodes(state.singleNode, state.longName)] });
             return json(res, { result: [{}] });
         }
         if (pathOnly === '/_api/ss_acl') {
