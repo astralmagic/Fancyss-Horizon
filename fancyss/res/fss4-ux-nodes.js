@@ -417,7 +417,7 @@
 		// The editor owns validation, visibility and protocol defaults. Only changed
 		// local fields cross the bridge on edit. Never reconstruct a node from its
 		// redacted view model or store credentials in the shared draft/history.
-		var localTypes = ['4', '3', '0', '1', '5', '6', '7', '8', '9'];
+		var localTypes = ['4', '3', '0', '1', '5', '6', '7', '8', '9', '10'];
 		function schemaTwo() { return text(u.fss().fss_data_schema) === '2'; }
 		// Match ux_legacy_projection byte for byte. Hash only in memory, never in the receipt UI.
 		var legacyField = /^ssconf_basic_[A-Za-z0-9_]+_([1-9][0-9]{0,8})$/;
@@ -477,7 +477,8 @@
 				return [n.capabilities.unsupportedInLite ? '此协议需要 Full 包。' : '节点身份待确认，请刷新节点库。'];
 			if (!supported(n.typeStr) || (schemaTwo() ? doc._b64_mode !== 'raw' : doc._b64_mode || doc._uid || doc.uid) || text(doc.xray_use_json) === '1' || doc.xray_xhttp_extra ||
 				doc._dialer_proxy || doc._dialer_proxy_identity || doc._clash_dialer_proxy_raw || text(doc.v2ray_use_json) === '1' ||
-				(n.typeStr === '7' && !tuicRelay(doc.tuic_json, true)) || (doc.xray_prot && doc.xray_prot !== 'vless'))
+				(n.typeStr === '7' && !tuicRelay(doc.tuic_json, true)) || (doc.xray_prot && doc.xray_prot !== 'vless') ||
+				(n.typeStr === '10' && (doc.l3_finalmask_json || doc.wg_fm_mode === 'custom')))
 				return ['含暂不支持编辑的参数，可另建节点。','新增节点',u.state.newNode];
 			var single = [u.fss().fss_node_current,u.saved('ssconf_basic_node')].map(text).indexOf(id) >= 0;
 			var split = [u.saved('ss_basic_shunt_default_node'),u.saved('ss_basic_shunt_default_dialer_node')].map(text).indexOf(id) >= 0;
@@ -558,7 +559,7 @@
 			}
 			var before = n ? localHash(id) : '';
 			var fields = editor.TABLE_ONLY_FIELDS.concat(editor.SYNONYM_FIELDS).filter(function (f) {
-				return /^(mode|name|server|port|method|password|ss_obfs|ss_obfs_host|(?:xray|trojan|hy2|anytls|rss|v2ray|naive)_.+)$/.test(f.canonical) &&
+				return /^(mode|name|server|port|method|password|ss_obfs|ss_obfs_host|l3_proto|l3_remote_dns|l3_domain_strategy|(?:xray|trojan|hy2|anytls|rss|v2ray|naive|wg|masque)_.+)$/.test(f.canonical) &&
 					!/^(xray|v2ray)_(use_json|json|show)$/.test(f.canonical);
 			});
 			var type = n ? n.typeStr : imported ? text(imported.type) : '4', changed = Object.create(null), store, relay;
@@ -665,7 +666,8 @@
 					var k = fd.canonical;
 					if (!vm.visibility.visible[k]) return;
 					var attrs = wired('local-' + k), label = vm.visibility.dynamicLabels[k] || fd.label, value = vm.fields[k];
-					attrs.disabled = !!locked(k,fd.sensitive || k === 'naive_user');
+					attrs.disabled = !!locked(k,fd.sensitive || k === 'naive_user' || k === 'masque_user') ||
+						!!(n && type === '10' && /^(l3_proto|masque_mode)$/.test(k));
 					function choose(v) {
 						if (set(k,v)) {
 							draw();
@@ -675,12 +677,14 @@
 					if (fd.kind === 'checkbox') {
 						controls.push(u.toggle(label, value === '1', function (on) { choose(on ? '1' : ''); }, attrs));
 					} else if (fd.kind === 'select') {
-						controls.push(u.field(label, u.select(editor.OPTIONS[fd.optionsKey].map(function (o) {
+						controls.push(u.field(label, u.select(editor.OPTIONS[fd.optionsKey].filter(function(o){
+							return k !== 'wg_fm_mode' || o[0] !== 'custom';
+						}).map(function (o) {
 							return Array.isArray(o) ? o : [o, o || '默认'];
 						}), value, choose, attrs)));
 					} else {
 						attrs.oninput = function (e) { set(k, e.target.value); };
-						if (fd.sensitive || k === 'naive_user') {
+						if (fd.sensitive || k === 'naive_user' || k === 'masque_user') {
 							attrs.type = 'password'; attrs.autocomplete = 'new-password';
 							attrs.placeholder = fd.sensitive ? vm.secretStatus[k].displayPlaceholder : n ? '留空保留原值' : '请输入';
 							value = '';
@@ -706,7 +710,7 @@
 				fields.forEach(function (fd) {
 					var k = fd.canonical;
 					if (!vm.visibility.visible[k]) return;
-					if (fd.sensitive || k === 'naive_user') {
+					if (fd.sensitive || k === 'naive_user' || k === 'masque_user') {
 						if (changed[k]) patch[k] = changed[k];
 					} else if (fd.kind === 'checkbox') {
 						// The editor also clears mutually exclusive ALPN flags.
@@ -719,9 +723,12 @@
 					return error('请填写有效的 UUID。');
 				if (type === '8' && patch.hy2_port && !/^[0-9]+$/.test(patch.hy2_port))
 					return error('当前仅支持单一端口。');
+				if (type === '10' && vm.fields.wg_fm_mode === 'custom') return error('无法保存自定义 FinalMask。');
 				if (collect) return patch;
 				var lines = [u.line('协议', editor.PROTOCOLS[type].shortName), u.line('节点', privacy.hideName ? '已隐藏' :
 					vm.fields.name), u.line('位置', n ? '更新本地节点' : '新增至节点库')];
+				if (type === '10') lines.push(u.line('隧道',vm.fields.l3_proto==='masque' ?
+					'MASQUE · '+vm.fields.masque_mode+' · '+vm.fields.masque_alpn : 'WireGuard'));
 				if (type === '4') lines.push(u.line('传输', [vm.fields.xray_network,
 					vm.fields.xray_network === 'xhttp' && vm.fields.xray_xhttp_mode, vm.fields.xray_network_security,
 					vm.visibility.visible.xray_network_security_alpn_h3 && vm.fields.xray_network_security_alpn_h3 === '1' && 'h3'].filter(Boolean).join(' · ')));
@@ -1038,8 +1045,8 @@
 		function readFile(ctx, file) {
 			var gen = ++fileGeneration;
 			ctx.done = {}; ctx.lastId = '';
-			if (!file || !/\.(yaml|yml|txt)$/i.test(file.name) || file.size < 1 || file.size > imp.MAX_FILE_BYTES) {
-				ctx.text = ctx.file = ''; ctx.busy = false; ctx.error = '请选择不超过 4 MB 的 YAML、YML 或 TXT 文件。'; u.render(); return;
+			if (!file || !/\.(yaml|yml|txt|conf)$/i.test(file.name) || file.size < 1 || file.size > imp.MAX_FILE_BYTES) {
+				ctx.text = ctx.file = ''; ctx.busy = false; ctx.error = '请选择不超过 4 MB 的 YAML、YML、TXT 或 CONF 文件。'; u.render(); return;
 			}
 			ctx.error = ''; ctx.busy = true; ctx.file = file.name; ctx.text = ''; u.render();
 			var reader = new win.FileReader();
@@ -1071,7 +1078,10 @@
 					'6':'scheme protocol username user password',
 					'7':'password uuid alpn congestion-controller udp-relay-mode' + tls,
 					'8':'password obfs obfs-password sni tfo pcs pin-sha256 fingerprint vcn up down' + tls,
-					'9':'password sni' + tls
+					'9':'password sni' + tls,
+					'10':n.l3_proto==='wireguard' ?
+						'ip ipv6 address private-key secret-key public-key pre-shared-key preshared-key reserved mtu persistent-keepalive fm-mode fm fm-pass fmpass domain-strategy dns' :
+						'mode alpn ip ipv6 address private-key privkey public-key pubkey username user password pass sni servername client-fingerprint fingerprint pcs pin-sha256 vcn host path ip-stack stack domain-strategy dns'
 				}[t];
 				if (!onlyOptions(yaml,'type name server port ' + extra) ||
 					(yaml.plugin && !/^(obfs|simple-obfs|obfs-local)$/.test(yaml.plugin)) ||
@@ -1103,7 +1113,10 @@
 					'5':'sni peer tfo pcs vcn type security' + tls,'6':'',
 					'7':'uuid id password passwd token alpn congestion_control udp_relay_mode sni allow_insecure' + tls,
 					'8':'obfs obfs-password obfspassword tfo sni pinsha256 pcs vcn' + tls,
-					'9':'password passwd token sni allow_insecure' + tls
+					'9':'password passwd token sni allow_insecure' + tls,
+					'10':n.l3_proto==='wireguard' ?
+						'secretkey privatekey publickey psk presharedkey address localaddress reserved mtu keepalive fm fm_mode fmmode fmpass fm_pass ds domainstrategy dns remotedns' :
+						'mode alpn sni fp fingerprint pcs vcn host path user pass stack ip_stack ipstack privkey privatekey pubkey publickey address ds domainstrategy dns remotedns'
 				}[t];
 				if (duplicate || !onlyOptions(opts,extra) ||
 					(t === '0' && opts.plugin && !/^(obfs-local|simple-obfs)(;obfs(-host)?=[^;]+)+;?$/.test(opts.plugin)) ||
@@ -1118,6 +1131,20 @@
 				doc = JSON.parse(n.tuic_json);
 				doc.relay.udp_relay_mode = opts.udp_relay_mode;
 				n.tuic_json = JSON.stringify(doc);
+			}
+			if (t==='10') {
+				if (n.wg_fm_mode==='custom' || n.l3_finalmask_json || (n.wg_fm_pass && n.wg_fm_mode!=='salamander')) return false;
+				var input=yaml || opts;
+				if (n.l3_proto==='masque') {
+					if (input.alpn && text(input.alpn).toLowerCase()!==n.masque_alpn) return false;
+					if (input.mode && text(input.mode).toLowerCase()!==n.masque_mode) return false;
+					var family=input['ip-stack'] || input.stack || input.ip_stack || input.ipstack;
+					if (family && text(family).toLowerCase()!==n.masque_ip_stack) return false;
+					if (n.masque_mode==='warp') {
+						if (n.masque_user || n.masque_pass || input.username || input.user || input.password || input.pass || family) return false;
+						delete n.masque_ip_stack;
+					} else if (input.ip || input.ipv6 || input.address || input['public-key'] || input.pubkey || input.publickey || input.privkey) return false;
+				}
 			}
 			return true;
 		}
@@ -1158,7 +1185,26 @@
 			}
 			function reader() {
 				var proxies, raw;
-				if (result.sourceFormat === 'yaml') {
+				if (/^(conf_wg|uri_wg_conf)$/.test(result.sourceFormat)) {
+					// A tunnel node cannot represent host commands or per-peer split routes.
+					var section='', seen={}, valid=original.split(/\r\n?|\n/).every(function(line){
+						line=line.replace(/[#;].*$/,'').trim();
+						if (!line) return true;
+						if (/^\[Interface\]$/i.test(line) && !section) {section='interface';return true;}
+						if (/^\[Peer\]$/i.test(line) && section) {section='peer';seen={};return true;}
+						var pair=/^(\w+)\s*=\s*(.+)$/.exec(line), k=pair && pair[1].toLowerCase();
+						if (!k || !section || (seen[k] && !/^(address|dns)$/.test(k))) return false;
+						seen[k]=true;
+						if (section==='interface') return /^(address|privatekey|dns|mtu|reserved)$/.test(k);
+						if (k==='allowedips') return /^(0\.0\.0\.0\/0,::\/0|::\/0,0\.0\.0\.0\/0)$/.test(pair[2].replace(/\s/g,''));
+						return /^(endpoint|publickey|presharedkey|persistentkeepalive|reserved)$/.test(k);
+					});
+					var peers=valid && imp.parseWireGuardConfBlock(original,ctx.file);
+					return function(entry) {
+						var matches=peers && peers.filter(function(p){return p.lineNo===entry.lineNo;});
+						return matches && matches.length===1 && matches[0].parsed.node;
+					};
+				} else if (result.sourceFormat === 'yaml') {
 					proxies = imp.parseClashYamlProxies(original).proxies || [];
 				} else {
 					raw = original.replace(/\r\n?/g,'\n').split('\n');
@@ -1294,8 +1340,7 @@
 				canBatch ? warning : eligible.length && u.items().length ? u.note('批量导入前请先处理未保存的改动。','warn') : null,
 				quiet('可导入 ' + counts.added + ' · 重复 ' + counts.duplicate + ' · 跳过 ' + counts.skipped + ' · 不兼容 ' +
 					counts.incompatible + ' · 待修复 ' + counts.needsFix + ' · 失败 ' + counts.failed), preview),
-				[u.cancel(), canBatch ? review : null, result.rows.some(function (entry) { return entry.classification === 'added' && localWrite() && !supported(entry.protocolType); }) ?
-					u.compat('imports', ctx.tab === 'file' ? 'submgr_yaml_file' : 'submgr_uri_input', '其他协议导入', 'ghost') : null]);
+				[u.cancel(), canBatch ? review : null]);
 		}
 		function ssLinksBound(p) {
 			try {
@@ -1486,12 +1531,12 @@
 				oninput: function (e) { fileGeneration++; ctx.done = {}; ctx.lastId = ''; ctx.text = e.target.value; }
 			}))) : ctx.tab === 'file' ? el('div', {class: 'ux-node-file', ondragover: function (e) { e.preventDefault(); },
 				ondrop: function (e) { e.preventDefault(); readFile(ctx, e.dataTransfer.files[0]); }},
-				bold('拖放或选择本地文件（预检）'), quiet('Clash / Mihomo 或分享链接列表 · YAML、YML、TXT · 上限 4 MB'),
-				el('input', Object.assign(wired('submgr_yaml_file'), {type: 'file', accept: '.yaml,.yml,.txt', 'aria-label': '选择本地文件',
+				bold('拖放或选择本地文件'), quiet('YAML、YML、TXT、WireGuard CONF · 上限 4 MB'),
+				el('input', Object.assign(wired('submgr_yaml_file'), {type: 'file', accept: '.yaml,.yml,.txt,.conf', 'aria-label': '选择本地文件',
 					onchange: function (e) { readFile(ctx, e.target.files[0]); }})), quiet(ctx.busy ? '读取中…' : ctx.file),
 				ctx.error ? u.note(ctx.error, 'warn') : null) : account(ctx);
 			return stack(u.top('导入与登录', '本地预检与导入入口', u.link('订阅档案', 'profiles')),
-				tabs([['uri', '分享链接'], ['file', '本地 YAML'], ['account', 'ssLinks']], ctx.tab, function (t) {
+				tabs([['uri', '分享链接'], ['file', '本地文件'], ['account', 'ssLinks']], ctx.tab, function (t) {
 					if (ctx.tab !== t) { newImport(t); u.render(); }
 				}), ctx.tab !== 'account' ? importNotice() : null, input,
 				ctx.tab !== 'account' ? tools(btn(ctx.lastId ? '继续导入' : '检查链接 / 文件', function () { parseImport(ctx); }, 'primary', {disabled: ctx.busy}),

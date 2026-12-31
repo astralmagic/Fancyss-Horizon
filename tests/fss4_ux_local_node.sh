@@ -60,6 +60,8 @@ for record in '{"type":"0","server":"test.invalid","port":"443","method":"aes-25
 	'{"type":"6","naive_server":"test.invalid","naive_port":"443","naive_prot":"https","naive_user":"tester","naive_pass":"fixture"}' \
 	'{"type":"7","tuic_server":"test.invalid:443","tuic_uuid":"32670453-c6ed-4028-8389-4194126a5118","tuic_password":"fixture","tuic_alpn":"h3"}' \
 	'{"type":"8","hy2_server":"test.invalid","hy2_port":"443","hy2_pass":"fixture"}' \
+	'{"type":"10","server":"mesh.invalid","port":"443","l3_proto":"masque","masque_mode":"standard","masque_alpn":"h2","masque_user":"lab","masque_pass":"fixture","masque_ip_stack":"dual"}' \
+	'{"type":"10","server":"wire.invalid","port":"51820","l3_proto":"wireguard","wg_secret_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","wg_public_key":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=","wg_local_addr":"10.4.0.2/32","wg_mtu":"1280","wg_fm_mode":"0"}' \
 	'{"type":"9","anytls_server":"test.invalid","anytls_port":"443","anytls_pass":"fixture"}'; do
 	printf '%s' "$record" > "$w/protocol"
 	jq --slurpfile p "$w/protocol" '.params.fields=($p[0]+{mode:"2",name:"fixture"})' "$w/add" > "$input"
@@ -86,9 +88,29 @@ for record in '{"type":"0","server":"test.invalid","port":"443","method":"aes-25
 		7) jq -Re '@base64d|fromjson|.relay.password=="fixture" and .relay.alpn==["h3"]' "$w/legacy-ssconf_basic_tuic_json_1" >/dev/null ;;
 		8) [ "$(cat "$w/legacy-ssconf_basic_hy2_pass_1")" = fixture ] ;;
 		9) [ "$(cat "$w/legacy-ssconf_basic_anytls_pass_1")" = fixture ] ;;
+		10)
+			case "$(cat "$w/legacy-ssconf_basic_l3_proto_1")" in
+			masque) [ "$(cat "$w/legacy-ssconf_basic_masque_pass_1")" = Zml4dHVyZQ== ] ;;
+			wireguard) [ "$(base64 -d < "$w/legacy-ssconf_basic_wg_secret_key_1")" = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE= ] ;;
+			*) exit 1 ;;
+			esac ;;
 		*) exit 1 ;;
 		esac
 	)
+	if jq -e '.params.fields.type=="10"' "$input" >/dev/null; then
+		jq -Re --slurpfile p "$w/protocol" '(@base64d|fromjson) as $v | $v.l3_proto==$p[0].l3_proto and
+			$v.wg_secret_key==$p[0].wg_secret_key and $v.masque_pass==$p[0].masque_pass' "$w/next-fss_node_1" >/dev/null
+		edition=lite
+		ux_local_prepare
+		edition=full
+		cp "$input" "$w/original-l3"
+		jq '.params.fields.l3_finalmask_json="{}"' "$w/original-l3" > "$input"
+		reject unsupported_l3_extension
+		jq '.params.fields|=if .l3_proto=="wireguard" then .wg_mtu="64" else .masque_alpn="http" end' "$w/original-l3" > "$input"
+		reject invalid_l3_record
+		jq '.params.fields|=if .l3_proto=="wireguard" then .masque_pass="bad" else .wg_secret_key="bad" end' "$w/original-l3" > "$input"
+		reject mixed_l3_fields
+	fi
 	if jq -e '.params.fields.type=="7"' "$input" >/dev/null; then
 		jq -Re '@base64d|fromjson|.tuic_password==null and (.tuic_json|fromjson|.relay.alpn==["h3"] and .relay.password=="fixture")' "$w/next-fss_node_1" >/dev/null
 		jq '.params.fields.tuic_json="{}"' "$input" > "$w/altered"

@@ -32,9 +32,53 @@ ux_local_unreferenced() {
 
 # Use the exact schema-2 algorithm used by subscription reconciliation. Keep
 # the helper definitions local to this process and skip firmware base.sh.
+# Validate the candidate with the same outbound builder used at startup.
+# Feed fixed fields only. Nothing from the draft is evaluated as shell.
+ux_local_l3() (
+	local field=""
+	"$jq" -er '
+		select(.type=="10" and (.l3_finalmask_json // "")=="" and
+			(if .l3_proto=="wireguard" then
+				(.wg_fm_mode // "0"|IN("0","noise","salamander")) and
+				(.wg_no_kernel_tun // "1"|IN("0","1")) and
+				all(to_entries[]|select(.key|startswith("masque_"));.value=="")
+			 elif .l3_proto=="masque" then
+				all(to_entries[]|select(.key|startswith("wg_"));.value=="") and
+				(.masque_mode|IN("standard","warp")) and (.masque_alpn|IN("h2","h3")) and
+				(.masque_user // ""|contains(":")|not) and
+				(if .masque_mode=="warp" then
+					(.masque_user // "")=="" and (.masque_pass // "")=="" and (.masque_ip_stack // "")==""
+				else (.masque_warp_privkey // "")=="" and (.masque_warp_pubkey // "")=="" and
+					(.masque_local_addr // "")=="" end)
+			 else false end)) |
+		[.l3_proto,.server,.port,.l3_domain_strategy,.l3_remote_dns,
+		 .wg_secret_key,.wg_public_key,.wg_preshared_key,.wg_local_addr,.wg_reserved,
+		 .wg_mtu,.wg_keepalive,.wg_no_kernel_tun,.wg_fm_mode,.wg_fm_pass,
+		 .masque_mode,.masque_alpn,.masque_sni,.masque_fingerprint,.masque_pcs,.masque_vcn,
+		 .masque_host,.masque_path,(if (.masque_user // "")!="" then "account" else "" end),
+		 .masque_pass,.masque_warp_privkey,.masque_warp_pubkey,.masque_local_addr,.masque_ip_stack] |
+		map(. // "") | select(all(.[];type=="string" and (test("[[:cntrl:]]")|not))) | .[]
+	' "$w/local-merged" > "$w/l3-fields" || return 1
+	for field in L3_PROTO L3_SERVER L3_PORT L3_DOMAIN_STRATEGY L3_REMOTE_DNS \
+		WG_SECRET_KEY WG_PUBLIC_KEY WG_PRESHARED_KEY WG_LOCAL_ADDR WG_RESERVED \
+		WG_MTU WG_KEEPALIVE WG_NO_KERNEL_TUN WG_FM_MODE WG_FM_PASS \
+		MASQUE_MODE MASQUE_ALPN MASQUE_SNI MASQUE_FINGERPRINT MASQUE_PCS MASQUE_VCN \
+		MASQUE_HOST MASQUE_PATH MASQUE_USER MASQUE_PASS MASQUE_WARP_PRIVKEY MASQUE_WARP_PUBKEY \
+		MASQUE_LOCAL_ADDR MASQUE_IP_STACK; do
+		IFS= read -r "$field" || return 1
+	done < "$w/l3-fields"
+	L3_FINALMASK_JSON="" L3_HAS_DIALER=0 L3_FORCE_NO_KERNEL_TUN=0 L3_ORIG_SERVER="$L3_SERVER"
+	fss_build_l3_outbound_json >/dev/null
+)
+
 ux_local_identity() (
 	KSROOT="$w"
 	. "$FSS4_BR_SCRIPT_DIR/ss_node_common.sh" || return 1
+	local checked_type=""
+	checked_type="$("$jq" -er '.type' "$w/local-merged")" || return 1
+	if [ "$checked_type" = 10 ]; then
+		ux_local_l3 2>/dev/null || return 1
+	fi
 	fss_enrich_node_identity_file "$w/local-merged" "$w/local-node" local local "" manual "" || return 1
 	"$jq" -es 'length==1 and (.[0] | ._identity_ver=="1" and
 		(._identity_primary|test("^[a-f0-9]{8}$")) and (._identity_secondary|test("^[a-f0-9]{8}$")) and
@@ -87,6 +131,11 @@ ux_local_build() {
 			elif .type=="8" then allowed(["hy2_server","hy2_port","hy2_pass","hy2_up","hy2_dl","hy2_tfo","hy2_obfs",
 				"hy2_obfs_pass","hy2_sni","hy2_ai","hy2_pcs","hy2_vcn","hy2_cg"])
 			elif .type=="9" and $edition=="full" then allowed(["anytls_server","anytls_port","anytls_pass","anytls_sni","anytls_ai"])
+			elif .type=="10" then allowed(["server","port","l3_proto","l3_domain_strategy","l3_remote_dns",
+				"wg_secret_key","wg_public_key","wg_preshared_key","wg_local_addr","wg_reserved","wg_mtu",
+				"wg_keepalive","wg_no_kernel_tun","wg_fm_mode","wg_fm_pass","masque_mode","masque_alpn",
+				"masque_sni","masque_fingerprint","masque_pcs","masque_vcn","masque_host","masque_path",
+				"masque_user","masque_pass","masque_ip_stack","masque_warp_privkey","masque_warp_pubkey","masque_local_addr"])
 			else false end;
 		def vmess:
 			(.v2ray_uuid|uuid) and (.v2ray_alterid // "0"|test("^[0-9]{1,5}\\z") and tonumber<=65535) and
@@ -153,10 +202,12 @@ ux_local_build() {
 				(if .type=="4" then vless
 				elif .type=="3" then vmess
 				elif .type=="5" then (.trojan_uuid|nonempty)
+				elif .type=="10" then (.l3_proto|IN("wireguard","masque")) and
+					(.l3_proto!="wireguard" or ((.wg_secret_key|nonempty) and (.wg_public_key|nonempty) and (.wg_local_addr|nonempty)))
 				else ss end) end);
 		.params as $p | $p.fields as $raw | ($p.at|tonumber) as $at |
 		select(($raw|patch) and all($raw[];clean) and
-			all($raw|to_entries[]|select(.key|test("(_uuid|_pass|password|_publickey|_shortid|naive_user|rss_protocol_param)$"));
+			all($raw|to_entries[]|select(.key|test("(_uuid|_pass|password|_publickey|_shortid|naive_user|masque_user|_key|_privkey|_pubkey|rss_protocol_param)$"));
 				.value|test("^(\\*{3,}|•{3,})\\z|\\[redacted\\]";"i")|not) and
 			all($raw|to_entries[]|select(.key|test("(_ai|_tfo|_mux_enable|_skip_cert_verify|_alpn_(h2|h3|http))$")); .value|flag)) |
 		($raw | if .type=="7" then build_tuic($old[0]) else . end) as $fields |
@@ -171,9 +222,12 @@ ux_local_build() {
 				and (._dialer_proxy // "")=="" and (._clash_dialer_proxy_raw // "")==""
 				and (.xray_use_json|tostring)!="1" and (.xray_xhttp_extra // "")=="" and (.xray_prot // ""|IN("","vless"))
 				and (.v2ray_use_json|tostring)!="1"
+				and (.type!="10" or ((.l3_finalmask_json // "")=="" and .wg_fm_mode!="custom" and
+					.l3_proto==($fields.l3_proto // .l3_proto) and .masque_mode==($fields.masque_mode // .masque_mode)))
 				and (.type|tostring)==$fields.type and ((.|stored)!=((.+$fields)|stored))) |
 			._rev=((._rev // 0|tonumber)+1)
 		end) + $fields + {_updated_at:$at} | select(valid) |
+		if .type=="10" and .l3_proto=="wireguard" and .wg_fm_mode!="salamander" then del(.wg_fm_pass) else . end |
 		select($fields.xray_network_security_alpn_h3!="1" or (.xray_network=="xhttp" and .xray_network_security=="tls")) |
 		if .type=="4" then .xray_prot="vless" | .xray_use_json="0"
 		elif .type=="3" then .v2ray_use_json="0" else . end | stored
@@ -205,7 +259,10 @@ ux_legacy_key() {
 	xray_network_security_ai|xray_pcs|xray_vcn|xray_network_security_alpn_h3|xray_network_security_alpn_h2|xray_network_security_alpn_http|\
 	xray_fingerprint|xray_network_security_sni|xray_publickey|xray_shortid|xray_spiderx|\
 	hy2_server|hy2_port|hy2_pass|hy2_up|hy2_dl|hy2_tfo|hy2_obfs|hy2_obfs_pass|hy2_sni|hy2_ai|hy2_pcs|hy2_vcn|hy2_cg|\
-	anytls_server|anytls_port|anytls_pass|anytls_sni|anytls_ai) return 0 ;;
+	anytls_server|anytls_port|anytls_pass|anytls_sni|anytls_ai|l3_proto|l3_domain_strategy|l3_remote_dns|\
+	wg_secret_key|wg_public_key|wg_preshared_key|wg_local_addr|wg_reserved|wg_mtu|wg_keepalive|wg_no_kernel_tun|wg_fm_mode|wg_fm_pass|\
+	masque_mode|masque_alpn|masque_sni|masque_fingerprint|masque_pcs|masque_vcn|masque_host|masque_path|masque_user|masque_pass|\
+	masque_ip_stack|masque_warp_privkey|masque_warp_pubkey|masque_local_addr) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -241,7 +298,7 @@ ux_legacy_inventory() {
 			.[$m.id][$m.field]=$kv.value) |
 		select(length<=512 and all(.[]; (.name//"")!="" and (.type//"")!="")) |
 		with_entries(.key as $loc | .value |= (
-			with_entries(if (.key|IN("password","naive_pass","tuic_json")) then .value|=decode else . end) |
+			with_entries(if (.key|IN("password","naive_pass","tuic_json","wg_secret_key","wg_preshared_key","wg_fm_pass","masque_pass","masque_warp_privkey")) then .value|=decode else . end) |
 			._id=$loc))
 	' "$w/legacy-kv" > "$w/legacy-nodes" 2>/dev/null || return 1
 }
@@ -261,7 +318,7 @@ ux_legacy_prepare() {
 				(._identity // .identity // "" | test("[^[:space:]]")) and
 				(._source // ""|IN("","manual","local")) and (._source_scope // "local")=="local" and
 				(._airport_identity // "local")=="local" and
-				((.type|IN("0","1","3","4","5","8")) or ($edition=="full" and (.type|IN("6","7","9"))))) |
+				((.type|IN("0","1","3","4","5","8","10")) or ($edition=="full" and (.type|IN("6","7","9"))))) |
 			._identity=(._identity // .identity) | del(.identity) | ._schema=2 | ._b64_mode="raw"
 		' "$w/legacy-nodes" > "$w/local-old" 2>/dev/null &&
 			ux_local_unreferenced "$id" "$w/local-old" || return 1
@@ -314,7 +371,7 @@ ux_legacy_prepare() {
 			to_entries | sort_by(.key=="name")[] |
 			select((.key|startswith("_")|not) or (.key|IN("_identity","_identity_primary","_identity_secondary","_identity_ver"))) |
 			.key as $key | (if ($key|IN("server_ip","latency","ping")) then ""
-				elif ($key|IN("password","naive_pass","tuic_json")) then .value|@base64 else .value end) as $v |
+				elif ($key|IN("password","naive_pass","tuic_json","wg_secret_key","wg_preshared_key","wg_fm_pass","masque_pass","masque_warp_privkey")) then .value|@base64 else .value end) as $v |
 			select($v!="" or $prior[$key]!=null) |
 			if ($v|type!="string" or test("[[:cntrl:]]") or utf8bytelength>8192) then error("invalid legacy value")
 			else "ssconf_basic_"+$key+"_"+$id+"="+$v end
@@ -466,7 +523,7 @@ ux_local_remove_prepare() {
 		(._source|IN("manual","local")) and (._source_scope // "local")=="local" and
 		(._airport_identity // "local")=="local" and (._profile_id // "")=="" and (._source_url_hash // "")=="" and
 		(._dialer_proxy // "")=="" and (._dialer_proxy_identity // "")=="" and (._clash_dialer_proxy_raw // "")=="" and
-		((.type|tostring|IN("0","1","3","4","5","8")) or ($edition=="full" and (.type|tostring|IN("6","7","9"))))
+		((.type|tostring|IN("0","1","3","4","5","8","10")) or ($edition=="full" and (.type|tostring|IN("6","7","9"))))
 	' "$w/local-node" >/dev/null 2>&1 && ux_local_unreferenced "$id" || return 1
 	dbus list fss_node_ > "$w/local-inventory" 2>/dev/null || return 1
 	"$jq" -Rne --arg order "$order" --slurpfile request "$input" --slurpfile original "$w/local-node" '
@@ -542,6 +599,8 @@ ux_batch_candidate() {
 			(._dialer_proxy // "")=="" and (._dialer_proxy_identity // "")=="" and
 			(.v2ray_use_json|tostring)!="1" and (.xray_use_json|tostring)!="1" and
 			(.xray_prot // ""|IN("","vless")) and (.xray_xhttp_extra // "")=="" and
+			(.type!="10" or ((.l3_finalmask_json // "")=="" and .wg_fm_mode!="custom" and
+				.l3_proto==$p.fields.l3_proto and .masque_mode==$p.fields.masque_mode)) and
 			(._rev // 1 | type=="number" and .>=0 and .<1000000000 and floor==.) and
 			(._created_at // 0 | type=="number" and .>=0 and .<10000000000000)
 		' "$w/batch-prior" >/dev/null 2>&1 && ux_local_unreferenced "$id" "$w/batch-prior" || return 1

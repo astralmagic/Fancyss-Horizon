@@ -126,7 +126,7 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
 }
 {
     const {u,doc,click,set,checkPrivate} = open('imports');
-    click('本地 YAML');
+    click('本地文件');
     const reader = [];
     u.win.FileReader = class {
         readAsText(file) {reader.push(this);this.result=file.content;}

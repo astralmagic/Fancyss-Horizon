@@ -244,7 +244,7 @@ for (const schema of ['1','2']) {
 }
 {
     const {doc,click,set,preview}=open({route:'imports'});
-    click('本地 YAML');
+    click('本地文件');
     const file=doc.getElementById('ux-submgr_yaml_file');
     const contents='proxies:\n  - name: Fixture\n    type: trojan\n    server: test.invalid\n    port: 443\n    password: secret-sample\n';
     file.files=[{name:'local.yml',size:contents.length,contents}];
@@ -300,6 +300,47 @@ for (const schema of ['1','2']) {
     assert.equal(calls.length,0);
 }
 console.log('PASS #281/#282 local editor, credential retention, identity guards, nine protocol imports and YAML preview');
+const wgKey = Buffer.alloc(32,1).toString('base64'), peerKey = Buffer.alloc(32,2).toString('base64');
+const wgUri = 'wg://'+encodeURIComponent(wgKey)+'@wire.invalid:51820?publickey='+encodeURIComponent(peerKey)+'&address=10.4.0.2%2F32#Lab';
+const mqUri = 'masque://account:secret-sample@mesh.invalid:443?alpn=h2&sni=mesh.invalid#Mesh';
+const conf='[Interface]\nPrivateKey = '+wgKey+'\nAddress = 10.4.0.2/32\n[Peer]\nPublicKey = '+peerKey+
+    '\nEndpoint = wire.invalid:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n';
+for (const schema of ['1','2']) for (const lite of [true,false]) {
+    for (const data of [wgUri,mqUri,conf]) {
+        const {doc,set,click,preview}=open({route:'imports',schema,lite});
+        if (data===conf) {
+            click('本地文件');
+            const input=doc.getElementById('ux-submgr_yaml_file');
+            input.files=[{name:'lab.conf',size:conf.length,contents:conf}];
+            set(input,'','change');
+        } else set(doc.getElementById('ux-submgr_uri_input'),data);
+        click('检查链接 / 文件');
+        assert.equal(doc.querySelector('a.ux-compat'),null);
+        click(data===conf?'添加第 4 行':'添加第 1 行');
+        const {fields}=preview();
+        assert.equal(fields.type,'10');
+        if (data===mqUri) {
+            assert.equal(fields.masque_alpn,'h2');assert.equal(fields.masque_user,'account');
+            assert.equal(fields.masque_pass,'secret-sample');
+            assert.ok(!fields.wg_secret_key);
+        } else {
+            assert.equal(fields.wg_secret_key,wgKey);
+            assert.equal(fields.wg_public_key,peerKey);
+            assert.equal(fields.wg_local_addr,'10.4.0.2/32');
+            assert.ok(!fields.masque_user);
+        }
+        assert.ok(!doc.body.textContent.includes(wgKey));
+    }
+}
+for (const text of [conf.replace('0.0.0.0/0, ::/0','10.0.0.0/8'),conf+'PostUp = unsupported\n',
+    mqUri.replace('alpn=h2','alpn=invalid'),wgUri.replace('#Lab','&unknown=1#Lab')]) {
+    const {doc,set,click,calls}=open({route:'imports'});
+    set(doc.getElementById('ux-submgr_uri_input'),text);
+    click('检查链接 / 文件');click(text.startsWith('[Interface]')?'添加第 4 行':'添加第 1 行');
+    assert.match(doc.body.textContent,/无法完整导入/);
+    assert.equal(calls.length,0);
+}
+console.log('PASS native WireGuard, CONF and MASQUE imports, no implicit split route or unknown option loss');
 
 // Batch review is one native operation. Only the unmasked source is used for
 // payloads, and neither selected rows nor credentials go into browser drafts.
@@ -325,7 +366,7 @@ for (const [fileName,contents] of [
     ['source.yaml','proxies:\n  - name: First\n    type: trojan\n    server: first.invalid\n    port: 443\n    password: secret-sample\n  - name: Second\n    type: trojan\n    server: second.invalid\n    port: 443\n    password: test\n']
 ]) {
     const {doc,click,set,calls}=open({route:'imports'});
-    click('本地 YAML');
+    click('本地文件');
     const file=doc.getElementById('ux-submgr_yaml_file');
     file.files=[{name:fileName,size:contents.length,contents}];
     set(file,'','change'); click('检查链接 / 文件'); click('选择本页可新增项'); click('核对批量导入');
