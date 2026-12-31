@@ -13,6 +13,14 @@ ck_file() {
 	[ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] &&
 		[ "$(wc -c < "$1")" -le 4194304 ] && [ "$(fss4_stat_mode "$1")" = 600 ]
 }
+# Bind new points to the originating router without sending a LAN address
+# to the browser. Older/unidentified points remain inspectable only.
+ck_device() {
+	local mac=""
+	IFS= read -r mac < "$root/sys/class/net/br0/address" || return 1
+	printf '%s\n' "$mac" | grep -Eq '^[0-9a-fA-F][02468aAcCeE](:[0-9a-fA-F]{2}){5}$' &&
+		[ "$mac" != 00:00:00:00:00:00 ] && rt_hash "fss4-checkpoint-v1:$mac"
+}
 ck_environment() {
 	local asp="$root/koolshare/webs/Module_shadowsocks.asp" vf="$root/koolshare/ss/version"
 	[ -f "$asp" ] && [ ! -L "$asp" ] && [ -f "$vf" ] && [ ! -L "$vf" ] || return 1
@@ -182,8 +190,8 @@ ck_preview() {
 	local rotates=false
 	[ ! -f "$previous" ] || rotates=true
 	"$jq" -cn --arg id "$rid" --arg op "$sess_op" --arg boot "$boot_id" --argjson now "$now" \
-		--arg img "$image_hash" --arg before "$before" --arg prior "$prior" '
-		{requestId:$id,operator:$op,boot:$boot,at:$now,image:$img,before:$before,prior:$prior}
+		--arg img "$image_hash" --arg before "$before" --arg prior "$prior" --arg device "$device" '
+		{requestId:$id,operator:$op,boot:$boot,at:$now,image:$img,before:$before,prior:$prior,device:$device}
 	' > "$w/plan" && fss4_br_atomic_copy_json "$plan" "$w/plan" && digest="$(rt_sha < "$plan")" || ck_fault DURABILITY_UNAVAILABLE
 	"$jq" -c --arg m "$method" --arg rid "$rid" --arg digest "$digest" --argjson rotates "$rotates" '
 		{v:1,kind:"response",method:$m,data:{requestId:$rid,state:"ready",digest:$digest,writes:0,
@@ -194,11 +202,12 @@ ck_publish() {
 	local seal=""
 	ck_file "$plan" && [ "$(rt_sha < "$plan")" = "$digest" ] &&
 		"$jq" -e --arg op "$sess_op" --arg id "$rid" --arg boot "$boot_id" --argjson now "$now" \
-			--arg img "$image_hash" --arg before "$before" --arg prior "$prior" '
+			--arg img "$image_hash" --arg before "$before" --arg prior "$prior" --arg device "$device" '
 			.operator==$op and .requestId==$id and .boot==$boot and .at<=$now and .at+180>$now and
-			.image==$img and .before==$before and .prior==$prior' "$plan" >/dev/null || ck_fault REPLAN
-	"$jq" -cS --arg id "$rid" --arg op "$sess_op" --arg hash "$digest" --argjson now "$now" '
-		{format:1,requestId:$id,operator:$op,created:$now,digest:$hash,image:.}' "$w/image" > "$w/payload" &&
+			.image==$img and .before==$before and .prior==$prior and .device==$device' "$plan" >/dev/null || ck_fault REPLAN
+	"$jq" -cS --arg id "$rid" --arg op "$sess_op" --arg hash "$digest" --argjson now "$now" \
+		--arg device "$device" '
+		{format:1,requestId:$id,operator:$op,device:$device,created:$now,digest:$hash,image:.}' "$w/image" > "$w/payload" &&
 		seal="$(rt_sha < "$w/payload")" && "$jq" -c --arg hash "$seal" '{sha256:$hash,payload:.}' "$w/payload" > "$w/new" &&
 		ck_verify "$w/new" || ck_fault DURABILITY_UNAVAILABLE
 	[ -f "$sess_file" ] && [ ! -L "$sess_file" ] && [ "$(fss4_br_boot_id)" = "$boot_id" ] &&
@@ -266,6 +275,7 @@ fss4_checkpoint() (
 	fi
 	ck_read || ck_fault STALE_RULES
 	ck_space || ck_fault DURABILITY_UNAVAILABLE
+	device="$(ck_device 2>/dev/null)" || device=""
 	if [ "$method" = checkpoint.preview ]; then ck_preview; fi
 	ck_publish
 )

@@ -226,10 +226,10 @@ if(require.main===module)run().then(()=>{
     }
     for (const name of ['fss4_ux_native','fss4_workspace','fss4_rule_edit','fss4_ux_preferences','fss4_ux_parity_audit',
         'fss4_schedule','fss4_ux_archive','fss4_devices','fss4_ux_devices','fss4_family','fss4_ux_local_node','fss4_ux_share',
-        'fss4_upstreams','fss4_ux_profiles','fss4_ux_sslinks','fss4_ux_speed','fss4_speed','fss4_tunnel','fss4_rule_update','fss4_sync','fss4_checkpoint','fss4_batch']) {
+        'fss4_upstreams','fss4_ux_profiles','fss4_ux_sslinks','fss4_ux_speed','fss4_speed','fss4_tunnel','fss4_rule_update','fss4_sync','fss4_checkpoint','fss4_batch','fss4_core_update','fss4_manual_failover','fss4_ux_repair']) {
         check(process.execPath,[require.resolve('./'+name)]);
     }
-    for (const component of ['workspace','rule_edit','local_node','schedule','devices','family','upstreams','profiles','sslinks','speed','rule_update','sync','checkpoint']) {
+    for (const component of ['workspace','rule_edit','local_node','schedule','devices','family','upstreams','profiles','sslinks','speed','rule_update','sync','checkpoint','restore','core_update','manual_failover']) {
         const script='fancyss/scripts/ss_fss4_'+component+'.sh';
         check('sh',['-n',script]);
         check('busybox',['ash','-n',script]);

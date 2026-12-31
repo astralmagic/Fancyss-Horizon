@@ -33,6 +33,10 @@ ux_validate() {
 					((.before|split(",")|sort)==(.after|split(",")|sort)) and
 					(.before|split(",")|length==(unique|length) and length<=512)
 				elif $a=="exit" then keys==["front","target"] and dest
+				elif $a=="manualFailover" then keys==["before","front","sample","target"] and
+					(.before|node) and (.target|node) and .front=="" and
+					.before.id!=.target.id and .before.uid!=.target.uid and
+					(.sample|type=="string" and test("^SP_[A-Za-z0-9_-]{8,70}\\z"))
 				elif $a=="mode" then keys==["front","ingress","mode","target"] and dest and
 					(.mode|IN("1","2","3","5","7")) and (.ingress|IN("2","5"))
 				elif $a=="power" then keys==["enable","target"] and (.enable|bit) and
@@ -233,6 +237,7 @@ ux_configure() {
 		[ "$next_enable" = 1 ] || return 0
 	fi
 	ux_target || ux_fault IDENTITY_MISMATCH
+	[ "$action" != manualFailover ] || ux_manual_prepare
 	target="$("$jq" -r '.params.target|if type=="object" then .id else . end' "$input")"
 	ident="$("$jq" -r '.params.target|if type=="object" then .identity else "" end' "$input")"
 	front="$("$jq" -r '.params.front|if type=="object" then .id else . // "" end' "$input")"
@@ -387,6 +392,7 @@ ux_running() {
 	fi
 	case "$action" in
 	exit|mode|power) ux_target || return 1 ;;
+	manualFailover) ux_target && ux_manual_verify || return 1 ;;
 	rule|preset) ux_rule_verify || return 1 ;;
 	device|list) ux_devices_verify || return 1 ;;
 	family) ux_family_verify || return 1 ;;
@@ -481,6 +487,7 @@ ux_apply() {
 		: > "$w/touched" || ux_fault DURABILITY_UNAVAILABLE
 	[ "$(ux_projection)" = "$base" ] && ux_schema || ux_fault STALE_RULES
 	fss4_br_legacy_busy && ux_fault BUSY
+	[ "$action" != manualFailover ] || ux_manual_sample || ux_fault SAMPLE_EXPIRED
 	# The active marker is itself a private running receipt. If interrupted
 	# before the indexed copy, the original request can still be recovered.
 	ux_receipt running "$active" && fss4_br_atomic_copy_json "$task" "$active" || {
@@ -538,7 +545,7 @@ ux_recovery_load() {
 			.state|select(IN("running","protected","saved","applied","restored"))' "$task")" || return 1
 	fi
 	# Never clear another writer's protection or reconcile it as our own.
-	for file in "$txn/retarget.active" "$txn/rule-update.active" "$txn/inflight.json"; do
+	for file in "$txn/restore.active" "$txn/core-update.active" "$txn/retarget.active" "$txn/rule-update.active" "$txn/inflight.json"; do
 		[ ! -e "$file" ] && [ ! -L "$file" ] || return 1
 	done
 	[ ! -L "$guard" ] || return 1
@@ -715,6 +722,10 @@ fss4_workspace() (
 		[ "$schema" != 2 ] || keys="$keys fss_node_current fss_node_current_identity fss_node_order"
 		case "$action" in rule|preset) keys="$keys ss_basic_shunt_rule_ts" ;; esac
 		case "$action" in
+		manualFailover)
+			[ "$schema" = 2 ] || ux_fault INVALID_REQUEST
+			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_manual_failover.sh" || ux_fault TOOL_UNAVAILABLE
+			keys="$keys fss_node_failover_backup fss_node_failover_identity ss_failover_enable ss_basic_block_webrtc ss_basic_block_webrtc_action ss_basic_block_webrtc_node ss_basic_block_webrtc_node_identity" ;;
 		device|list|family)
 			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_devices.sh" || ux_fault TOOL_UNAVAILABLE
 			keys="$keys ss_basic_udpall ss_wan_white_ip ss_wan_white_domain ss_wan_black_ip ss_wan_black_domain ss_basic_block_quic ss_basic_dns_hijack"

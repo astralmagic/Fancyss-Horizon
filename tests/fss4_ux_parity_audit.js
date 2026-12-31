@@ -81,8 +81,7 @@ async function inspect(edition,schema,scene) {
         assert.equal(u.route(),page.hash);
         assert.doesNotMatch(doc.body.textContent,/当前安装缺少页面组件/);
         const records=catalog.filter(f=>f.p===page.hash && (!u.lite||!f.full));
-        const allowed=page.hash==='help'?['home']:page.hash==='update'?
-            ['update?field=update_ss()','update?field=xray_binary_update']:[];
+        const allowed=page.hash==='help'?['home']:[];
         for(const {target} of links(doc)) assert.ok(allowed.includes(decodeURIComponent(target)),page.hash+' depends on '+target);
         assert.ok(links(doc).length<=allowed.length,page.hash+' has duplicate compatibility links');
         if (['home','rules','status','diag'].includes(page.hash)) assert.doesNotMatch(doc.body.textContent,/独立系统代理|选择系统代理/);

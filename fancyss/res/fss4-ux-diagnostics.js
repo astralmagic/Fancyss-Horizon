@@ -503,6 +503,8 @@
 								describe:function(x) { return x && x.id ? nameOf(x.uid) : '未指定'; }});
 						u.render();
 					},attrs(failPrefix+'s4_3','备用节点'))),
+					!invalid && !changed && !pending && original.uid && !trial.errors.length && state.manualFailover ?
+						state.manualFailover(original) : null,
 					line('检测间隔与历史',pick(intervals.reduce(function(r,o) { r[o[0]] = o[1]; return r; },{}),saved(intervalKey,'3')) + ' · ' + saved(historyKey,defs.s5) + ' 行')),
 				trial.errors.length ? stack(trial.errors.map(function(t) { return note(t,'warn'); })) : null,
 				pending ? row(note('有任务正在核对，请先查询原任务。','warn'),b('查询原任务',queryOriginal,'primary sm')) :
