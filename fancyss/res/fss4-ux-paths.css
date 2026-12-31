@@ -58,6 +58,8 @@
 .ux4 .uxp-diff { display:flex; flex-direction:column; gap:2px; }
 .ux4 .uxp-diff s { color:var(--sub); font-size:12px; }
 .ux4 .uxp-diff strong { color:var(--mint); font-weight:600; }
+/* Allow long exit names to wrap without collapsing their field labels. */
+.ux4 .ux-body[data-page="rules"] .line > span.sub { flex-shrink:0; max-width:40%; }
 @media (max-width:750px), (pointer:coarse) {
     .ux4 .uxp-routes .route > .tools .sm, .ux4 .uxp-identity button.sm { min-width:44px; min-height:44px; }
     .ux4 .uxp-routes .route.head { display:none; }
