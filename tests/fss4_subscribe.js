@@ -315,6 +315,11 @@ assert.deepEqual(Sub.LEGACY_ONLY_DEFAULT_KEYS, ['ss_basic_sub_node_log', 'ss_bas
 	assert.equal(legSch.ok, true);
 	assert.equal(legSch.cronExpr, '0 4 * * 6');
 	assert.ok(legSch.nextRunAt);
+	for (const [day,cron] of [['0','*'],['7','0']]) {
+		const v=Sub.computeLegacyScheduleInfo({ss_basic_node_update:'1',ss_basic_node_update_day:day,ss_basic_node_update_hr:'4'},baseFeb1);
+		assert.equal(v.cronExpr,'0 4 * * '+cron);
+	}
+	require('./fss4_subscription_lock');
 
 	/* 5e. Schedule registration failure preserves old schedule, marks saved_unscheduled, NEVER auto-retries on reenter! */
 	let failNextReg = true;
