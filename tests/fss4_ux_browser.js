@@ -219,7 +219,7 @@ async function run() {
                     row.credentials='refused unverified browser, opened SSH instructions, cancelled';
                     assertReadOnly(state.requests);
                     row.previewWrites=0;
-                    Object.assign(state,{workspace:false,longName:true});
+                    Object.assign(state,{workspace:false,longName:true,ipv6:false});
                     await p.goto(base+'?fixture=legacy#acl',{waitUntil:'networkidle0'});
                     // Re-run the exact dev.37 regression data independently of the visual fixture.
                     await p.waitForFunction(()=>document.querySelector('.ux-body').innerText.includes('TV客厅'));
@@ -257,8 +257,46 @@ async function run() {
                     await p.setViewport({width:1280,height:900});await go('home');await shoot('wide');
                     assert.ok(await p.$eval('.ux-panel',e=>e.offsetWidth<=760));
                     await p.setViewport({width:380,height:700});
-                    await go('rules');await shoot('compact');
-                    assert.ok(await p.$eval('.ux-body',e=>e.scrollWidth<=e.clientWidth+2),'narrow layout');
+                    // Start without the SS-08 filter and exercise the IPv6 rule list.
+                    state.ipv6=true;
+                    await p.goto(base+'?fixture=compact#rules',{waitUntil:'networkidle0'});
+                    row.compact={};
+                    async function compact(page,selector,labels,expectLong) {
+                        const metrics=await p.$eval(selector,(root,labels)=>{
+                            const fields=[...root.querySelectorAll('.line > span.sub')].filter(node=>
+                                node.getClientRects().length && labels.includes(node.textContent.trim()));
+                            return {
+                                overflow:root.scrollWidth-root.clientWidth,
+                                longValue:fields.some(node=>node.textContent.trim()==='未命中出口' && node.nextElementSibling.textContent.includes(
+                                    '超长节点名称香港特别行政区精品专线-'.repeat(5)+'01')),
+                                labels:fields.map(node=>{
+                                    const range=document.createRange();
+                                    range.selectNodeContents(node);
+                                    return {name:node.textContent.trim(),
+                                        lines:new Set([...range.getClientRects()].map(r=>Math.round(r.top))).size};
+                                })
+                            };
+                        },labels);
+                        const where=prefix+' compact '+page+' '+JSON.stringify(metrics);
+                        assert.ok(metrics.labels.length && metrics.overflow<=2,where);
+                        for(const name of labels) assert.ok(metrics.labels.some(label=>label.name===name),where);
+                        if(expectLong) assert.ok(metrics.longValue,where);
+                        for(const label of metrics.labels) assert.equal(label.lines,1,where);
+                        row.compact[page]=metrics;
+                    }
+                    for (const hash of ['rules','welcome','status','flow','dual']) {
+                        await go(hash);
+                        const labels=hash==='dual' ? ['未命中出口','Netflix','节点域名仅解析 IPv4'] : ['未命中出口'];
+                        await compact(hash,'.ux-body',labels,true);
+                        if(hash==='rules' || (key==='hnd_full' && schema===2)) await shoot(hash==='rules'?'compact':'compact-'+hash);
+                    }
+                    row.exitLabelLines=row.compact.rules.labels.find(l=>l.name==='未命中出口').lines;
+                    await go('nodes');
+                    await p.click('#ux-node-2');
+                    await compact('usage','.ux-dialog',['当前引用'],false);
+                    if(key==='hnd_full' && schema===2) await shoot('compact-usage');
+                    await p.keyboard.press('Escape');
+                    assertReadOnly(state.requests);
                     assert.deepEqual(errors,[]);
                     report.cases.push(row);
                     console.log('PASS',prefix,row.routes.length,'pages',row.layout);
