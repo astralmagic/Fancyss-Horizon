@@ -150,12 +150,20 @@ process.stdout.write(r.stdout);
         "} else if (args[0] === 'get')"
     ].join('\n')));
     x.put('/bin/cru','#!/bin/sh\n[ "$1" = l ]\n');
-    x.put('/koolshare/bin/curl-fancyss','#!/bin/sh\n'+script.split('curl-fancyss" <<\'EOF\'\n#!/bin/sh\n')[1].split('\nEOF')[0]+'\n');
-    x.put('/koolshare/bin/sub-tool','#!/bin/sh\nwhile [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done\ncp "$FIXTURE/nodes" "$2"\n');
+    x.put('/koolshare/bin/curl-fancyss',[
+        '#!/bin/sh', 'set -eu', 'grep -q private-token',
+        'while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done',
+        'cp "$FIXTURE/feed" "$2"', 'echo fetch >> "$FIXTURE/downloads"', 'printf 200',''
+    ].join('\n'));
+    const arch={x64:'x86_64',arm64:'aarch64'}[process.arch];
+    const tool=process.env.FSS_TEST_SUB_TOOL || path.join(cwd,'binaries/sub-tool/sub-tool-v0.1.27-linux-'+arch);
+    fs.copyFileSync(tool,dir+'/koolshare/bin/sub-tool');
+    fs.chmodSync(dir+'/koolshare/bin/sub-tool',0o700);
     x.env.env.FIXTURE=dir;
-    x.put('/nodes',script.split('cat > "$w/good" <<\'EOF\'\n')[1].split('\nEOF')[0]+'\n');
-    const doc=JSON.parse(script.split('cat > "$w/profile-old" <<\'EOF\'\n')[1].split('\nEOF')[0]);
-    doc.schedule.enabled=false;
+    const uri='vless://11111111-1111-4111-8111-111111111111@example.invalid:443?type=xhttp&security=tls&host=cdn.invalid&path=%2Ftest&sni=tls.invalid&mode=stream-one&alpn=h3#Lab';
+    x.put('/feed',Buffer.from(uri+'\n').toString('base64'));
+    const doc={id:'a1',version:1,enabled:true,url:'https://fixture.invalid/private-token',
+        download:{policy:'direct'},schedule:{enabled:false}};
     const blob=Buffer.from(JSON.stringify(doc)).toString('base64');
     const before={...x.env.readDbus(),ss_subprof_ids:'a1',ss_subprof_a1:blob};
     x.env.writeDbus(before);
@@ -169,6 +177,11 @@ process.stdout.write(r.stdout);
         assert.equal(result.state,'saved',JSON.stringify(result));
         const db=x.env.readDbus();
         assert.equal(db.fss_node_order,'1,2,3,4');
+        const row=JSON.parse(Buffer.from(db.fss_node_4,'base64'));
+        assert.equal(row.xray_xhttp_mode,'stream-one');
+        assert.equal(row.xray_network_security_alpn_h3,'1');
+        assert.equal(row._profile_id,'a1');
+        assert.equal(row._source_scope,'profile_a1');
         assert.equal(db.fss_node_current,before.fss_node_current);
         assert.equal(result.nodeHash,hash(Object.keys(db).filter(k=>/^fss_node_([1-9][0-9]*|order|next_id|catalog_ts|config_ts)$/.test(k))
             .sort().map(k=>k+'='+db[k]+'\n').join('')));
@@ -176,7 +189,7 @@ process.stdout.write(r.stdout);
         assert.equal(q.nodeHash,result.nodeHash);
         assert.equal(fs.readFileSync(dir+'/downloads','utf8'),'fetch\n');
         assert.ok(!fs.existsSync(dir+'/restarts'));
-        console.log('PASS workspace sync WS preview, saved node inventory, single download and receipt lookup');
+        console.log('PASS workspace sync WS with bundled sub-tool, stream-one/H3, single download and receipt lookup');
     } finally {x.client.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
 }

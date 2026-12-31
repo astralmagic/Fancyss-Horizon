@@ -65,11 +65,21 @@ async function run() {
             for(const schema of [1,2]){
                 const p=await browser.newPage(), errors=[];
                 p.setDefaultTimeout(4500);
+                // Watch the actual staged package, including navigation that
+                // does not come from a visible anchor in the active panel.
+                p.on('popup',child=>{errors.push('unexpected popup');child.close().catch(()=>{});});
+                p.on('request',request=>{
+                    const url=new URL(request.url());
+                    if (url.searchParams.get('view')==='classic') errors.push('classic request');
+                    if (request.isNavigationRequest() && request.method()!=='GET') errors.push('form navigation');
+                    if (request.isNavigationRequest() && request.frame()!==p.mainFrame() &&
+                        /Module_shadowsocks\.asp$/i.test(url.pathname)) errors.push('embedded configuration page');
+                });
                 p.on('pageerror',x=>errors.push(x.stack || String(x)));
                 p.on('response',r=>{if(!r.ok() && /\/res\/fss4-/.test(r.url())) errors.push(r.url());});
                 p.on('dialog',async d=>d.accept());
                 const prefix=key+'-s'+schema;
-                const row={key,schema,routes:[],shots:[],assets:{}};
+                const row={key,schema,routes:[],shots:[],assets:{},legacyLinks:[]};
                 for (const file of fs.readdirSync(path.join(dir,'res')).filter(n=>/^fss4-ux.*\.(js|css)$/.test(n))) {
                     row.assets[file]=createHash('sha256').update(fs.readFileSync(path.join(dir,'res',file))).digest('hex');
                 }
@@ -179,6 +189,18 @@ async function run() {
                                 names:document.querySelectorAll('.ux-subnav [aria-current=page]').length};
                         });
                         assert.equal(metric.hash,hash);assert.equal(metric.missing,false,prefix+' '+hash+' internal detail or missing page');
+                        const links=await p.$$eval('.ux4 a[href]',anchors=>anchors
+                            .filter(a=>new URL(a.href).searchParams.get('view')==='classic')
+                            .map(a=>decodeURIComponent(new URL(a.href).hash.slice(1))));
+                        const allowed=hash==='help'?['home']:hash==='update'?
+                            ['update?field=update_ss()','update?field=xray_binary_update']:[];
+                        for (const destination of links) {
+                            assert.ok(allowed.includes(destination),prefix+' '+hash+' unexpected classic link '+destination);
+                            row.legacyLinks.push({hash,destination});
+                        }
+                        assert.ok(links.length<=allowed.length);
+                        if (hash==='backup') assert.match(await read(),/创建恢复点/);
+                        if (hash==='update') assert.match(await read(),/立即更新规则/);
                         assert.equal(metric.names,1);assert.ok(metric.over<=2,prefix+' '+hash+' overflows by '+metric.over);
                         row.routes.push(hash);
                         if (key==='hnd_full' && schema===2) await shoot('route-'+hash);
@@ -186,6 +208,16 @@ async function run() {
                     assert.match(await count(),/^1 项/);
                     await button('放弃草稿','.ux-footer');
                     assert.match(await count(),/暂无待提交的更改/);
+                    await go('nodes');
+                    await button('新增节点','.ux-body');
+                    assert.match(await modal(),/HTTPS.*WSS.*SSH/);
+                    await button('安全连接','.ux-dialog');
+                    assert.match(await modal(),/ExitOnForwardFailure=yes/);
+                    assert.equal(await p.$$eval('.ux-dialog a.ux-compat',a=>a.length),0);
+                    await p.keyboard.press('Escape');
+                    assert.match(await count(),/暂无待提交的更改/);
+                    assert.equal(new URL(p.url()).searchParams.has('view'),false);
+                    row.credentials='refused unverified browser, opened SSH instructions, cancelled';
                     assertReadOnly(state.requests);
                     row.previewWrites=0;
                     Object.assign(state,{workspace:false,longName:true});
