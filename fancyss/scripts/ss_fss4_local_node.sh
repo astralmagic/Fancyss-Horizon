@@ -56,7 +56,9 @@ ux_local_build() {
 	# Validate the merged document as well as the per-protocol patch.
 	# Server-owned metadata, omitted passwords and unrelated fields survive
 	# edits. A caller cannot provide the identity or a raw node.
-	"$jq" -ceS --arg edition "$edition" --slurpfile old "$w/local-old" '
+	"$jq" -ceS --arg edition "$edition" --arg schema "$schema" --slurpfile old "$w/local-old" '
+		# Empty legacy values are removed, so hash the document as read back.
+		def stored: if $schema=="1" then with_entries(select(.value!="")) else . end;
 		def clean: type=="string" and utf8bytelength<=1024 and (test("[[:cntrl:]]")|not);
 		def nonempty: clean and test("[^[:space:]]");
 		def host: nonempty and length<=253 and test("^[[:alnum:]_.:-]+\\z");
@@ -169,18 +171,157 @@ ux_local_build() {
 				and (._dialer_proxy // "")=="" and (._clash_dialer_proxy_raw // "")==""
 				and (.xray_use_json|tostring)!="1" and (.xray_xhttp_extra // "")=="" and (.xray_prot // ""|IN("","vless"))
 				and (.v2ray_use_json|tostring)!="1"
-				and (.type|tostring)==$fields.type and .!=(.+$fields)) |
+				and (.type|tostring)==$fields.type and ((.|stored)!=((.+$fields)|stored))) |
 			._rev=((._rev // 0|tonumber)+1)
 		end) + $fields + {_updated_at:$at} | select(valid) |
 		select($fields.xray_network_security_alpn_h3!="1" or (.xray_network=="xhttp" and .xray_network_security=="tls")) |
 		if .type=="4" then .xray_prot="vless" | .xray_use_json="0"
-		elif .type=="3" then .v2ray_use_json="0" else . end
+		elif .type=="3" then .v2ray_use_json="0" else . end | stored
 	' "$input" > "$w/local-merged" 2>/dev/null && ux_local_identity
+}
+
+# Schema 1 is stored as individual DBus fields. Only the requested locator
+# can be touched, both during preview and when restoring a journal.
+ux_legacy_key() {
+	local field=""
+	case "${schema:-}:${action:-}" in 1:localNode|1:removeNode) ;; *) return 1 ;; esac
+	case "${node_id:-}" in ""|0*|*[!0-9]*|??????????*) return 1 ;; esac
+	case "$1" in ssconf_basic_*_"$node_id") ;; *) return 1 ;; esac
+	field="${1#ssconf_basic_}"
+	case "${field%_*}" in
+	name|type|mode|server|port|method|password|ss_obfs|ss_obfs_host|rss_protocol|rss_protocol_param|rss_obfs|rss_obfs_param|\
+	identity|_identity|_identity_ver|_identity_primary|_identity_secondary|_source|_source_scope|_airport_identity|\
+	server_ip|latency|ping|tuic_json|naive_prot|naive_server|naive_port|naive_user|naive_pass|\
+	v2ray_uuid|v2ray_alterid|v2ray_security|v2ray_network|v2ray_use_json|v2ray_headtype_tcp|v2ray_headtype_kcp|v2ray_headtype_quic|\
+	v2ray_grpc_mode|v2ray_grpc_authority|v2ray_network_host|v2ray_network_path|v2ray_kcp_seed|v2ray_network_security|\
+	v2ray_network_security_ai|v2ray_network_security_alpn_h2|v2ray_network_security_alpn_http|v2ray_network_security_sni|\
+	v2ray_mux_enable|v2ray_mux_concurrency|trojan_uuid|trojan_ai|trojan_pcs|trojan_vcn|trojan_sni|trojan_tfo|\
+	xray_uuid|xray_prot|xray_use_json|xray_encryption|xray_flow|xray_network|xray_headtype_tcp|xray_headtype_kcp|xray_headtype_quic|\
+	xray_grpc_mode|xray_grpc_authority|xray_xhttp_mode|xray_network_host|xray_network_path|xray_kcp_seed|xray_network_security|\
+	xray_network_security_ai|xray_pcs|xray_vcn|xray_network_security_alpn_h3|xray_network_security_alpn_h2|xray_network_security_alpn_http|\
+	xray_fingerprint|xray_network_security_sni|xray_publickey|xray_shortid|xray_spiderx|\
+	hy2_server|hy2_port|hy2_pass|hy2_up|hy2_dl|hy2_tfo|hy2_obfs|hy2_obfs_pass|hy2_sni|hy2_ai|hy2_pcs|hy2_vcn|hy2_cg|\
+	anytls_server|anytls_port|anytls_pass|anytls_sni|anytls_ai) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# Output matches u.state.legacyNodeProjection. Preserve '=' in values and
+# never put a raw inventory or a decoded credential in process arguments.
+ux_legacy_projection() {
+	local image=/dev/null
+	if [ "${1:-}" = recover ]; then image="$w/image"; fi
+	dbus list ssconf_basic_ > "$w/legacy-dump" 2>/dev/null || return 1
+	"$jq" -Rne --slurpfile image "$image" '
+		def numbered: test("^ssconf_basic_[A-Za-z0-9_]+_[1-9][0-9]{0,8}\\z");
+		reduce (inputs|select(length>0)) as $line ({};
+			($line|index("=")) as $pos | ($line[:$pos]) as $key |
+			if ($line|test("[[:cntrl:]]")) or $pos==null or ($key|test("^ssconf_basic_[A-Za-z0-9_]+\\z")|not)
+				or has($key) then error("bad inventory")
+			elif ($key|numbered) then .[$key]=$line[$pos+1:]
+			elif ($key|test("_[0-9]+\\z")) then error("bad id") else . end) |
+		reduce (($image[0]//[])[]|select(.key|numbered)) as $row (.;
+			if $row.exists then .[$row.key]=$row.before else del(.[$row.key]) end)
+	' "$w/legacy-dump" > "$w/legacy-kv" 2>/dev/null || return 1
+	"$jq" -r 'to_entries|sort_by(.key)[]|select(.value!="")|.key+"="+.value' "$w/legacy-kv" 2>/dev/null
+}
+
+ux_legacy_prepare() {
+	local id="$1" before="$2" key="" line="" enabled="" active=""
+	[ "${node_id:-}" = "$id" ] || return 1
+	ux_legacy_projection > "$w/legacy-projection" || return 1
+	# Legacy storage base64-encodes only a subset of the supported fields.
+	# Convert once for the shared validator, then emit only legacy fields.
+	"$jq" -ce '
+		def decode: . as $v | @base64d | if (@base64)==$v then . else error("bad encoding") end;
+		reduce (to_entries[]) as $kv ({};
+			($kv.key|capture("^ssconf_basic_(?<field>.+)_(?<id>[0-9]+)\\z")) as $m |
+			.[$m.id][$m.field]=$kv.value) |
+		select(length<=512 and all(.[]; (.name//"")!="" and (.type//"")!="")) |
+		with_entries(.key as $loc | .value |= (
+			with_entries(if (.key|IN("password","naive_pass","tuic_json")) then .value|=decode else . end) |
+			._id=$loc))
+	' "$w/legacy-kv" > "$w/legacy-nodes" 2>/dev/null || return 1
+	if [ -n "$before" ]; then
+		awk -F= -v id="$id" '$1 ~ ("_" id "$")' "$w/legacy-projection" > "$w/legacy-target" || return 1
+		[ -s "$w/legacy-target" ] && [ "$(rt_sha < "$w/legacy-target")" = "$before" ] || return 1
+		# Only an identified, local, well-understood record can be patched or removed.
+		"$jq" -r --arg id "$id" 'keys[]|select(endswith("_"+$id))' "$w/legacy-kv" > "$w/legacy-keys" || return 1
+		while IFS= read -r key; do ux_legacy_key "$key" || return 1; done < "$w/legacy-keys"
+		"$jq" -ce --arg id "$id" --arg edition "$edition" '
+			.[$id] | select((._identity==null or .identity==null) and
+				(._identity // .identity // "" | test("[^[:space:]]")) and
+				(._source // ""|IN("","manual","local")) and (._source_scope // "local")=="local" and
+				(._airport_identity // "local")=="local" and
+				((.type|IN("0","1","3","4","5","8")) or ($edition=="full" and (.type|IN("6","7","9"))))) |
+			._identity=(._identity // .identity) | del(.identity) | ._schema=2 | ._b64_mode="raw"
+		' "$w/legacy-nodes" > "$w/local-old" 2>/dev/null &&
+			ux_local_unreferenced "$id" "$w/local-old" || return 1
+		if "$jq" -e '.type=="7"' "$w/local-old" >/dev/null; then
+			"$jq" -er '.tuic_json|select(type=="string")' "$w/local-old" > "$w/local-tuic" 2>/dev/null &&
+				rt_valid_json "$w/local-tuic" || return 1
+		fi
+	else
+		[ "$action" = localNode ] && [ "$id" -lt 999999999 ] &&
+			"$jq" -e --arg id "$id" 'length<512 and ((keys|map(tonumber)|max//0)+1|tostring)==$id' \
+				"$w/legacy-nodes" >/dev/null 2>&1 || return 1
+		printf '{}' > "$w/local-old" || return 1
+	fi
+	if [ "$action" = removeNode ]; then
+		enabled="$(rt_value ss_basic_enable)" && active="$(rt_value ssconf_basic_node)" || return 1
+		"$jq" -e --arg enabled "$enabled" --arg active "$active" --slurpfile req "$input" --slurpfile old "$w/local-old" '
+			$req[0].params as $p | length>1 and ($enabled=="0" or ($enabled=="1" and has($active))) and
+			(all(.[$p.id][]; .!="")) and $old[0]._identity==$p.identity and
+			($p.identity | if contains(":") then . else "local:"+ . end)==$p.uid
+		' "$w/legacy-nodes" >/dev/null 2>&1 && cp "$w/local-old" "$w/local-node" || return 1
+	else
+		ux_local_build && ux_local_unreferenced "$id" || return 1
+	fi
+	"$jq" -e --slurpfile old "$w/local-old" --slurpfile candidate "$w/local-node" --arg action "$action" '
+		def connection: if .type=="7" then .tuic_json|fromjson|.relay|[(.server|ascii_downcase),.uuid,.password]
+			else [.type,(.naive_server // .hy2_server // .anytls_server // .server|ascii_downcase),
+				(.naive_port // .hy2_port // .anytls_port // .port),(.naive_user // ""),
+				(.xray_uuid // .v2ray_uuid // .trojan_uuid // .naive_pass // .hy2_pass // .anytls_pass // .password)] end;
+		$candidate[0] as $c | ([$old[0]._identity,$c._identity]|map(select(.!=null))) as $ids |
+		($ids|map(if contains(":") then . else "local:"+ . end)) as $uids |
+		all(.[]|select(._id!=$c._id);
+			all((._identity,.identity,._dialer_proxy_identity); . as $ident | ($ids|index($ident))==null) and
+			all((._uid,.uid); . as $uid | ($uids|index($uid))==null) and
+			all((._identity,.identity)|select(.!=null); (if contains(":") then . else "local:"+ . end) as $uid |
+				($uids|index($uid))==null) and
+			._dialer_proxy!=$c._id and (._clash_dialer_proxy_raw // "")=="" and
+			(._dialer_proxy_unresolved // ""|IN("","0")) and
+			($action=="removeNode" or .type!=$c.type or connection!=($c|connection)))
+	' "$w/legacy-nodes" >/dev/null 2>&1 || return 1
+	if [ "$action" = removeNode ]; then
+		# Hide the entry first. Rollback restores the name last.
+		ux_stage "ssconf_basic_name_$id" '' || return 1
+		while IFS= read -r key; do
+			[ "$key" = "ssconf_basic_name_$id" ] || ux_stage "$key" '' || return 1
+		done < "$w/legacy-keys"
+	else
+		"$jq" -r --arg id "$id" --slurpfile nodes "$w/legacy-nodes" '
+			($nodes[0][$id] // {}) as $prior | ($prior | map_values("")) + . |
+			if ($prior.identity!=null) then .identity=._identity | del(._identity) else . end |
+			to_entries | sort_by(.key=="name")[] |
+			select((.key|startswith("_")|not) or (.key|IN("_identity","_identity_primary","_identity_secondary","_identity_ver"))) |
+			.key as $key | (if ($key|IN("server_ip","latency","ping")) then ""
+				elif ($key|IN("password","naive_pass","tuic_json")) then .value|@base64 else .value end) as $v |
+			select($v!="" or $prior[$key]!=null) |
+			if ($v|type!="string" or test("[[:cntrl:]]") or utf8bytelength>8192) then error("invalid legacy value")
+			else "ssconf_basic_"+$key+"_"+$id+"="+$v end
+		' "$w/local-node" > "$w/legacy-stage" 2>/dev/null || return 1
+		while IFS= read -r line; do
+			key="${line%%=*}"
+			ux_legacy_key "$key" && ux_stage "$key" "${line#*=}" || return 1
+		done < "$w/legacy-stage"
+	fi
+	ux_local_revisions
 }
 
 ux_local_prepare() {
 	local id="" before="" current="" order="" next="" item="" blob="" max=0
-	[ "$schema" = 2 ] || return 1
+	case "$schema" in 1|2) ;; *) return 1 ;; esac
 	"$jq" -e '.params|type=="object" and keys==["at","before","fields","id"] and
 		(.id|type=="string" and test("^[1-9][0-9]{0,8}\\z")) and
 		(.at|type=="string" and test("^[1-9][0-9]{12}\\z")) and
@@ -188,6 +329,7 @@ ux_local_prepare() {
 		"$input" >/dev/null 2>&1 || return 1
 	id="$("$jq" -er .params.id "$input")" || return 1
 	before="$("$jq" -er .params.before "$input")" || return 1
+	if [ "$schema" = 1 ]; then ux_legacy_prepare "$id" "$before"; return $?; fi
 	order="$(rt_value fss_node_order)" && next="$(rt_value fss_node_next_id)" || return 1
 	case "$order" in *[!0-9,]*) return 1 ;; esac
 	[ -z "$order" ] || printf '%s\n' "$order" | "$jq" -Re 'split(",")|length<=512 and length==(unique|length) and
@@ -246,7 +388,7 @@ ux_local_prepare() {
 # from the order, and both sides of every reference before staging anything.
 ux_local_remove_prepare() {
 	local id="" before="" current="" order="" next="" enabled="" active=""
-	[ "$schema" = 2 ] || return 1
+	case "$schema" in 1|2) ;; *) return 1 ;; esac
 	"$jq" -e '.params|type=="object" and keys==["before","id","identity","uid"] and
 		(.id|type=="string" and test("^[1-9][0-9]{0,8}\\z")) and
 		(.before|type=="string" and test("^[0-9a-f]{64}\\z")) and
@@ -254,6 +396,7 @@ ux_local_remove_prepare() {
 		"$input" >/dev/null 2>&1 || return 1
 	id="$("$jq" -er .params.id "$input")" || return 1
 	before="$("$jq" -er .params.before "$input")" || return 1
+	if [ "$schema" = 1 ]; then ux_legacy_prepare "$id" "$before"; return $?; fi
 	current="$(rt_value "fss_node_$id")" && [ -n "$current" ] && [ "$(rt_hash "$current")" = "$before" ] || return 1
 	order="$(rt_value fss_node_order)" &&
 		enabled="$(rt_value ss_basic_enable)" && active="$(rt_value fss_node_current)" || return 1

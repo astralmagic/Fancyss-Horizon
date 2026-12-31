@@ -2,6 +2,7 @@
 # #297. Sourced by the workspace transaction. Only cru owns the cron spool.
 # Keep the fixed command in sync with ssconfig.sh::set_ss_reboot_job.
 ux_schedule_read() {
+	if [ "${action:-}" = profile ]; then ux_profile_cron_read "$1"; return $?; fi
 	local jobs=""
 	jobs="$(cru l 2>/dev/null)" || return 1
 	if [ "${cron_job:-}" = sslatencyjob ]; then
@@ -244,6 +245,7 @@ ux_schedule_apply() {
 	local target="" expected="" current=""
 	[ "$action" = performance ] && return 0
 	case "$action:${cron_job:-ss_reboot}" in
+	profile:ssnodeprof_*) [ "$cron_job" = "ssnodeprof_$profile_id" ] || return 1 ;;
 	schedule:ss_reboot|subDefaults:ssnodeupdate|ruleSchedule:ssupdate) ;;
 	speedSchedule:sslatencyjob) [ "$1" = restore ] || ux_speed_idle || return 1 ;;
 	*) return 1 ;;

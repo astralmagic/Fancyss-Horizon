@@ -81,8 +81,7 @@ async function inspect(edition,schema,scene) {
         assert.equal(u.route(),page.hash);
         assert.doesNotMatch(doc.body.textContent,/当前安装缺少页面组件/);
         const records=catalog.filter(f=>f.p===page.hash && (!u.lite||!f.full));
-        const rescue=['help','update','profiles'];
-        if(schema===1) rescue.push('nodes','config','imports');
+        const rescue=['help','update'];
         if (!rescue.includes(page.hash)) assert.deepEqual(links(doc),[],page.hash+' depends on classic');
         if (['home','rules','status','diag'].includes(page.hash)) assert.doesNotMatch(doc.body.textContent,/独立系统代理|选择系统代理/);
         routes.push({hash:page.hash,title:page.title,records:records.length,links:links(doc)});

@@ -53,7 +53,7 @@ ux_validate() {
 				elif $a=="family" or $a=="subDefaults" or $a=="upstreams" then type=="object"
 				elif $a=="profile" then type=="object" and
 					(.id|type=="string" and test("^[A-Za-z0-9_]{1,32}\\z") and .!="ids" and (endswith("_state")|not)) and
-					(.op|IN("add","edit","remove"))
+					(.op|IN("add","edit","remove","sync"))
 				elif $a=="localNode" or $a=="removeNode" then type=="object" and (.id|type=="string" and test("^[1-9][0-9]{0,8}\\z"))
 				else false end)
 			end)
@@ -86,7 +86,25 @@ ux_projection() {
 			ux_acl_projection >> "$w/projection" || return 1
 		fi
 	fi
+	case "$schema:$action" in
+	1:localNode|1:removeNode) ux_legacy_projection "${1:-}" >> "$w/projection" || return 1 ;;
+	esac
 	rt_sha < "$w/projection"
+}
+
+ux_extra_node_key() {
+	case "$schema:$action" in
+	1:localNode|1:removeNode) ux_legacy_key "$1" ;;
+	2:localNode|2:removeNode) [ -n "$node_id" ] && [ "$1" = "fss_node_$node_id" ] ;;
+	2:profile)
+		[ "${profile_op:-}" = sync ] || return 1
+		case "$1" in
+		fss_node_order|fss_node_next_id|fss_node_catalog_ts|fss_node_config_ts) return 0 ;;
+		fss_node_[1-9]*) case "${1#fss_node_}" in *[!0-9]*) return 1 ;; esac; [ "${#1}" -le 18 ] ;;
+		*) return 1 ;;
+		esac ;;
+	*) return 1 ;;
+	esac
 }
 
 ux_stage() {
@@ -95,8 +113,7 @@ ux_stage() {
 	local k="$1" prior="" exists=false
 	case " $keys " in
 	*" $k "*) ;;
-	*) { [ "$action" = localNode ] || [ "$action" = removeNode ]; } &&
-		[ -n "$node_id" ] && [ "$k" = "fss_node_$node_id" ] || return 1 ;;
+	*) ux_extra_node_key "$k" || return 1 ;;
 	esac
 	prior="$(rt_value "$k")" || return 1
 	if [ -n "$prior" ] || fss4_br_dbus_key_exists "$k"; then exists=true; fi
@@ -161,8 +178,6 @@ ux_configure() {
 		ux_schedule_prepare
 		return $? ;;
 	localNode|removeNode)
-		[ "$schema" = 2 ] || return 1
-		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_local_node.sh" || return 1
 		if [ "$action" = removeNode ]; then ux_local_remove_prepare; return $?; fi
 		ux_local_prepare
 		return $? ;;
@@ -277,7 +292,8 @@ ux_receipt() {
 		'{requestId:$requestId,state:$state,owner:$owner,digest:$digest,journal:$journal,action:$action,schema:($schema|tonumber),savedHash:$savedHash} +
 		(if $action=="localNode" then {nodeId:$nodeId,nodeHash:$nodeHash}
 		 elif $action=="removeNode" then {nodeId:$nodeId}
-		 elif $action=="profile" then {profileId:$profileId} else {} end)' \
+		 elif $action=="profile" then {profileId:$profileId} + (if $nodeHash!="" then {nodeHash:$nodeHash} else {} end)
+		 else {} end)' \
 		> "$w/result" && fss4_br_atomic_copy_json "${2:-$task}" "$w/result"
 }
 ux_reply() {
@@ -292,7 +308,8 @@ ux_reply() {
 		if $orphan then .state="protected" else . end |
 		{v:1,method:$m,kind:"response",data:({requestId,state,action,schema,savedHash} +
 			(if .action=="localNode" then {nodeId,nodeHash} elif .action=="removeNode" then {nodeId}
-			elif .action=="profile" then {profileId} else {} end))}
+			elif .action=="profile" then {profileId} + (if .nodeHash then {nodeHash} else {} end)
+			else {} end))}
 	' "$task" || ux_fault UNKNOWN
 }
 
@@ -375,10 +392,10 @@ ux_service() {
 # environment and exactly one validated key. No node bytes in process arguments.
 # Unsupported firmware must fail readback, never retry via dbus set.
 ux_write() {
-	if { { [ "$action" = localNode ] || [ "$action" = removeNode ]; } && [ "$1" = "fss_node_$node_id" ]; } ||
+	if ux_extra_node_key "$1" ||
 		{ [ "$action" = profile ] && { [ "$1" = "ss_subprof_$profile_id" ] || [ "$1" = "ss_subprof_${profile_id}_state" ]; }; }; then
 		if [ -z "$2" ] && [ "${3:-}" != restore ] &&
-			{ [ "$action" = removeNode ] || [ "${profile_op:-}" = remove ]; }; then
+			{ [ "$action" = removeNode ] || [ "${profile_op:-}" = remove ] || [ "$schema:$action" = 1:localNode ]; }; then
 			dbus remove "$1" >/dev/null 2>&1 && ! fss4_br_dbus_key_exists "$1"
 			return $?
 		fi
@@ -424,6 +441,18 @@ ux_restore() {
 	[ "$reload" = no ] || ux_service restore || return 1
 	[ "$(ux_projection)" = "$base" ] && ux_schema
 }
+# Profile metadata alone cannot attest a multi-row sync. Verify all staged
+# node fields against one fresh snapshot and bind the receipt to that list.
+ux_sync_readback() {
+	dbus list fss_node_ > "$w/sync-live" 2>/dev/null &&
+		"$jq" -Rnej --slurpfile image "$w/image" '
+			[inputs|select(test("^fss_node_([1-9][0-9]*|order|next_id|catalog_ts|config_ts)="))
+			  | index("=") as $i | {key:.[:$i], value:.[($i+1):]}] |
+			select(length==(unique_by(.key)|length)) | from_entries as $live |
+			select(all($image[0][]|select(.key|startswith("fss_node_")); .after==$live[.key])) |
+			$live | to_entries | sort_by(.key) | map(.key+"="+.value+"\n") | join("")
+		' "$w/sync-live" > "$w/sync-proof" && node_hash="$(rt_sha < "$w/sync-proof")" && [ -n "$node_hash" ]
+}
 ux_apply() {
 	local key="" state=protected
 	[ -f "$w/old-devices" ] || : > "$w/old-devices" || ux_fault DURABILITY_UNAVAILABLE
@@ -449,10 +478,11 @@ ux_apply() {
 	}
 	trap '' HUP PIPE
 	if ux_apply_fields && saved="$(ux_projection)" && [ -n "$saved" ] &&
-		{ [ "$action" != localNode ] || { [ -n "$node_hash" ] && [ "$(rt_hash "$(rt_value "fss_node_$node_id")")" = "$node_hash" ]; }; } &&
-		{ [ "$action" != removeNode ] || ! fss4_br_dbus_key_exists "fss_node_$node_id"; } &&
+		{ [ "$schema:$action" != 2:localNode ] || { [ -n "$node_hash" ] && [ "$(rt_hash "$(rt_value "fss_node_$node_id")")" = "$node_hash" ]; }; } &&
+		{ [ "$schema:$action" != 2:removeNode ] || ! fss4_br_dbus_key_exists "fss_node_$node_id"; } &&
 		{ [ -z "$cron_job" ] || ux_schedule_apply apply; } &&
 		{ [ "$reload" = no ] || ux_service apply; } &&
+		{ [ "$profile_op" != sync ] || ux_sync_readback; } &&
 		ux_schema && [ "$(ux_projection)" = "$saved" ]; then
 		state=saved
 		[ "$reload" = no ] || state=applied
@@ -496,7 +526,7 @@ ux_recovery_load() {
 			.state|select(IN("running","protected","saved","applied","restored"))' "$task")" || return 1
 	fi
 	# Never clear another writer's protection or reconcile it as our own.
-	for file in "$txn/retarget.active" "$txn/inflight.json"; do
+	for file in "$txn/retarget.active" "$txn/rule-update.active" "$txn/inflight.json"; do
 		[ ! -e "$file" ] && [ ! -L "$file" ] || return 1
 	done
 	[ ! -L "$guard" ] || return 1
@@ -540,8 +570,7 @@ ux_recovery_check() {
 		*" $key "*) ;;
 		*) case "$action:$key" in
 			device:ss_acl_*) ;;
-			localNode:fss_node_"$node_id"|removeNode:fss_node_"$node_id") ;;
-			*) return 1 ;;
+			*) ux_extra_node_key "$key" || return 1 ;;
 			esac ;;
 		esac
 		now="$(rt_value "$key")" && printf '%s' "$now" > "$w/current" &&
@@ -660,7 +689,11 @@ fss4_workspace() (
 	checks) keys="ss_basic_status_mode ss_basic_interval ss_failover_s5 ss_basic_furl ss_basic_curl" ;;
 	schedule) keys="ss_reboot_check ss_basic_week ss_basic_day ss_basic_inter_min ss_basic_inter_hour ss_basic_inter_day ss_basic_inter_pre ss_basic_custom ss_basic_time_hour ss_basic_time_min ss_basic_enable" ;;
 	performance) keys="ss_basic_mcore ss_basic_tfo ss_basic_shunt_hot_reload ss_basic_xray_node_hot_switch ss_basic_nonetcheck ss_basic_nochnipcheck ss_basic_nofrnipcheck ss_basic_noruncheck ss_basic_mode ss_basic_shunt_unified" ;;
-	localNode|removeNode) keys="fss_node_order fss_node_next_id fss_node_catalog_ts fss_node_config_ts"; node_id="$("$jq" -er .params.id "$input")" || ux_fault INVALID_REQUEST ;;
+	localNode|removeNode)
+		. "$FSS4_BR_SCRIPT_DIR/ss_fss4_local_node.sh" || ux_fault TOOL_UNAVAILABLE
+		keys="fss_node_catalog_ts fss_node_config_ts"
+		[ "$schema" != 2 ] || keys="fss_node_order fss_node_next_id $keys"
+		node_id="$("$jq" -er .params.id "$input")" || ux_fault INVALID_REQUEST ;;
 	*)
 		keys="ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_shunt_ingress_mode ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_shunt_default_dialer_node ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node"
 		[ "$schema" != 2 ] || keys="$keys fss_node_current fss_node_current_identity fss_node_order"
@@ -690,11 +723,19 @@ fss4_workspace() (
 	fingerprint="$({ printf '%s\n' "$tok_hash $boot_id $digest $edition" "$old_routes" "$old_owner"; cat "$w/changes" "$w/schedule.before"; printf '\n'; cat "$w/schedule.after"; } | rt_sha)" || ux_fault TOOL_UNAVAILABLE
 	now="$(fss4_br_now_epoch)" || ux_fault TOOL_UNAVAILABLE
 	plan="$txn/recovery/workspace.plan"
+	[ "${ux_local_cron:-}" != 1 ] || plan="$FSS4_BR_WORK/cron.plan"
 	if [ "$method" = workspace.preview ]; then
+		if [ "$action:$profile_op" = profile:sync ]; then
+			"$jq" -es 'length==1 and (.[0] | keys==["added","kept","removed","updated"] and
+				all(.[];type=="number" and .>=0 and .==floor) and .removed==0)' "$w/sync-summary" >/dev/null || ux_fault INVALID_REQUEST
+		else
+			printf 'null\n' > "$w/sync-summary" || ux_fault DURABILITY_UNAVAILABLE
+		fi
 		"$jq" -cn --arg hash "$fingerprint" --argjson at "$now" --arg id "$rid" '{hash:$hash,at:$at,requestId:$id}' > "$w/plan" &&
 			fss4_br_atomic_copy_json "$plan" "$w/plan" || ux_fault DURABILITY_UNAVAILABLE
-		"$jq" -cn --arg id "$rid" --arg action "$action" \
-			'{v:1,method:"workspace.preview",kind:"response",data:{requestId:$id,action:$action,state:"ready",writes:0}}'
+		"$jq" -cn --arg id "$rid" --arg action "$action" --slurpfile summary "$w/sync-summary" \
+			'{v:1,method:"workspace.preview",kind:"response",data:({requestId:$id,action:$action,state:"ready",writes:0}+
+				(if $summary[0]==null then {} else {summary:$summary[0]} end))}'
 		exit 0
 	fi
 	[ -f "$plan" ] && [ ! -L "$plan" ] && cp "$plan" "$w/plan" &&

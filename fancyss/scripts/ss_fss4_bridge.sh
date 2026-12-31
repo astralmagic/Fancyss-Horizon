@@ -768,6 +768,7 @@ fss4_br_dbus_set_dns_plan() {
 
 fss4_br_guard_state() {
 	[ ! -e "$1/workspace.active" ] && [ ! -L "$1/workspace.active" ] || { echo unknown; return 0; }
+	[ ! -e "$1/rule-update.active" ] && [ ! -L "$1/rule-update.active" ] || { echo unknown; return 0; }
 	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || { echo unknown; return 0; }
 	local txn="$1" st=""
 	if [ ! -e "${txn}/guard.json" ] && [ ! -L "${txn}/guard.json" ]; then
@@ -785,6 +786,7 @@ fss4_br_guard_state() {
 
 fss4_br_guard_blocks() {
 	[ ! -e "$1/workspace.active" ] && [ ! -L "$1/workspace.active" ] || return 0
+	[ ! -e "$1/rule-update.active" ] && [ ! -L "$1/rule-update.active" ] || return 0
 	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || return 0
 	local txn="$1"
 	[ -e "${txn}/guard.json" ] || [ -L "${txn}/guard.json" ]
@@ -4133,6 +4135,7 @@ fss4_br_rpc() (
 	case "${method}" in
 		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query|workspace.preview|workspace.confirm|workspace.query|workspace.recover) ;;
 		speed.start|speed.query|speed.stop|speed.clear) ;;
+		tunnel.check|ruleUpdate.preview|ruleUpdate.confirm|ruleUpdate.query) ;;
 		*)
 			fss4_br_emit_rpc_frame "$(fss4_br_static_fault "change.preview" "INVALID_REQUEST" "method" "repair")"
 			return 0
@@ -4251,6 +4254,27 @@ fss4_br_rpc() (
 
 	local resp_out="${FSS4_BR_WORK}/rpc_resp.json"
 	case "${method}" in
+		tunnel.check)
+			# HTTP authentication above is still mandatory. Confirm that the
+			# forwarded socket ends on this router's loopback, without a write.
+			local loopback=false
+			case "${REMOTE_ADDR:-}" in
+			127.0.0.1|::ffff:127.0.0.1)
+				[ "${HTTP_ORIGIN:-}" = http://127.0.0.1:18080 ] && loopback=true ;;
+			esac
+			"${FSS4_BR_JQ}" -ce --argjson localPeer "$loopback" '
+				select(keys==["data","kind","method","v"] and .v==1 and .kind=="request" and
+					(.data|keys==["requestId"]) and (.data.requestId|type=="string" and test("^[a-zA-Z0-9_.:-]{1,96}\\z"))) |
+				{v:1,method:.method,kind:"response",data:{requestId:.data.requestId,loopback:$localPeer,writes:0}}
+			' "${FSS4_BR_WORK}/env.raw" > "$resp_out" 2>/dev/null ||
+				fss4_br_static_fault "$method" INVALID_REQUEST tunnel repair > "$resp_out"
+			;;
+		ruleUpdate.preview|ruleUpdate.confirm|ruleUpdate.query)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" && . "$FSS4_BR_SCRIPT_DIR/ss_fss4_workspace.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_rule_update.sh" && fss4_rule_update ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN ruleUpdate query null "" "" "" > "$resp_out"
+			fi
+			;;
 		dns.sample)
 			if ! (
 				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_runtime.sh" &&

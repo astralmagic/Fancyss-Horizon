@@ -71,7 +71,7 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     assert.match(doc.body.textContent,/命中 1\/2/);
     click('列表');click('SS-08 · 查看用途');
     assert.match(doc.body.textContent,/节点详情/);
-    assert.equal(!!doc.querySelector('.ux-dialog a.ux-compat'),schema===1);
+    assert.equal(doc.querySelector('.ux-dialog a.ux-compat'),null);
     if (schema===2) assert.match(doc.body.textContent,/由订阅管理/);
     click('取消');assert.equal(u.items().length,0);
     assert.match(doc.body.textContent,/命中 1\/2/);
@@ -109,7 +109,7 @@ for (const schema of [1,2]) for (const lite of [false,true]) {
     assert.equal(requests.length,1);
     requests[0].success({result:[{ss_subprof_p1:b64({name:'Source',enabled:false,url:'https://example.invalid/token'})}]});
     assert.match(doc.body.textContent,/Source/);
-    assert.ok(doc.querySelector('a.ux-compat'));
+    assert.equal(doc.querySelector('a.ux-compat'),null);
     // Profiles stay cached across route switches; manual refresh triggers a new GET with race protection.
     u.go('nodes');u.go('profiles');
     assert.equal(requests.length,1,'profiles cache should survive route switch');
