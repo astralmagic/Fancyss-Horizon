@@ -102,6 +102,7 @@
         }
         function manualRules() {
             if (ruleBusy || !S.ruleUpdate) return;
+            if (S.maintenancePending()) return u.toast('请先核对维护任务。');
             if (ruleId) return checkRuleReceipt(ruleId,'query',{requestId:ruleId});
             if (!w.crypto || !w.crypto.getRandomValues) return u.toast('当前浏览器不能创建安全任务。');
             var bytes=new Uint8Array(16), cancelled=false, sent=false;
@@ -149,6 +150,218 @@
             } else add(kind + '_numbers', kind === 'gfwlist' ? w.gfwl : w.cdnn, ' 条域名');
             return parts.length ? parts.join(' · ') : '暂无统计';
         }
+        // Only task identifiers survive a page reload. A missing or malformed
+        // confirmation reply can lead to a query, never another installation.
+        var pendingRepair=null, repairBusy=false, repairNotice={}, repairKey='fss4.maintenance.task.v1';
+        try {
+            var priorRepair=w.sessionStorage.getItem(repairKey);
+            if (/^(RS|XR)_[0-9a-f]{32}$/.test(priorRepair)) pendingRepair=priorRepair;
+        } catch (ignore) {}
+        S.maintenancePending=function(){return !!(pendingRepair || repairBusy);};
+        function repairPage(id) {return id.slice(0,3)==='RS_'?'backup':'update';}
+        function repairMethod(id) {return repairPage(id)==='backup'?'restore':'coreUpdate';}
+        function rememberRepair(id) {
+            pendingRepair=id;
+            try {
+                if (id) w.sessionStorage.setItem(repairKey,id);
+                else w.sessionStorage.removeItem(repairKey);
+            } catch (ignore) {}
+        }
+        function repairError(code) {
+            var reasons={
+                SERVICE_ACTIVE:'请先停用插件，再重新检查。',INCOMPATIBLE:'恢复点与本机、节点或计划不匹配。',
+                NO_CHANGES:'设置没有变化。',NETWORK_UNVERIFIED:'未能核验管理连接或 DNS。',
+                CORE_MISSING:'未找到可回退的本机核心。',VERIFY_FAILED:'核心校验失败，未替换。',CORRUPT:'恢复点已损坏。',
+                NOT_FOUND:'未找到记录。',PENDING:'尚未收到回执，请稍后查询。',PROTECTED:'写入已受保护，请核对原任务。',
+                DOWNLOAD_FAILED:'下载未完成，请稍后重新检查。',DURABILITY_UNAVAILABLE:'空间不足或无法保存恢复点。',
+                REPLAN:'预检过期或配置已变化，请重新检查。',TOOL_UNAVAILABLE:'当前设备缺少所需组件。',
+                BUSY:'设备正忙，请稍后再试。'
+            };
+            return Object.prototype.hasOwnProperty.call(reasons,code)?reasons[code]:'无法核验，请检查管理连接。';
+        }
+        function repairRequest(id,op,data) {
+            return Promise.resolve().then(function(){return S[repairMethod(id)](op,data);});
+        }
+        function repairRefresh(page) {if (u.route()===page) u.render();}
+        function repairReceipt(id,op,digest) {
+            if (pendingRepair!==id || repairBusy) return;
+            var page=repairPage(id), restore=page==='backup', payload={requestId:id};
+            if (op==='confirm') payload.digest=digest;
+            repairBusy=true;
+            repairNotice[page]={text:op==='query'?'正在核对任务…':op==='recover'?'正在回退…':restore?'正在还原本机设置…':'正在替换核心…'};
+            repairRefresh(page);
+            function report(message,protectedTask,terminal) {
+                repairBusy=false;
+                if (terminal) rememberRepair(null);
+                repairNotice[page]={text:message,protectedTask:protectedTask};
+                repairRefresh(page);
+            }
+            function lost() {
+                if (id!==pendingRepair) return;
+                if (op!=='query') {repairBusy=false;return repairReceipt(id,'query');}
+                report('未能核对结果，请查询原任务。');
+            }
+            return repairRequest(id,op,payload).then(function(r){
+                if (id!==pendingRepair) return;
+                if (r && r.error) {
+                    if (op==='recover' || (op==='confirm' && r.error==='CONFLICT')) return lost();
+                    // The transport only exposes an error code for zero-write faults.
+                    return report(repairError(r.error),false,op==='confirm' || r.error==='NOT_FOUND');
+                }
+                if (!r || r.requestId!==id) return lost();
+                if (r.state==='running') return report('任务仍在执行，请稍后查询。');
+                if (r.state==='protected') return report('未能完成核验，已暂停写入。',true);
+                if (r.state==='restored') report('本次操作已回退。',false,true);
+                else if (r.state===(restore?'saved':'updated')) {
+                    report(restore?'已还原设置，插件保持停用。':'已核验新核心文件和版本，尚未启动。',false,true);
+                } else return lost();
+                if (restore) {pointInfo=null;pointMessage='';}
+                if (S.maintenanceReadback) S.maintenanceReadback();
+            },lost);
+        }
+        function repairConflict() {
+            if (u.items().length) return '请先处理未提交的更改。';
+            if (ruleId || ruleBusy || pointId || pointBusy || (S.maintenanceBlocked && S.maintenanceBlocked()))
+                return '请先核对当前任务并同步配置。';
+            return '';
+        }
+        function repairStatus(page) {
+            var msg=repairNotice[page], id=pendingRepair;
+            if (id && repairPage(id)!==page)
+                return u.link('核对上次维护任务',repairPage(id));
+            function recover() {
+                if (repairBusy || id!==pendingRepair) return;
+                if (u.items().length) return u.toast('请先处理未提交的更改。');
+                u.modal('回退未完成的任务',stack(line('原任务',id),
+                    u.note(page==='backup'?'将核对并恢复本次还原前的设置。':'将核对并恢复更新前的核心。','warn')),
+                    [u.cancel(),btn('确认回退',function(){
+                        if (repairBusy || id!==pendingRepair || u.items().length) return;
+                        u.close();repairReceipt(id,'recover');
+                    },'primary')]);
+            }
+            return stack(msg?u.note(msg.text,msg.protectedTask?'warn':undefined):null,
+                id?u.tools(btn('查询维护任务',function(){repairReceipt(id,'query');},'ghost sm',{disabled:repairBusy}),
+                    msg && msg.protectedTask?btn('回退本次变更',recover,'ghost sm',{disabled:repairBusy}):null):null);
+        }
+        function repairSummary(s,slot) {
+            if (!s || typeof s!=='object') return null;
+            function count(n){return typeof n==='number' && n>=0 && n<=100000 && n===Math.floor(n);}
+            if (!slot) {
+                if (!/^hnd(_v8)?$/.test(s.arch) || !/^\d+\.\d+\.\d+$/.test(s.version) ||
+                    !/^\d+\.\d+\.\d+$/.test(s.current) || !(s.bytes>0 && s.bytes<=268435456 && Math.floor(s.bytes)===s.bytes)) return null;
+                return stack(line('核心版本',s.current+' → '+s.version),line('架构',s.arch),
+                    line('文件大小',(s.bytes/1048576).toFixed(1)+' MB'),u.note('保留旧核心用于回退。插件保持停用。'));
+            }
+            if (s.slot!==slot || !count(s.changed) || !s.changed || !count(s.nodes) || !count(s.fields) ||
+                !s.counts || typeof s.created!=='number' || !(s.created>0 && s.created<1e10)) return null;
+            var labels={preferences:'显示偏好',checks:'检测',performance:'性能',devices:'设备',lists:'名单'};
+            var items=[], total=0;
+            if (!Object.keys(labels).every(function(k){
+                var n=s.counts[k];
+                if (!count(n)) return false;
+                if (n) items.push(line(labels[k],n+' 项'));
+                total+=n;return true;
+            }) || total!==s.changed) return null;
+            return stack(line(slot==='latest'?'最近一份':'上一份',new Date(s.created*1000).toLocaleString()),
+                items,u.note('仅还原以上设置。节点、出口和定时计划保持不变。','warn'));
+        }
+        function repairPreview(slot) {
+            if (S.maintenancePending()) return;
+            var conflict=repairConflict();
+            if (conflict) return u.toast(conflict);
+            var page=slot?'backup':'update', title=slot?'还原本机设置':'更新 Xray';
+            if (!w.crypto || !w.crypto.getRandomValues) return u.toast('无法生成安全任务号。');
+            var bytes=new Uint8Array(16), cancelled=false, sent=false;
+            w.crypto.getRandomValues(bytes);
+            var id=(slot?'RS_':'XR_')+Array.prototype.map.call(bytes,function(b){return ('0'+b.toString(16)).slice(-2);}).join('');
+            var data={requestId:id};
+            if (slot) data.slot=slot;
+            function fresh(){return !cancelled && !sent && page===u.route() && !pendingRepair;}
+            function cancel(){cancelled=true;repairBusy=false;}
+            function failed(code){
+                if (!fresh()) return;
+                repairBusy=false;
+                u.modal(title,u.note(repairError(code),'warn'),[u.cancel(),
+                    code==='SERVICE_ACTIVE' && S.openPower && String(u.saved('ss_basic_enable',''))==='1'?
+                        btn('管理启停',function(){u.close();S.openPower();},'primary'):null]);
+            }
+            repairBusy=true;
+            u.modal(title,u.note(slot?'正在核对本机恢复点…':'正在核对版本和下载文件…'),[u.cancel()],cancel);
+            return repairRequest(id,'preview',data).then(function(r){
+                if (!fresh()) return;
+                if (!r || r.error || r.requestId!==id || r.writes!==0) return failed(r && r.error);
+                if (!slot && r.state==='current') {
+                    repairBusy=false;
+                    return u.modal(title,u.note('本机已是相同或更高版本。'),[u.cancel()]);
+                }
+                var summary=repairSummary(r.summary,slot);
+                if (!summary || r.state!=='ready' || !/^[0-9a-f]{64}$/.test(r.digest)) return failed();
+                u.modal(title,box(summary),[u.cancel(),btn(slot?'确认还原设置':'确认替换核心',function(){
+                    if (!fresh()) return;
+                    var conflict=repairConflict();
+                    if (conflict){cancel();u.close();return u.toast(conflict);}
+                    sent=true;repairBusy=false;u.close();rememberRepair(id);repairReceipt(id,'confirm',r.digest);
+                },'primary')],cancel);
+            },function(){failed();});
+        }
+        // Only the standalone HND Full channel has an SSH launcher. Never
+        // call the legacy LTS updater, or take a command or a URL from JSON.
+        function checkBeta() {
+            var local=/^4\.0\.0-dev\.([1-9]\d{0,6})$/.exec(savedVal('ss_basic_version_local',''));
+            if (!local || w.PKG_ARCH!=='hnd' || w.PKG_TYPE!=='full') return u.toast('当前包不适用 HND Full 独立 Beta。');
+            if (!w.fetch || !w.AbortController) return u.toast('当前浏览器无法检查独立 Beta。');
+            var repo='astralmagic/Fancyss-Horizon', progress=muted('正在检查 GitHub 预发布版本…');
+            var ctl=new w.AbortController(), timer, done=false;
+            function stop() {done=true;w.clearTimeout(timer);ctl.abort();}
+            function finish(content) {
+                if (done) return;
+                stop();
+                if (u.route()==='update' && w.document.body.contains(progress))
+                    u.modal('独立 Beta',content,[btn('关闭',u.close,'ghost')]);
+            }
+            function unavailable() {finish(muted('无法核验发布信息，请稍后重试。'));}
+            function release(rows) {
+                if (!Array.isArray(rows) || rows.length>100) return unavailable();
+                var builds=[];
+                rows.forEach(function(r){
+                    var tag=r && r.tag_name, m=typeof tag==='string' && /^beta-4\.0\.0-dev\.([1-9]\d{0,6})-hnd-full-[a-z0-9]{1,20}$/.exec(tag);
+                    if (m && r.prerelease===true && r.draft===false) builds.push({n:Number(m[1]),tag:tag,assets:r.assets});
+                });
+                builds.sort(function(a,b){return b.n-a.n;});
+                var top=builds[0];
+                if (!top || (builds[1] && top.n===builds[1].n) || !Array.isArray(top.assets)) return unavailable();
+                var base='https://github.com/'+repo+'/releases/download/'+top.tag+'/';
+                function asset(name) {
+                    var list=top.assets.filter(function(a){return a && a.name===name;});
+                    var a=list[0];
+                    if (list.length!==1 || a.state!=='uploaded' || !Number.isSafeInteger(a.size) || a.size<1 ||
+                        a.browser_download_url!==base+name || typeof a.digest!=='string' || !/^sha256:[a-f0-9]{64}$/.test(a.digest)) return null;
+                    return {name:name,hash:a.digest.slice(7)};
+                }
+                var pkg=asset('fancyss_hnd_full.tar.gz'), launcher=asset('upgrade-hnd-full.sh');
+                if (!pkg || !launcher || w.PKG_ARCH!=='hnd' || w.PKG_TYPE!=='full' ||
+                    savedVal('ss_basic_version_local','')!==local[0]) return unavailable();
+                if (top.n<=Number(local[1])) return finish(muted('未发现更新的 HND Full 独立 Beta。'));
+                function link(label,a) {
+                    return el('a',{class:'link sm',href:base+a.name,target:'_blank',rel:'noopener noreferrer'},label+' ↗');
+                }
+                var verify=[launcher,pkg].map(function(a){return a.hash+'  '+a.name;}).join('\n');
+                finish(stack(line('HND Full',local[0]+' → 4.0.0-dev.'+top.n),
+                    row(link('安装包',pkg),link('升级脚本',launcher),link('升级说明',{name:'README.md'})),
+                    muted('先核对升级说明。将两份文件放入同一私有目录，在该目录通过 SSH 预检。'),
+                    el('pre',{class:'ux-beta-check'},"printf '%s\\n' '"+verify+"' | sha256sum -c - &&\n"+
+                        '/bin/sh ./upgrade-hnd-full.sh check "$PWD/fancyss_hnd_full.tar.gz"')));
+            }
+            u.modal('独立 Beta',progress,[u.cancel()],stop);
+            timer=w.setTimeout(unavailable,15000);
+            return Promise.resolve().then(function(){
+                if (!done) return w.fetch('https://api.github.com/repos/'+repo+'/releases?per_page=100',
+                    {credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:ctl.signal});
+            }).then(function(r){
+                if (!r || !r.ok) throw new Error('unavailable');
+                return r.json();
+            }).then(release).catch(unavailable);
+        }
         function update() {
             var arch = safeVersion(w.PKG_ARCH || u.saved('ss_basic_pkg_arch', ''));
             var schedule = {}, bundled = Array.isArray(w.SHUNT_PRESET_MANIFEST) ? w.SHUNT_PRESET_MANIFEST : [];
@@ -157,7 +370,9 @@
             function software(name, key, source, url, field, title) {
                 var version = safeVersion(u.saved(key, ''));
                 return stack(row(el('b', {}, name + ' · ' + version),
-                    u.compat('update', field, title, 'ghost sm')),
+                    field==='xray_binary_update'?btn(title,function(){repairPreview();},'ghost sm',
+                        Object.assign(fieldId(field),{disabled:!S.coreUpdate || S.maintenancePending()})):
+                        btn(title,checkBeta,'ghost sm',Object.assign(fieldId(field),{title:'从 GitHub 检查独立 Beta，仅支持 SSH 升级'}))),
                 row(muted(source + (arch === '未读取' ? '' : ' · ' + arch)),
                     el('a', {class: 'link sm', href: url, target: '_blank', rel: 'noopener noreferrer'}, '变更记录 ↗')));
             }
@@ -184,9 +399,10 @@
             }
             return stack(u.top('版本与规则'),
                 box(stack(software('Fancyss Horizon', 'ss_basic_version_local', '本机插件',
-                    'https://github.com/astralmagic/Fancyss-Horizon/blob/next/4.0/Changelog.txt', 'update_ss()', '更新插件'),
+                    'https://github.com/astralmagic/Fancyss-Horizon/blob/next/4.0/Changelog.txt', 'update_ss()', '检查独立 Beta'),
                 software('Xray', 'ss_basic_xray_version', '本机核心',
-                    'https://github.com/XTLS/Xray-core/releases', 'xray_binary_update', '更新 Xray'))),
+                    'https://github.com/XTLS/Xray-core/releases', 'xray_binary_update', '更新 Xray'),
+                repairStatus('update'))),
                 heading('规则数据'),
                 box(resources.map(function (r) {
                     return line(r[1], ruleInfo(r[0]));
@@ -645,6 +861,7 @@
         }
         function createPoint() {
             if (pointBusy || pointId || !S.checkpoint) return;
+            if (S.maintenancePending()) return u.toast('请先核对维护任务。');
             if (!w.crypto || !w.crypto.getRandomValues) return u.toast('当前浏览器不能创建安全任务。');
             var bytes=new Uint8Array(16), ticket=++serial, sent=false;
             w.crypto.getRandomValues(bytes);
@@ -682,12 +899,16 @@
         function backup() {
             return stack(u.top('备份与恢复', '', taskLink()),
                 heading('本机恢复点'), checkpointPanel(),
+                box(stack(heading('还原本机设置'),u.tools(
+                    btn('还原最近一份',function(){repairPreview('latest');},'ghost',{disabled:!S.restore || S.maintenancePending()}),
+                    btn('还原上一份',function(){repairPreview('previous');},'ghost',{disabled:!S.restore || S.maintenancePending()})),
+                    repairStatus('backup'))),
                 heading('导出已保存配置'), box(stack(u.tools(exportTypes.map(function (item) {
                     var field = 'download_route_file(' + item[2] + ')';
                     return btn(item[1], function () { exportArchive(item[0]); }, item[0] === 'json' ? 'primary' : 'ghost', fieldId(field));
                 })), muted('包含节点、订阅、访问控制和插件设置。'))),
                 heading('恢复预检'), localFilePanel(),
-                muted('恢复、清空与打包暂未开放。'));
+                muted('外部文件仅支持预检。'));
         }
 
         u.state.editCron = editCron;

@@ -992,7 +992,7 @@
 			var speed=scope==='speed', last=speed && action==='query' && payload && payload.requestId==='';
 			var methods=speed ? ['start','query','stop','clear'] : ['preview','confirm','query'];
 			if (scope==='tunnel') methods=['check'];
-			if (scope==='workspace' && action==='recover' && isObj(payload) && Object.keys(payload).length===1)
+			if ((scope==='workspace' || scope==='restore' || scope==='coreUpdate') && action==='recover' && isObj(payload) && Object.keys(payload).length===1)
 				methods.push('recover');
 			if (methods.indexOf(action)<0 || !isObj(payload) || (!last && !isId(payload.requestId)))
 				return Promise.reject(new Error('INVALID_REQUEST'));
@@ -1022,7 +1022,7 @@
 					return r.data;
 				});
 			}
-			return action==='confirm' && scope!=='ruleUpdate' && scope!=='checkpoint' ? Promise.resolve().then(function(){return send(lastProbe);}) : probe().then(send);
+			return action==='confirm' && (scope==='workspace' || scope==='shunt') ? Promise.resolve().then(function(){return send(lastProbe);}) : probe().then(send);
 		}
 
 		function saveFailover(payload, callOpts) {
@@ -1344,6 +1344,8 @@
 			retarget: function(action,payload){return scopedAction('shunt',action,payload);},
 			nativeAction: function(action,payload){return scopedAction('workspace',action,payload);},
 			tunnelCheck: function(requestId){return scopedAction('tunnel','check',{requestId:requestId});},
+			restore: function(action,payload){return scopedAction('restore',action,payload);},
+			coreUpdate: function(action,payload){return scopedAction('coreUpdate',action,payload);},
 			checkpoint: function(action,payload){return scopedAction('checkpoint',action,payload);},
 			ruleUpdate: function(action,payload){return scopedAction('ruleUpdate',action,payload);},
 			speed: function(action,payload){return scopedAction('speed',action,payload);},

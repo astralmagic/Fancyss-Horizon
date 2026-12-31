@@ -444,6 +444,81 @@
             if (!u.state.nativeAction) return u.modal('设备未就绪', u.note('无法连接配置服务，请刷新后重试。'), [u.cancel()]);
             return u.state.nativeAction(data);
         }
+        // A reciprocal swap is another independent action. Keep only a label
+        // hint after a verified receipt, never a grant or reusable speed result.
+        var previousSwap = null, checkNumber = 0;
+        function simpleNode(m, n) {
+            if (!n || m.nodes.filter(function (x) { return x.uid === n.uid; }).length !== 1) return false;
+            var doc;
+            try { doc = JSON.parse(S.base64DecodeUtf8(u.fss()['fss_node_' + n.id])); } catch (ignore) { return false; }
+            return doc && /^[03458]$/.test(str(doc.type)) &&
+                ['_dialer_proxy','_dialer_proxy_identity','_clash_dialer_proxy_raw','ss_obfs','v2ray_use_json','xray_use_json']
+                    .every(function (key) { return /^(0|)$/.test(str(doc[key])); });
+        }
+        function switchPlan(backup) {
+            var m = snapshot(true), split = m.mode === '7', fss = u.fss(), db = u.db();
+            if (str(fss.fss_data_schema) !== '2' || str(db.ss_basic_enable) !== '1' || m.entry6 ||
+                !/^[12357]$/.test(m.mode) || (split && (!m.unified || m.system.id === 'DIRECT' ||
+                    m.fallback.front.id || m.fallback.front.identity))) return null;
+            var selected = choose(m,backup.id), before = nodeIdentity(m,m.system), target = nodeIdentity(m,selected);
+            if (!simpleNode(m,before) || !simpleNode(m,target) || before.uid === target.uid || before.id === target.id ||
+                str(split ? db.ss_basic_shunt_default_node : fss.fss_node_current) !== before.id ||
+                (split ? db.ss_basic_shunt_default_node_identity : fss.fss_node_current_identity) !== before.identity ||
+                str(fss.fss_node_failover_backup) !== target.id || fss.fss_node_failover_identity !== target.uid ||
+                target.uid !== backup.uid || exitError(m,split,m.system,ref('')) || exitError(m,split,selected,ref(''))) return null;
+            return {before:before,target:target,label:exitLabel(m),from:nodeName(m,m.system),to:nodeName(m,selected),
+                base:editorBase(m),split:split};
+        }
+        function speedRow(result, n) {
+            var age = Math.floor(Date.now()/1000) - (result && result.at);
+            if (!result || result.state !== 'done' || !/^SP_[A-Za-z0-9_-]{8,70}$/.test(result.requestId) ||
+                !/^(google|gstatic|cloudflare)$/.test(result.url) || typeof result.at !== 'number' ||
+                result.at !== Math.floor(result.at) || !(age >= 0 && age < 900) || !Array.isArray(result.results) ||
+                result.total !== result.results.length || result.completed !== result.total) return null;
+            var rows = result.results.filter(function (x) { return x && x.id === n.id; }), r = rows[0];
+            var key = D.sha256Hex(JSON.stringify([n.id,n.uid,n.source,n.identity,n.blob]));
+            return rows.length === 1 && r.binding === key && r.status === 'ok' && typeof r.ms === 'number' &&
+                isFinite(r.ms) && r.ms === Math.floor(r.ms) && r.ms >= 0 ? r : null;
+        }
+        u.state.manualFailover = function (backup) {
+            var state = u.state;
+            function clear() {
+                return u.route() === 'fail' && !u.items().length && !u.hasPrefs() &&
+                    !(state.syncRequired && state.syncRequired()) && !(state.maintenancePending && state.maintenancePending()) &&
+                    !(state.receipts && state.receipts().some(function (r) { return r.pending; }));
+            }
+            if (!clear() || !state.nativeAction || !state.speedRequest) return null;
+            var plan = switchPlan(backup);
+            if (!plan) return u.note('手动互换需要已启用的 IPv4 出口和两个身份已核对、无前置的测速节点。');
+            var back = previousSwap && same(previousSwap.before,plan.target) && same(previousSwap.target,plan.before);
+            function check() {
+                var seq = ++checkNumber;
+                function active() { return checkNumber === seq && u.route() === 'fail'; }
+                function unchanged() { return active() && clear() && same(plan,switchPlan(backup)); }
+                function unavailable() {
+                    if (active()) u.modal('请先测速',u.note('请在 15 分钟内成功测试「' + plan.to + '」，再回到故障转移。'),
+                        [u.cancel(),u.link('节点测速','speed')]);
+                }
+                if (!unchanged() || (state.maintenanceBlocked && state.maintenanceBlocked())) return u.toast('请先同步配置或核对任务。');
+                u.modal('核对备用节点',u.note('正在读取最近一次测速…'),[u.cancel()],function () { checkNumber++; });
+                return state.speedRequest('query',{requestId:''}).then(function (r) {
+                    if (!active()) return;
+                    if (!unchanged()) return u.modal('配置已变化',u.note('请重新核对备用节点。'),[u.cancel()]);
+                    var measured = speedRow(r,plan.target);
+                    if (!measured) return unavailable();
+                    return dispatch({action:'manualFailover',title:back ? '确认切回原节点' : '确认主备互换',
+                        label:back ? '切回并重启' : '切换并重启',
+                        params:{before:plan.before,target:plan.target,front:'',sample:r.requestId},
+                        canSwitch:function () { return unchanged() && !!speedRow(r,plan.target); },
+                        details:stack(box(line(plan.label,plan.from + ' → ' + plan.to),line('新备用节点',plan.from),
+                            line('备用测速',r.url + ' · ' + measured.ms + ' ms · ' + new Date(r.at*1000).toLocaleString()),
+                            plan.split ? line('固定分流规则','保持不变') : null),
+                            u.note('插件将重启，连接会短暂中断。切回时需重新测速并确认。','warn')),
+                        onSuccess:function () { previousSwap = back ? null : {before:plan.before,target:plan.target}; }});
+                },unavailable);
+            }
+            return row(u.link('节点测速','speed'),btn(back ? '核对并切回原节点' : '核对并切换备用',check,'sm ghost'));
+        };
         // Local changes stay inside this dialog. Switching modes restores the saved
         // branch for that mode. Only the chosen branch is sent to the device.
         function exitEditor(switching, selected, uid) {

@@ -293,24 +293,22 @@
                     socket.hostname.toLowerCase()===win.location.hostname.toLowerCase();
             } catch (ignore) {return false;}
         };
-        state.checkpoint=function(op,data) {
-            if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
-            var c=routeClient();
-            return Promise.resolve().then(function(){return c.checkpoint(op,data);}).then(
-                function(result){c.close();return result;},function(err){c.close();throw err;});
-        };
-        state.ruleUpdate=function(op,data) {
-            if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
-            var c=routeClient();
-            return Promise.resolve().then(function(){return c.ruleUpdate(op,data);}).then(
-                function(result){c.close();return result;},function(err){c.close();throw err;});
-        };
-        state.speedRequest=function(op,data) {
-            if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
-            var c=routeClient();
-            return Promise.resolve().then(function(){return c.speed(op,data);}).then(
-                function(result){c.close();return result;},function(err){c.close();throw err;});
-        };
+        // Each standalone operation authenticates anew, including receipt lookups.
+        function maintenanceRequest(method) {
+            return function(op,data) {
+                if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return Promise.reject(new Error('TRANSPORT_UNAVAILABLE'));
+                var c=routeClient();
+                return Promise.resolve().then(function(){return c[method](op,data);}).then(
+                    function(result){c.close();return result;},function(err){c.close();throw err;});
+            };
+        }
+        state.maintenanceBlocked=function(){return !!(busy || pending || blocked);};
+        state.maintenanceReadback=function(){blocked=true;syncSavedState(true);};
+        state.restore=maintenanceRequest('restore');
+        state.coreUpdate=maintenanceRequest('coreUpdate');
+        state.checkpoint=maintenanceRequest('checkpoint');
+        state.ruleUpdate=maintenanceRequest('ruleUpdate');
+        state.speedRequest=maintenanceRequest('speed');
         var routeErrors = {
             BUSY:'设备正在处理另一项任务，请稍后重试。', REPLAN:'预览已过期，请重新应用。',
             STALE_RULES:'规则已变化，请同步配置后重试。', IDENTITY_MISMATCH:'节点已变化，请同步配置后重新选择。',
@@ -412,6 +410,9 @@
                 break;
             case 'rule':case 'preset':
                 keys=routingKeys.concat(String(fss.fss_data_schema)==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]).concat(['ss_basic_shunt_rule_ts']);break;
+            case 'manualFailover':
+                if (String(fss.fss_data_schema)!=='2') return null;
+                keys=routingKeys.concat('fss_node_current fss_node_current_identity fss_node_order fss_node_failover_backup fss_node_failover_identity ss_failover_enable ss_basic_block_webrtc ss_basic_block_webrtc_action ss_basic_block_webrtc_node ss_basic_block_webrtc_node_identity'.split(' '));break;
             case 'power':case 'exit':case 'mode':case 'restart':
                 keys=routingKeys.concat(String(fss.fss_data_schema)==='2'?['fss_node_current','fss_node_current_identity','fss_node_order']:[]);break;
             default:return null;
@@ -480,6 +481,7 @@
             function verify(ss,fss){
                 if (task!==pending) return;
                 if (Number(fss.fss_data_schema||1)!==r.schema || projection(r.action,ss,fss,r.profileId)!==r.savedHash) return stale();
+                if (r.action==='manualFailover' && r.state!=='applied') return stale();
                 if (r.action==='batchNodes' || (r.action==='profile' && r.nodeHash)) {
                     var nodes=Object.keys(fss).filter(function(k){
                         return /^fss_node_([1-9][0-9]*|order|next_id|catalog_ts|config_ts)$/.test(k);
@@ -525,6 +527,7 @@
             }));
         };
         state.nativeAction=function(spec) {
+            if (state.maintenancePending && state.maintenancePending()) return u.toast('请先核对维护任务。');
             var params=spec.params || {}, fields=params.fields || {};
             var sensitive=spec.action==='batchNodes' || spec.action==='profile' && (params.sslinks || fields.url || fields.ua_custom) ||
                 spec.action==='localNode' && (!params.before || Object.keys(fields).some(state.nodeFieldSensitive));
@@ -537,6 +540,7 @@
             if (!win.crypto || !win.crypto.getRandomValues || !win.Fss4Transport || !win.Fss4Dualstack)
                 return u.toast('当前浏览器无法建立安全的提交会话。');
             function currentProjection(){
+                if (spec.action==='manualFailover' && (!spec.canSwitch || !spec.canSwitch())) return null;
                 return projection(spec.action,spec.action==='profile'?(spec.profileKv||{}):u.db(),u.fss(),spec.params && spec.params.id);
             }
             var base=currentProjection();
@@ -552,10 +556,11 @@
                 if (/^(STALE_RULES|IDENTITY_MISMATCH|PROTECTED|REPLAN)$/.test(code)) blocked=true;
                 u.render();
                 u.modal('操作未执行',u.note(routeErrors[code] || ({
+                    SAMPLE_EXPIRED:'请重新测速备用节点。',
                     INVALID_REQUEST:'设备不支持此操作或参数无效。',EMPTY_RULES:'请先添加有效的分流规则。',
                     INVALID_CHAIN:'检查节点身份和前置链。',TOOL_UNAVAILABLE:'缺少必要组件，请核对安装包。'
                 })[code] || '未能通过设备检查，请检查连接和服务状态。','warn'),
-                    [u.cancel(),u.btn('同步配置',function(){u.close();syncSavedState();},'primary')]);
+                    [u.cancel(),code==='SAMPLE_EXPIRED'?u.link('节点测速','speed'):u.btn('同步配置',function(){u.close();syncSavedState();},'primary')]);
             }
             function confirm(){
                 if (cancelled || sent || pending) return;

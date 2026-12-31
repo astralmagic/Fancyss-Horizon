@@ -768,6 +768,8 @@ fss4_br_dbus_set_dns_plan() {
 
 fss4_br_guard_state() {
 	[ ! -e "$1/workspace.active" ] && [ ! -L "$1/workspace.active" ] || { echo unknown; return 0; }
+	[ ! -e "$1/restore.active" ] && [ ! -L "$1/restore.active" ] || { echo unknown; return 0; }
+	[ ! -e "$1/core-update.active" ] && [ ! -L "$1/core-update.active" ] || { echo unknown; return 0; }
 	[ ! -e "$1/rule-update.active" ] && [ ! -L "$1/rule-update.active" ] || { echo unknown; return 0; }
 	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || { echo unknown; return 0; }
 	local txn="$1" st=""
@@ -786,6 +788,8 @@ fss4_br_guard_state() {
 
 fss4_br_guard_blocks() {
 	[ ! -e "$1/workspace.active" ] && [ ! -L "$1/workspace.active" ] || return 0
+	[ ! -e "$1/restore.active" ] && [ ! -L "$1/restore.active" ] || return 0
+	[ ! -e "$1/core-update.active" ] && [ ! -L "$1/core-update.active" ] || return 0
 	[ ! -e "$1/rule-update.active" ] && [ ! -L "$1/rule-update.active" ] || return 0
 	[ ! -e "$1/retarget.active" ] && [ ! -L "$1/retarget.active" ] || return 0
 	local txn="$1"
@@ -4135,6 +4139,8 @@ fss4_br_rpc() (
 	case "${method}" in
 		change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save|shunt.preview|shunt.confirm|shunt.query|workspace.preview|workspace.confirm|workspace.query|workspace.recover) ;;
 		speed.start|speed.query|speed.stop|speed.clear) ;;
+		restore.preview|restore.confirm|restore.query|restore.recover) ;;
+		coreUpdate.preview|coreUpdate.confirm|coreUpdate.query|coreUpdate.recover) ;;
 		checkpoint.preview|checkpoint.confirm|checkpoint.query) ;;
 		tunnel.check|ruleUpdate.preview|ruleUpdate.confirm|ruleUpdate.query) ;;
 		*)
@@ -4255,6 +4261,19 @@ fss4_br_rpc() (
 
 	local resp_out="${FSS4_BR_WORK}/rpc_resp.json"
 	case "${method}" in
+		restore.preview|restore.confirm|restore.query|restore.recover)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_checkpoint.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_restore.sh" && fss4_restore ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN restore query null "" "" "" > "$resp_out"
+			fi
+			;;
+		coreUpdate.preview|coreUpdate.confirm|coreUpdate.query|coreUpdate.recover)
+			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" &&
+				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_core_update.sh" && fss4_core_update ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then
+				fss4_br_emit_fault "$method" UNKNOWN coreUpdate query null "" "" "" > "$resp_out"
+			fi
+			;;
 		checkpoint.preview|checkpoint.confirm|checkpoint.query)
 			if ! ( . "$FSS4_BR_SCRIPT_DIR/ss_fss4_retarget.sh" &&
 				. "$FSS4_BR_SCRIPT_DIR/ss_fss4_checkpoint.sh" && fss4_checkpoint ) > "$resp_out" 2>/dev/null || [ ! -s "$resp_out" ]; then

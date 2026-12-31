@@ -479,7 +479,7 @@ gen_folder(){
 	for fss4_sh in ./shadowsocks/scripts/ss_fss4_*.sh; do
 		[ -e "$fss4_sh" ] || continue
 		case "${fss4_sh##*/}" in
-			ss_fss4_workspace.sh|ss_fss4_rule_edit.sh|ss_fss4_local_node.sh|ss_fss4_schedule.sh|ss_fss4_devices.sh|ss_fss4_family.sh|ss_fss4_upstreams.sh|ss_fss4_profiles.sh|ss_fss4_sslinks.sh|ss_fss4_speed.sh|ss_fss4_rule_update.sh|ss_fss4_sync.sh|ss_fss4_checkpoint.sh)
+			ss_fss4_workspace.sh|ss_fss4_rule_edit.sh|ss_fss4_local_node.sh|ss_fss4_schedule.sh|ss_fss4_devices.sh|ss_fss4_family.sh|ss_fss4_upstreams.sh|ss_fss4_profiles.sh|ss_fss4_sslinks.sh|ss_fss4_speed.sh|ss_fss4_rule_update.sh|ss_fss4_sync.sh|ss_fss4_checkpoint.sh|ss_fss4_restore.sh|ss_fss4_core_update.sh|ss_fss4_manual_failover.sh)
 				continue ;;
 			ss_fss4_common.sh|ss_fss4_snapshot.sh|ss_fss4_refs.sh|ss_fss4_acl.sh|ss_fss4_routes.sh|ss_fss4_roles.sh|ss_fss4_ref_lifecycle.sh|ss_fss4_bridge.sh|ss_fss4_retarget.sh|ss_fss4_update_read.sh|ss_fss4_runtime.sh|ss_fss4_status_read.sh|ss_fss4_control.sh|ss_fss4_dig.sh)
 				continue

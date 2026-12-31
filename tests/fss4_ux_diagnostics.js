@@ -299,6 +299,25 @@ async function test() {
     load('fss4-ux-network');
     load('fss4-ux-paths');
     {
+        const {win,u,control,html}=fixture('fail',{ss_basic_shunt_unified:'1',
+            ss_basic_shunt_default_node:'1',ss_basic_shunt_default_node_identity:'u1',
+            ss_basic_shunt_rules:Buffer.from(JSON.stringify([{id:'movie',preset:'netflix',target_node_id:'1'}])).toString('base64')});
+        Object.assign(win.db_fss,{fss_node_current:'1',fss_node_order:'1,2'});
+        for (const id of ['1','2']) win.db_fss['fss_node_'+id]=Buffer.from(JSON.stringify({
+            _schema:2,_id:id,_identity:'u'+id,type:'4',name:'node'+id})).toString('base64');
+        const nodes=win.Fss4Network.extractNodesFromKv(win.db_fss,{schema:2,edition:'full'});
+        u.state.nodes=()=>nodes.map(n=>({...n,id:String(n.locator),shunt:n.capability.shunt,front:n.capability.front}));
+        u.state.speedRequest=()=>assert.fail('rendering must not start a check');
+        u.state.nativeAction=()=>assert.fail('rendering must not switch traffic');
+        u.render();assert.doesNotMatch(html(),/核对并切换备用/);
+        control('ss_failover_s4_3',nodes[1].uid);
+        assert.doesNotMatch(html(),/核对并切换备用/);
+        u.revert('diagnosis.backup');
+        Object.assign(win.db_fss,{fss_node_failover_backup:'2',fss_node_failover_identity:nodes[1].uid});
+        u.render();assert.match(html(),/核对并切换备用/);
+        control('ss_failover_s4_3','');assert.doesNotMatch(html(),/核对并切换备用/);
+    }
+    {
         const {win,doc,u,control,click,html}=fixture('fail',{ss_basic_shunt_unified:'1',
             ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'u2',
             ss_basic_shunt_default_dialer_node:'3',ss_basic_shunt_default_dialer_node_identity:'u3',

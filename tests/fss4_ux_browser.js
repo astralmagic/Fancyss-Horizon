@@ -192,15 +192,14 @@ async function run() {
                         const links=await p.$$eval('.ux4 a[href]',anchors=>anchors
                             .filter(a=>new URL(a.href).searchParams.get('view')==='classic')
                             .map(a=>decodeURIComponent(new URL(a.href).hash.slice(1))));
-                        const allowed=hash==='help'?['home']:hash==='update'?
-                            ['update?field=update_ss()','update?field=xray_binary_update']:[];
+                        const allowed=hash==='help'?['home']:[];
                         for (const destination of links) {
                             assert.ok(allowed.includes(destination),prefix+' '+hash+' unexpected classic link '+destination);
                             row.legacyLinks.push({hash,destination});
                         }
                         assert.ok(links.length<=allowed.length);
                         if (hash==='backup') assert.match(await read(),/创建恢复点/);
-                        if (hash==='update') assert.match(await read(),/立即更新规则/);
+                        if (hash==='update') for (const label of [/立即更新规则/,/检查独立 Beta/,/更新 Xray/]) assert.match(await read(),label);
                         assert.equal(metric.names,1);assert.ok(metric.over<=2,prefix+' '+hash+' overflows by '+metric.over);
                         row.routes.push(hash);
                         if (key==='hnd_full' && schema===2) await shoot('route-'+hash);

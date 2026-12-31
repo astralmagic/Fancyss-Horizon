@@ -438,6 +438,77 @@ for (const schema of [1,2]) {
     assert.equal(sent.length,0);
     check();
 }
+async function manualFailover() {
+    const {u,win,doc,click}=setup({hash:'#fail',overrides:{ss_basic_shunt_unified:'1',
+        ss_basic_shunt_default_node_identity:'i1',ss_basic_proxy_ipv6:'0'}});
+    const backup={id:'2',uid:'N:u2'}, ss=win.db_ss, fss=win.db_fss={fss_data_schema:'2',
+        fss_node_failover_backup:'2',fss_node_failover_identity:backup.uid,fss_node_order:'1,2,3,4'};
+    for(const n of mainNodes)fss['fss_node_'+n.id]=encoded({_id:n.id,_schema:2,_identity:n.identity,type:n.type});
+    const next=()=>new Promise(resolve=>setImmediate(resolve));
+    const requests=[],sent=[];
+    let answer;
+    u.state.speedRequest=(verb,payload)=>{
+        requests.push([verb,payload.requestId]);
+        return Promise.resolve(answer);
+    };
+    u.state.nativeAction=spec=>{sent.push(spec);u.close();};
+    function sample(id) {
+        const binding=D.sha256Hex(JSON.stringify([id,'N:u'+id,'local','i'+id,D.sha256Hex(fss['fss_node_'+id])]));
+        return {requestId:'SP_case0000'+id,state:'done',at:Math.floor(Date.now()/1000),url:'gstatic',
+            completed:1,total:1,results:[{id,status:'ok',ms:33,binding}]};
+    }
+    function controls(b=backup) {return u.state.manualFailover(b);}
+    function verifyButton(b=backup) {
+        const node=controls(b);
+        assert.ok(node && /核对并切/.test(node.textContent),node && node.textContent);
+        return node.getElementsByTagName('button').find(x=>/核对并切/.test(x.textContent));
+    }
+    function reject(k,v,db=ss) {
+        const saved=db[k];db[k]=v;
+        assert.doesNotMatch((controls()||{}).textContent||'',/核对并切/,k);
+        if(saved===undefined)delete db[k];else db[k]=saved;
+    }
+    verifyButton();
+    assert.equal(requests.length,0);
+    reject('ss_basic_enable','0'); reject('ss_basic_shunt_unified','0'); reject('ss_basic_proxy_ipv6','1');
+    reject('ss_basic_shunt_default_node','DIRECT');reject('ss_basic_shunt_default_node_identity','gone');
+    reject('ss_basic_shunt_default_dialer_node','NONE');reject('ss_basic_shunt_default_dialer_node','4');
+    reject('fss_data_schema','1',fss);reject('fss_node_failover_identity','local:other',fss);
+    reject('fss_node_2',encoded({type:'4',_dialer_proxy:'3'}),fss);
+    reject('fss_node_1',encoded({type:'4',xray_use_json:'1'}),fss);
+    u.state.receipts=()=>[{pending:true}];assert.equal(controls(),null);u.state.receipts=()=>[];
+    u.state.syncRequired=()=>true;assert.equal(controls(),null);u.state.syncRequired=()=>false;
+    u.set('unrelated','x',{base:'',page:'fail'});assert.equal(controls(),null);u.revert('unrelated');
+    const ok=sample('2');
+    for(const bad of [null,{state:'idle'},sample('1'),{...ok,at:ok.at-900},{...ok,at:ok.at+200},
+        {...ok,state:'stale'},{...ok,completed:0},{...ok,results:[{...ok.results[0],binding:'stale'}]},
+        {...ok,results:[{...ok.results[0],status:'failed'}]}]) {
+        answer=bad;verifyButton().click();await next();
+        assert.match(doc.body.textContent,/请先测速/);
+        assert.equal(sent.length,0);click('取消');
+    }
+    answer=ok;verifyButton().click();click('取消');await next();assert.equal(sent.length,0);
+    verifyButton().click();ss.ss_basic_shunt_default_node_identity='other';await next();
+    assert.equal(sent.length,0);click('取消');ss.ss_basic_shunt_default_node_identity='i1';
+    verifyButton().click();await next();
+    assert.ok(requests.every(([op,id])=>op==='query' && id===''));
+    assert.equal(sent.length,1);
+    const spec=sent[0];
+    assert.equal(spec.action,'manualFailover');assert.equal(spec.params.before.id,'1');assert.equal(spec.params.target.id,'2');
+    assert.equal(spec.params.sample,ok.requestId);assert.equal(spec.params.front,'');
+    assert.match(spec.details.textContent,/香港 → 东京.*新备用节点香港.*33 ms.*固定分流规则保持不变/);
+    assert.ok(spec.canSwitch());
+    u.state.receipts=()=>[{pending:true}];assert.ok(!spec.canSwitch());u.state.receipts=()=>[];
+    spec.onSuccess();
+    Object.assign(ss,{ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'i2'});
+    Object.assign(fss,{fss_node_failover_backup:'1',fss_node_failover_identity:'N:u1'});
+    assert.ok(!spec.canSwitch());
+    const reverse={id:'1',uid:'N:u1'};
+    assert.match(verifyButton(reverse).textContent,/切回原节点/);
+    verifyButton(reverse).click();await next();assert.equal(sent.length,1);click('取消');
+    answer=sample('1');verifyButton(reverse).click();await next();
+    assert.equal(sent[1].label,'切回并重启');assert.equal(sent[1].params.target.id,'1');
+}
 // Only the controlled observation may run automatically. Exercise the actual API
 // envelope parser, stale-while-revalidate, clock-skew tolerance, dynamic maxAge, and race protection.
 async function runtime() {
@@ -550,5 +621,5 @@ async function runtime() {
     setup({hash:'#flow',observe,overrides:{ss_basic_mode:'2'}}).check();
     assert.equal(requests.length,totalReq);
 }
-runtime().then(()=>console.log('UX-E · paths, runtime reads, clock skew, dynamic TTL, races and preview isolation passed'),
+manualFailover().then(runtime).then(()=>console.log('UX-E · manual failover, paths, runtime reads, clock skew, dynamic TTL, races and preview isolation passed'),
     error=>{ console.error(error);process.exitCode=1; });
