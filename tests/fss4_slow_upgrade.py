@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = (ROOT / "ssh-beta/upgrade-hnd-full.sh.in").read_text(encoding="utf-8")
-URL = "https://github.com/astralmagic/Fancyss-Horizon/releases/download/beta-4.0.0-dev.42-hnd-full-m4/fancyss_hnd_full.tar.gz"
+URL = "https://github.com/astralmagic/Fancyss-Horizon/releases/download/beta-4.0.0-dev.43-hnd-full-m4/fancyss_hnd_full.tar.gz"
 SIZE = 21_330_314
 CUT = 7_156_649
 
