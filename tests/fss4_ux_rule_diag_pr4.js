@@ -86,6 +86,7 @@ function setup(hash, opts) {
     const savedDb = JSON.stringify(win.db_ss);
     const mount = doc.createElement('div');
     doc.body.appendChild(mount);
+    if (opts.beforeCreate) opts.beforeCreate(win);
     const u = UX.create(win, mount);
     u.state.aclPreview = () => ({
         ok: true, entry6: true, mainMode: 7, scopeSummary: {invalidRowCount: 0},
@@ -384,6 +385,54 @@ async function run() {
         assert.match(doc.body.textContent, /执行失败/);
         assert.doesNotMatch(doc.body.textContent, /SECRET|secret-host/);
         assertClean();
+    }
+
+    // 6. PR #311 review regressions: mixed inline domain+IP ruleSourceView, expired runtime sample failure,
+    //    sync/async book.refresh failure display, and malformed #rules focus hash safety.
+    {
+        const mixedB64 = Buffer.from('example.com\n1.1.1.1/32\n2001:db8::/32\n', 'utf8').toString('base64');
+        const mixedSv = S.ruleSourceView({id: 'mixed_inline', remark: '混合内联', custom_b64: mixedB64}, {});
+        assert.equal(mixedSv.kind, 'inline_custom');
+        assert.equal(mixedSv.domainCount, 1);
+        assert.equal(mixedSv.ipCount, 2);
+        assert.equal(mixedSv.valid, true, 'valid mixed domain+IP inline_custom rule must remain valid');
+        assert.deepEqual(mixedSv.examples, ['example.com']);
+
+        // Expired prior runtime sample must not suppress a subsequent runtime-read failure.
+        const {win, doc, u, byText, assertClean} = setup('#diag');
+        u.state.latestRuntime = () => ({owner: true, order: 'matched', sampledAt: Math.floor((Date.now() - 120000) / 1000)});
+        win.Fss4Transport = {observe: () => Promise.reject(new Error('token=SECRET'))};
+        win.Fss4Overview = {runtimeReadback: () => null};
+        u.render();
+        byText('检查路径').click();
+        byText('读取运行状态').click();
+        await next();
+        assert.match(doc.body.textContent, /采样已过期/);
+        assert.match(doc.body.textContent, /执行失败/, 'runtimeIssue must still display when expired sample exists');
+        assertClean();
+
+        // book.refresh rejecting without mutating book status still renders execution_failed on #logs.
+        const logEnv = setup('#logs', {
+            beforeCreate: (w) => {
+                w.fetch = () => Promise.resolve({status: 200, ok: true, text: () => Promise.resolve('')});
+                const origLogs = w.Fss4Logs.logs;
+                w.Fss4Logs = Object.assign({}, w.Fss4Logs, {
+                    logs: (sz) => {
+                        const bk = origLogs(sz);
+                        return Object.assign({}, bk, {refresh: () => Promise.reject(new Error('boom'))});
+                    },
+                });
+            },
+        });
+        await next();
+        assert.match(logEnv.doc.body.textContent, /执行失败/, 'rejected book.refresh must display execution_failed even if book.read().status is empty');
+        logEnv.assertClean();
+
+        // Malformed percent-encoding in #rules focus parameter must not throw URIError.
+        const rulesEnv = setup('#rules');
+        rulesEnv.u.go('rules', {focus: 'ux-path-%E0%A4%A'});
+        assert.match(rulesEnv.doc.body.textContent, /分流与出口/);
+        rulesEnv.assertClean();
     }
 
     console.log('tests/fss4_ux_rule_diag_pr4.js: PR4 rule source, context diagnostics, hit evidence and failure taxonomy passed');

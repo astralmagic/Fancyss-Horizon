@@ -392,7 +392,7 @@
 				b(runtimeReading ? '读取中…' : '读取运行状态',readRuntime,'sm link',{disabled:runtimeReading}) : link('运行详情','status');
 			if (!left) {
 				var base = line('运行证据',row(sub(rt ? '采样已过期或设备时钟异常' : '尚未核实'),button));
-				return runtimeIssue && !rt ? stack(base, note(runtimeIssue.label + ' · ' + runtimeIssue.reason,'warn')) : base;
+				return runtimeIssue ? stack(base, note(runtimeIssue.label + ' · ' + runtimeIssue.reason,'warn')) : base;
 			}
 			runtimeTimer = win.setTimeout(state.refreshDiagnosticRuntime,left);
 			var text = !rt.owner ? '未确认 Xray 监听' : (rt.order === 'different' ? 'Xray 运行中 · 路由顺序不一致' :
@@ -917,8 +917,8 @@
 			function paint() {
 				var v = book.read(), pos = output.scrollTop;
 				var shown = v.items.filter(function(x) { return inRange(x.time); });
-				var failed = v.status === 'failed', f = failed ? (logIssue || channelFailureModel('query_failed','logs')) : null;
-				var stateText = paused[source] ? '已暂停' : pick({failed:'读取失败',history:'定时刷新',live:'实时',empty:'暂时没有日志'},v.status);
+				var failed = v.status === 'failed' || Boolean(logIssue), f = failed ? (logIssue || channelFailureModel('query_failed','logs')) : null;
+				var stateText = paused[source] ? '已暂停' : (failed ? '读取失败' : pick({failed:'读取失败',history:'定时刷新',live:'实时',empty:'暂时没有日志'},v.status));
 				status.textContent = stateText + ' · ' + shown.length + ' 条' + (f ? ' · ' + f.label : '') + (v.truncated ? ' · 已截断旧记录' : '') +
 					(failed && shown.length ? ' · 保留上次结果' : '');
 				failSlot.textContent = '';

@@ -8689,6 +8689,11 @@ function fss4_draft_sync_from_dbus() {
 }
 function fss4_draft_reset_session(opts) {
 	var ui = fss4_draft_ui_store();
+	if (ui.activePollCancel && typeof ui.activePollCancel.cancel == "function") {
+		try { ui.activePollCancel.cancel(); } catch (e) {}
+	}
+	ui.activePollCancel = null;
+	ui.sessionGen = (ui.sessionGen || 0) + 1;
 	ui.session = null;
 	ui.modalVisible = false;
 	ui.modalMode = "view";
@@ -8728,7 +8733,7 @@ function fss4_draft_render_bar_html() {
 	html += '<div style="flex:1;min-width:220px;"><b>' + fss4_html_escape_safe(uv.message) + '</b>';
 	html += ' <span style="margin-left:8px;color:#cbd5e1;">页面：' + fss4_html_escape_safe(b.activePageLabel) + '</span>';
 	html += '<div class="fss4-draft-ro-status" style="color:#cbd5e1;font-size:11px;">' + fss4_html_escape_safe(b.readOnlyStatusText) + '</div>';
-	if (b.channelNotice) html += '<div class="fss4-draft-channel-notice" data-code="TRANSPORT_UNAVAILABLE" style="color:#fca5a5;font-size:11px;">' + fss4_html_escape_safe(b.channelNotice) + '</div>';
+	if (b.channelNotice) html += '<div class="fss4-draft-channel-notice" data-code="TRANSPORT_UNAVAILABLE" style="color:#fca5a5;font-size:11px;">通道暂不可用，当前仅支持本地草稿查看。</div>';
 	if (b.items.length) {
 		html += '<div style="margin-top:4px;color:#e2e8f0;">';
 		for (var i = 0; i < b.items.length; i++) {
@@ -8751,6 +8756,8 @@ function fss4_draft_render_bar_html() {
 		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_repreview_current();return false;">' + fss4_html_escape_safe(uv.primaryAction.label || "重新预览") + '</button> ';
 	} else if (uv.primaryAction.id === "view_result") {
 		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_view_result();return false;">' + fss4_html_escape_safe(uv.primaryAction.label || "查看结果") + '</button> ';
+	} else if (uv.primaryAction.id === "view_diff") {
+		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_view_plan();return false;">' + fss4_html_escape_safe(uv.primaryAction.label || "查看差异") + '</button> ';
 	} else if (uv.primaryAction.id === "reconcile") {
 		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_manual_reconcile();return false;">' + fss4_html_escape_safe(uv.primaryAction.label || "人工对账") + '</button> ';
 	} else if (uv.primaryAction.id === "view_protection") {
@@ -8762,6 +8769,7 @@ function fss4_draft_render_bar_html() {
 	html += '<details class="fss4-draft-tech-details" style="flex-basis:100%;color:#cbd5e1;font-size:11px;"><summary>技术详情</summary>';
 	html += '<div>' + fss4_html_escape_safe(b.label) + '</div>';
 	html += '<div>' + fss4_html_escape_safe(b.versionsText) + ' · phase=' + fss4_html_escape_safe(b.phase) + '</div>';
+	if (b.channelNotice) html += '<div>' + fss4_html_escape_safe(b.channelNotice) + '</div>';
 	if (b.readOnlyNote) html += '<div>' + fss4_html_escape_safe(b.readOnlyNote) + '</div>';
 	html += '</details></div>';
 	return html;
@@ -8884,34 +8892,42 @@ function fss4_draft_render_modal_html() {
 	};
 	html += '<div style="margin-top:10px;text-align:right;">';
 	html += '<details class="fss4-draft-secondary-menu" style="display:inline-block;text-align:left;margin-right:6px;"><summary style="cursor:pointer;">次操作</summary><div style="margin-top:4px;"><button type="button" class="btn" onclick="fss4_draft_open_apply_preview({op:\'save\'});return false;"' + dis(!unknownLocked && b.buttons.saveDns.enabled) + '>仅保存（不应用到运行）</button></div></details>';
-	html += '<button type="button" class="btn btn-primary" onclick="fss4_draft_confirm_current();return false;"' + dis(isPreviewCard) + '>确认并生效</button> ';
+	var confirmLabel = (isPreviewCard && cv.planOp === "save") ? "确认仅保存" : "确认并生效";
+	html += '<button type="button" class="' + (isPreviewCard ? "btn btn-primary" : "btn") + '" onclick="fss4_draft_confirm_current();return false;"' + dis(isPreviewCard) + '>' + confirmLabel + '</button> ';
 	if (isPreviewCard) renderedActs.save_and_apply = true;
 	var pa = uv.primaryAction || {id: "", label: ""};
 	var paId = pa.id || "";
+	var paCls = isPreviewCard ? "btn" : "btn btn-primary";
 	switch (paId) {
 	case "save_and_apply":
-		pushAction("save_and_apply", pa.label || "保存并生效", "btn btn-primary", "fss4_draft_open_apply_preview({op:'apply'})", dis(!unknownLocked && b.buttons.previewApply.enabled));
+		pushAction("save_and_apply", pa.label || "保存并生效", paCls, "fss4_draft_open_apply_preview({op:'apply'})", dis(!unknownLocked && b.buttons.previewApply.enabled));
 		break;
 	case "apply_saved":
-		pushAction("apply_saved", pa.label || "应用已保存版本", "btn", "fss4_draft_open_apply_preview({op:'apply',keys:[]})", dis(!unknownLocked && b.buttons.applySaved.enabled));
+		pushAction("apply_saved", pa.label || "应用已保存版本", paCls, "fss4_draft_open_apply_preview({op:'apply',keys:[]})", dis(!unknownLocked && b.buttons.applySaved.enabled));
 		break;
 	case "query_original":
-		pushAction("query_original", pa.label || "查询原任务", "btn", "fss4_draft_query_original()");
+		pushAction("query_original", pa.label || "查询原任务", paCls, "fss4_draft_query_original()");
 		break;
 	case "view_progress":
-		pushAction("view_progress", pa.label || "查看进度", "btn btn-primary", "fss4_draft_view_progress()");
+		pushAction("view_progress", pa.label || "查看进度", paCls, "fss4_draft_view_progress()");
 		break;
 	case "repreview":
-		pushAction("repreview", pa.label || "重新预览", "btn btn-primary", "fss4_draft_repreview_current()");
+		pushAction("repreview", pa.label || "重新预览", paCls, "fss4_draft_repreview_current()");
 		break;
 	case "view_result":
-		pushAction("view_result", pa.label || "查看结果", "btn btn-primary", "fss4_draft_view_result()");
+		pushAction("view_result", pa.label || "查看结果", paCls, "fss4_draft_view_result()");
+		break;
+	case "view_diff":
+		pushAction("view_diff", pa.label || "查看差异", paCls, "fss4_draft_view_plan()");
+		break;
+	case "reconcile":
+		pushAction("reconcile", pa.label || "人工对账", paCls, "fss4_draft_manual_reconcile()");
 		break;
 	case "view_plan":
-		pushAction("view_plan", pa.label || "查看方案", isPreviewCard ? "btn" : "btn btn-primary", "fss4_draft_view_plan()");
+		pushAction("view_plan", pa.label || "查看方案", paCls, "fss4_draft_view_plan()");
 		break;
 	case "view_protection":
-		pushAction("view_protection", pa.label || "查看保护与恢复入口", "btn btn-primary", "fss4_draft_view_plan()");
+		pushAction("view_protection", pa.label || "查看保护与恢复入口", paCls, "fss4_draft_view_plan()");
 		break;
 	default:
 		break;
@@ -9046,25 +9062,26 @@ function fss4_draft_manual_reconcile(opts) {
 	try { qP = origRid && typeof s.queryOriginal === "function" ? Promise.resolve(s.queryOriginal({requestId: origRid})) : Promise.resolve({ok: false}); }
 	catch (eQ) { qP = Promise.resolve({ok: false}); }
 	ui.reconcileInFlight = qP.then(function(q) {
-		if (s.getPhase && s.getPhase() !== "unknown") {
-			return {ok: true, reconciled: false, phase: s.getPhase(), query: q, message: "原任务查询已给出明确状态。"};
+		var phNow = s.getPhase ? s.getPhase() : "unknown";
+		if (phNow !== "unknown" && phNow !== "protected") {
+			return {ok: true, reconciled: false, phase: phNow, query: q, message: "原任务查询已给出明确状态。"};
 		}
 		var rt = ui.realDnsTransport;
 		if (!rt || typeof rt.reconcileGuard !== "function") {
-			return {ok: false, code: "UNKNOWN_RECONCILE_REQUIRED", reconciled: false, phase: s.getPhase ? s.getPhase() : "unknown",
-				requestId: origRid, draftKept: true, message: "原任务结果仍未知，已保留原任务号与锁定状态；可继续只读查询核对。"};
+			return {ok: false, code: phNow === "protected" ? "GUARD_ACTIVE" : "UNKNOWN_RECONCILE_REQUIRED", reconciled: false, phase: phNow,
+				requestId: origRid, draftKept: true, message: phNow === "protected" ? "当前通道不支持保护对账，保护与原任务状态保持不变。" : "原任务结果仍未知，已保留原任务号与锁定状态；可继续只读查询核对。"};
 		}
 		var recId = fss4_draft_make_rec_id();
 		return Promise.resolve(rt.reconcileGuard({requestId: recId})).then(function(rr) {
 			var coversOrigTask = Boolean(origRid && Array.isArray(rr && rr.clearedTasks) && rr.clearedTasks.indexOf(origRid) !== -1);
 			if (!rr || rr.ok !== true || rr.reconciled !== true || rr.guardState !== "unchanged" || rr.requestId !== recId || !coversOrigTask) {
-				return {ok: false, code: (rr && rr.code) || "RECONCILE_INCOMPLETE", reconciled: false, phase: s.getPhase ? s.getPhase() : "unknown",
+				return {ok: false, code: (rr && rr.code) || "RECONCILE_INCOMPLETE", reconciled: false, phase: s.getPhase ? s.getPhase() : phNow,
 					requestId: origRid, draftKept: true, message: "change.reconcile 未完整成功，原任务与锁定状态保持不变。"};
 			}
 			s.reconcile({confirmed: true});
 			return {ok: true, reconciled: true, phase: s.getPhase(), requestId: origRid, reconcileReceipt: rr};
 		}, function() {
-			return {ok: false, code: "TRANSPORT_UNAVAILABLE", reconciled: false, phase: s.getPhase ? s.getPhase() : "unknown", requestId: origRid, draftKept: true};
+			return {ok: false, code: "TRANSPORT_UNAVAILABLE", reconciled: false, phase: s.getPhase ? s.getPhase() : phNow, requestId: origRid, draftKept: true};
 		});
 	}, function() {
 		return {ok: false, code: "TRANSPORT_UNAVAILABLE", reconciled: false, phase: s.getPhase ? s.getPhase() : "unknown", requestId: origRid, draftKept: true};
@@ -9340,6 +9357,7 @@ function fss4_draft_confirm_current(opts) {
 	opts = opts || {};
 	var ui = fss4_draft_ui_store();
 	var s = fss4_draft_get_session();
+	var myGen = ui.sessionGen || 0;
 	var planBefore = s.getPlan ? s.getPlan() : null;
 	var op = (planBefore && planBefore.op === "save") ? "save" : "apply";
 	var rid = opts.requestId || (s.getRequestId ? s.getRequestId() : null);
@@ -9348,6 +9366,8 @@ function fss4_draft_confirm_current(opts) {
 	var entry = ui.txnRuns[key];
 	if (!entry) {
 		var rec = {settled: false, promise: null};
+		var cancelToken = (opts.cancelToken && typeof opts.cancelToken === "object") ? opts.cancelToken : {cancelled: false};
+		ui.activePollCancel = cancelToken;
 		ui.txnRuns[key] = rec;
 		ui.runningTxnKey = key;
 		ui.modalVisible = true;
@@ -9357,8 +9377,13 @@ function fss4_draft_confirm_current(opts) {
 		fss4_draft_paint_bar();
 		var tOpts = {
 			reusePreview: true,
+			cancelToken: cancelToken,
+			isCancelled: function() {
+				return Boolean(cancelToken.cancelled) || (typeof opts.isCancelled === "function" && Boolean(opts.isCancelled())) || (ui.sessionGen || 0) !== myGen;
+			},
 			pollIntervalMs: opts.pollIntervalMs !== undefined ? opts.pollIntervalMs : 150,
 			onUpdate: function(out) {
+				if ((ui.sessionGen || 0) !== myGen) return;
 				if (out && out.receipt && /^(accepted|saved|loading)$/.test(out.receipt.state)) {
 					ui.modalVisible = true;
 					fss4_draft_paint_modal();
@@ -9373,6 +9398,7 @@ function fss4_draft_confirm_current(opts) {
 		if (opts.keys !== undefined) tOpts.keys = opts.keys;
 		rec.promise = Promise.resolve(s.runTransaction(op, tOpts)).then(function(r) {
 			rec.settled = true;
+			if (ui.activePollCancel === cancelToken) ui.activePollCancel = null;
 			if (ui.runningTxnKey === key) ui.runningTxnKey = null;
 			var trustedOk = Boolean(r && r.ok === true && r.pollTimedOut !== true && r.pollCancelled !== true &&
 				r.kind !== "fault" && !r.fault && r.receipt &&
@@ -9381,6 +9407,7 @@ function fss4_draft_confirm_current(opts) {
 			return r;
 		}, function(err) {
 			rec.settled = true;
+			if (ui.activePollCancel === cancelToken) ui.activePollCancel = null;
 			if (ui.runningTxnKey === key) ui.runningTxnKey = null;
 			delete ui.txnRuns[key];
 			throw err;
@@ -9388,6 +9415,7 @@ function fss4_draft_confirm_current(opts) {
 		entry = rec;
 	}
 	return entry.promise.then(function(r) {
+		if ((ui.sessionGen || 0) !== myGen) return r;
 		ui.modalVisible = true;
 		ui.modalMode = "receipt";
 		var ruv = (r && r.view && r.view.userView) || (r && r.confirmView && r.confirmView.userView) || null;

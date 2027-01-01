@@ -1052,13 +1052,17 @@
 			referenceSource = '内置合集库（随包清单）';
 			referenceDetail = trim(mp.file || '') || 'shunt_manifest.json.js';
 		} else if (!presetId && typeof r.custom_b64 === 'string' && r.custom_b64) {
-			var text = base64DecodeUtf8(r.custom_b64), dp = parseDomainRulesText(text);
-			var ipLines = [];
-			text.split(/\n/).forEach(function (line) {
+			var text = base64DecodeUtf8(r.custom_b64);
+			var ipLines = [], domainLines = [];
+			text.replace(/\r/g, '').split('\n').forEach(function (line) {
 				var clean = trim(line.replace(/#.*$/, ''));
-				if (clean && parseIpRulesText(clean).valid) ipLines.push(clean);
+				if (!clean) return;
+				if (parseIpRulesText(clean).valid) ipLines.push(clean);
+				else domainLines.push(clean);
 			});
-			var ipCountParsed = ipLines.length ? parseIpRulesText(ipLines.join('\n')).uniqueCount : (Array.isArray(r.ips) ? r.ips.length : 0);
+			var dp = parseDomainRulesText(domainLines.join('\n'));
+			var ipParsed = ipLines.length ? parseIpRulesText(ipLines.join('\n')) : null;
+			var ipCountParsed = ipParsed ? ipParsed.uniqueCount : (Array.isArray(r.ips) ? r.ips.length : 0);
 			kind = 'inline_custom'; kindLabel = '内联规则';
 			label = trim(r.remark || '') || '原内联规则';
 			description = '';
@@ -1066,7 +1070,7 @@
 			examples = normalizeExampleList(dp.canonicalEntries);
 			referenceSource = '本规则内联配置（无合集引用）';
 			referenceDetail = '规则内联域名与地址列表';
-			valid = dp.valid;
+			valid = dp.valid && (!ipParsed || ipParsed.valid);
 		} else if (presetId) {
 			kind = 'missing'; kindLabel = '合集待修复';
 			label = trim(r.remark || '') || presetId;

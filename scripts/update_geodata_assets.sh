@@ -616,8 +616,23 @@ preset_examples() (
 	done
 	[ "$#" -gt 0 ] || { printf '[]'; exit 0; }
 	awk -v id="$id" '
+	BEGIN {
+		pref["proxy"] = "google.com github.com youtube.com openai.com"
+		pref["gfw"] = "google.com youtube.com x.com wikipedia.org"
+		pref["media"] = "youtube.com netflix.com spotify.com disneyplus.com"
+		pref["games"] = "steampowered.com epicgames.com nintendo.com xbox.com"
+		pref["steam"] = "steampowered.com steamcommunity.com store.steampowered.com steamstatic.com"
+		pref["chnlist"] = "baidu.com qq.com taobao.com bilibili.com"
+		pref["social-media"] = "x.com facebook.com instagram.com reddit.com"
+		pref["ai"] = "openai.com claude.com gemini.google.com anthropic.com"
+		if (id in pref) {
+			pn = split(pref[id], P, " ")
+			for (pi = 1; pi <= pn; pi++) pref_rank[P[pi]] = pi
+		}
+	}
 	function valid_domain(d,   n, L, i, tld) {
 		if (length(d) < 4 || length(d) > 253 || index(d, ".") < 1 || substr(d, 1, 1) == "." || substr(d, length(d), 1) == "." || index(d, "..") > 0) return 0
+		if (d ~ /(adult|porn|xxx|sex|japonx|japronx|hentai|nsfw|dildo|fetish|stripchat|camfun)/) return 0
 		n = split(d, L, ".")
 		tld = L[n]
 		if (tld !~ /^[a-z0-9-]+$/ || tld !~ /[a-z]/) return 0
@@ -651,26 +666,32 @@ preset_examples() (
 			n = split(d, L, ".")
 			tld = L[n]
 			com = (tld == "com" ? 0 : 1)
-			g = 3
-			if (use_base) {
-				for (i = 1; i < n; i++) {
-					if (L[i] == base) { g = 0; break }
-					if (length(base) >= 4 && substr(L[i], 1, length(base)) == base && g != 0) g = 1
+			pr = (d in pref_rank) ? pref_rank[d] : 99
+			g = 4
+			if (pr < 99) {
+				g = 0
+			} else if (use_base) {
+				if (n == 2 && L[1] == base) g = 1
+				else if (n == 2 && length(base) >= 4 && substr(L[1], 1, length(base)) == base) g = 2
+				else {
+					for (i = 1; i < n; i++) {
+						if (L[i] == base || (length(base) >= 4 && substr(L[i], 1, length(base)) == base)) { g = 3; break }
+					}
 				}
 			}
-			if (g == 3) {
+			if (g == 4) {
 				for (k in kw) {
 					for (i = 1; i < n; i++) {
-						if (L[i] == k || (length(k) >= 5 && substr(L[i], 1, length(k)) == k)) { g = 2; break }
+						if (L[i] == k || (length(k) >= 5 && substr(L[i], 1, length(k)) == k)) { g = 3; break }
 					}
-					if (g == 2) break
+					if (g == 3) break
 				}
 			}
-			printf "%d\t%d\t%d\t%d\t%d\t%s\n", g, com, pool[d], n, length(d), d
+			printf "%d\t%d\t%d\t%d\t%d\t%d\t%s\n", g, pr, com, pool[d], n, length(d), d
 		}
 	}
-	' "$@" | LC_ALL=C sort -t '	' -k1,1n -k2,2n -k3,3n -k4,4n -k5,5n -k6,6 | awk -F '\t' '
-		!seen[$6]++ { print $6; count++; if (count >= 3) exit }
+	' "$@" | LC_ALL=C sort -t '	' -k1,1n -k2,2n -k3,3n -k4,4n -k5,5n -k6,6n -k7,7 | awk -F '\t' '
+		!seen[$7]++ { print $7; count++; if (count >= 3) exit }
 	' | jq -R . | jq -s -c '.'
 )
 

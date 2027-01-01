@@ -1815,9 +1815,18 @@
 		}
 
 		function sessionRuntimeEvidenceVerified() {
-			if (lastReceipt && lastReceipt.state === 'loaded' && lastProof && lastProof.ok === true) return true;
-			if (!readRuntimeEvidence || state.loadedRevision === null || state.loadedRevision === undefined) return false;
+			if (state.loadedRevision === null || state.loadedRevision === undefined) return false;
 			if (state.savedRevision !== state.loadedRevision) return false;
+			if (lastReceipt && lastReceipt.state === 'loaded' && lastProof && lastProof.ok === true &&
+				lastReceipt.savedRevision === state.savedRevision &&
+				lastReceipt.loadedRevision === state.loadedRevision &&
+				(!state.epoch.bootId || !lastReceipt.bootId || lastReceipt.bootId === state.epoch.bootId) &&
+				(state.epoch.wanEpoch === undefined || lastReceipt.wanEpoch === undefined || nstr(lastReceipt.wanEpoch) === nstr(state.epoch.wanEpoch)) &&
+				(state.epoch.runEpoch === undefined || lastReceipt.runEpoch === undefined || nstr(lastReceipt.runEpoch) === nstr(state.epoch.runEpoch)) &&
+				(!lastProof.targetDns || nstr(lastProof.targetDns) === loadedDnsValue())) {
+				return true;
+			}
+			if (!readRuntimeEvidence) return false;
 			var ev = null;
 			try { ev = readRuntimeEvidence(); } catch (e) { ev = null; }
 			if (!isObj(ev) || ev.verified !== true) return false;
@@ -2332,12 +2341,36 @@
 			};
 		}
 
-		function pollSleep(b, ms) {
+		function pollSleep(b, ms, cancelToken) {
 			if (ms <= 0) return Promise.resolve();
 			if (b.sleepFn) {
 				try { return Promise.resolve(b.sleepFn(ms)); } catch (e) { return Promise.resolve(); }
 			}
-			return new Promise(function(resolve) { setTimeout(resolve, ms); });
+			return new Promise(function(resolve) {
+				var done = false;
+				var tid = setTimeout(function() {
+					if (done) return;
+					done = true;
+					if (cancelToken && cancelToken._cancelSleep === cancelNow) cancelToken._cancelSleep = null;
+					resolve();
+				}, ms);
+				function cancelNow() {
+					if (done) return;
+					done = true;
+					clearTimeout(tid);
+					if (cancelToken && cancelToken._cancelSleep === cancelNow) cancelToken._cancelSleep = null;
+					resolve();
+				}
+				if (cancelToken && typeof cancelToken === 'object') {
+					cancelToken._cancelSleep = cancelNow;
+					if (typeof cancelToken.cancel !== 'function') {
+						cancelToken.cancel = function() {
+							cancelToken.cancelled = true;
+							if (typeof cancelToken._cancelSleep === 'function') cancelToken._cancelSleep();
+						};
+					}
+				}
+			});
 		}
 
 		function isTransientPollFault(q) {
@@ -2353,8 +2386,9 @@
 			return false;
 		}
 
-		function buildPollOutput(q, rid, op, expectedState, confirmState, extra) {
-			var out = (q && q.receipt) ? q : makeUnknownResult(rid, (q && q.code) || 'QUERY_READBACK_UNAVAILABLE', null, taskBindings[rid], 'change.query');
+		function buildPollOutput(q, rid, op, expectedState, confirmState, extra, commitState) {
+			var shouldCommit = commitState !== false;
+			var out = (q && q.receipt) ? q : makeUnknownResult(rid, (q && q.code) || 'QUERY_READBACK_UNAVAILABLE', null, taskBindings[rid], 'change.query', {updateActiveState: shouldCommit});
 			out.requestId = rid;
 			if (out.planId === undefined) out.planId = taskBindings[rid] ? taskBindings[rid].planId : (plan ? plan.planId : null);
 			var st = out.receipt && out.receipt.state;
@@ -2365,7 +2399,7 @@
 			out.queryState = (q && q.state) || st || null;
 			out.confirmView = buildConfirmViewModel(op);
 			if (extra) for (var k in extra) if (own(extra, k)) out[k] = extra[k];
-			lastResult = out;
+			if (shouldCommit) lastResult = out;
 			return out;
 		}
 
@@ -2379,14 +2413,15 @@
 			var expectedState = popts.expectedState || b.expectedState;
 			var queryFn = typeof popts.queryFn === 'function' ? popts.queryFn : function(id) { return queryOriginal({requestId: id}); };
 			var confirmState = popts.confirmState || null;
+			var cancelToken = (popts.cancelToken && typeof popts.cancelToken === 'object') ? popts.cancelToken : null;
 			if (!rid) return Promise.resolve({ok: false, code: 'RECEIPT_UNAVAILABLE', loadedVerified: false, loadedRevision: null, draftKept: true, confirmView: buildConfirmViewModel(op)});
 			var lastQ = null;
 			var polls = 0;
 			function isCancelled() {
-				return typeof popts.isCancelled === 'function' ? Boolean(popts.isCancelled()) : Boolean(popts.cancelToken && popts.cancelToken.cancelled);
+				return typeof popts.isCancelled === 'function' ? Boolean(popts.isCancelled()) : Boolean(cancelToken && cancelToken.cancelled);
 			}
 			function finish(extra) {
-				var out = buildPollOutput(lastQ, rid, op, expectedState, confirmState, extra);
+				var out = buildPollOutput(lastQ, rid, op, expectedState, confirmState, extra, true);
 				out.pollCount = polls;
 				return out;
 			}
@@ -2400,24 +2435,39 @@
 				if (polls >= b.maxPolls || (polls > 0 && Date.now() >= b.deadline)) return Promise.resolve(finish({pollTimedOut: true}));
 				polls += 1;
 				var qp;
-				try { qp = Promise.resolve(queryFn(rid)); } catch (eQuery) { qp = Promise.resolve({ok: false, kind: 'fault', code: 'TRANSPORT_UNAVAILABLE'}); }
+				try {
+					qp = Promise.resolve(queryFn(rid)).then(null, function() {
+						return {ok: false, kind: 'fault', code: 'TRANSPORT_UNAVAILABLE'};
+					});
+				} catch (eQuery) {
+					qp = Promise.resolve({ok: false, kind: 'fault', code: 'TRANSPORT_UNAVAILABLE'});
+				}
 				return qp.then(function(q) {
 					lastQ = q;
 					var st = q && q.receipt ? q.receipt.state : null;
 					var done = false;
 					if (st === 'loaded') done = true;
 					else if (st === 'saved_only' || st === 'old_running' || st === 'failed' || st === 'protected') done = true;
-					else if (st === 'unknown' && !isTransientPollFault(q)) done = true;
-					if (!done && isCancelled()) return finish({pollCancelled: true});
-					notify(buildPollOutput(lastQ, rid, op, expectedState, confirmState, null));
+					else if ((!st || st === 'unknown') && !isTransientPollFault(q)) done = true;
+					if (!done && isCancelled()) {
+						var cancelledOut = finish({pollCancelled: true});
+						notify(cancelledOut);
+						return cancelledOut;
+					}
 					if (done) {
 						var out = finish(null);
+						notify(out);
 						recordHistory({type: 'poll_done', op: op, ok: out.ok, state: st, pollCount: polls});
 						return out;
 					}
-					if (polls >= b.maxPolls || Date.now() >= b.deadline) return finish({pollTimedOut: true});
+					if (polls >= b.maxPolls || Date.now() >= b.deadline) {
+						var timedOut = finish({pollTimedOut: true});
+						notify(timedOut);
+						return timedOut;
+					}
+					notify(buildPollOutput(lastQ, rid, op, expectedState, confirmState, null, false));
 					var waitMs = Math.min(b.intervalMs, Math.max(0, b.deadline - Date.now()));
-					return pollSleep(b, waitMs).then(step);
+					return pollSleep(b, waitMs, cancelToken).then(step);
 				});
 			}
 			return step();
@@ -2594,6 +2644,10 @@
 				planMeta = null;
 				lastFault = null;
 				faultSummary = null;
+				lastReceipt = null;
+				lastReceiptView = null;
+				lastProof = null;
+				lastReceiptTimestamp = null;
 				phase = Object.keys(state.intents).length > 0 ? 'drafting' : 'idle';
 				recordHistory({type: 'reconcile_manual', stateAfter: phase});
 				return {ok: true, reconciled: true, phase: effectivePhase(), versions: api.getVersions()};

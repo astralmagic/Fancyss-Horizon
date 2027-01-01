@@ -1810,6 +1810,72 @@ function pr1BuildPr1DraftCases(H, fixture) {
         },
     });
 
+    cases.push({
+        id: 'pr311-review-pollOriginal-stops-on-permanent-fault-and-handles-reject',
+        fn: async () => {
+            for (const permCode of ['SCOPE_DENIED', 'FORBIDDEN', 'UNKNOWN_RECONCILE_REQUIRED']) {
+                let calls = 0;
+                const s = D.createDraftSession({
+                    schema: 2, kv: makeRichKv(2), loadedKv: {ss_basic_dns_plan: '1'}, epoch: Object.assign({}, EPOCH12),
+                    baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: GOOD_CAPS,
+                    send: (raw) => {
+                        const m = JSON.parse(raw);
+                        assert.equal(m.method, 'change.query');
+                        calls += 1;
+                        return JSON.stringify({v: 1, method: 'change.query', kind: 'error', data: {
+                            requestId: m.data.requestId, code: permCode, path: 'scope', retry: 'repair', writes: 0, expected: null, observed: null,
+                        }});
+                    },
+                });
+                const updates = [];
+                const out = await s.pollOriginal('U_PERM_' + permCode, {
+                    maxPolls: 5, pollIntervalMs: 1, maxDurationMs: 2000,
+                    onUpdate: u => updates.push(u),
+                });
+                assert.equal(calls, 1, `${permCode} must terminate after 1 poll without looping to maxPolls`);
+                assert.equal(out.pollCount, 1);
+                assert.notEqual(out.pollTimedOut, true);
+                assert.equal(out.ok, false);
+                assert.equal(out.code, permCode);
+                assert.equal(updates.length, 1, 'terminal poll notifies once without double buildPollOutput');
+            }
+
+            // Async rejection from queryFn is caught cleanly; transient fault does not mutate phase='unknown' mid-poll; cancelToken.cancel() stops sleep immediately.
+            let n = 0;
+            const phasesDuringInterim = [];
+            const sAsync = D.createDraftSession({
+                schema: 2, kv: makeRichKv(2), loadedKv: {ss_basic_dns_plan: '1'}, epoch: Object.assign({}, EPOCH12),
+                baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: GOOD_CAPS,
+                send: () => { throw new Error('unused'); },
+            });
+            const token = {cancelled: false};
+            const pRes = sAsync.pollOriginal('U_ASYNC_1', {
+                maxPolls: 5, pollIntervalMs: 5000, maxDurationMs: 20000, cancelToken: token,
+                queryFn: async () => {
+                    n += 1;
+                    if (n === 1) throw new Error('simulated async rejection');
+                    return {ok: false, kind: 'fault', code: 'TRANSPORT_UNAVAILABLE'};
+                },
+                onUpdate: () => {
+                    phasesDuringInterim.push(sAsync.getPhase());
+                    if (n === 1 && typeof token.cancel === 'function') token.cancel();
+                    else if (n === 1) setTimeout(() => { if (typeof token.cancel === 'function') token.cancel(); else token.cancelled = true; }, 5);
+                },
+            });
+            const t0 = Date.now();
+            const outAsync = await pRes;
+            assert.equal(outAsync.pollCancelled, true, 'cancelToken cancels sleep cleanly');
+            assert.ok(Date.now() - t0 < 2000, 'cancelToken.cancel() wakes sleep immediately instead of waiting 5000ms');
+            assert.notEqual(phasesDuringInterim[0], 'unknown', 'intermediate transient poll fault must not mutate session phase to unknown before poll finishes');
+
+            // reconcile({confirmed: true}) clears stale lastReceipt/lastReceiptView so confirmView is clean.
+            const recOk = sAsync.reconcile({confirmed: true});
+            assert.equal(recOk.ok, true);
+            assert.equal(sAsync.getLastReceipt(), null, 'reconcile clears stale lastReceipt');
+            assert.equal(sAsync.getConfirmViewModel(null).receiptView, null, 'reconcile clears stale receiptView');
+        },
+    });
+
     return cases;
 }
 

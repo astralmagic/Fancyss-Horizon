@@ -85,7 +85,7 @@
 		function dnsStatus(ev, current, base) {
 			return (current !== base ? (ev.canWriteDns ? '待应用 ' : '预览 ') + planName(current) + ' · ' : '') +
 				'已保存' + revision(ev.savedRevision) + ' ' + planName(base) +
-				(ev.dnsPlan ? ' · 已加载' + revision(ev.loadedRevision) + ' ' + planName(String(ev.dnsPlan)) : ' · 暂无加载回执');
+				(ev.dnsPlan ? ' · 已加载' + revision(ev.loadedRevision) + ' ' + planName(String(ev.dnsPlan)) : ' · 运行状态待核实');
 		}
 		function dnsPage() {
 			if (!dns) return noModule();
@@ -93,10 +93,14 @@
 			var current = get(PLAN, '1'), base = saved(PLAN, '1'), invalid = !/^[12]$/.test(base);
 			var selected = plans.slice();
 			if (invalid) selected.unshift([base, '方案待核实']);
+			var hasTrustedSavedDiff = Boolean(ev.canLoadDns && (
+				(ev.loadedRevision != null && ev.savedRevision != null && ev.savedRevision !== ev.loadedRevision) ||
+				(u.state.uxDnsSavedOnly && u.state.uxDnsSavedOnly())
+			));
 			return u.stack(
 				u.top('DNS 方案', '',
-					u.tools(!ev.canWriteDns || current !== base || (ev.canLoadDns && ev.savedRevision !== ev.loadedRevision) ?
-						u.btn(ev.canWriteDns ? '保存 / 应用 DNS' : '预览 DNS', function() { u.dnsReview(); }, current !== base ? 'primary sm' : 'ghost sm') : null)),
+					u.tools(!ev.canWriteDns || current !== base || hasTrustedSavedDiff ?
+						u.btn(ev.canWriteDns ? '保存 / 应用 DNS' : '预览 DNS', function() { u.dnsReview(); }, 'ghost sm') : null)),
 				block(line('DNS 主方案', ev.canWriteDns ? (current !== base ? '已修改（未应用）' : '') : '仅预览',
 					u.select(selected, current, selectPlan, field(PLAN, '选择 DNS 主方案', {disabled:invalid}))),
 					statusSlot = e('div', {class:'ux-net-status','aria-live':'polite'}, dnsStatus(ev, current, base))),

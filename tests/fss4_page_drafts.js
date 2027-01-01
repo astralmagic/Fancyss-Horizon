@@ -1159,6 +1159,157 @@ async function runPr1UxFlowContract() {
         },
     });
 
+    cases.push({
+        id: 'pr311-review-asp-protected-reconcile-and-modal-bar-invariants',
+        fn: async () => {
+            // 1. Clean/read-only bar must hide raw TRANSPORT_UNAVAILABLE outside <details>, and modal has <= 1 btn-primary.
+            const hRo = makePageHarness(2, 'pr311_ro_bar', {noChannel: true});
+            hRo.ctx.fss4_draft_boot();
+            const barHtml = hRo.ctx.fss4_draft_render_bar_html();
+            assert.ok(!pr1MainVisibleText(barHtml).includes('TRANSPORT_UNAVAILABLE'),
+                'visible bar text must not expose raw TRANSPORT_UNAVAILABLE');
+            assert.ok(pr1DetailsBlocks(barHtml).some(d => d.includes('TRANSPORT_UNAVAILABLE')),
+                'bar technical details preserves raw TRANSPORT_UNAVAILABLE');
+            const cleanModalHtml = hRo.ctx.fss4_draft_render_modal_html();
+            assert.ok(pr1ListHtmlButtons(cleanModalHtml).filter(b => b.cls.includes('btn-primary')).length <= 1,
+                'clean modal must have at most 1 btn-primary');
+
+            // 2. Save-only preview card labels confirm button as 确认仅保存 and keeps single btn-primary.
+            const h = makePageHarness(2, 'pr311_prot_rec');
+            h.ctx.fss4_draft_boot();
+            h.ctx.fss4_draft_note_setting('ss_basic_dns_plan', '2', {page: '#dns'});
+            await h.ctx.fss4_draft_open_apply_preview({op: 'save'});
+            const saveModalHtml = h.ctx.fss4_draft_render_modal_html();
+            const savePrim = pr1ListHtmlButtons(saveModalHtml).filter(b => b.cls.includes('btn-primary'));
+            assert.equal(savePrim.length, 1, 'save-only preview modal has exactly 1 btn-primary');
+            assert.equal(savePrim[0].text, '确认仅保存', 'save-only preview confirm button says 确认仅保存, not 确认并生效');
+
+            // 3. Protected phase manual reconcile calls rt.reconcileGuard, rejects empty clearedTasks, and unlocks on matching clearedTasks.
+            const epoch = {bootId: 'B1', wanEpoch: 4, runEpoch: 7, savedRevision: 12, loadedRevision: 12, resourceDigest: 'r1', capabilityDigest: 'c1'};
+            const caps = {authenticated: true, sameOrigin: true, opaqueHandle: true, queryableResponse: true, prewriteIsolated: true};
+            const digest = 'abcdef0123456789'.repeat(4);
+            const protRec = rid => ({
+                requestId: rid, state: 'protected', savedRevision: 13, loadedRevision: null,
+                bootId: 'B1', wanEpoch: 4, runEpoch: 7,
+                components: {dns: 'failed', udp: 'unknown', tcp: 'unknown', query: 'unknown'},
+                guardState: 'active', rollback: 'failed', nextAction: 'reconcile',
+                failure: {code: 'DNS_VERIFY_FAILED', path: 'query'},
+            });
+            const D = h.ctx.Fss4Drafts;
+            const sProt = D.createDraftSession({
+                schema: 2, kv: {ss_basic_dns_plan: '1'}, loadedKv: {ss_basic_dns_plan: '1'}, epoch,
+                baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: caps,
+                send: raw => {
+                    const req = JSON.parse(raw);
+                    if (req.method === 'change.preview') {
+                        return JSON.stringify({v: 1, method: req.method, kind: 'response', data: {
+                            baseRevision: req.data.baseRevision, epoch: req.data.epoch, op: req.data.op, scope: req.data.scope,
+                            changes: req.data.changes, planId: 'P' + digest, inputDigest: digest,
+                            effects: ['reload_dns', 'verify_udp_tcp', 'verify_query'],
+                            untouched: ['nodes', 'fallback', 'profiles', 'businessIPv6'], snapshotId: 'R12', expiresAt: null, ttlSec: 300,
+                        }});
+                    }
+                    return JSON.stringify({v: 1, method: req.method, kind: 'response', data: protRec(req.data.requestId)});
+                },
+            });
+            h.ctx.fss4_draft_ui_store().session = sProt;
+            sProt.setFieldDraft('ss_basic_dns_plan', '2');
+            await h.ctx.fss4_draft_open_apply_preview({op: 'apply'});
+            await h.ctx.fss4_draft_confirm_current({pollIntervalMs: 1, maxPolls: 2});
+            assert.equal(sProt.getPhase(), 'protected', 'session entered protected phase');
+            const origRid = sProt.getRequestId();
+            let recCalls = 0;
+            h.ctx.fss4_draft_ui_store().realDnsTransport = {
+                reconcileGuard: async o => {
+                    recCalls += 1;
+                    return {ok: true, requestId: o.requestId, reconciled: true, guardState: 'unchanged', clearedTasks: []};
+                },
+            };
+            const rIncomplete = await h.ctx.fss4_draft_manual_reconcile();
+            assert.equal(recCalls, 1, 'protected phase must call rt.reconcileGuard instead of short-circuiting');
+            assert.equal(rIncomplete.ok, false, 'empty clearedTasks must not unlock protected phase');
+            assert.equal(sProt.getPhase(), 'protected');
+
+            h.ctx.fss4_draft_ui_store().realDnsTransport = {
+                reconcileGuard: async o => {
+                    recCalls += 1;
+                    return {ok: true, requestId: o.requestId, reconciled: true, guardState: 'unchanged', clearedTasks: [origRid]};
+                },
+            };
+            const rComplete = await h.ctx.fss4_draft_manual_reconcile();
+            assert.equal(recCalls, 2);
+            assert.equal(rComplete.ok, true);
+            assert.equal(rComplete.reconciled, true);
+            assert.notEqual(sProt.getPhase(), 'protected');
+
+            // 4. rolled_back state renders view_diff action in both bar and modal with <= 1 btn-primary.
+            const sRb = D.createDraftSession({
+                schema: 2, kv: {ss_basic_dns_plan: '1'}, loadedKv: {ss_basic_dns_plan: '1'}, epoch,
+                baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: caps,
+                send: raw => {
+                    const req = JSON.parse(raw);
+                    if (req.method === 'change.preview') {
+                        return JSON.stringify({v: 1, method: req.method, kind: 'response', data: {
+                            baseRevision: req.data.baseRevision, epoch: req.data.epoch, op: req.data.op, scope: req.data.scope,
+                            changes: req.data.changes, planId: 'P' + digest, inputDigest: digest,
+                            effects: ['reload_dns', 'verify_udp_tcp', 'verify_query'],
+                            untouched: ['nodes', 'fallback', 'profiles', 'businessIPv6'], snapshotId: 'R12', expiresAt: null, ttlSec: 300,
+                        }});
+                    }
+                    return JSON.stringify({v: 1, method: req.method, kind: 'response', data: {
+                        requestId: req.data.requestId, state: 'failed', savedRevision: 12, loadedRevision: 12,
+                        bootId: 'B1', wanEpoch: 4, runEpoch: 7, components: {dns: 'restored'},
+                        guardState: 'unchanged', rollback: 'restored', nextAction: 'none', failure: {code: 'DNS_QUERY_FAILED', path: 'query'},
+                    }});
+                },
+            });
+            h.ctx.fss4_draft_ui_store().session = sRb;
+            sRb.setFieldDraft('ss_basic_dns_plan', '2');
+            await h.ctx.fss4_draft_open_apply_preview({op: 'apply'});
+            await h.ctx.fss4_draft_confirm_current({pollIntervalMs: 1, maxPolls: 2});
+            assert.equal(sRb.getUserStatusView().state, 'rolled_back');
+            assert.ok(pr1ListHtmlButtons(h.ctx.fss4_draft_render_bar_html()).some(b => b.text === '查看差异'), 'bar renders view_diff for rolled_back');
+            const rbModalBtns = pr1ListHtmlButtons(h.ctx.fss4_draft_render_modal_html());
+            assert.ok(rbModalBtns.some(b => b.text === '查看差异'), 'modal renders view_diff for rolled_back');
+            assert.ok(rbModalBtns.filter(b => b.cls.includes('btn-primary')).length <= 1, 'rolled_back modal has at most 1 btn-primary');
+
+            // 5. fss4_draft_reset_session cancels an in-flight confirm/poll so stale results never repaint the new session.
+            let pollCount = 0;
+            const sPoll = D.createDraftSession({
+                schema: 2, kv: {ss_basic_dns_plan: '1'}, loadedKv: {ss_basic_dns_plan: '1'}, epoch,
+                baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: caps,
+                send: raw => {
+                    const req = JSON.parse(raw);
+                    if (req.method === 'change.preview') {
+                        return JSON.stringify({v: 1, method: req.method, kind: 'response', data: {
+                            baseRevision: req.data.baseRevision, epoch: req.data.epoch, op: req.data.op, scope: req.data.scope,
+                            changes: req.data.changes, planId: 'P' + digest, inputDigest: digest,
+                            effects: ['reload_dns', 'verify_udp_tcp', 'verify_query'],
+                            untouched: ['nodes', 'fallback', 'profiles', 'businessIPv6'], snapshotId: 'R12', expiresAt: null, ttlSec: 300,
+                        }});
+                    }
+                    if (req.method === 'change.query') pollCount += 1;
+                    return JSON.stringify({v: 1, method: req.method, kind: 'response', data: {
+                        requestId: req.data.requestId, state: 'accepted', savedRevision: 12, loadedRevision: 12,
+                        bootId: 'B1', wanEpoch: 4, runEpoch: 7, components: {dns: 'pending'},
+                        guardState: 'unchanged', rollback: 'not_required', nextAction: 'query', failure: null,
+                    }});
+                },
+            });
+            h.ctx.fss4_draft_ui_store().session = sPoll;
+            sPoll.setFieldDraft('ss_basic_dns_plan', '2');
+            await h.ctx.fss4_draft_open_apply_preview({op: 'apply'});
+            const inflight = h.ctx.fss4_draft_confirm_current({pollIntervalMs: 50, maxPolls: 20, maxDurationMs: 5000});
+            await new Promise(r => setTimeout(r, 10));
+            h.ctx.fss4_draft_reset_session();
+            h.fields.fss4_draft_modal.style.display = 'none';
+            const cancelled = await inflight;
+            assert.equal(cancelled.pollCancelled, true, 'reset_session cancels in-flight poll immediately');
+            assert.equal(h.fields.fss4_draft_modal.style.display, 'none', 'cancelled stale poll must not reopen modal after reset_session');
+            assert.ok(pollCount <= 2, 'cancelled poll stopped early without burning maxPolls');
+        },
+    });
+
     return require('./fixtures/fss4_ux_flow_pr1_helpers.js').runNamedSuite('fss4_page_drafts.js', cases, c => c.fn());
 }
 

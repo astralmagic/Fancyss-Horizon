@@ -1126,7 +1126,10 @@
             if (saved.error) return stack(u.top('分流与出口', '规则载入异常'), u.note(saved.error, 'warn'), u.link('检查备份', 'backup'));
             if (p !== handled && (p.preset || p.focus)) {
                 handled = p;
-                var focusId = p.focus && p.focus.indexOf('ux-path-') === 0 ? decodeURIComponent(p.focus.slice(8)) : '';
+                var focusId = '';
+                if (p.focus && p.focus.indexOf('ux-path-') === 0) {
+                    try { focusId = decodeURIComponent(p.focus.slice(8)); } catch (_) { focusId = ''; }
+                }
                 var hit = focusId ? findId(m.rules, focusId) : first(m.rules, function (x) { return x.preset === p.preset; });
                 if (hit) {
                     focused = hit.id;

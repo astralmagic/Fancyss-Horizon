@@ -591,6 +591,161 @@ test('PR3 review save-only lives in secondary details menus and overview require
     assert.ok(text.includes('当前配置已生效'), 'overview positive control with verified runtime evidence: ' + text);
 });
 
+test('PR311 review: protected receipt preserves pending+storage, shows protected footer, and enforces clearedTasks', async () => {
+    const m = mountUx('normal');
+    await sleep(20);
+    // Inject protected receipt via custom session override on sim
+    const origCreate = m.win.Fss4Drafts.createDraftSession;
+    const protRec = rid => ({
+        requestId: rid, state: 'protected', savedRevision: 13, loadedRevision: null,
+        bootId: 'B1', wanEpoch: 4, runEpoch: 7,
+        components: {dns: 'failed', udp: 'unknown', tcp: 'unknown', query: 'unknown'},
+        guardState: 'active', rollback: 'failed', nextAction: 'reconcile',
+        failure: {code: 'DNS_VERIFY_FAILED', path: 'query'},
+    });
+    m.win.Fss4Drafts.createDraftSession = (opts) => origCreate(Object.assign({}, opts, {
+        send: (raw) => {
+            const req = JSON.parse(raw);
+            if (req.method === 'change.preview') return opts.send(raw);
+            m.sim.guardState = 'active';
+            m.sim.lastRequestId = req.data.requestId;
+            return JSON.stringify({v: 1, method: req.method, kind: 'response', data: protRec(req.data.requestId)});
+        },
+    }));
+    const sel = m.doc.getElementById('ux-ss_basic_dns_plan');
+    sel.value = '2';
+    sel._listeners.find(l => l.type === 'change').fn({target: sel, currentTarget: sel});
+    findBtn(m.doc.querySelector('.ux-footer'), '保存并生效').click();
+    for (let i = 0; i < 100 && !findBtn(m.doc, '确认并生效'); i++) await sleep(5);
+    findBtn(m.doc, '确认并生效').click();
+    for (let i = 0; i < 100 && !findBtn(m.doc, '人工对账'); i++) await sleep(5);
+
+    const origId = m.sim.lastRequestId;
+    assert.ok(origId, 'captured protected requestId');
+    assert.equal(JSON.parse(m.storage.get('fss4.ux.pending.v1')).id, origId, 'protected task must stay persisted in sessionStorage');
+    assert.equal(m.u.state.receipts()[0].pending, true, 'protected task remains pending until reconciled');
+    assert.ok(m.u.state.guardButton(), '#main guardButton reflects uxDns protected state');
+
+    // Revert local draft and check footer still reports protection, not clean "暂无待提交的更改".
+    sel.value = '1';
+    sel._listeners.find(l => l.type === 'change').fn({target: sel, currentTarget: sel});
+    const footText = m.doc.querySelector('.ux-footer').textContent;
+    assert.ok(footText.includes('已暂停相关变更') && footText.includes('查看保护与恢复入口'),
+        'footer must show protected copy and entry even when draft count is 0: ' + footText);
+
+    // Empty clearedTasks must be REJECTED (cannot lift guard for protected task).
+    m.sim.reconcileBehavior = o => ({ok: true, requestId: o.requestId, reconciled: true, guardState: 'unchanged', clearedTasks: []});
+    findBtn(m.doc, '人工对账').click();
+    for (let i = 0; i < 100 && !findBtn(m.doc, '确认人工对账'); i++) await sleep(5);
+    findBtn(m.doc, '确认人工对账').click();
+    for (let i = 0; i < 100 && m.sim.reconcileCalls < 1; i++) await sleep(5);
+    await sleep(30);
+    assert.equal(m.u.state.receipts()[0].pending, true, 'empty clearedTasks must keep protected task pending');
+    assert.equal(JSON.parse(m.storage.get('fss4.ux.pending.v1')).id, origId, 'storage kept after incomplete reconcile');
+
+    // Matching clearedTasks lifts guard and clears pending + storage.
+    m.sim.reconcileBehavior = o => {
+        m.sim.guardState = 'unchanged';
+        return {ok: true, requestId: o.requestId, reconciled: true, guardState: 'unchanged', clearedTasks: [origId]};
+    };
+    findBtn(m.doc, '人工对账').click();
+    for (let i = 0; i < 100 && !findBtn(m.doc, '确认人工对账'); i++) await sleep(5);
+    findBtn(m.doc, '确认人工对账').click();
+    for (let i = 0; i < 100 && m.sim.reconcileCalls < 2; i++) await sleep(5);
+    await sleep(30);
+    assert.equal(m.storage.has('fss4.ux.pending.v1'), false, 'storage cleared only after clearedTasks covers origId');
+    assert.equal(m.u.state.receipts().filter(r => r.id === origId && r.pending).length, 0);
+});
+
+test('PR311 review: CONFLICT repreview resyncs and reopens preview instead of readonly modal, and #dns hides misleading load entry', async () => {
+    // 1. Clean unverified #dns page says 运行状态待核实 (no 暂无加载回执) and has no misleading 保存 / 应用 DNS button.
+    const clean = mountUx('clean_unverified');
+    await sleep(30);
+    clean.u.render();
+    const dnsText = clean.doc.body.textContent;
+    assert.ok(dnsText.includes('运行状态待核实'), '#dns shows 运行状态待核实 without loaded receipt');
+    assert.ok(!dnsText.includes('暂无加载回执'), '#dns must not show old 暂无加载回执 copy');
+    assert.equal(findBtn(clean.doc, '保存 / 应用 DNS'), null, '#dns hides 保存 / 应用 DNS on clean unverified device');
+
+    // 2. CONFLICT during confirm blocks stale writes, and clicking 重新预览 resyncs and opens fresh preview card.
+    const m = mountUx('normal');
+    await sleep(20);
+    let conflictOnce = true;
+    const origCreate = m.win.Fss4Drafts.createDraftSession;
+    m.win.Fss4Drafts.createDraftSession = (opts) => origCreate(Object.assign({}, opts, {
+        send: (raw) => {
+            const req = JSON.parse(raw);
+            if (req.method === 'change.confirm' && conflictOnce) {
+                conflictOnce = false;
+                return JSON.stringify({v: 1, method: req.method, kind: 'error', data: {
+                    code: 'CONFLICT', path: 'baseRevision', retry: 'preview', writes: 0,
+                    requestId: req.data.requestId, expected: 12, observed: 13,
+                }});
+            }
+            return opts.send(raw);
+        },
+    }));
+    const sel = m.doc.getElementById('ux-ss_basic_dns_plan');
+    sel.value = '2';
+    sel._listeners.find(l => l.type === 'change').fn({target: sel, currentTarget: sel});
+    // Only footer primary CTA should have class 'primary' during DNS edit.
+    const mainPrimaryBtns = Array.from(m.doc.querySelector('.ux-body').querySelectorAll('button'))
+        .filter(b => b.textContent === '保存 / 应用 DNS' && /\bprimary\b/.test(b.className));
+    assert.equal(mainPrimaryBtns.length, 0, '#dns header button must not duplicate primary emphasis with footer');
+
+    findBtn(m.doc.querySelector('.ux-footer'), '保存并生效').click();
+    for (let i = 0; i < 100 && !findBtn(m.doc, '确认并生效'); i++) await sleep(5);
+    findBtn(m.doc, '确认并生效').click();
+    for (let i = 0; i < 100 && !findBtn(m.doc, '重新预览'); i++) await sleep(5);
+    assert.equal(m.u.evidence().canWriteDns, false, 'stale baseline remains blocked immediately after CONFLICT');
+
+    const previewsBefore = m.sim.seq;
+    findBtn(m.doc, '重新预览').click();
+    for (let i = 0; i < 100 && !findBtn(m.doc, '确认并生效'); i++) await sleep(5);
+    assert.ok(m.sim.seq > previewsBefore, 'clicking 重新预览 after CONFLICT must issue a fresh change.preview');
+    assert.ok(!m.doc.querySelector('.ux-dialog').textContent.includes('当前连接未开放直接写入'),
+        '重新预览 must open fresh confirmation card instead of readonly modal');
+});
+
+test('PR311 review: cross-task mutual exclusion with fss4-ux-tasks and rolled_back view_diff opens review', async () => {
+    // 1. Persisted non-DNS pending task (policy) blocks uxEvidence().canWriteDns; uxDns pending blocks policy/maintenance.
+    const m = mountUx('normal');
+    await sleep(20);
+    assert.equal(m.u.evidence().canWriteDns, true, 'baseline canWriteDns is true');
+    m.storage.set('fss4.ux.pending.v1', JSON.stringify({id: 'POL_PENDING_1', kind: 'policy', at: Date.now()}));
+    m.u.state.startReceipts();
+    assert.equal(m.u.evidence().canWriteDns, false, 'non-DNS pending task in fss4-ux-tasks must block DNS writes');
+    m.storage.delete('fss4.ux.pending.v1');
+
+    // 2. rolled_back receipt exposes 查看差异 which opens review modal instead of silently closing.
+    const rb = mountUx('normal');
+    await sleep(20);
+    const origCreate = rb.win.Fss4Drafts.createDraftSession;
+    rb.win.Fss4Drafts.createDraftSession = (opts) => origCreate(Object.assign({}, opts, {
+        send: (raw) => {
+            const req = JSON.parse(raw);
+            if (req.method === 'change.preview') return opts.send(raw);
+            return JSON.stringify({v: 1, method: req.method, kind: 'response', data: {
+                requestId: req.data.requestId, state: 'failed', savedRevision: 12, loadedRevision: 12,
+                bootId: 'B1', wanEpoch: 4, runEpoch: 7, components: {dns: 'restored'},
+                guardState: 'unchanged', rollback: 'restored', nextAction: 'none',
+                failure: {code: 'DNS_QUERY_FAILED', path: 'query'},
+            }});
+        },
+    }));
+    const sel = rb.doc.getElementById('ux-ss_basic_dns_plan');
+    sel.value = '2';
+    sel._listeners.find(l => l.type === 'change').fn({target: sel, currentTarget: sel});
+    findBtn(rb.doc.querySelector('.ux-footer'), '保存并生效').click();
+    for (let i = 0; i < 100 && !findBtn(rb.doc, '确认并生效'); i++) await sleep(5);
+    findBtn(rb.doc, '确认并生效').click();
+    for (let i = 0; i < 100 && !findBtn(rb.doc, '查看差异'); i++) await sleep(5);
+    findBtn(rb.doc, '查看差异').click();
+    const dlg = rb.doc.querySelector('.ux-dialog');
+    assert.ok(dlg && dlg.textContent.includes('待应用修改') && dlg.textContent.includes('DNS 主方案'),
+        'clicking 查看差异 on rolled_back must open review dialog showing pending diff: ' + (dlg && dlg.textContent));
+});
+
 (async () => {
     let failed = 0;
     for (const c of cases) {
