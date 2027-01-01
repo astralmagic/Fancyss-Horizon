@@ -593,7 +593,7 @@ function runChecks() {
 	findAction(aclMain, 'goto-devices').click();
 	const devCall = p.navCalls[p.navCalls.length - 1];
 	assert.equal(devCall.hash, '#devices?source=acl');
-	assert.equal(devCall.resolved.pageId, 'net-ingress');
+	assert.equal(devCall.resolved.pageId, 'device-access');
 	assert.equal(devCall.resolved.params.source, 'acl');
 
 	findAction(aclMain, 'goto-diag-default').click();
@@ -690,18 +690,24 @@ function runChecks() {
 	}
 	vm.runInContext(bootSrc, realCtx, {filename: 'fss4-acl-editor-page-script.js'});
 	realNavFix.ctrl.start();
-	assert.equal(realNavFix.ctrl.getDiagnostics().activePageId, 'acl', 'real Fss4Nav started on #acl');
+	assert.equal(realNavFix.ctrl.getDiagnostics().activePageId, 'device-access', 'real Fss4Nav started on #acl resolves to canonical device-access');
 	realNavFix.win.Fss4AclEditorPage.init({});
-	const realAclPage = realNavFix.doc.getElementById('fss4-page-acl');
+	realNavFix.win.Fss4AclEditorPage.show('#acl');
+	const realAclCanonicalPage = realNavFix.doc.getElementById('fss4-page-device-access');
 	const realAclMain = realNavFix.doc.getElementById('fss4-acl-main');
-	assert.ok(realAclPage && realAclMain, 'real #fss4-page-acl and #fss4-acl-main exist');
-	assert.ok(realAclMain.textContent.includes('RealNavTV'), 'real Fss4Nav #acl hydrated db_acl row');
-	assert.equal(realNavFix.win.Fss4AclEditorPage.getEditor().getViewModel().focusedTarget.field, 'ss_acl_match_1');
-	/* Navigate away via real Fss4Nav pushState and return via goBack() */
+	assert.ok(realAclCanonicalPage, 'canonical #fss4-page-device-access container exists');
+	assert.equal(realNavFix.doc.getElementById('fss4-page-acl'), null, 'retired #fss4-page-acl container absent');
+	assert.ok(realAclMain, '#fss4-acl-main exists');
+	assert.ok(realAclMain.textContent.includes('RealNavTV'), 'Fss4AclEditorPage hydrated db_acl row');
+	const aclLegacyResolved = NavMod.resolveRoute('#acl?field=ss_acl_match_1&focus=ss_acl_row_1');
+	assert.equal(aclLegacyResolved.pageId, 'device-access');
+	assert.equal(aclLegacyResolved.canonicalHash, '#devices');
+	assert.equal(aclLegacyResolved.params.field, 'ss_acl_match_1');
+	/* Navigate via real Fss4Nav pushState and return via goBack() — all resolve to canonical device-access */
 	realNavFix.ctrl.navigateHash('#devices?source=acl');
-	assert.equal(realNavFix.ctrl.getDiagnostics().activePageId, 'net-ingress');
+	assert.equal(realNavFix.ctrl.getDiagnostics().activePageId, 'device-access');
 	realNavFix.ctrl.goBack();
-	assert.equal(realNavFix.ctrl.getDiagnostics().activePageId, 'acl');
+	assert.equal(realNavFix.ctrl.getDiagnostics().activePageId, 'device-access');
 	assert.equal(realNavFix.net.writeCalls().length, 0, 'zero legacy write XHR calls under real Fss4Nav');
 	realNavFix.win.Fss4AclEditorPage.unmount();
 	assert.equal(realNavFix.win.history.pushState, origRealPush, 'real Fss4Nav history.pushState restored on unmount');

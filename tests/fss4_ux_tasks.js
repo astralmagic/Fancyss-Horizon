@@ -58,34 +58,88 @@ function fixture(name,enabled,settings={}) {
     const u=UX.create(win,mount);
     function button(text){return doc.querySelectorAll('button').find(n=>n.textContent===text);}
     function click(text){const c=button(text);assert(c && !c.disabled,'missing '+text+' in '+doc.body.textContent.slice(-400));c.click();}
-    function select(key,value){
-        const c=doc.getElementById('ux-'+key);assert(c,key);c.value=value;
-        c._listeners.find(l=>l.type==='change').fn({target:c,currentTarget:c});
+    function pickPlan(value){
+        const b=doc.querySelector('[data-ux-plan="'+value+'"]');
+        assert(b,'plan button for '+value);
+        b.click();
     }
-    return {u,win,doc,click,button,select,env,storage};
+    function savePage(){
+        const bar=doc.querySelector('[data-ux-savebar]');
+        assert(bar,'page save bar exists');
+        const b=Array.from(bar.querySelectorAll('button')).find(x=>!x.disabled&&/保存并生效|保存$/.test(x.textContent));
+        assert(b,'enabled save bar primary button');
+        b.click();
+    }
+    return {u,win,doc,click,button,pickPlan,savePage,env,storage};
 }
+async function directSave() {
+    const {fixture:workspace}=require('./fss4_retarget');
+    const {env,opts}=workspace('ux-direct-editor');
+    const {win,doc}=createMiniWindow({hash:'#home'});
+    Object.assign(win,{
+        db_ss:env.readDbus(), db_fss:env.readDbus(),
+        Fss4Nav:require('../fancyss/res/fss4-nav'), Fss4Dualstack:require('../fancyss/res/fss4-dualstack'),
+        Fss4Transport:require('../fancyss/res/fss4-transport'), FSS4_REAL_DNS_TRANSPORT_OPTS:opts,
+        requestAnimationFrame(fn){fn();}, scrollTo(){}, crypto:require('node:crypto').webcrypto
+    });
+    doc.contains=n=>doc.body.contains(n);
+    const mount=doc.createElement('div');doc.body.appendChild(mount);
+    const u=UX.create(win,mount);
+    win.$={ajax(){}};
+    u.readSnapshot=(w,ok)=>ok(env.readDbus(),env.readDbus());
+    u.modal('显示偏好',u.note('编辑中'),[u.cancel()]);
+    const editor=u.currentModal();
+    let saved=0,failed=0;
+    const spec={action:'preferences',confirm:false,
+        params:{row:'16',node_cards:'1',qrcode:'0',tablet:'1',noserver:'1',dragable:'0'},
+        onSuccess(){saved++;},onFailure(){failed++;}};
+    await u.state.nativeAction({...spec,params:{...spec.params,ss_basic_enable:'0'}});
+    assert.equal(failed,1);
+    assert.equal(env.dbusSets().length,0);
+    assert.equal(u.modalDepth(),2);
+    u.close();
+    assert.equal(u.currentModal()===editor,true,'preview failure preserves the editor');
+    await u.state.nativeAction(spec);
+    assert.deepEqual(env.wsCalls.map(w=>w.header),['fss4_rpc workspace.preview','fss4_rpc workspace.preview','fss4_rpc workspace.confirm']);
+    assert.equal(env.readDbus().ss_basic_row,'16');
+    assert.equal(saved,1);
+    assert.equal(u.modalDepth(),0);
+    assert.equal(u.state.receipts()[0].status,'saved');
+}
+
 async function run(){
+    await directSave();
     {
-        const {u,env,click,select,button,doc}=fixture('ux_disabled',false);
-        select('ss_basic_dns_plan','2');click('预览 DNS');
+        const {u,env,pickPlan,button,doc}=fixture('ux_disabled',false);
+        pickPlan('2');
+        assert.match(doc.body.textContent,/当前连接暂不能修改 DNS/);
+        const sb=doc.querySelector('[data-ux-savebar]');
+        const sbSave=sb && Array.from(sb.querySelectorAll('button')).find(x=>x.textContent==='保存并生效');
+        assert(sbSave && sbSave.disabled,'page plan save disabled while transport not writable');
+        u.dnsReview({targetValue:'2'});
         assert.match(doc.body.textContent,/当前连接未开放直接写入/);
         assert.equal(doc.querySelector('.ux-dialog a.ux-compat'), null);
         assert.equal(button('确认仅保存'),undefined);assert.equal(button('确认并生效'),undefined);
         assert.equal(env.wsCalls.length+env.httpCalls.length,0);
-        assert.equal(u.items().length,1);
+        assert.equal(u.items().length,0,'no global session draft created by page form');
     }
     // A fresh deployment must work with no manual flag injection.
-    const {u,env,select,click,button,storage}=fixture('ux_partial');
+    const {u,env,savePage,pickPlan,click,button,doc,storage}=fixture('ux_partial');
     await until(()=>u.evidence().canWriteDns);
-    select('ss_basic_dns_plan','2');
-    u.set('ss_basic_node_ipv4_only','1',{base:'0',page:'dns',label:'节点只用 IPv4'});
-    u.set('paths.rule.netflix.ipv4','B',{base:'A',page:'rules',label:'Netflix IPv4'});
-    click('保存 / 应用 DNS');
+    pickPlan('2');
+    assert.match(doc.body.textContent,/待保存：SmartDNS/);
+    savePage();
     await until(()=>button('确认并生效'));
     click('仅保存（不应用到运行）');
     await until(()=>button('确认仅保存'));
     assert.deepEqual(env.dbusSets(),[]);
-    click('取消');assert.equal(u.items().length,3);
+    click('取消');
+    assert.equal(u.items().length,0,'cancel writes no global session item');
+    assert.match(doc.body.textContent,/待保存：SmartDNS/,'cancel preserves page-local DNS draft');
+    assert.deepEqual(env.dbusSets(),[]);
+
+    savePage();
+    await until(()=>button('确认并生效'));
     click('仅保存（不应用到运行）');
     await until(()=>button('确认仅保存'));
     click('确认仅保存');
@@ -96,11 +150,9 @@ async function run(){
     assert.equal(u.evidence().loadedRevision,null);
     assert.equal(await readStatus(env),undefined);
     assert.equal(u.saved('ss_basic_dns_plan'),'2');
-    assert.equal(u.items().length,2);
+    assert.equal(u.items().length,0,'no global session drafts left after save');
+    assert.ok(!doc.body.textContent.includes('待保存：SmartDNS'),'verified save clears page-local draft');
     assert.equal(storage.size,0);
-    select('ss_basic_dns_plan','1');
-    click('保存 / 应用 DNS');
-    await until(()=>button('应用已保存版本'));
     click('应用已保存版本');
     await until(()=>button('确认并生效'));
     click('确认并生效');
@@ -108,9 +160,8 @@ async function run(){
     assert.equal(u.evidence().loadedRevision,1);
     assert.equal(u.evidence().savedRevision,1);
     assert.equal(u.evidence().dnsPlan,'2');
-    assert.equal(u.get('ss_basic_dns_plan'),'1');
-    assert.equal(u.items().length,3);
-    assert.deepEqual(env.dbusSets(),['set ss_basic_dns_plan=2']);
+    assert.equal(u.items().length,0);
+    assert.deepEqual(env.dbusSets(),['set ss_basic_dns_plan=2'],'pure apply writes no business value');
     assert.equal(env.reloads().length,1);
     assert.equal(storage.size,0);
     assert.deepEqual(await readStatus(env),{savedPlan:'2',loadedPlan:'2',savedRevision:1,loadedRevision:1});
@@ -119,10 +170,11 @@ async function run(){
     env.env.FSS4_WAN_EPOCH='4';
     fs.writeFileSync(env.txn+'/guard.json','{"state":"active"}');
     assert.equal(await readStatus(env),undefined);
+
     const once=fixture('ux_direct_apply',true);
     await until(()=>once.u.evidence().canWriteDns);
-    once.select('ss_basic_dns_plan','2');
-    once.click('保存 / 应用 DNS');
+    once.pickPlan('2');
+    once.savePage();
     await until(()=>once.button('确认并生效'));
     const confirm=once.button('确认并生效');
     confirm.click();confirm.click();
@@ -136,8 +188,8 @@ async function run(){
     // never re-sending change.confirm and never requiring a manual click.
     const lost=fixture('ux_lost_confirm',true,{dropConfirmReplyOnce:true,dropQueryOnce:true});
     await until(()=>lost.u.evidence().canWriteDns);
-    lost.select('ss_basic_dns_plan','2');
-    lost.click('保存 / 应用 DNS');
+    lost.pickPlan('2');
+    lost.savePage();
     await until(()=>lost.button('确认并生效'));
     lost.click('确认并生效');
     await until(()=>lost.u.evidence().loadedRevision===1 && lost.u.items().length===0 && lost.storage.size===0);

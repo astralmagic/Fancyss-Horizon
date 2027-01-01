@@ -336,14 +336,21 @@ function makePageSandbox({pkgType = 'full', hash = '', navEnabled = false, dbSs 
 	pNav.doc.emit('DOMContentLoaded');
 	pNav.sandbox.fss4_node_editor_sync_from_dbus();
 
-	assert.equal(pNav.sandbox.Fss4NodeEditorPage.isNavHosted(), true);
-	const edPage = pNav.doc.getElementById('fss4-page-node-editor');
-	assert.equal(findByAttr(edPage, 'id', 'fss4-node-editor-config').length, 1, 'mounted inside #fss4-page-node-editor');
-	assert.equal(pNav.doc.getElementById('tablet_0').style.display, 'block', 'Fss4Nav mode must NOT hide #tablet_0');
-	assert.equal(pNav.doc.getElementById('apply_button').style.display, 'block', 'Fss4Nav mode must NOT hide #apply_button');
+	// Canonical Fss4Nav routing contract: legacy #config?uid=... resolves to node-library (#nodes) with node param.
+	const legacyCfgRoute = pNav.sandbox.Fss4Nav.resolveRoute('#config?uid=A:u2');
+	assert.equal(legacyCfgRoute.pageId, 'node-library');
+	assert.equal(legacyCfgRoute.canonicalHash, '#nodes');
+	assert.equal(legacyCfgRoute.params.node, 'A:u2');
+	assert.equal(legacyCfgRoute.params.uid, undefined, 'route layer normalizes uid into canonical node param');
+	const bareCfgRoute = pNav.sandbox.Fss4Nav.resolveRoute('#config');
+	assert.equal(bareCfgRoute.pageId, 'node-library');
+	assert.equal(bareCfgRoute.canonicalHash, '#nodes');
+	assert.equal(pNav.sandbox.Fss4Nav.resolveRoute('#nodes').pageId, 'node-library');
 
-	// Navigate via real Fss4Nav.navigateHash('#config?uid=A:u2') even though Fss4Nav.resolveRoute strips unknown query keys!
-	pNav.sandbox.Fss4Nav.navigateHash('#config?uid=A:u2');
+	// Module-level deep-link handling is driven directly via Fss4NodeEditorPage.show (canonical #nodes no longer mounts legacy config host).
+	const edPage = pNav.doc.getElementById('fss4-page-node-editor');
+	assert.equal(findByAttr(edPage, 'id', 'fss4-node-editor-config').length, 1, 'editor mount container present in harness host');
+	pNav.sandbox.Fss4NodeEditorPage.show('#config?uid=A:u2');
 	const vm2 = pNav.sandbox.Fss4NodeEditorPage.getStore().getViewModel();
 	assert.equal(vm2.mode, 'edit');
 	assert.equal(vm2.uid, 'A:u2');
@@ -352,7 +359,7 @@ function makePageSandbox({pkgType = 'full', hash = '', navEnabled = false, dbSs 
 
 	// An explicit stable ID cannot fall back to a reused slot, even with a previous edit open.
 	for (const q of ['uid=gone%3Au2&locator=2', 'uid=A%3Au2&locator=8', 'uid=A%3Au2&locator=bad']) {
-		pNav.sandbox.Fss4Nav.navigateHash('#config?' + q);
+		pNav.sandbox.Fss4NodeEditorPage.show('#config?' + q);
 		const store = pNav.sandbox.Fss4NodeEditorPage.getStore();
 		assert.equal(store.getViewModel().mode, 'not_found', q);
 		assert.equal(store.getViewModel().uid, null);
@@ -362,7 +369,7 @@ function makePageSandbox({pkgType = 'full', hash = '', navEnabled = false, dbSs 
 		assert.equal(store.getStagedNodes().length, 0);
 	}
 	for (const q of ['locator=2', 'uid=A%3Au2&locator=2']) {
-		pNav.sandbox.Fss4Nav.navigateHash('#config?' + q);
+		pNav.sandbox.Fss4NodeEditorPage.show('#config?' + q);
 		assert.equal(pNav.sandbox.Fss4NodeEditorPage.getStore().getViewModel().uid, 'A:u2');
 	}
 	assert.equal(JSON.stringify(pNav.sandbox.db_fss), pNav.dbFssBefore);
@@ -383,6 +390,7 @@ function makePageSandbox({pkgType = 'full', hash = '', navEnabled = false, dbSs 
 	assert.ok(lastNav.hash.includes('source=config') && lastNav.hash.includes('uid=local%3Au8'));
 	assert.equal(lastNav.resolved.pageId, 'node-library');
 	assert.equal(lastNav.resolved.params.source, 'config');
+	assert.equal(lastNav.resolved.params.node, 'local:u8', 'canonical route maps return-link uid to node param');
 
 	// Unmount restores original history.pushState & replaceState cleanly!
 	pNav.sandbox.Fss4NodeEditorPage.unmount();

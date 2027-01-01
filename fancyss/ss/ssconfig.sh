@@ -12099,6 +12099,8 @@ get_shunt_ingress_mode() {
 	esac
 }
 
+# Shared chnlist/rotlist hosts (e.g. www.gstatic.com) must still reach the
+# normal shunt decision. Keep domestic CIDRs and explicit bypasses direct.
 init_shunt_chain_v4() {
 	local ingress_mode="$(get_shunt_ingress_mode)"
 
@@ -12120,7 +12122,7 @@ init_shunt_chain_v4() {
 	else
 		append_if_not_exists nat -A SHADOWSOCKS_SHU -p tcp -m set --match-set black_static dst -j REDIRECT --to-ports 3333 || return 1
 		append_if_not_exists nat -A SHADOWSOCKS_SHU -p tcp -m set --match-set black_list dst -j REDIRECT --to-ports 3333 || return 1
-		append_if_not_exists nat -A SHADOWSOCKS_SHU -p tcp -m set --match-set chnlist dst -j RETURN || return 1
+		append_if_not_exists nat -A SHADOWSOCKS_SHU -p tcp -m set --match-set chnlist dst -m set ! --match-set router dst -j RETURN || return 1
 		append_if_not_exists nat -A SHADOWSOCKS_SHU -p tcp -m set --match-set chnroute dst -j RETURN || return 1
 		append_if_not_exists nat -A SHADOWSOCKS_SHU -p tcp -m set --match-set white_static dst -j RETURN || return 1
 		append_if_not_exists nat -A SHADOWSOCKS_SHU -p tcp -m set --match-set white_list dst -j RETURN || return 1
@@ -12128,7 +12130,7 @@ init_shunt_chain_v4() {
 		if [ "${mangle}" = "1" ]; then
 			append_if_not_exists mangle -A SHADOWSOCKS_SHU -p udp -m set --match-set black_static dst -j TPROXY --on-port 3333 --tproxy-mark 0x07 || return 1
 			append_if_not_exists mangle -A SHADOWSOCKS_SHU -p udp -m set --match-set black_list dst -j TPROXY --on-port 3333 --tproxy-mark 0x07 || return 1
-			append_if_not_exists mangle -A SHADOWSOCKS_SHU -p udp -m set --match-set chnlist dst -j RETURN || return 1
+			append_if_not_exists mangle -A SHADOWSOCKS_SHU -p udp -m set --match-set chnlist dst -m set ! --match-set router dst -j RETURN || return 1
 			append_if_not_exists mangle -A SHADOWSOCKS_SHU -p udp -m set --match-set chnroute dst -j RETURN || return 1
 			append_if_not_exists mangle -A SHADOWSOCKS_SHU -p udp -m set --match-set white_static dst -j RETURN || return 1
 			append_if_not_exists mangle -A SHADOWSOCKS_SHU -p udp -m set --match-set white_list dst -j RETURN || return 1
@@ -12136,7 +12138,7 @@ init_shunt_chain_v4() {
 		fi
 		append_if_not_exists filter -A SHADOWSOCKS_SHU -p udp -m set --match-set black_static dst -j REJECT --reject-with icmp-port-unreachable || return 1
 		append_if_not_exists filter -A SHADOWSOCKS_SHU -p udp -m set --match-set black_list dst -j REJECT --reject-with icmp-port-unreachable || return 1
-		append_if_not_exists filter -A SHADOWSOCKS_SHU -p udp -m set --match-set chnlist dst -j RETURN || return 1
+		append_if_not_exists filter -A SHADOWSOCKS_SHU -p udp -m set --match-set chnlist dst -m set ! --match-set router dst -j RETURN || return 1
 		append_if_not_exists filter -A SHADOWSOCKS_SHU -p udp -m set --match-set chnroute dst -j RETURN || return 1
 		append_if_not_exists filter -A SHADOWSOCKS_SHU -p udp -m set --match-set white_static dst -j RETURN || return 1
 		append_if_not_exists filter -A SHADOWSOCKS_SHU -p udp -m set --match-set white_list dst -j RETURN || return 1
@@ -12176,7 +12178,7 @@ init_shunt_chain_v6() {
 	else
 		append_if_not_exists6 nat -A SHADOWSOCKS6_SHU -p tcp -m set --match-set black_static6 dst -j REDIRECT --to-ports ${tproxy_port6} || return 1
 		append_if_not_exists6 nat -A SHADOWSOCKS6_SHU -p tcp -m set --match-set black_list6 dst -j REDIRECT --to-ports ${tproxy_port6} || return 1
-		append_if_not_exists6 nat -A SHADOWSOCKS6_SHU -p tcp -m set --match-set chnlist6 dst -j RETURN || return 1
+		append_if_not_exists6 nat -A SHADOWSOCKS6_SHU -p tcp -m set --match-set chnlist6 dst -m set ! --match-set router6 dst -j RETURN || return 1
 		append_if_not_exists6 nat -A SHADOWSOCKS6_SHU -p tcp -m set --match-set chnroute6 dst -j RETURN || return 1
 		append_if_not_exists6 nat -A SHADOWSOCKS6_SHU -p tcp -m set --match-set white_static6 dst -j RETURN || return 1
 		append_if_not_exists6 nat -A SHADOWSOCKS6_SHU -p tcp -m set --match-set white_list6 dst -j RETURN || return 1
@@ -12184,7 +12186,7 @@ init_shunt_chain_v6() {
 		if [ "${mangle}" = "1" ]; then
 			append_if_not_exists6 mangle -A SHADOWSOCKS6_SHU -p udp -m set --match-set black_static6 dst -j TPROXY --on-port ${tproxy_port6} --tproxy-mark 0x07 || return 1
 			append_if_not_exists6 mangle -A SHADOWSOCKS6_SHU -p udp -m set --match-set black_list6 dst -j TPROXY --on-port ${tproxy_port6} --tproxy-mark 0x07 || return 1
-			append_if_not_exists6 mangle -A SHADOWSOCKS6_SHU -p udp -m set --match-set chnlist6 dst -j RETURN || return 1
+			append_if_not_exists6 mangle -A SHADOWSOCKS6_SHU -p udp -m set --match-set chnlist6 dst -m set ! --match-set router6 dst -j RETURN || return 1
 			append_if_not_exists6 mangle -A SHADOWSOCKS6_SHU -p udp -m set --match-set chnroute6 dst -j RETURN || return 1
 			append_if_not_exists6 mangle -A SHADOWSOCKS6_SHU -p udp -m set --match-set white_static6 dst -j RETURN || return 1
 			append_if_not_exists6 mangle -A SHADOWSOCKS6_SHU -p udp -m set --match-set white_list6 dst -j RETURN || return 1
@@ -12192,7 +12194,7 @@ init_shunt_chain_v6() {
 		fi
 		append_if_not_exists6 filter -A SHADOWSOCKS6_SHU -p udp -m set --match-set black_static6 dst -j REJECT --reject-with icmp6-port-unreachable || return 1
 		append_if_not_exists6 filter -A SHADOWSOCKS6_SHU -p udp -m set --match-set black_list6 dst -j REJECT --reject-with icmp6-port-unreachable || return 1
-		append_if_not_exists6 filter -A SHADOWSOCKS6_SHU -p udp -m set --match-set chnlist6 dst -j RETURN || return 1
+		append_if_not_exists6 filter -A SHADOWSOCKS6_SHU -p udp -m set --match-set chnlist6 dst -m set ! --match-set router6 dst -j RETURN || return 1
 		append_if_not_exists6 filter -A SHADOWSOCKS6_SHU -p udp -m set --match-set chnroute6 dst -j RETURN || return 1
 		append_if_not_exists6 filter -A SHADOWSOCKS6_SHU -p udp -m set --match-set white_static6 dst -j RETURN || return 1
 		append_if_not_exists6 filter -A SHADOWSOCKS6_SHU -p udp -m set --match-set white_list6 dst -j RETURN || return 1
@@ -12600,7 +12602,7 @@ _start_ipv6_reject_iptables() {
 	else
 		append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set black_static6 dst -j SHADOWSOCKS6_BLOCK_ACT || return 1
 		append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set black_list6 dst -j SHADOWSOCKS6_BLOCK_ACT || return 1
-		append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set chnlist6 dst -j RETURN || return 1
+		append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set chnlist6 dst -m set ! --match-set router6 dst -j RETURN || return 1
 		append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set chnroute6 dst -j RETURN || return 1
 		append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set white_static6 dst -j RETURN || return 1
 		append_if_not_exists6 filter -A SHADOWSOCKS6_BLOCK_SHU -m set --match-set white_list6 dst -j RETURN || return 1

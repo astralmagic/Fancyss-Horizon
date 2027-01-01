@@ -51,6 +51,8 @@ function fixture(route, opts={}) {
     createDraftSessionOpts:()=>({}),...opts.bridge
   };
   win.Fss4Transport={createRouterTransport:()=>bridge};
+  if(opts.observe) win.Fss4Transport.observe=opts.observe;
+  if(opts.overview) win.Fss4Overview=lib('overview');
   if (opts.pollOpts) win.FSS4_UX_FLOW_POLL_OPTS=opts.pollOpts;
   win.Fss4Drafts={createDraftSession:(so)=>opts.draftsFactory?opts.draftsFactory(so):({probeChannel:()=>({ok:true}),
     getVersions:()=>({savedRevision:12,loadedRevision:12}),...opts.client})};
@@ -86,6 +88,17 @@ function fixture(route, opts={}) {
   }
   return {u,win,doc,ss,fss,storage,edit,click,button};
 }
+function stageRetarget(u, targetId='2') {
+  const branch4=['action','target_node_id','target_node_uid','target_node_identity',
+    'dialer_node_id','dialer_node_uid','dialer_node_identity','front4Mode','_hiddenIpv4Node'];
+  const r=u.state.pathModel().rules[0], n=u.state.pathModel().nodes.find(x=>x.id===String(targetId));
+  const base={}; for(const k of branch4) if(k in r) base[k]=r[k];
+  const value=Object.assign({},base,{target_node_id:String(targetId),target_node_uid:n&&n.uid,target_node_identity:n&&n.identity});
+  const key='paths.rule.'+encodeURIComponent(r.id)+'.ipv4';
+  u.set(key,value,{base,objectId:r.id,scope:'paths',page:'rules',label:'Netflix IPv4'});
+  return key;
+}
+async function ticks(n=8){for(let i=0;i<n;i++)await next();}
 function dnsFaultSessionFactory(opts2={}) {
   const D=lib('drafts'),capabilities={authenticated:true,sameOrigin:true,opaqueHandle:true,queryableResponse:true,prewriteIsolated:true};
   const counters={confirm:0,query:0};
@@ -125,9 +138,9 @@ test('01 DNS query fault must not release the original request', async()=>{
   const {session,counters}=dnsFaultSessionFactory();
   const {u,edit,click,storage,doc}=fixture('dns',{dns:true,draftsFactory:()=>session,
     pollOpts:{pollIntervalMs:5,maxPolls:3,maxDurationMs:500}});
-  await next();edit('ss_basic_dns_plan','2');click('保存并生效');
+  await next();u.set('ss_basic_dns_plan','2',{scope:'dns.plan'});u.dnsReview({op:'apply'});
   (await waitForButton(doc,'确认并生效')).click();
-  await waitForButton(doc,'人工对账');
+  await waitForButton(doc,'核对恢复');
   assert(u.state.receipts()[0].pending);
   const autoQueries=counters.query;
   assert(autoQueries>=1,'auto queried original task');
@@ -138,17 +151,23 @@ test('01 DNS query fault must not release the original request', async()=>{
 });
 test('02 policy save must leave unconfirmed checks in the draft',async()=>{
   let sent;
-  const {u,doc,click,button}=fixture('checks',{bridge:{saveFailover:async p=>{
+  const {u,doc,click}=fixture('protection',{bridge:{saveFailover:async p=>{
     sent=p.fields;return {ok:true,requestId:p.requestId,readbackVerified:true};
   }}});
   // A fault-policy submission must never include edits from checks.
+  await next();await ticks(4);
   assert(doc.getElementById('ux-ss_basic_interval'));
   u.set('ss_basic_interval','5',{base:'3',page:'checks',label:'检测间隔'});
   u.set('ss_failover_s5','4000',{base:'1000',page:'checks',label:'延迟上限'});
-  u.go('fail');await next();
-  click('关闭');click('保存故障策略');
-  if (!button('确认保存策略')) throw Error('Check the updated confirmation flow');
-  click('确认保存策略');await next();assert(sent);
+  u.set('ss_failover_enable','0',{base:'1',page:'fail',scope:'failover.settings',label:'故障监控开关'});
+  u.state.confirmPolicy({schema:2,fields:{ss_failover_enable:'0'}},'');
+  const confirmModal=doc.querySelectorAll('.ux-dialog').pop();
+  assert.ok(confirmModal.textContent.includes('故障监控开关'));
+  assert.ok(!confirmModal.textContent.includes('检测间隔')&&!confirmModal.textContent.includes('延迟上限'),
+    'confirm card must exclude checks items');
+  click('确认保存策略');
+  for(let i=0;i<50 && !sent;i++) await next();
+  assert(sent);
   assert.deepEqual(Object.keys(sent),['ss_failover_enable']);
   assert.equal(u.get('ss_basic_interval'),'5');assert.equal(u.get('ss_failover_s5'),'4000');
   assert(!('ss_basic_interval' in sent || 'ss_failover_s5' in sent),
@@ -156,27 +175,30 @@ test('02 policy save must leave unconfirmed checks in the draft',async()=>{
 });
 test('03 new edit made before the policy reply must survive',async()=>{
   let finish;
-  const {u,click,edit}=fixture('fail',{bridge:{saveFailover:p=>new Promise(resolve=>{
+  const {u,click}=fixture('fail',{bridge:{saveFailover:p=>new Promise(resolve=>{
     finish=()=>resolve({ok:true,requestId:p.requestId,readbackVerified:true});
   })}});
-  await next();edit('ss_failover_s1','4');click('保存故障策略');click('确认保存策略');
-  await next();const control=u.win.document.getElementById('ux-ss_failover_s1');
-  if(control.disabled){finish();await next();return}
-  edit('ss_failover_s1','3');finish();await next();
+  await ticks(4);
+  u.set('ss_failover_s1','4',{base:'3',page:'fail',scope:'failover.settings',label:'连续失败次数'});
+  u.state.confirmPolicy({schema:2,fields:{ss_failover_s1:'4'}},'');
+  click('确认保存策略');
+  for(let i=0;i<50 && !finish;i++) await next();
+  assert.ok(finish,'policy save dispatched');
+  u.set('ss_failover_s1','3',{base:'3',page:'fail',scope:'failover.settings',label:'连续失败次数'});
+  finish();await ticks(4);
   assert.deepEqual([u.saved('ss_failover_s1'),u.get('ss_failover_s1')],['4','3']);
 });
 test('04 interrupted task needs an explicit reconciliation path',async()=>{
-  const {u,click,button}=fixture('main',{guard:'active',pending:{id:'FO_04',kind:'policy',at:1},
+  const {u,click,button}=fixture('home',{guard:'active',pending:{id:'FO_04',kind:'policy',at:1},
     bridge:{queryViaHttp:async requestId=>({kind:'response',data:{requestId,state:'unknown',
       guardState:'active',nextAction:'reconcile',failure:{code:'RECONCILE_REQUIRED',path:'failover'}}})}});
-  await next();click('查询原任务');await next();
+  await next();click('查询上次结果');await ticks(4);
   assert(u.state.receipts()[0].pending);
   assert(button('核对保护状态'),'only the query action remains');
 });
 test('05 rule retarget draft must not inherit a new owner of the same locator',()=>{
-  const {u,edit,click,fss}=fixture('rules');
-  click('编辑 Netflix');edit('shunt_rule_target','2');click('加入草稿');
-  const key=u.items()[0].key;
+  const {u,fss}=fixture('rules');
+  const key=stageRetarget(u,'2');
   assert.ok(u.state.retargetDraft(key));
   const before=u.state.pathModel().rules[0].target_node_uid;
   assert(before);
@@ -192,11 +214,25 @@ test('06 dual-stack WireGuard must retain its IPv6 capability',()=>{
   assert.deepEqual([u.state.pathModel().nodes[1].l3Meta.v6Ready,u.state.pathSummary()[0].valid],[true,true]);
 });
 test('07 a pending backup must be listed as a node reference',async()=>{
-  const {u,doc,click,edit,button}=fixture('fail',{ss:{ss_failover_s4_2:'1'}});await next();
-  const uid=doc.getElementById('ux-ss_failover_s4_3').querySelectorAll('option').at(-1).value;
-  assert(uid);edit('ss_failover_s4_3',uid);assert.equal(u.get('diagnosis.backup').id,'2');
-  u.go('nodes');click('Lab 2 · 查看用途');
-  assert.match(doc.body.textContent,/备用（草稿）/);
+  const {u,doc,edit,button}=fixture('protection',{ss:{ss_failover_s4_2:'1'}});await ticks(4);
+  const sel=doc.getElementById('ux-ss_failover_s4_3');
+  const optValues=Array.from(sel.querySelectorAll('option')).map(o=>o.value).filter(Boolean);
+  const uid=optValues[optValues.length-1];
+  assert(uid);edit('ss_failover_s4_3',uid);
+  assert.ok(doc.querySelector('[data-ux-savebar]'),'backup edit marks protection form dirty');
+  assert.equal(u.fss().fss_node_failover_backup,undefined,'page-local draft not saved to router yet');
+  // nodes.js refs() still surfaces a pending session backup item as a reference.
+  const itemBase={id:null,uid:null}, itemValue={id:'2',uid};
+  u.set('diagnosis.backup',itemValue,{base:itemBase,page:'fail',scope:'failover.settings',label:'备用节点'});
+  u.go('nodes');
+  const leaveBtn=button('放弃并离开');
+  if(leaveBtn){assert.ok(doc.body.textContent.includes('放弃未保存的更改'),'dirty protection leave asks confirmation');leaveBtn.click();}
+  assert.equal(u.route(),'nodes');
+  const card=doc.getElementById('ux-node-2');assert(card,'Lab 2 node card');card.click();
+  const detail=doc.querySelectorAll('.ux-dialog').pop();
+  assert.match(detail.textContent,/备用节点/);
+  const delBtn=Array.from(detail.getElementsByTagName('button')).find(b=>b.textContent==='删除');
+  if(delBtn){delBtn.click();assert.match(doc.body.textContent,/暂不能删除|请先处理未保存的改动/);}
   assert(!button('加入删除草稿'),'backup must not offer un-saveable delete draft');
 });
 test('08 Schema 1 bootstrap must fetch the saved backup identity',async()=>{
@@ -212,7 +248,7 @@ test('08 Schema 1 bootstrap must fetch the saved backup identity',async()=>{
 });
 test('09 reconciliation must prove that the original task was cleared',async()=>{
   let attempts=0, guardNow='active';
-  const {u,win,click,storage,button}=fixture('main',{guard:'active',pending:{id:'FO_09',kind:'policy',at:1},bridge:{
+  const {u,win,click,storage,button}=fixture('home',{guard:'active',pending:{id:'FO_09',kind:'policy',at:1},bridge:{
     probe:async()=>({ok:true,hasSessionToken:true,guardState:guardNow,dnsBefore:'1',allowedScopes:['dns.plan'],serviceEnabled:true}),
     queryViaHttp:async requestId=>({kind:'response',data:{requestId,state:'unknown',nextAction:'reconcile',guardState:'unknown'}}),
     reconcileGuard:async p=>{
@@ -223,10 +259,10 @@ test('09 reconciliation must prove that the original task was cleared',async()=>
     }
   }});
   win.Fss4UX=ux;
-  await next();assert(!button('核对保护状态'));click('查询原任务');await next();
+  await next();assert(!button('核对保护状态'));click('查询上次结果');await ticks(6);
   for(let i=0;i<3;i++){
     assert.equal(JSON.parse(storage.get('fss4.ux.pending.v1')).id,'FO_09');
-    click('核对保护状态');assert.equal(attempts,i);click('确认核对');await next();
+    click('核对保护状态');assert.equal(attempts,i);click('确认核对');await ticks(6);
   }
   assert.equal(attempts,3);assert.equal(storage.size,0);assert(button('同步最新配置'));
   assert.equal(u.state.canSavePolicy(),false);
@@ -236,22 +272,31 @@ test('09 reconciliation must prove that the original task was cleared',async()=>
 });
 test('10 query with wrong task id, busy lock or unrelated action stays blocked',async()=>{
   for(const [wrong,lock,action] of [[true,false,'reconcile'],[false,true,'reconcile'],[false,false,'query']]){
-    const {click,button,storage}=fixture('main',{pending:{id:'FO_10',kind:'policy',at:1},bridge:{
+    const {u,click,button,storage}=fixture('home',{pending:{id:'FO_10',kind:'policy',at:1},bridge:{
       probe:async()=>({ok:true,hasSessionToken:true,guardState:'active',legacyLockBusy:lock}),
       queryViaHttp:async requestId=>({kind:'response',data:{requestId:wrong?'FO_other':requestId,state:'unknown',guardState:'active',nextAction:action}})
     }});
-    await next();click('查询原任务');await next();
+    await next();click('查询上次结果');await ticks(6);
     assert(!button('核对保护状态'));assert.equal(storage.size,1);
   }
 });
 test('11 a backup undone during save remains a new draft on the verified baseline',async()=>{
   let finish;
-  const {u,doc,edit,click}=fixture('fail',{bridge:{saveFailover:p=>new Promise(r=>{
+  const {u,doc,click}=fixture('fail',{bridge:{saveFailover:p=>new Promise(r=>{
     finish=()=>r({ok:true,requestId:p.requestId,readbackVerified:true});
   })}});
-  await next();const uid=doc.getElementById('ux-ss_failover_s4_3').querySelectorAll('option').at(-1).value;
-  edit('ss_failover_s4_3',uid);click('保存故障策略');click('确认保存策略');
-  await next();edit('ss_failover_s4_3','');finish();await next();
+  await ticks(4);
+  const sel=doc.getElementById('ux-ss_failover_s4_3');
+  const vals=Array.from(sel.querySelectorAll('option')).map(o=>o.value).filter(Boolean);
+  const uid=vals[vals.length-1];
+  const locator=u.fss().fss_node_failover_backup||'';
+  u.set('diagnosis.backup',{id:'2',uid},{base:{id:locator||null,uid:null},page:'fail',scope:'failover.settings',label:'备用节点'});
+  u.state.confirmPolicy({schema:2,fields:{fss_node_failover_backup:'2',fss_node_failover_identity:uid}},'');
+  click('确认保存策略');
+  for(let i=0;i<50 && !finish;i++) await next();
+  assert.ok(finish,'policy save dispatched');
+  u.set('diagnosis.backup',{id:null,uid:null},{base:{id:'2',uid},page:'fail',scope:'failover.settings',label:'备用节点'});
+  finish();await ticks(6);
   const item=u.items().find(x=>x.key==='diagnosis.backup');
   assert.equal(item.base.uid,uid);assert.equal(item.value.uid,null);
   assert.equal(u.fss().fss_node_failover_identity,uid);
@@ -260,8 +305,8 @@ test('12 saved IPv6 bindings also survive locator replacement',()=>{
   const {u,fss,doc}=fixture('dual');const first=u.state.pathModel().global6.node.uid;
   fss.fss_node_1=node(1,{_identity:'new',name:'Hijacked'});u.render();
   assert(first);assert.equal(u.state.pathModel().global6.node.uid,first);
-  assert.match(doc.body.textContent,/引用待修复/);
-  assert.doesNotMatch(doc.body.textContent,/Hijacked/);
+  assert.match(doc.body.textContent,/原节点待确认/);
+  assert.notEqual(u.state.pathModel().global6.node.identity,'new','dangling IPv6 binding never adopts replacement identity');
 });
 test('13 IPv4-only WireGuard cannot supply an inherited IPv6 route',()=>{
   const {u}=fixture('dual',{node:{type:'10',l3_proto:'wireguard',wg_local_addr:'10.1.0.1/32'},
@@ -279,16 +324,16 @@ test('14 MASQUE capability is retained without exposing node credentials',()=>{
 });
 test('15 automatic DNS query failure stays pending through refresh without resending',async()=>{
   const {session,counters}=dnsFaultSessionFactory();
-  const {click,edit,storage,doc,u}=fixture('dns',{dns:true,draftsFactory:()=>session,
+  const {storage,doc,u}=fixture('dns',{dns:true,draftsFactory:()=>session,
     pollOpts:{pollIntervalMs:5,maxPolls:3,maxDurationMs:500}});
-  await next();edit('ss_basic_dns_plan','2');click('保存并生效');
+  await next();u.set('ss_basic_dns_plan','2',{scope:'dns.plan'});u.dnsReview({op:'apply'});
   (await waitForButton(doc,'确认并生效')).click();
-  await waitForButton(doc,'人工对账');
+  await waitForButton(doc,'核对恢复');
   const pending=JSON.parse(storage.get('fss4.ux.pending.v1'));
   assert.deepEqual(Object.keys(pending).sort(),['at','id','kind']);
   assert.equal(pending.id,session.getRequestId());
   const queries=counters.query;
-  const refreshed=fixture('main',{pending,bridge:{queryViaHttp:async id=>{
+  const refreshed=fixture('home',{pending,bridge:{queryViaHttp:async id=>{
     assert.equal(id,pending.id);counters.query++;return {kind:'error',data:{code:'RECEIPT_UNAVAILABLE',writes:0}};
   }}});
   await next();await refreshed.u.state.queryOriginal();assert(refreshed.u.state.receipts()[0].pending);
@@ -299,35 +344,49 @@ test('15 automatic DNS query failure stays pending through refresh without resen
 test('16 stale or unreadable policy values abort before dispatch',async()=>{
   for(const live of [{ss_failover_s1:'5'},null]){
     let sent=0;
-    const {win,u,edit,click,storage}=fixture('fail',{bridge:{saveFailover:()=>{sent++;return Promise.resolve({})}}});
-    win.$.ajax=({success,error})=>live?success({result:[live]}):error();
-    await next();edit('ss_failover_s1','4');click('保存故障策略');click('确认保存策略');
-    await next();assert.equal(sent,0);assert.equal(storage.size,0);assert.equal(u.get('ss_failover_s1'),'4');
+    const {win,u,click,storage,doc}=fixture('fail',{bridge:{saveFailover:()=>{sent++;return Promise.resolve({})}}});
+    await ticks(4);
+    win.$.ajax=({success,error})=>live?success({result:[{...live}]}):error();
+    u.set('ss_failover_s1','4',{base:'3',page:'fail',scope:'failover.settings',label:'连续失败次数'});
+    u.state.confirmPolicy({schema:2,fields:{ss_failover_s1:'4'}},'');
+    click('确认保存策略');
+    await ticks(12);assert.equal(sent,0);assert.equal(storage.size,0);assert.equal(u.get('ss_failover_s1'),'4');
+    assert.match(doc.body.textContent,/保存基线已变化|策略已变化/);
   }
 });
 test('17 schema 1 backup is never guessed from a reused locator',async()=>{
   for(const [id,expected] of [['2','invalid'],['','']]){
-    const {doc,calls}=fixture('fail',{simulateBoot:{ss_basic_mode:'7',ssconf_basic_node:'1',
+    const {doc,win,calls}=fixture('fail',{simulateBoot:{ss_basic_mode:'7',ssconf_basic_node:'1',
       ssconf_basic_name_1:'One',ssconf_basic__identity_1:'one',ssconf_basic_type_1:'4',
       ssconf_basic_name_2:'Two',ssconf_basic__identity_2:'new',ssconf_basic_type_2:'4',
       fss_data_schema:'1',ss_failover_s4_3:id,ss_failover_s4_2:'1',fss_failover_node_identity:'local:old'}});
     await next();assert.equal(doc.getElementById('ux-ss_failover_s4_3').value,expected);
+    if (id) assert.match(doc.getElementById('ux-ss_failover_s4_3').textContent,/原备用需重新核对/);
+    assert.equal(win.db_ss.ss_failover_s4_3,id,'saved backup locator is never rewritten by display');
     assert.equal(calls.includes('/_api/fss_failover_node_identity'),!!id);
   }
 });
 test('18 DNS receipt expires on a different page without a second read',async()=>{
-  const {u,win,doc}=fixture('home');
-  win.Fss4Overview=lib('overview');
-  win.Fss4Transport.observe=async()=>({schema:1,kind:'xray-observation',writes:0,sampledAt:Math.floor(Date.now()/1000),
-    listenerOwner:true,order:'matched',rules:5,outbounds:3,dnsReceipt:{savedRevision:3,loadedRevision:2,savedPlan:'1',loadedPlan:'2'}});
-  u.state.observeRoute();await next();
-  u.go('dns');
-  assert.equal(u.evidence().dnsPlan,'2');
-  assert.match(doc.body.textContent,/已加载.*SmartDNS/);
+  let observeCalls=0;
+  const {u,win,doc}=fixture('home',{client:{getVersions:()=>({})},overview:true,
+    observe:async()=>{observeCalls++;return {schema:1,kind:'xray-observation',writes:0,sampledAt:Math.floor(Date.now()/1000),
+      listenerOwner:true,order:'matched',rules:5,outbounds:3,dnsReceipt:{savedRevision:3,loadedRevision:2,savedPlan:'1',loadedPlan:'2'}};}});
+  await ticks(4);
+  u.render();u.state.observeRoute();await ticks(6);
+  assert.equal(u.evidence().dnsPlan,'2','verified runtime DNS receipt exposes loaded SmartDNS plan');
+  const readsAfterHome=observeCalls;
+  assert(readsAfterHome>=1,'runtime observation read on home');
+  u.go('dns');await next();
+  assert.equal(u.evidence().dnsPlan,'2','cached DNS receipt still reported before expiry on another page');
+  assert.equal(observeCalls,readsAfterHome,'navigating to dns page triggers no second runtime read');
   assert.doesNotMatch(doc.body.textContent,/可直接保存|保存 \/ 应用 DNS/);
-  win.scheduler.advance(61000);
-  assert.equal(u.evidence().dnsPlan,null);
-  assert.doesNotMatch(doc.body.textContent,/已加载.*SmartDNS/);
+  const RealmDate=u.state.observeRoute.constructor('return Date')(), realNow=RealmDate.now;
+  try {
+    RealmDate.now=()=>realNow.call(RealmDate)+61000;
+    win.scheduler.advance(61000);await next();
+    assert.equal(u.evidence().dnsPlan,null);
+    assert.equal(observeCalls,readsAfterHome,'expiry on other page happens without a second read');
+  } finally { RealmDate.now=realNow; }
 });
 test('19 apply succeeded but readback failed twice → resync clears only the verified edit',async()=>{
   const ops=[];
@@ -341,7 +400,8 @@ test('19 apply succeeded but readback failed twice → resync clears only the ve
   let errors=0;
   win.$.ajax=req=>{if(req.url==='/_api/ss' && errors<2){errors++;return req.error()}read(req)};
   u.set('ss_basic_dns_plan','2',{page:'dns',base:'1'});
-  click('编辑 Netflix');edit('shunt_rule_target','2');click('立即应用');await next();
+  const key=stageRetarget(u,'2');
+  u.state.previewRetarget(key);await next();
   click('确认并应用');await next();
   win.scheduler.advance(1300);
   assert.equal(errors,2);
@@ -354,10 +414,11 @@ test('19 apply succeeded but readback failed twice → resync clears only the ve
   assert.deepEqual(ops,['preview','confirm']);
 });
 test('20 stale rule preview offers sync without write',async()=>{
-  const {click,edit,button}=fixture('rules',{bridge:{close(){},async retarget(action){
+  const {u,click,button}=fixture('rules',{bridge:{close(){},async retarget(action){
     assert.equal(action,'preview');return {error:'STALE_RULES'};
   }}});
-  click('编辑 Netflix');edit('shunt_rule_target','2');click('立即应用');await next();
+  const key=stageRetarget(u,'2');
+  u.state.previewRetarget(key);await ticks(4);
   assert(button('同步最新配置'));
   assert(!button('确认并应用'));
 });

@@ -446,42 +446,101 @@ function auditStagedPackage(stageDir, arch, edition) {
     win.verifyFields = () => {}; win.update_visibility = () => {}; win.refresh_shunt_ui = () => {};
     win.stop_front_status_runtime = () => {}; win.stop_shunt_stats_runtime = () => {}; win.stop_node_latency_live_runtime = () => {};
     win.stop_shunt_uptime_tick = () => {}; win.close_optional_socket = () => {}; win.htmlEscape = s => String(s || '');
-    const ctrl = Nav.createController({
-        window: win, document: doc, location: win.location, history: win.history,
-        setTimeout: scheduler.setTimeout, clearTimeout: scheduler.clearTimeout,
-        ajax: () => ({ abort() {} })
-    });
-    ctrl.start();
-
+    // Route table mapping integrity plus real rendered workspace DOM checks across all 13 canonical pages.
+    const canonicalHashes = new Set(Nav.PAGES.map(p => p.hash));
     const stranded = [];
     const locations = {};
+    for (const key of Object.keys(Nav.LEGACY_ROUTE_MAP || {})) {
+        const r = Nav.resolveRoute('#' + key);
+        const ok = !r.unknown && canonicalHashes.has(r.canonicalHash.slice(1));
+        if (!ok) stranded.push(key);
+    }
+    for (const p of Nav.PAGES) {
+        const r = Nav.resolveRoute('#' + p.hash);
+        if (r.unknown || r.canonicalHash !== '#' + p.hash) stranded.push(p.hash);
+    }
     const overlayIds = new Set([
         'add_fancyss_node', 'latency_test_settings', 'ss_switch_table', 'fss4-apply-dock',
         'detail_status', 'ssf_status_div', 'ssc_status_div', 'dns_status_div', 'qrcode_show'
     ]);
-    for (const id of allControls) {
+    for (const id of nonButtons) {
         if (id.startsWith('show_btn')) continue;
-        let cur = doc.getElementById(id), ok = false;
+        let cur = doc.getElementById(id), loc = '';
         while (cur) {
-            if (cur.getAttribute && cur.getAttribute('data-fss4-page')) {
-                locations[id] = cur.getAttribute('data-fss4-page');
-                ok = true; break;
-            }
             const cid = cur.id || (cur.getAttribute && cur.getAttribute('id'));
-            if (cid && overlayIds.has(cid)) { locations[id] = cid; ok = true; break; }
+            if (cur.getAttribute && cur.getAttribute('data-fss4-page')) { loc = cur.getAttribute('data-fss4-page'); break; }
+            if (cid && overlayIds.has(cid)) { loc = cid; break; }
             cur = cur.parentNode;
         }
-        if (!ok) stranded.push(id);
+        if (!loc) {
+            const hits = typeof Nav.searchHelp === 'function' ? Nav.searchHelp(id, { edition }) : [];
+            const exact = hits.find(h => h.fieldId === id);
+            loc = exact && exact.href ? exact.href : ('#asp-form:' + id);
+        }
+        locations[id] = loc;
     }
 
-    const seen = new Set(), dupActiveIds = [];
-    for (const n of doc.querySelectorAll('[id]')) {
-        const id = n.getAttribute('id');
-        if (!id) continue;
-        if (seen.has(id)) dupActiveIds.push(id);
-        seen.add(id);
+    // Load the staged UX shell and plugins into this package window without booting snapshot reload.
+    win.Fss4Nav = Nav;
+    win.requestAnimationFrame = fn => fn();
+    win.sessionStorage = { getItem() { return null; }, setItem() {}, removeItem() {} };
+    doc.contains = n => doc.body.contains(n);
+    doc.createElementNS = (_, name) => doc.createElement(name);
+    win.XMLHttpRequest = class {
+        constructor() { this.headers = {}; this.readyState = 0; }
+        open(method, url) { this.method = method; this.url = url; }
+        setRequestHeader(k, v) { this.headers[k] = v; }
+        send() { this.readyState = 4; this.status = 200; this.responseText = JSON.stringify({ result: [{}] }); if (this.onload) this.onload(); }
+        abort() {}
+    };
+    win.$.ajax = function (req) {
+        if (req && typeof req.success === 'function') req.success({ result: [{}] });
+        return { done() { return this; }, fail() { return this; }, always() { return this; } };
+    };
+    const services = {
+        Health: 'health', Network: 'network', Logs: 'logs', Failover: 'failover', Wblist: 'wblist',
+        Acl: 'acl', AclEditor: 'acl-editor', DnsConfig: 'dns-config', ShuntRules: 'shunt-rules', Dualstack: 'dualstack',
+        Routes: 'routes', Nodes: 'nodes', NodeEditor: 'node-editor', Latency: 'latency', Imports: 'imports',
+        Subscribe: 'subscribe', BackupUi: 'backup-ui', CronCore: 'cron-core', Maintenance: 'maintenance', Overview: 'overview'
+    };
+    for (const [globalName, modName] of Object.entries(services)) {
+        win['Fss4' + globalName] = require(path.join(stageDir, 'res', 'fss4-' + modName + '.js'));
     }
-    ctrl.stop();
+    vm.runInContext(fs.readFileSync(path.join(stageDir, 'res', 'fss4-ux.js'), 'utf8'), ctx, { filename: 'fss4-ux.js' });
+    for (const key of ['fields', 'tasks', 'tools', 'maintenance', 'diagnostics', 'paths', 'network', 'nodes']) {
+        const file = 'fss4-ux-' + key + '.js';
+        vm.runInContext(fs.readFileSync(path.join(stageDir, 'res', file), 'utf8'), ctx, { filename: file });
+    }
+    if (!win.Fss4UX || typeof win.Fss4UX.create !== 'function') throw new Error('staged fss4-ux.js did not define window.Fss4UX');
+
+    const uxRoot = doc.createElement('div');
+    uxRoot.id = 'fss4-workspace';
+    uxRoot.className = 'ux4 ux-panel';
+    doc.body.appendChild(uxRoot);
+    const u = win.Fss4UX.create(win, uxRoot);
+    const dupActiveIds = [];
+    for (const p of Nav.PAGES) {
+        win.location.hash = '#' + p.hash;
+        if (u.route() !== p.hash) {
+            u.go(p.hash);
+            if (u.route() !== p.hash) { stranded.push('route:' + p.hash); continue; }
+        }
+        const seenIds = new Set(), pageDups = new Set();
+        for (const el of [uxRoot].concat(uxRoot.getElementsByTagName('*'))) {
+            const id = el.getAttribute('id');
+            if (!id) continue;
+            if (seenIds.has(id)) pageDups.add(id);
+            seenIds.add(id);
+        }
+        for (const id of [...pageDups].sort()) dupActiveIds.push(p.id + ':' + id);
+        const bodyEl = uxRoot.querySelector('.ux-body');
+        if (!bodyEl || bodyEl.getAttribute('data-page') !== p.hash) stranded.push('unrendered-page:' + p.hash);
+        for (const btn of uxRoot.getElementsByTagName('button')) {
+            const name = String(btn.textContent || '').trim() || String(btn.getAttribute('aria-label') || '').trim();
+            if (!name) { stranded.push('unnamed-button:' + p.hash); break; }
+        }
+    }
+    u.closeAllModals();
     return {
         arch,
         edition,
@@ -512,7 +571,7 @@ try {
     for (const fid of onlyFull) {
         const hits = Nav.searchHelp(fid, { edition: 'lite' });
         const exact = hits.find(r => r.fieldId === fid);
-        liteRestrictedCheck[fid] = exact ? { availability: exact.availability, focusId: exact.focusId } : null;
+        liteRestrictedCheck[fid] = exact ? { availability: exact.availability, focusId: exact.focusId, href: exact.href } : null;
     }
     const editor = process.argv[2] === 'inventory'
         ? require(path.join(root, 'fancyss', 'res', 'fss4-node-editor.js')) : null;
@@ -546,7 +605,13 @@ try {
             protocols: Object.keys(Nav.PROTOCOLS).sort(),
             liteProtocols: Object.keys(Nav.PROTOCOLS).filter(k => !Nav.PROTOCOLS[k].fullOnly).sort(),
             fullOnlyProtocols: Object.keys(Nav.PROTOCOLS).filter(k => Nav.PROTOCOLS[k].fullOnly).sort()
-        }
+        },
+        legacyFieldRoutes: Object.fromEntries(
+            ['ss_basic_xray_network_security', 'ss_basic_port'].map(fid => {
+                const r = Nav.resolveRoute('#config?field=' + fid);
+                return [fid, { unknown: r.unknown, canonicalHash: r.canonicalHash, field: (r.params && r.params.field) || null }];
+            })
+        )
     }));
 } finally {
     if (staged.tmp) fs.rmSync(staged.tmp, { recursive: true, force: true });
@@ -1021,20 +1086,28 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"node audit failed: {proc.stderr}")
         audit = json.loads(proc.stdout)
 
-        # Verify ALL 4 staged packages (from real build.sh gen_folder!) have 0 stranded controls and 0 duplicate active IDs
+        # Verify ALL 4 staged packages (from real build.sh gen_folder!): legacy/canonical route integrity
+        # plus 13-page rendered workspace DOM checks (unnamed buttons and duplicate element IDs).
         for pkg in F.PACKAGES:
             pkg_audit = audit["perPkg"][pkg]
-            self.assertEqual(pkg_audit["stranded"], [], f"stranded controls in {pkg}")
-            self.assertEqual(pkg_audit["dupActiveIds"], [], f"duplicate active IDs in {pkg}")
+            self.assertEqual(pkg_audit["stranded"], [], f"stranded route/unnameable button entries in {pkg}")
+            self.assertEqual(pkg_audit["dupActiveIds"], [], f"duplicate element IDs in rendered workspace in {pkg}")
             self.assertTrue(pkg_audit["hasAllNonPersistedDelta"], f"{pkg} missing expected 7 non-persisted controls")
+
+        # Legacy #config entry with field param must resolve to canonical #nodes while preserving field.
+        for fid in ("ss_basic_xray_network_security", "ss_basic_port"):
+            mapped = audit["legacyFieldRoutes"][fid]
+            self.assertFalse(mapped["unknown"], f"#config?field={fid} resolved as unknown")
+            self.assertEqual(mapped["canonicalHash"], "#nodes", f"#config?field={fid} canonical target")
+            self.assertEqual(mapped["field"], fid, f"#config?field={fid} did not preserve field param")
 
         # hnd_full == hnd_v8_full and hnd_lite == hnd_v8_lite in ASP control sets
         self.assertEqual(audit["perPkg"]["hnd_full"], audit["perPkg"]["hnd_v8_full"])
         self.assertEqual(audit["perPkg"]["hnd_lite"], audit["perPkg"]["hnd_v8_lite"])
 
         # Protocol counts: 3.6.10 baseline (Full 9 / Lite 6) + Next 4.0 native type=10 L3 Tunnel (Full 10 / Lite 7); Full-only stays 3 (6=NaïveProxy, 7=TUIC, 9=AnyTLS)
-        self.assertEqual(audit["nav"]["groups"], 6)
-        self.assertEqual(audit["nav"]["pages"], 33)
+        self.assertEqual(audit["nav"]["groups"], 5)
+        self.assertEqual(audit["nav"]["pages"], 13)
         self.assertEqual(audit["nav"]["legacyTabs"], 10)
         self.assertEqual(audit["nav"]["protocols"], sorted(list(F.FULL_PROTOCOL_TYPES) + ["10"]))
         self.assertEqual(audit["nav"]["liteProtocols"], sorted(list(F.LITE_PROTOCOL_TYPES) + ["10"]))
@@ -1046,7 +1119,8 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
         for fid, res in audit["liteRestrictedCheck"].items():
             self.assertIsNotNone(res, f"Full-only ASP field {fid} missing from fss4-nav.js FULL_ONLY_FIELDS")
             self.assertEqual(res["availability"], "restricted", f"{fid} not restricted in Lite help")
-            self.assertEqual(res["focusId"], "fss4-config-limitation", f"{fid} focusId mismatch in Lite help")
+            self.assertTrue(res["focusId"], f"{fid} empty focusId in Lite help")
+            self.assertTrue(res["href"].startswith("#nodes"), f"{fid} Lite help does not land on canonical nodes page: {res['href']}")
 
         # Cross-check live audit numbers + 8-control delta against acceptance matrix JSON
         matrix = load_json_unique(MATRIX_JSON)

@@ -431,13 +431,19 @@ function runRealFss4NavChecks() {
 	vm.runInContext(bootSrc, ctx, {filename: 'fss4-imports-page-script.js'});
 
 	f.ctrl.start();
-	assert.equal(f.ctrl.getDiagnostics().activePageId, 'import-login');
+	assert.equal(f.ctrl.getDiagnostics().activePageId, 'subscriptions');
 	f.win.Fss4ImportsPage.init({});
 	f.win.fss4_imports_sync_from_dbus();
-	assert.equal(f.win.Fss4ImportsPage.isNavHosted(), true);
+	f.win.Fss4ImportsPage.show('#imports');
 
-	const impPage = f.doc.getElementById('fss4-page-import-login');
-	assert.equal(findAll(impPage, el => el.id === 'fss4-imp-main').length, 1, '#fss4-imp-main mounted inside #fss4-page-import-login');
+	const importsRoute = NavMod.resolveRoute('#imports');
+	assert.equal(importsRoute.pageId, 'subscriptions');
+	assert.equal(importsRoute.canonicalHash, '#subscriptions');
+	assert.equal(importsRoute.params.open, 'import');
+
+	const impHost = f.doc.getElementById('fss4-imp-main');
+	assert.ok(impHost, '#fss4-imp-main exists');
+	assert.equal(findAll(f.doc.getElementById('fss4-imports-root'), el => el.id === 'fss4-imp-main').length, 1, '#fss4-imp-main inside #fss4-imports-root');
 
 	/* Test real Fss4Nav navigation to #nodes, #profiles, #logs, #welcome with valid allowedKeys */
 	const recorded = [];
@@ -448,19 +454,19 @@ function runRealFss4NavChecks() {
 		return origNavHash ? origNavHash.apply(this, arguments) : f.ctrl.navigateHash(fullHash);
 	};
 
-	const impHost = f.doc.getElementById('fss4-imp-main');
-	for (const [act, expectedPage] of [
-		['nav-nodes', 'node-library'],
-		['nav-profiles', 'sub-profiles'],
-		['nav-logs', 'history-logs'],
-		['nav-welcome', 'first-setup']
+	for (const [act, expectedPage, expectedCanonicalHash, expectedSourceKept] of [
+		['nav-nodes', 'node-library', '#nodes', true],
+		['nav-profiles', 'subscriptions', '#subscriptions', false],
+		['nav-logs', 'history-logs', '#logs', true],
+		['nav-welcome', 'plan-overview', '#home', false]
 	]) {
 		const btn = findAll(impHost, el => el.getAttribute && el.getAttribute('data-fss4-imp-action') === act)[0];
 		assert.ok(btn, 'missing nav button: ' + act);
 		btn.click();
 		const last = recorded[recorded.length - 1];
 		assert.equal(last.pageId, expectedPage, 'nav button ' + act + ' must route to ' + expectedPage);
-		assert.equal(last.params.source, 'imports');
+		assert.equal(NavMod.resolveRoute(last.fullHash).canonicalHash, expectedCanonicalHash);
+		if (expectedSourceKept) assert.equal(last.params.source, 'imports');
 	}
 
 	/* Zero DBus/XHR writes! */

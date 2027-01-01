@@ -13,7 +13,7 @@ const first={version:1,id:'a1',name:'First',url:'https://src.invalid/private-tok
     enabled:true,schedule:{enabled:false},ua:{mode:'custom',custom:'hidden-UA'},filter:{include:'Tokyo',exclude:'slow'}};
 const second={...first,id:'b2',name:'Second',url:'https://another.invalid/different-token'};
 function open(extra={}) {
-    const {doc,win}=createMiniWindow({hash:'#profiles'});
+    const {doc,win}=createMiniWindow({hash:'#subscriptions'});
     const saved={ss_subprof_ids:'a1,b2',ss_subprof_a1:b64(first),ss_subprof_a1_state:b64({version:1,id:'a1',last_ok_ts:1}),
         ss_subprof_b2:b64(second),...extra};
     const calls=[],gets=[],storage=[];
@@ -54,23 +54,35 @@ function open(extra={}) {
 {
     const {click,field,set,calls,u,doc}=open();
     u.state.profileTransportSecure=()=>false;
-    click('新增档案');
-    assert.match(doc.body.textContent,/HTTPS.*WSS/);
-    assert.ok(!field('url'));assert.equal(calls.length,0);
-    click('取消');click('编辑档案');
+    u.state.openImportHub('sub');
+    assert.match(doc.body.textContent,/需要先建立安全连接/);
+    assert.ok(field('url').disabled && !field('name').disabled);
+    assert.ok(doc.querySelector('button').textContent.length>=0);
+    const hubSave=Array.from(doc.querySelectorAll('button')).find(b=>b.textContent==='保存');
+    hubSave.click();
+    assert.equal(calls.length,0);
+    assert.match(doc.body.textContent,/保存订阅需要先建立安全连接/);
+    click('取消');
+    u.state.openImportHub('sub');
+    assert.ok(field('url').disabled);
+    click('取消');
+    click('编辑');
     assert.ok(field('url').disabled && field('ua_custom').disabled);
-    set('name','Renamed');click('核对档案');
+    set('name','Renamed');click('保存');
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].confirm,false);
     assert.deepEqual(Object.keys(calls[0].params.fields),['name']);
 }
 {
     const {click,field,set,calls,saved,check,gets}=open();
-    click('编辑档案');
+    click('编辑');
     for(const k of ['url','ua_custom']){
         assert.equal(field(k).value,'');
         assert.equal(field(k).getAttribute('type'),'password');
     }
     set('name','Updated');set('enabled',false,'change');set('include','Osaka');
-    click('核对档案');
+    click('保存');
+    assert.equal(calls[0].confirm,false);
     assert.equal(calls.length,1);
     const spec=calls[0];assert.equal(spec.action,'profile');
     assert.equal(spec.profileKv,saved);
@@ -81,15 +93,17 @@ function open(extra={}) {
     check();
 }
 {
-    const {click,field,set,calls,check,doc}=open();
-    click('新增档案');set('name','Three');
-    set('url','javascript:bad');click('核对档案');assert.equal(calls.length,0);
+    const {click,field,set,calls,check,doc,u}=open();
+    u.state.openImportHub('sub');
+    set('name','Three');
+    set('url','javascript:bad');click('保存');assert.equal(calls.length,0);
     assert.match(doc.body.textContent,/有效的 HTTP/);
     assert.equal(field('download_policy').value,'proxy');
     set('url','https://three.invalid/fresh-secret?a=1&b=2');
-    set('ua_mode','custom','change');click('核对档案');assert.equal(calls.length,0);
-    set('ua_custom','Agent/2.0');set('hy2_up','-1');click('核对档案');assert.equal(calls.length,0);
-    set('hy2_up','16');click('核对档案');assert.equal(calls.length,1);
+    set('ua_mode','custom','change');click('保存');assert.equal(calls.length,0);
+    set('ua_custom','Agent/2.0');set('hy2_up','-1');click('保存');assert.equal(calls.length,0);
+    set('hy2_up','16');click('保存');assert.equal(calls.length,1);
+    assert.equal(calls[0].confirm,false);
     const p=calls[0].params;
     assert.equal(p.id,'abababababab');assert.equal(p.before,'');assert.equal(p.stateBefore,'');assert.equal(p.op,'add');
     assert.equal(p.fields.download_policy,'proxy');assert.equal(p.fields.ua_custom,'Agent/2.0');
@@ -99,11 +113,11 @@ function open(extra={}) {
 {
     const {click,calls,win,check,controls,doc}=open();
     const old=JSON.stringify(win.db_fss);
-    assert.equal(controls('删除档案').length,1);
-    assert.match(doc.body.textContent,/仍有绑定节点/);
-    click('删除档案');
+    assert.equal(controls('删除').length,1);
+    assert.match(doc.body.textContent,/个节点正在使用，暂不可删除/);
+    click('删除');
     const spec=calls[0];
-    assert.equal(spec.params.id,'b2');assert.equal(spec.params.op,'remove');
+    assert.equal(spec.params.id,'b2');assert.equal(spec.params.op,'remove');assert.equal(spec.confirm,true);assert.equal(spec.label,'确认删除');
     assert.deepEqual(Object.keys(spec.params.fields),[]);
     assert.match(spec.details.textContent,/关联节点无/);
     assert.equal(JSON.stringify(win.db_fss),old);check();
@@ -112,29 +126,31 @@ function open(extra={}) {
     const {win,u,controls}=open();
     win.db_fss.fss_node_8=b64({_schema:2,_id:'8',_identity:'unique',_source_scope:'profile_b2',_source:'subscribe',type:'0'});
     u.render();
-    assert.equal(controls('删除档案').length,1);
+    assert.equal(controls('删除').length,1);
     win.db_fss.fss_data_schema='1';u.render();
-    assert.equal(controls('删除档案').length,0);
+    assert.equal(controls('删除').length,0);
 }
 for(const other of [{url:''},{schedule:{enabled:true}},{schedule:{}},{version:2}]) {
     const {controls,click,calls}=open({ss_subprof_a1:b64({...first,...other})});
-    assert.equal(controls('编辑档案').length,1);assert.equal(controls('删除档案').length,1);
-    click('删除档案');assert.equal(calls[0].params.id,'b2');
+    assert.equal(controls('编辑').length,1);assert.equal(controls('删除').length,1);
+    click('删除');assert.equal(calls[0].params.id,'b2');
 }
 {
     const {controls}=open({ss_subprof_a1:b64({...first,id:'b2'})});
-    for (const label of ['新增档案','编辑档案','删除档案']) assert.equal(controls(label).length,0);
+    for (const label of ['编辑','删除','立即同步']) assert.equal(controls(label).length,0);
 }
 {
     const {click,set,saved,calls,doc}=open();
-    click('编辑档案');set('name','Edited');
+    click('编辑');set('name','Edited');
     saved.ss_subprof_a1=b64({...first,url:'https://changed.invalid/private-token'});
-    click('核对档案');assert.equal(calls.length,0);assert.match(doc.body.textContent,/档案已变化/);
+    click('保存');assert.equal(calls.length,0);assert.match(doc.body.textContent,/档案已变化/);
 }
 {
     const {click,calls,check,doc,saved}=open();
     assert.equal(doc.querySelector('a.ux-compat'),null);
     click('立即同步');
+    assert.equal(calls[0].confirm,true);
+    assert.equal(calls[0].label,'确认同步');
     const spec=calls[0];
     assert.equal(spec.params.op,'sync');assert.equal(spec.params.id,'a1');
     assert.equal(spec.params.before,sha(saved.ss_subprof_a1));
@@ -146,17 +162,17 @@ for(const other of [{url:''},{schedule:{enabled:true}},{schedule:{}},{version:2}
 }
 {
     const {click,calls,set,check}=open();
-    click('编辑档案');
+    click('编辑');
     set('schedule_enabled',true,'change');set('schedule_type','5','change');
-    set('schedule_custom_hours','2,24');click('核对档案');assert.equal(calls.length,0);
-    set('schedule_custom_hours','2,8');click('核对档案');
+    set('schedule_custom_hours','2,24');click('保存');assert.equal(calls.length,0);
+    set('schedule_custom_hours','2,8');click('保存');
     assert.equal(calls[0].params.fields.schedule.custom_hours,'2,8');
     assert.equal(calls[0].params.fields.schedule.enabled,true);
     check();
 }
 {
     const {click,calls,set}=open({ss_subprof_a1:b64({...first,schedule:{enabled:true,type:'1',native:true}})});
-    click('编辑档案');set('schedule_enabled',false,'change');click('核对档案');
+    click('编辑');set('schedule_enabled',false,'change');click('保存');
     assert.deepEqual(JSON.parse(JSON.stringify(calls[0].params.fields)),{schedule:{enabled:false}});
 }
 console.log('PASS #292/#293 native profile preview, hidden credentials, stale reads and schedule guards');

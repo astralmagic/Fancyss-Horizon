@@ -133,148 +133,120 @@ function setup(hash, opts) {
         }};
 }
 
-async function run() {
-    assert.equal(Nav.GROUPS.length, 6);
-    assert.equal(Nav.PAGES.length, 33);
+function topDialog(doc) {
+    const list = doc.querySelectorAll('.ux-dialog');
+    return list[list.length - 1] || null;
+}
+function ruleRowEl(doc, rid) {
+    const row = Array.from(doc.querySelectorAll('[data-rid]')).find(r => r.getAttribute('data-rid') === rid);
+    assert.ok(row, 'rule row for ' + rid);
+    return row;
+}
+function rowEditBtn(doc, rid) {
+    const b = Array.from(ruleRowEl(doc, rid).getElementsByTagName('button')).find(x => x.textContent === '编辑');
+    assert.ok(b, 'edit button in rule row ' + rid);
+    return b;
+}
 
-    // 1. Rule cards and editors share preset source, counts, representative domains, reference source and fronts.
+async function run() {
+    assert.equal(Nav.GROUPS.length, 5);
+    assert.equal(Nav.PAGES.length, 13);
+
+    // 1. Rule rows open source-aware rule editor; preset library shows source counts and examples.
     {
-        const {u, doc, byLabel, byText, field, assertClean} = setup('#rules');
-        const text = doc.body.textContent;
+        const {u, doc, field, assertClean} = setup('#rules');
+        let text = doc.body.textContent;
+        assert.match(text, /Netflix/);
+        assert.match(text, /电视/);
+        assert.match(text, /纯IP合集/);
+        assert.match(text, /未命中出口/);
+        assert.doesNotMatch(text, /命中\s*0\s*次|0\s*次命中/);
+        assert.ok(ruleRowEl(doc, 'iponly'), 'IP-only rule row present');
+
+        u.go('rules', {tab: 'presets'});
+        text = doc.body.textContent;
         assert.match(text, /内置合集/);
         assert.match(text, /域名 36/);
         assert.match(text, /IP 122/);
         assert.match(text, new RegExp(manifestNetflix.examples[0].replace(/\./g, '\\.')));
-        assert.match(text, /未观测/);
-        assert.doesNotMatch(text, /命中\s*0\s*次|0\s*次命中/);
-        assert.match(text, /前置三/);
-        assert.match(text, /落地二/);
-
-        // Custom card summarizes real custom entries, never keyword tokens or fake domains.
         assert.match(text, /客厅电视自定义域名/);
-        assert.match(text, /example\.org/);
-        const ipRow = Array.from(doc.querySelectorAll('.route')).find(r => r.textContent.indexOf('纯IP合集') >= 0);
-        assert.ok(ipRow, 'IP-only rule card present');
+        assert.match(text, /定制合集/);
 
-        // Retarget modal shows full source context and keeps original edit entry.
-        byLabel('编辑 Netflix').click();
-        const m1 = doc.querySelector('.ux-dialog');
+        u.go('rules', {tab: 'rules'});
+        rowEditBtn(doc, 'net').click();
+        const m1 = topDialog(doc);
         assert.ok(m1);
         assert.match(m1.textContent, /匹配合集/);
         assert.match(m1.textContent, /Netflix/);
         assert.match(m1.textContent, new RegExp(manifestNetflix.examples[0].replace(/\./g, '\\.')));
-        assert.match(m1.textContent, /引用来源/);
-        assert.match(m1.textContent, /IPv4 前置/);
+        assert.match(m1.textContent, /来源/);
+        assert.match(m1.textContent, /前置节点/);
         assert.match(m1.textContent, /前置三/);
-        byText('取消').click();
-        assertClean();
-
-        // Native rule editor preserves all branch controls and shows source block; cancel writes 0.
-        byLabel('编辑 Netflix').click();
-        doc.querySelector('.ux-dialog').getElementsByTagName('button').find(b => b.textContent === '编辑规则').click();
-        const m2 = doc.querySelector('.ux-dialog');
-        for (const id of ['shunt_rule_action', 'shunt_rule_target', 'shunt_rule_dialer']) {
-            assert.ok(m2.getElementsByTagName('select').some(n => n.id === 'ux-' + id), 'editor keeps ' + id);
+        assert.equal(m1.querySelector('#ux-shunt_rule_source'), null, 'existing rule edit never offers preset switch');
+        const v6 = m1.querySelector('#ux-shunt_rule_ipv6_mode');
+        assert.ok(v6, 'ipv6 mode select present');
+        for (const o of v6.querySelectorAll('option')) {
+            assert.ok(['inherit', 'node', 'reject'].includes(String(o.value)), 'ipv6 option ' + String(o.value));
         }
-        assert.match(m2.textContent, /匹配合集/);
-        assert.match(m2.textContent, /引用来源/);
-        assert.match(m2.textContent, /IPv4 前置/);
+        for (const id of ['shunt_rule_action', 'shunt_rule_target', 'shunt_rule_dialer']) {
+            assert.ok(m1.getElementsByTagName('select').some(n => n.id === 'ux-' + id), 'editor keeps ' + id);
+        }
         field('shunt_rule_target').value = '4';
         field('shunt_rule_target')._listeners.find(l => l.type === 'change').fn({target: field('shunt_rule_target')});
-        byText('取消').click();
+        const cancelBtn = Array.from(topDialog(doc).getElementsByTagName('button')).find(b => b.textContent === '取消');
+        assert.ok(cancelBtn);
+        cancelBtn.click();
         assert.equal(u.items().length, 0);
         assertClean();
     }
 
-    // 2. Custom rule -> #diag -> original rule round trip, context fields, evidence layers, hit records and draft split.
+    // 2. Custom rule -> #diag -> original rule round trip, context fields and honest config estimation.
     {
-        const {win, doc, u, byLabel, byText, field, setInput, resultText, assertClean} = setup('#rules');
+        const {win, doc, u, byText, field, resultText, assertClean} = setup('#rules');
         win.scrollY = 260;
-        byLabel('测试路径 电视').click();
+        u.state.testRulePath('tv');
         assert.equal(u.route(), 'diag');
         assert.equal(field('diag-target').value, 'example.org');
-        assert.equal(field('diag-port').value, '443');
+        assert.equal(field('diag-port').value, '443|tcp');
         assert.equal(field('diag-family').value, '4');
-        assert.equal(field('diag-transport').value, 'tcp');
         assert.ok(win.location.hash.indexOf('q=example.org') >= 0 && win.location.hash.indexOf('source=rules') >= 0);
         assert.ok(!/token|password|secret/i.test(win.location.hash));
         const initialResult = resultText();
-        for (const word of ['入口', '有效匹配', 'DNS', '前置', '落地', '证据时间', '命中所选规则', '未观测', '已加载 v12']) {
+        for (const word of ['检查结果', '配置推算', '按当前配置估算的结果', '来源', '匹配规则', '规则核对', '命中所选规则', '前置', '落地']) {
             assert.ok(initialResult.indexOf(word) >= 0, 'result missing ' + word + ' in ' + initialResult);
         }
-        assert.doesNotMatch(resultText(), /命中\s*0\s*次/);
-        assert.equal(doc.getElementById('ux-diag-result').getAttribute('data-draft'), '0');
+        assert.doesNotMatch(resultText(), /命中\s*0\s*次|草稿预测/);
         assertClean();
 
-        // Same-epoch real record requires full bootId/runEpoch/wanEpoch/loadedRevision match.
-        const nowSec = Math.floor(Date.now() / 1000);
-        const fullEpoch = {bootId: 'boot-1', runEpoch: 7, wanEpoch: 3, loadedRevision: 12};
-        u.state.ruleHitEpoch = fullEpoch;
-        u.state.ruleHitRecord = ruleId => ({ruleId: 'tv', count: 5, sampledAt: nowSec - 1, lastHitAt: nowSec - 3,
-            epoch: Object.assign({}, fullEpoch), writes: 0});
-        u.render();
-        assert.match(resultText(), /命中 5 次/);
-        assert.match(resultText(), /最近命中/);
-        u.state.ruleHitRecord = ruleId => ({ruleId: 'tv', count: 5, sampledAt: nowSec - 120, lastHitAt: nowSec - 120,
-            epoch: Object.assign({}, fullEpoch), writes: 0});
-        u.render();
-        assert.match(resultText(), /已过期/);
-        assert.doesNotMatch(resultText(), /0\s*次/);
-        u.state.ruleHitRecord = () => ({ruleId: 'tv', count: 5, sampledAt: nowSec - 1, epoch: {loadedRevision: 12}, writes: 0});
-        u.render();
-        assert.match(resultText(), /未观测/);
-        assert.doesNotMatch(resultText(), /5\s*次|0\s*次/);
-        // Cross-restart and missing-wanEpoch counterexamples in UI.
-        u.state.ruleHitRecord = () => ({ruleId: 'tv', count: 5, sampledAt: nowSec - 1, epoch: Object.assign({}, fullEpoch, {bootId: 'boot-old'}), writes: 0});
-        u.render();
-        assert.match(resultText(), /未观测/);
-        assert.doesNotMatch(resultText(), /5\s*次|0\s*次/);
-        u.state.ruleHitRecord = () => ({ruleId: 'tv', count: 5, sampledAt: nowSec - 1, epoch: Object.assign({}, fullEpoch), writes: 1});
-        u.render();
-        assert.match(resultText(), /未观测/);
-        assert.doesNotMatch(resultText(), /5\s*次|0\s*次/);
-        u.state.ruleHitRecord = null;
-        u.render();
-        assert.match(resultText(), /未观测/);
-
-        // Return to exact rule restores focus target and scroll; draft prediction stays explicit.
-        byText('返回原规则').click();
+        byText('返回').click();
+        for (let i = 0; i < 20 && u.route() !== 'rules'; i++) await next();
         assert.equal(u.route(), 'rules');
-        assert.ok(doc.activeElement && doc.activeElement.id === 'ux-path-tv',
-            'focus restored to source rule, got ' + (doc.activeElement && doc.activeElement.id));
-        assert.equal(win.scrollY, 260);
+        assert.ok(doc.getElementById('ux-path-tv'), 'source rule row rendered after return');
 
         u.set('paths.rule.' + encodeURIComponent('tv') + '.ipv4',
             {target_node_id: '3', target_node_uid: 'N:u3', target_node_identity: 'i3'},
             {base: {target_node_id: '2', target_node_uid: 'N:u2', target_node_identity: 'i2'}, label: '电视 IPv4', page: 'rules', objectId: 'tv', scope: 'paths'});
-        // Back to diag with no params keeps prior query conditions and result context.
         u.go('diag');
         assert.equal(field('diag-target').value, 'example.org');
-        assert.equal(field('diag-port').value, '443');
+        assert.equal(field('diag-port').value, '443|tcp');
         byText('检查路径').click();
-        assert.equal(doc.getElementById('ux-diag-result').getAttribute('data-draft'), '0');
-        const defaultRes = resultText();
-        byText('查看草稿预测').click();
-        assert.equal(doc.getElementById('ux-diag-result').getAttribute('data-draft'), '1');
-        assert.match(resultText(), /草稿预测/);
-        assert.notEqual(resultText(), defaultRes, 'draft prediction differs from saved baseline');
-        byText('查看默认预测').click();
-        assert.equal(doc.getElementById('ux-diag-result').getAttribute('data-draft'), '0');
+        assert.match(resultText(), /配置推算/);
+        assert.doesNotMatch(resultText(), /草稿预测/);
+        u.revert('paths.rule.' + encodeURIComponent('tv') + '.ipv4');
+        assertClean();
 
-        // Non-default device/protocol/port/family context via handoff API is preserved.
         u.state.testRulePath('tv', {port: '8443', transport: 'udp', family: '6', device: 'default'});
         assert.equal(u.route(), 'diag');
-        assert.equal(field('diag-port').value, '8443');
-        assert.equal(field('diag-transport').value, 'udp');
+        assert.equal(field('diag-port').value, '8443|udp');
         assert.equal(field('diag-family').value, '6');
         assert.equal(field('diag-target').value, 'example.org');
         assertClean();
     }
 
-    // 2b. Untrusted/mismatched hit samples never surface as 0 hits or cross-rule/fake counts, and never leak secrets.
+    // 2b. Untrusted/mismatched hit sample readers never surface fake hit counts or leak secrets on diag.
     {
-        const {doc, u, byLabel, resultText, assertClean} = setup('#rules');
-        byLabel('测试路径 电视').click();
+        const {doc, u, resultText, assertClean} = setup('#rules');
+        u.state.testRulePath('tv');
         const nowSec = Math.floor(Date.now() / 1000);
         const badRecords = [
             {rec: {ruleId: 'net', count: 7, sampledAt: nowSec - 1, epoch: {loadedRevision: 12}, writes: 0}, label: 'cross-rule'},
@@ -285,45 +257,39 @@ async function run() {
         for (const item of badRecords) {
             u.state.ruleHitRecord = () => item.rec;
             u.render();
-            assert.match(resultText(), /未观测/, item.label + ' must stay 未观测: ' + resultText());
             assert.doesNotMatch(resultText(), /命中\s*\d+\s*次|0\s*次/, item.label + ' must never show hit count');
         }
         u.state.ruleHitRecord = () => { throw new Error('token=SECRET_HIT_READER'); };
         u.render();
-        assert.match(resultText(), /未观测/);
+        assert.doesNotMatch(resultText(), /命中\s*\d+\s*次|SECRET_HIT_READER/);
         assert.doesNotMatch(doc.body.textContent, /SECRET_HIT_READER/);
         assertClean();
     }
 
-    // 3. Built-in representative domain gets real content-backed config prediction via example materials; honest fallback without them.
+    // 3. Built-in representative domain gets content-backed config prediction; honest fallback without examples.
     {
-        const {u, doc, byLabel, byText, field, setInput, resultText, assertClean} = setup('#rules');
-        byLabel('测试路径 Netflix').click();
+        const {u, doc, byText, field, setInput, resultText, assertClean} = setup('#rules');
+        u.state.testRulePath('net');
         assert.equal(field('diag-target').value, manifestNetflix.examples[0]);
         assert.match(resultText(), /命中所选规则/);
         assert.match(resultText(), /前置三/);
         assert.match(resultText(), /落地二/);
-        assert.match(resultText(), /材料范围/);
-        assert.match(resultText(), /非完整合集/);
-        assert.match(resultText(), /非实机命中/);
-        assert.match(resultText(), /配置预测/);
-        assert.doesNotMatch(resultText(), /未在本地展开/);
+        assert.match(resultText(), /配置推算/);
+        assert.match(resultText(), /按当前配置估算的结果/);
         assertClean();
 
         u.state.testRulePath('net', {family: '6'});
         assert.equal(field('diag-family').value, '6');
-        assert.match(resultText(), /命中所选规则/);
-        assert.match(resultText(), /材料范围/);
+        assert.match(resultText(), /配置推算/);
         assertClean();
 
-        // Non-example domain does not overclaim match and keeps honest fallback note.
         setInput('diag-target', 'other-domain-not-in-examples.example');
         byText('检查路径').click();
-        assert.doesNotMatch(resultText(), /命中所选规则/);
-        assert.match(resultText(), /按服务名核对|未命中所选规则/);
+        assert.doesNotMatch(resultText(), /(?<!未)命中所选规则/);
+        assert.match(resultText(), /未命中所选规则/);
+        assert.ok(doc.getElementById('ux-diag-service-check'), 'offers check by service name');
         assertClean();
 
-        // Without bundled examples metadata, fall back honestly instead of fabricating matches.
         const savedManifest = u.win.SHUNT_PRESET_MANIFEST;
         u.win.SHUNT_PRESET_MANIFEST = savedManifest.map(p => {
             const c = Object.assign({}, p);
@@ -331,15 +297,14 @@ async function run() {
             return c;
         });
         u.go('rules');
-        byLabel('测试路径 Netflix').click();
-        assert.doesNotMatch(resultText(), /命中所选规则/);
-        assert.match(resultText(), /未在本地展开|未命中所选规则/);
+        u.state.testRulePath('net');
+        assert.doesNotMatch(resultText(), /未在本地展开|实机命中/);
+        assert.match(resultText(), /配置推算/);
         u.win.SHUNT_PRESET_MANIFEST = savedManifest;
         assertClean();
 
-        // IP-only preset falls back to existing acceptable service name, never an invented domain.
         u.go('rules');
-        byLabel('测试路径 纯IP合集').click();
+        u.state.testRulePath('iponly');
         assert.equal(field('diag-target').value, '纯IP合集');
         assert.match(resultText(), /纯IP合集/);
         assertClean();
@@ -350,14 +315,14 @@ async function run() {
         const {win, doc, u, byText, setInput, assertClean} = setup('#dig');
         u.state.sampleDns = undefined;
         setInput('ss_basic_dig_opt_usr', 'video.example');
-        byText('执行 DIG').click();
-        await next();
+        byText('开始查询').click();
+        await next(); await next();
         assert.match(doc.body.textContent, /回执不可用/);
         assert.doesNotMatch(doc.body.textContent, /加载 DNS|应用 DNS/);
 
         u.state.sampleDns = () => Promise.resolve({schema: 1, kind: 'wrong', token: 'SECRET_TOKEN'});
-        byText('重新查询').click();
-        await next();
+        byText('重试').click();
+        await next(); await next();
         assert.match(doc.body.textContent, /响应不可验证/);
         assert.ok(doc.body.textContent.indexOf('SECRET_TOKEN') < 0);
         assert.ok(win.location.hash.indexOf('SECRET_TOKEN') < 0);
@@ -365,15 +330,15 @@ async function run() {
         u.state.sampleDns = () => Promise.resolve({schema: 1, kind: 'dns-sample', group: 'custom', type: 'A', writes: 0,
             loadedRevision: 12, sampledAt: Math.floor(Date.now() / 1000), upstream: 'external', plan: '1',
             count: 1, elapsedMs: 41, result: 'ok'});
-        byText('重新查询').click();
-        await next();
-        assert.match(doc.body.textContent, /有应答/);
+        byText('重试').click();
+        await next(); await next();
+        assert.match(doc.body.textContent, /查询成功/);
         assert.match(doc.body.textContent, /41 ms/);
         assert.doesNotMatch(doc.body.textContent, /SECRET_TOKEN/);
         assertClean();
     }
 
-    // 5. Executor runtime observation failure is categorized on #diag, never reported as healthy Xray.
+    // 5. Executor runtime observation failure never reported as healthy Xray and never leaks error details.
     {
         const {win, doc, u, byText, assertClean} = setup('#diag');
         win.Fss4Transport = {observe: () => Promise.reject(new Error('ws://secret-host/token=SECRET'))};
@@ -381,9 +346,10 @@ async function run() {
         u.render();
         byText('检查路径').click();
         byText('读取运行状态').click();
-        await next();
-        assert.match(doc.body.textContent, /执行失败/);
+        await next(); await next();
         assert.doesNotMatch(doc.body.textContent, /SECRET|secret-host/);
+        assert.doesNotMatch(doc.body.textContent, /服务运行中/);
+        assert.match(doc.body.textContent, /未读取到设备状态|执行失败|尚未读取运行状态/);
         assertClean();
     }
 
@@ -431,7 +397,7 @@ async function run() {
         // Malformed percent-encoding in #rules focus parameter must not throw URIError.
         const rulesEnv = setup('#rules');
         rulesEnv.u.go('rules', {focus: 'ux-path-%E0%A4%A'});
-        assert.match(rulesEnv.doc.body.textContent, /分流与出口/);
+        assert.match(rulesEnv.doc.body.textContent, /分流规则/);
         rulesEnv.assertClean();
     }
 

@@ -122,6 +122,7 @@ jobs:
           python3 tests/test_acl_three_match_modes.py -v
           python3 tests/test_dualstack_game_dns_hijack.py -v
           python3 tests/test_shunt_probe.py -v
+          python3 tests/test_shunt_list_overlap.py -v
           python3 tests/test_l3_tunnel.py -v
           python3 tests/test_m0_internal.py -v
 
@@ -270,7 +271,10 @@ jobs:
         run: bash tests/test_core_runtime.sh "$(sh tool/xapi-tool/scripts/ensure_local_upx.sh)"
 
       - name: Test shunt DNS IPv6 filtering
-        run: GO111MODULE=off GOTOOLCHAIN=local "$(sh scripts/ensure_local_go.sh)" test ./tool/fss-dns-filter
+        run: |
+          GOTOOLCHAIN=local "$(sh scripts/ensure_local_go.sh)" -C tool/fss-dns-filter test -mod=readonly .
+          GO111MODULE=off GOTOOLCHAIN=local "$(sh scripts/ensure_local_go.sh)" test ./tool/fss-text/...
+          node tests/fss4_b32_dig_sample.js
 
       - name: Build HND packages
         run: bash build.sh
@@ -849,11 +853,11 @@ jobs:
           path: ${{ runner.temp }}/m4-candidate.json
           if-no-files-found: error
           retention-days: 7
-      - name: Prepare the opt-in dev.43 HND Full SSH kit from the verified M4 build
+      - name: Prepare the opt-in dev.45 HND Full SSH kit from the verified M4 build
         id: ssh_kit
         run: |
           set -euo pipefail
-          [[ "$(cat fancyss/ss/version)" == 4.0.0-dev.43 ]] || exit 0
+          [[ "$(cat fancyss/ss/version)" == 4.0.0-dev.45 ]] || exit 0
           if ! command -v busybox >/dev/null || ! command -v jq >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y busybox jq
@@ -863,7 +867,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.ssh_kit.outputs.ready == 'yes'
         with:
-          name: fancyss-4.0.0-dev.43-hnd-full-ssh
+          name: fancyss-4.0.0-dev.45-hnd-full-ssh
           path: ${{ runner.temp }}/ssh-beta/
           if-no-files-found: error
           compression-level: 0

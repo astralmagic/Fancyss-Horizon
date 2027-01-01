@@ -1,4 +1,4 @@
-// UX-E · real shared workspace and path controls, with a read-only fixture.
+// UX refactor tests for canonical home / rules pages, path map, rule editor and runtime modal.
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,684 +8,644 @@ const UX = require('../fancyss/res/fss4-ux.js');
 const S = require('../fancyss/res/fss4-shunt-rules.js');
 const D = require('../fancyss/res/fss4-dualstack.js');
 const Nav = require('../fancyss/res/fss4-nav.js');
+
 const manifest = {};
-vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/shunt_manifest.json.js'),'utf8'),manifest);
+vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/shunt_manifest.json.js'), 'utf8'), manifest);
 const encoded = a => S.base64EncodeUtf8(JSON.stringify(a));
-const mainNodes = Array.from({length:10}, (_,i)=>({id:String(i+1),uid:'N:u'+(i+1), identity:'i'+(i+1), source:'local',
-    name:['香港','东京','新加坡','洛杉矶','台北','伦敦','台中','大阪','纽约','新西兰'][i],
-    type:'4',shunt:true,front:true}));
+const mainNodes = Array.from({length: 10}, (_, i) => ({
+    id: String(i + 1), uid: 'N:u' + (i + 1), identity: 'i' + (i + 1), source: 'local',
+    name: ['香港', '东京', '新加坡', '洛杉矶', '台北', '伦敦', '台中', '大阪', '纽约', '新西兰'][i],
+    type: '4', shunt: true, front: true
+}));
 const defaults = [
-    {id:'net',preset:'netflix',target_node_id:'2',dialer_node_id:'3',ipv6_mode:'node',ipv6_node_id:'4'},
-    {id:'ai',preset:'ai',target_node_id:'4',ipv6_mode:'inherit'},
-    {id:'yt',preset:'youtube',target_node_id:'3',ipv6_mode:'inherit'}
+    {id: 'net', preset: 'netflix', target_node_id: '2', enabled: '1', ipv6_mode: 'inherit'},
+    {id: 'ai', preset: 'ai', target_node_id: '4', enabled: '1', ipv6_mode: 'inherit'},
+    {id: 'yt', preset: 'youtube', target_node_id: '3', enabled: '0', ipv6_mode: 'node', ipv6_node_id: '4'}
 ];
+const customPreset = {
+    id: 'custom_abc123', label: '我的流媒体', description: '流媒体域名', policy: 'proxy',
+    domain_b64: S.base64EncodeUtf8('example-stream.com\nvideo.example'), ip_b64: '', site_count: 2, ip_count: 0
+};
+
 UX.register(u => {
     u.state.nodes = () => u.win.fixtureNodes;
-    u.state.deviceSummary = () => '跟随主模式';
 });
-vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-paths.js'),'utf8'),{window:{Fss4UX:UX}});
-function setup({nodes=mainNodes,rules=defaults,overrides={},observe,hash='#home'}={}) {
-    const {win,doc,scheduler} = createMiniWindow({hash});
-    if (observe) {
-        win.Fss4Transport={observe};
-        win.Fss4Overview=require('../fancyss/res/fss4-overview');
+vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-paths.js'), 'utf8'), {
+    window: {Fss4UX: UX}
+});
+
+const BANNED = ['预检', 'reload', '回读', '事务', 'ACL', '草稿', '建议代理', '建议直连', '建议动作',
+    '路径预估', '测试路径', '已取消', '合并', '不再', '旧版', '统一出口', 'view=classic'];
+
+function assertCleanCopy(node, label) {
+    const text = node.textContent || '';
+    for (const w of BANNED) assert.ok(text.indexOf(w) === -1, label + ' contains banned copy ' + w + ' in: ' + text.slice(0, 200));
+    const links = node.querySelectorAll('a[href]');
+    for (let i = 0; i < links.length; i++) {
+        assert.ok(String(links[i].getAttribute('href') || '').indexOf('view=classic') === -1, 'view=classic link found');
     }
-    win.crypto=require('node:crypto').webcrypto;
-    win.Fss4Nav=Nav;
-    win.Fss4ShuntRules=S;
-    win.Fss4Dualstack=D;
-    win.SHUNT_PRESET_MANIFEST=manifest.SHUNT_PRESET_MANIFEST;
-    win.db_ss={ss_basic_mode:'7',ss_basic_enable:'1', ssconf_basic_node:'1',ss_basic_shunt_default_node:'1',
-        ss_basic_shunt_rules:encoded(rules),ss_basic_proxy_ipv6:'1',ss_basic_shunt_ingress_mode:'2',
-        ss_basic_proxy_ipv6_priority:'override',ss_basic_dns_plan:'1', ...overrides};
-    win.fixtureNodes=nodes;
-    const saved=JSON.stringify(win.db_ss);
-    doc.createElementNS=(ns,tag)=>doc.createElement(tag);
-    win.requestAnimationFrame=fn=>fn();
-    win.scrollTo=()=>{};
-    const mount=doc.createElement('div');
+}
+
+function setup(opts = {}) {
+    const {win, doc, scheduler} = createMiniWindow({hash: opts.hash || '#home'});
+    if (opts.observe) {
+        win.Fss4Transport = {observe: opts.observe};
+        win.Fss4Overview = require('../fancyss/res/fss4-overview');
+    }
+    win.crypto = require('node:crypto').webcrypto;
+    win.Fss4Nav = Nav;
+    win.Fss4ShuntRules = S;
+    win.Fss4Dualstack = D;
+    win.SHUNT_PRESET_MANIFEST = manifest.SHUNT_PRESET_MANIFEST;
+    const rules = opts.rules || defaults;
+    win.db_ss = Object.assign({
+        ss_basic_mode: '7', ss_basic_enable: '1', ssconf_basic_node: '1',
+        ss_basic_shunt_default_node: '1', ss_basic_shunt_unified: '1',
+        ss_basic_shunt_rules: encoded(rules),
+        ss_basic_shunt_custom_presets: encoded(opts.customPresets || [customPreset]),
+        ss_basic_proxy_ipv6: '1', ss_basic_shunt_ingress_mode: '2',
+        ss_basic_proxy_ipv6_priority: 'override', ss_basic_dns_plan: '1',
+        ss_acl_default_mode: 'follow', ss_acl_ip_1: '192.168.1.20', ss_acl_mac_2: 'aa:bb:cc:00:00:02'
+    }, opts.overrides || {});
+    win.fixtureNodes = opts.nodes || mainNodes;
+    doc.createElementNS = (ns, tag) => doc.createElement(tag);
+    win.requestAnimationFrame = fn => fn();
+    win.scrollTo = () => {};
+    const mount = doc.createElement('div');
     doc.body.appendChild(mount);
-    const u=UX.create(win,mount);
-    function byName(name) {
-        const found=doc.body.getElementsByTagName('button').find(b=>(b.getAttribute('aria-label')||b.textContent)===name);
-        assert.ok(found,'Missing control '+name+' in '+doc.body.textContent.slice(-350));
-        return found;
+    const u = UX.create(win, mount);
+
+    function buttons(root) { return Array.prototype.slice.call((root || doc).getElementsByTagName('button')); }
+    function byText(text, root) {
+        const b = buttons(root).find(x => (x.getAttribute('aria-label') || x.textContent) === text || x.textContent === text);
+        assert.ok(b, 'Missing button "' + text + '" in ' + (root || doc.body).textContent.slice(-400));
+        return b;
     }
     function field(key) {
-        const f=doc.getElementById('ux-'+key);
-        assert.ok(f,'Missing field '+key);
+        const f = doc.getElementById('ux-' + key) || doc.querySelector('[data-ux-field="' + key + '"]');
+        assert.ok(f, 'Missing field ' + key);
         return f;
     }
-    function set(key,val,event='change') {
-        const f=field(key);
-        if(f.type==='checkbox') f.checked=val;
-        else f.value=val;
-        const l=f._listeners.find(x=>x.type===event);
-        assert.ok(l, key+' listener');
-        l.fn({target:f,currentTarget:f});
+    function set(key, val, event = 'change') {
+        const f = field(key);
+        if (f.type === 'checkbox') f.checked = val;
+        else f.value = val;
+        const l = f._listeners.filter(x => x.type === event);
+        assert.ok(l.length, key + ' listener for ' + event);
+        l.forEach(x => x.fn({target: f, currentTarget: f}));
     }
-    return {u,doc,win,mount,byName,field,set,click:name=>byName(name).click(),
-        go:(page,options)=>{
-            u.go(page,options);
-            scheduler.advance(0);
-        },
-        check:()=>assert.equal(JSON.stringify(win.db_ss),saved)};
+    function h2() { return mount.querySelector('h2') ? mount.querySelector('h2').textContent : ''; }
+    function masks() { return Array.prototype.slice.call(doc.querySelectorAll('.ux4-mask')); }
+    function topModalText() { const m = masks(); return m.length ? m[m.length - 1].textContent : ''; }
+    function footer() { return mount.querySelector('.ux-footer'); }
+    function go(page, params) { u.go(page, params); scheduler.advance(0); }
+
+    return {u, doc, win, mount, scheduler, buttons, byText, field, set, h2, masks, topModalText, footer, go};
 }
 
-{
-    const {u,doc,mount,click,field,set,go,check}=setup();
-    assert.match(mount.textContent,/家庭网络方案/);
-    assert.match(mount.textContent,/新加坡 → 东京/);
-    assert.equal(u.items().length,0);
-    click('编辑 Netflix');
-    assert.equal(field('shunt_rule_target').value,'2');
-    assert.equal(field('shunt_rule_ipv6_node').value,'4');
-    set('shunt_rule_target','5');
-    click('加入草稿');
-    // Stays on #home and displays inline diff without forced jump to #rules.
-    assert.equal(u.route(),'home');
-    assert.equal(u.items().length,1);
-    assert.equal(u.state.pathSummary()[0].v4,'新加坡 → 台北');
-    assert.equal(u.state.pathSummary()[0].v6,'洛杉矶');
-    assert.match(mount.textContent,/新加坡 → 东京/);
-    assert.match(mount.textContent,/新加坡 → 台北/);
-    assert.match(mount.textContent,/待应用/);
-    click('编辑 Netflix');
-    assert.equal(field('shunt_rule_target').value,'5');
-    set('shunt_rule_target','1');
-    click('取消');
-    assert.equal(u.items().length,1);
-    click('编辑 YouTube');
-    set('shunt_rule_target','6');
-    click('加入草稿');
-    assert.equal(u.items().length,2);
-    click('查看变更');
-    assert.match(doc.body.textContent,/新加坡 → 台北/);
-    click('撤回此项 · Netflix · IPv4');
-    assert.equal(u.items().length,1);
-    assert.equal(u.state.pathSummary()[0].v4,'新加坡 → 东京');
-    assert.equal(u.state.pathSummary()[2].v4,'伦敦');
-    click('返回');
-    click('编辑 YouTube');
-    set('shunt_rule_target','3');
-    click('加入草稿');
-    assert.equal(u.items().length,0);
-    for (const page of ['status','flow','custom','welcome','dual','rules','home']) {
-        go(page); assert.equal(u.route(),page);
-    }
-    check();
+function assertAclLine(mount, expected) {
+    const lines = mount.querySelectorAll('.uxp-acl-line');
+    assert.ok(lines.length === 1, 'one ACL summary line expected');
+    assert.equal(lines[0].textContent, expected);
 }
 
+// 1. Registration & canonical rendering; non-canonical pages rejected.
 {
-    const {u,click,byName,go,check}=setup();
-    // Direct IPv6 retarget handoff from #nodes -> openRetarget.
-    u.state.openRetarget('net','5','6');
-    click('加入草稿');
-    assert.equal(u.state.pathSummary()[0].v4,'新加坡 → 东京');
-    assert.equal(u.state.pathSummary()[0].v6,'台北');
-    assert.equal(u.items().length,1);
-    assert.ok(u.state.references('5').includes('Netflix IPv6'));
-    u.set('ss_basic_dns_plan','2',{base:'1',page:'dns'});
-    assert.equal(u.state.pathCompiler(null,true).getViewModel('dual').resolver,'china');
-    assert.equal(u.state.pathCompiler(null,false).getViewModel('dual').resolver,'smart');
-    u.revert('ss_basic_dns_plan');
-    const matrix = u.state.pathCompiler().getServicePathMatrix();
-    assert.equal(matrix.evidence,'predicted');
-    assert.equal(matrix.loadedVerified,false);
-    go('rules',{preset:'netflix'});
-    assert.ok(byName('编辑 Netflix'));
-    check();
+    const {u, mount, h2, footer, byText} = setup();
+    assert.equal(h2(), '网络概览');
+    assert.ok(typeof u.state.openPathMap === 'function');
+    assert.ok(typeof u.state.openRuntimeModal === 'function');
+    assert.ok(typeof u.state.openRuleEditor === 'function');
+    assert.equal(u.compat(), null);
+    assert.equal(footer().hidden, true, 'clean home footer hidden');
+    assertCleanCopy(mount, 'home');
+    u.go('rules');
+    assert.equal(h2(), '分流规则');
+    assert.equal(footer().hidden, true, 'clean rules footer hidden');
+    assertCleanCopy(mount, 'rules');
+    assert.throws(() => u.page('status', () => null), /Non-canonical page registration/);
+    assert.throws(() => u.page('home', () => null), /Duplicate page/);
 }
+
+// 2. Home device summary exact line and 详情 navigation; default direct variant.
 {
-    // Non-retargetable rules still expose the native editor.
-    const {doc,click,go,check}=setup({rules:[{id:'off',preset:'netflix',target_node_id:'2',enabled:'0'}]});
-    go('rules');
-    click('编辑 Netflix');
-    assert.match(doc.body.textContent,/已停用的规则/);
-    assert.ok(!doc.querySelector('.ux-dialog a.ux-compat'));
-    click('编辑规则');
-    assert.match(doc.body.textContent,/IPv4 动作/);
-    click('取消');
-    check();
+    const {u, mount, byText, go} = setup();
+    assertAclLine(mount, '当前模式：默认走代理，例外设备：2');
+    byText('详情', mount).click();
+    assert.equal(u.route(), 'devices');
+    const second = setup({overrides: {ss_acl_default_mode: '0'}});
+    assertAclLine(second.mount, '当前模式：默认直连，例外设备：2');
+    second.u.state.aclPreview = () => ({defaultRow: {raw: {mode: '0'}, effective: {mode: 0}}, rows: [{name: '电视'}, {name: '平板'}, {name: '电脑'}]});
+    second.u.render();
+    assertAclLine(second.mount, '当前模式：默认直连，例外设备：3');
+    second.u.state.aclPreview = () => ({defaultRow: {raw: {mode: '0'}, effective: {mode: 7}}, rows: [{name: '电视'}]});
+    second.u.render();
+    assertAclLine(second.mount, '当前模式：默认走代理，例外设备：1');
 }
-for (const length of [8,9]) {
-    const nodes=mainNodes.map((n,i)=>({...n,dialerId:i<length-1 ? String(i+2) : ''}));
-    const {click,byName,check}=setup({nodes,rules:[{id:'n',preset:'netflix',target_node_id:'1'}]});
-    click('编辑 Netflix');
-    assert.equal(!!byName('加入草稿').disabled,length===9);
-    check();
-}
+
+// 3. Home rule rows clean, single 路径图 button, path map stack & close.
 {
-    // Quota guard: 8 unique configured targets across enabled rules.
-    const rules=manifest.SHUNT_PRESET_MANIFEST.slice(0,16).map((s,i)=>({
-        id:'id'+i,preset:s.id,target_node_id:String((i%8)+1),enabled:i<8?'1':'0',ipv6_mode:'node',ipv6_node_id:String((i%8)+1)
-    }));
-    const {u,go,click,byName,set,check}=setup({rules,overrides:{ss_basic_proxy_ipv6:'1'}});
-    go('rules');
-    click('编辑 AI');
-    set('shunt_rule_ipv6_node','9');
-    assert.equal(byName('加入草稿').disabled,true);
-    set('shunt_rule_ipv6_node','8');
-    assert.equal(!!byName('加入草稿').disabled,false);
-    click('加入草稿');
-    assert.equal(u.state.pathModel().rules[0].ipv6_node_id,'8');
-    check();
+    const {u, mount, buttons, byText, h2, masks, topModalText} = setup();
+    assert.equal(buttons(mount).filter(b => b.textContent === '路径图').length, 1);
+    assert.equal(buttons(mount).filter(b => b.textContent === '管理规则').length, 1);
+    assert.equal(buttons(mount).filter(b => b.textContent === '编辑').length, 3);
+    assertCleanCopy(mount, 'home rows');
+
+    byText('路径图', mount).click();
+    assert.equal(masks().length, 1);
+    assert.equal(masks()[0].getElementsByTagName('h2')[0].textContent, '网络路径图');
+    assert.ok(topModalText().includes('从上到下依次匹配，命中即走该层出口。'));
+    assert.ok(topModalText().includes('优先直连名单'));
+    assert.ok(topModalText().includes('强制代理名单'));
+    assertCleanCopy(masks()[0], 'pathMap');
+
+    // IPv6 family toggle re-renders in same modal (mask count unchanged).
+    byText('IPv6', masks()[0]).click();
+    assert.equal(masks().length, 1);
+    assert.equal(masks()[0].getElementsByTagName('h2')[0].textContent, '网络路径图');
+    byText('IPv4', masks()[0]).click();
+
+    const editBtns = buttons(masks()[0]).filter(b => b.textContent === '修改出口');
+    assert.equal(editBtns.length, 2, '修改出口 shown for enabled rules');
+    editBtns[0].click();
+    assert.equal(masks().length, 2, 'rule editor pushed on top of path map');
+    assert.ok(topModalText().includes('编辑规则'));
+    byText('取消', masks()[1]).click();
+    assert.equal(masks().length, 1, 'cancel pops rule modal back to path map');
+    assert.equal(masks()[0].getElementsByTagName('h2')[0].textContent, '网络路径图');
+
+    // Change exit through stacked rule editor + mocked nativeAction returning to pathMap with fresh exit.
+    const calls = [];
+    u.state.nativeAction = function (spec) {
+        calls.push(spec);
+        if (spec.params.op === 'edit') {
+            const list = JSON.parse(S.base64DecodeUtf8(u.win.db_ss.ss_basic_shunt_rules));
+            const item = list.find(x => x.id === spec.params.id);
+            if (item && spec.params.ipv4 && typeof spec.params.ipv4.target === 'object') {
+                item.target_node_id = spec.params.ipv4.target.id;
+                item.target_node_uid = spec.params.ipv4.target.uid;
+                item.target_node_identity = spec.params.ipv4.target.identity;
+            }
+            u.win.db_ss.ss_basic_shunt_rules = encoded(list);
+        }
+        u.close(); // nativeAction confirm closes the top (rule) modal layer before verify
+        if (spec.onSuccess) spec.onSuccess();
+    };
+    buttons(masks()[0]).filter(b => b.textContent === '修改出口')[0].click();
+    assert.equal(masks().length, 2);
+    setFieldOnModal('shunt_rule_target', '5');
+    byText('保存并生效', masks()[1]).click();
+    assert.equal(calls.length, 1);
+    assert.equal(masks().length, 1, 'after save returns to single pathMap modal');
+    const netRow = masks()[0].querySelectorAll('.uxp-map-branch').filter(n => n.getAttribute('data-rid') === 'net')[0];
+    assert.ok(netRow.textContent.includes('台北'), 'pathMap exit label refreshed after save: ' + netRow.textContent);
+    u.close();
+
+    function setFieldOnModal(key, val) {
+        const f = u.win.document.getElementById('ux-' + key);
+        assert.ok(f, 'field ' + key);
+        f.value = val;
+        f._listeners.filter(x => x.type === 'change').forEach(x => x.fn({target: f, currentTarget: f}));
+    }
 }
+
+// 4. Path map 更换 exit button stacks openExit and refreshes path map; footer 去管理规则 navigates.
 {
-    // Native collections and read-only dual-stack settings.
-    const existing=Array.from({length:2},(_,i)=>({id:'custom_'+i,label:'自定'+i,domains:'example.org'}));
-    const {u,go,doc,check}=setup({overrides:{ss_basic_shunt_custom_presets:encoded(existing)}});
-    go('custom');
-    assert.match(doc.body.textContent,/2 \/ 24 组/);
-    assert.ok(!doc.querySelector('a.ux-compat'));
-    go('dual');
-    assert.ok(doc.querySelector('a.ux-compat'));
-    assert.equal(u.items().length,0);
-    check();
-}
-{
-    const {u,go,doc,check}=setup({nodes:[],rules:[],overrides:{ss_basic_enable:'0',ssconf_basic_node:''}});
-    go('welcome');
-    assert.equal(u.state.canEnable(),false);
-    assert.ok(!doc.querySelector('a.ux-compat'));
-    u.state.openPower();
-    assert.match(doc.body.textContent,/添加首个节点/);
-    assert.ok(!doc.querySelector('.ux-dialog a.ux-compat'));
-    check();
-}
-{
-    const {u,go,win,doc,check}=setup();
-    // A reused locator cannot take over the saved path in this session.
-    win.fixtureNodes=mainNodes.map(n=>n.id==='2' ? {...n,uid:'replacement',identity:'new'} : n);
-    go('rules');
-    assert.equal(u.state.pathSummary()[0].valid,false);
-    assert.match(doc.body.textContent,/引用待修复/);
-    assert.equal(u.items().length,0);
-    check();
-}
-// #275 · the same editor must serve the home page, the rule list and node details.
-// Only the dedicated action is handed to the preview layer, never a DBus patch.
-function actions(u) {
-    const calls=[];
-    u.state.nativeAction=({action,params,title,details})=>{
-        calls.push({action,params:JSON.parse(JSON.stringify(params)),title,details:details.textContent});
+    const {u, doc, mount, byText, set, masks} = setup();
+    u.state.openPathMap();
+    byText('IPv6', masks()[0]).click();
+    assertCleanCopy(masks()[0], 'pathMap IPv6');
+    byText('IPv4', masks()[0]).click();
+    byText('更换', masks()[0]).click();
+    assert.equal(masks().length, 2);
+    assert.ok(masks()[1].textContent.includes('未命中出口'));
+    set('shunt_default_target', '3');
+    u.state.nativeAction = function (spec) {
+        u.win.db_ss.ss_basic_shunt_default_node = spec.params.target.id;
+        u.win.db_ss.ss_basic_shunt_default_node_identity = spec.params.target.identity;
         u.close();
+        if (spec.onSuccess) spec.onSuccess();
     };
-    return calls;
+    byText('保存并生效', masks()[1]).click();
+    assert.equal(masks().length, 1, 'back to pathMap after openExit save');
+    assert.ok(masks()[0].textContent.includes('新加坡'), 'pathMap Layer 4 refreshed to 新加坡');
+    byText('去管理规则', masks()[0]).click();
+    assert.equal(u.route(), 'rules');
+    assert.equal(masks().length, 0, '去管理规则 closes all modals');
 }
-for (const type of ['1','6','7','9']) {
-    const solo={...mainNodes[1],shunt:false,front:false,type,single:true};
-    const {win,doc,u,go,click}=setup({nodes:[mainNodes[0],solo],overrides:{
-        ss_basic_mode:'2',ss_basic_proxy_ipv6:'0',ss_basic_enable:'0'}});
-    const calls=actions(u);
-    go('home');
-    u.state.openExit('2',solo.uid);
-    click('预检变更');
-    assert.equal(calls[0].params.target.id,'2');
-    win.db_ss.ssconf_basic_node='2';
-    u.state.openPower();
-    assert.equal(calls[1].params.target.uid,solo.uid);
-    win.db_ss.ss_basic_mode='7';
-    u.state.openExit('2',solo.uid);
-    assert.match(doc.body.textContent,/无法选择节点/);
+
+// 5. Rules page tabs, summary bar, inline default-exit bar and non-shunt mode browsing.
+{
+    const {u, mount, byText, h2} = setup({hash: '#rules', overrides: {ss_basic_shunt_unified: '0'}});
+    assert.equal(h2(), '分流规则');
+    assert.ok(mount.textContent.includes('当前模式：') && mount.textContent.includes('未命中出口：'));
+    assert.ok(mount.textContent.includes('请先确认默认出口后再修改规则'));
+    byText('确认默认出口', mount).click();
+    assert.ok(mount.ownerDocument.body.textContent.includes('保存并生效'));
+    u.closeAllModals();
+
+    // Non-shunt mode does not block browsing/editing with modal interception.
+    const s2 = setup({hash: '#rules', overrides: {ss_basic_mode: '2', ss_basic_enable: '0'}});
+    assert.ok(s2.mount.textContent.includes('当前为单节点模式，规则保存备用'));
+    s2.byText('编辑', s2.mount).click();
+    assert.ok(s2.topModalText().includes('编辑规则'));
+    assert.ok(s2.topModalText().includes('保存'));
+}
+
+// 6. Legacy #library hash resolution & rules tab / params.preset consumption.
+{
+    const resolved = Nav.resolveRoute('#library');
+    assert.equal(resolved.pageId, 'shunt-rules');
+    assert.ok(resolved.canonicalHash === '#rules' || resolved.fullHash.indexOf('#rules') === 0);
+    assert.equal(resolved.params.tab, 'presets');
+    const {u, win, mount, byText} = setup({hash: '#library'});
+    assert.equal(u.route(), 'rules');
+    assert.ok(mount.textContent.includes('内置合集'));
+    // Locate preset from rule row ⋯ menu -> 查看合集 switches to presets tab with preset highlight.
+    u.go('rules');
+    byText('⋯', mount).click();
+    byText('查看合集', mount).click();
+    assert.equal(u.route(), 'rules');
+    assert.equal(u.params().tab, undefined, 'tab param consumed');
+    assert.equal(u.params().preset, undefined, 'preset param consumed');
+    const highlighted = mount.querySelectorAll('.uxp-preset-card.uxp-current');
+    assert.ok(highlighted.length >= 1, 'preset card highlighted from preset param');
+}
+
+// 7. Rule editor: backend edit whitelist (no preset change on edit, no v6 direct), single rule nativeAction for v4+v6, clean footer hidden.
+{
+    const {u, mount, byText, field, set, topModalText, footer} = setup();
+    byText('编辑', mount).click();
+    assert.equal(u.state.nativeAction, undefined);
+    assert.equal(u.win.document.getElementById('ux-shunt_rule_source'), null, 'existing rule edit keeps saved preset (backend edit schema)');
+    assert.ok(topModalText().includes('合集详情'));
+    set('shunt_rule_action', 'direct');
+    assert.equal(u.win.document.getElementById('ux-shunt_rule_target'), null, 'IPv4 target hidden for direct');
+    set('shunt_rule_action', 'proxy');
+    set('shunt_rule_target', '5');
+    set('shunt_rule_ipv6_mode', 'node');
+    set('shunt_rule_ipv6_node', '6');
+    assert.ok(topModalText().includes('合集详情'));
+    assertCleanCopy(u.win.document.querySelector('.ux4-mask'), 'rule editor');
+
+    const captured = [];
+    u.state.nativeAction = function (spec) {
+        captured.push(spec);
+        spec.onSuccess();
+    };
+    byText('保存并生效', u.win.document.querySelector('.ux4-mask')).click();
+    assert.equal(captured.length, 1, 'nativeAction called once for dual-stack rule edit');
+    const spec = captured[0];
+    assert.equal(spec.action, 'rule');
+    assert.equal(spec.confirm, true);
+    assert.equal(spec.label, '保存并生效');
+    assert.equal(spec.params.op, 'edit');
+    assert.equal(spec.params.id, 'net');
+    assert.equal(spec.params.ipv4.target.id, '5');
+    assert.equal(spec.params.ipv6.mode, 'node');
+    assert.equal(spec.params.ipv4.front, '', 'changing landing preserves inherited front');
+    assert.equal(spec.params.ipv6.target.id, '6');
+    assert.equal(spec.params.preset, undefined, 'edit omits preset per backend schema');
+    assert.equal(u.items().length, 0, 'no session paths drafts created');
     u.close();
-    win.db_ss.ss_basic_mode='2';
-    win.fixtureNodes=[mainNodes[0],{...solo,dialerId:'1'}];
-    u.state.openExit('2',solo.uid);
-    assert.match(doc.body.textContent,/无法选择节点/);
-    assert.equal(calls.length,2);
+    assert.equal(footer().hidden, true);
 }
-for (const schema of [1,2]) {
-    const {u,doc,win,go,click,set,field,check}=setup({overrides:{
-        ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'i2',
-        ss_basic_shunt_default_dialer_node:'3',ss_basic_shunt_default_dialer_node_identity:'i3'}});
-    if (schema===2) {
-        win.db_fss={fss_data_schema:'2',fss_node_current:'1',fss_node_current_identity:'i1'};
-        for (const n of mainNodes) win.db_fss['fss_node_'+n.id]=encoded({id:n.id,identity:n.identity});
+
+{
+    const c = setup({rules:[{...defaults[0], source:'custom', preset:'', custom_b64:S.base64EncodeUtf8('example.org')}]});
+    c.byText('编辑', c.mount).click();
+    c.set('shunt_rule_target', '5');
+    c.set('shunt_rule_dialer', 'NONE');
+    assert.doesNotMatch(c.topModalText(), /请选择合集/);
+    const sent = [];
+    c.u.state.nativeAction = spec => sent.push(spec.params);
+    c.byText('保存并生效', c.masks()[0]).click();
+    assert.equal(sent[0].ipv4.front,'NONE');
+    assert.equal(sent[0].preset, undefined);
+}
+{
+    const c = setup({rules:[{...defaults[0], dialer_node_id:'3', dialer_node_identity:'original-identity'}]});
+    c.byText('编辑', c.mount).click();
+    c.set('shunt_rule_target','5');
+    assert.equal(c.byText('保存并生效', c.masks()[0]).disabled,true, 'reused front number cannot silently rebind');
+    c.set('shunt_rule_dialer','3');
+    assert.equal(c.byText('保存并生效', c.masks()[0]).disabled,false);
+}
+// 8. Stopped / non-shunt rule save uses label 保存 and confirm:false.
+{
+    const {u, mount, byText, set} = setup({overrides: {ss_basic_enable: '0'}});
+    u.state.addRule('openai');
+    set('shunt_rule_target', '2');
+    const captured = [];
+    u.state.nativeAction = function (spec) { captured.push(spec); };
+    byText('保存', u.win.document.querySelector('.ux4-mask')).click();
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].confirm, false);
+    assert.equal(captured[0].label, '保存');
+    assert.equal(captured[0].params.op, 'new');
+    assert.equal(captured[0].params.preset, 'openai');
+    u.closeAllModals();
+}
+
+// 9. Presets tab: cards, no 建议*, search focus, custom preset editor, delete rules, filter, openPresetEditor.
+{
+    const {u, mount, byText, field, set, doc} = setup();
+    u.go('rules', {tab: 'presets'});
+    assert.equal(u.params().tab, undefined);
+    assert.ok(mount.textContent.includes('内置合集'));
+    assert.ok(mount.textContent.includes('定制合集'));
+    assert.ok(mount.textContent.includes('1 / 24 组'));
+    assert.ok(byText('添加规则', mount));
+    assert.ok(byText('定位已引用规则', mount));
+    assert.ok(byText('添加为分流规则', mount));
+    assert.ok(byText('编辑合集', mount));
+    assertCleanCopy(mount, 'presets tab');
+
+    // Search input updates list container only and preserves input node/focus.
+    const input = field('preset_search');
+    input.value = 'openai';
+    input._listeners.filter(x => x.type === 'input').forEach(x => x.fn({target: input}));
+    assert.equal(field('preset_search'), input, 'same search input kept');
+    const cards = mount.querySelectorAll('.uxp-preset-card');
+    assert.equal(cards.length, 1);
+    assert.ok(cards[0].textContent.includes('OpenAI'));
+
+    // Custom preset editor: no 建议动作, save unreferenced preset uses confirm:false + label 保存.
+    input.value = '';
+    input._listeners.filter(x => x.type === 'input').forEach(x => x.fn({target: input}));
+    byText('编辑合集', mount).click();
+    assert.ok(!doc.getElementById('ux-shunt_custom_policy'));
+    assertCleanCopy(doc.querySelector('.ux4-mask'), 'custom preset editor');
+    field('shunt_custom_desc').value = '流媒体与视频内容';
+    const calls = [];
+    u.state.nativeAction = spec => { calls.push(spec); };
+    byText('保存', doc.querySelector('.ux4-mask')).click();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].action, 'preset');
+    assert.equal(calls[0].confirm, false);
+    assert.equal(calls[0].params.policy, 'proxy');
+    u.closeAllModals();
+
+    // Unreferenced custom preset shows 删除; referenced one shows plain muted text instead.
+    const refCustom = setup({customPresets: [customPreset], rules: [
+        {id: 'c1', preset: customPreset.id, target_node_id: '2', enabled: '1', ipv6_mode: 'inherit'}
+    ]});
+    refCustom.go('rules', {tab: 'presets'});
+    assert.ok(refCustom.mount.textContent.includes('被 1 条规则引用，暂不可删除'));
+    assert.equal(refCustom.buttons(refCustom.mount).filter(b => b.textContent === '删除').length, 0);
+    assertCleanCopy(refCustom.mount, 'referenced custom preset');
+    refCustom.byText('编辑合集', refCustom.mount).click();
+    refCustom.field('shunt_custom_desc').value = '更新后的描述';
+    assert.ok(refCustom.byText('保存并生效', refCustom.doc.querySelector('.ux4-mask')));
+    refCustom.u.state.nativeAction = spec => { refCustomPresetSpec = spec; };
+    let refCustomPresetSpec = null;
+    refCustom.byText('保存并生效', refCustom.doc.querySelector('.ux4-mask')).click();
+    assert.ok(refCustomPresetSpec);
+    assert.equal(refCustomPresetSpec.action, 'preset');
+    assert.equal(refCustomPresetSpec.confirm, true, 'referenced & running preset save confirms once');
+    refCustom.u.closeAllModals();
+
+    // 定位已引用规则 switches to rules tab and highlights rule row.
+    byText('定位已引用规则', mount).click();
+    assert.ok(mount.querySelector('.uxp-rule-row.uxp-current'));
+}
+
+// 10. openExit / openMode / openPower labels and nativeAction contracts.
+{
+    const {u, doc, mount, byText, set} = setup();
+    u.state.openExit();
+    assert.equal(byText('保存并生效', doc.querySelector('.ux4-mask')).textContent, '保存并生效');
+    assert.ok(!doc.querySelector('.ux4-mask').textContent.includes('预检'));
+    assertCleanCopy(doc.querySelector('.ux4-mask'), 'openExit');
+    set('shunt_default_target', '2');
+    const calls = [];
+    u.state.nativeAction = spec => { calls.push(spec); };
+    byText('保存并生效', doc.querySelector('.ux4-mask')).click();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].action, 'exit');
+    assert.equal(calls[0].confirm, true);
+    u.closeAllModals();
+
+    u.state.openMode();
+    assert.ok(byText('保存并生效', doc.querySelector('.ux4-mask')));
+    assertCleanCopy(doc.querySelector('.ux4-mask'), 'openMode');
+    set('ss_basic_mode', '2');
+    u.state.nativeAction = spec => { calls.push(spec); };
+    byText('保存并生效', doc.querySelector('.ux4-mask')).click();
+    assert.equal(calls[calls.length - 1].action, 'mode');
+    assert.equal(calls[calls.length - 1].params.mode, '2');
+    u.closeAllModals();
+
+    // Stopped service exit button label is 保存 with confirm:false.
+    const s2 = setup({overrides: {ss_basic_enable: '0'}});
+    s2.u.state.openExit();
+    assert.ok(byText('保存', s2.doc.querySelector('.ux4-mask')));
+    s2.u.closeAllModals();
+}
+
+// 10b. openPower submits workspace power action with one confirm and clean copy.
+{
+    const s = setup();
+    const specs = [];
+    s.u.state.nativeAction = spec => specs.push(spec);
+    s.u.state.openPower();
+    assert.equal(specs.length, 1);
+    assert.equal(specs[0].action, 'power');
+    assert.equal(specs[0].params.enable, '0');
+    assert.equal(specs[0].confirm, true);
+    assertCleanCopy(specs[0].details, 'openPower details');
+}
+
+// 11. openRuntimeModal & #status / #welcome / #flow / #custom legacy redirects.
+{
+    const {u, mount, byText, topModalText, masks} = setup({hash: '#status'});
+    assert.equal(u.route(), 'home');
+    assert.equal(masks().length, 1, '#status auto-opens runtime modal via open=runtime');
+    assert.ok(topModalText().includes('运行状态'));
+    assertCleanCopy(masks()[0], 'runtime modal');
+    byText('刷新', masks()[0]).click();
+    assert.ok(byText('关闭', masks()[0]));
+    byText('切换模式', masks()[0]).click();
+    assert.equal(masks().length, 2, '切换模式 stacked from runtime modal');
+    u.close();
+    assert.equal(masks().length, 1);
+    byText('关闭', masks()[0]).click();
+    assert.equal(masks().length, 0);
+
+    for (const [legacy, expected] of [['#welcome', 'home'], ['#flow', 'rules'], ['#custom', 'rules'], ['#help', 'home']]) {
+        const s = setup({hash: legacy});
+        assert.equal(s.u.route(), expected, legacy + ' -> ' + expected);
+    }
+    assert.equal(Nav.resolveRoute('#custom').params.tab, 'presets');
+    assert.equal(Nav.resolveRoute('#custom').params.kind, 'custom');
+}
+
+// 12. Zero-node inline guide inside home (no welcome route).
+{
+    const opened = [];
+    const {u, mount, byText, h2} = setup({nodes: []});
+    u.state.openNodeEditor = id => opened.push(['node', id]);
+    u.state.openImportHub = tab => opened.push(['import', tab]);
+    assert.equal(h2(), '网络概览');
+    assert.ok(mount.textContent.includes('从添加节点开始'));
+    byText('手动添加节点', mount).click();
+    byText('粘贴分享链接导入', mount).click();
+    assert.deepEqual(opened, [['node', null], ['import', 'uri']]);
+    byText('添加订阅', mount).click();
+    assert.equal(u.route(), 'subscriptions');
+    assertCleanCopy(mount, 'zero node guide');
+}
+
+// 13. Cross-module model exports still work.
+{
+    const {u} = setup();
+    assert.ok(u.state.pathModel(true).rules.length === 3);
+    assert.ok(u.state.pathSummary(true)[0].v4.length > 0);
+    assert.ok(Array.isArray(u.state.references('2')));
+    assert.ok(u.state.retargetableRules().length > 0);
+    assert.equal(typeof u.state.pathCompiler, 'function');
+    assert.equal(typeof u.state.manualFailover, 'function');
+    assert.equal(typeof u.state.editPreset, 'function');
+    u.state.testRulePath('net');
+    assert.equal(u.route(), 'diag');
+}
+
+// 13b. Top-bar task entry only visible on abnormal/protected attention state.
+{
+    const env = setup();
+    assert.equal(env.mount.querySelectorAll('.ux-task-entry').length, 0, 'normal state has no top task button');
+    assert.ok(!env.mount.textContent.includes('保护中'), 'normal status pill not 保护中');
+    let openedTasks = 0;
+    env.u.state.openTasksModal = () => { openedTasks++; };
+    env.u.state.taskAttention = () => true;
+    env.u.render();
+    const bar = env.doc.querySelector('.ux-bar') || env.doc.body;
+    const taskBtn = Array.from(env.doc.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === '任务与恢复');
+    assert.ok(taskBtn, 'task attention shows 任务与恢复 entry');
+    taskBtn.click();
+    assert.equal(openedTasks, 1, 'task entry opens tasks modal once');
+}
+
+// 14. Real nativeAction + rule editor stack: cancel/preview-error preserve editor draft; verified success closes both.
+(async function stackFlowSuite() {
+    const tick = () => new Promise(r => setTimeout(r, 8));
+    function makeStackEnv() {
+        const {win, doc, scheduler} = createMiniWindow({hash: '#home'});
+        win.crypto = require('node:crypto').webcrypto;
+        win.Fss4Nav = Nav; win.Fss4ShuntRules = S; win.Fss4Dualstack = D;
+        win.SHUNT_PRESET_MANIFEST = manifest.SHUNT_PRESET_MANIFEST;
+        win.requestAnimationFrame = fn => fn();
+        win.scrollTo = () => {};
+        const mod = {module: {exports: {}}, console};
+        vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux.js'), 'utf8'), mod);
+        const IUX = mod.module.exports;
+        vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-paths.js'), 'utf8'),
+            {window: {Fss4UX: IUX}, console, setTimeout: win.setTimeout, clearTimeout: win.clearTimeout});
+        vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-tasks.js'), 'utf8'),
+            {window: {Fss4UX: IUX}, console, setTimeout: win.setTimeout, clearTimeout: win.clearTimeout});
+        win.db_ss = {
+            ss_basic_mode: '7', ss_basic_enable: '1', ssconf_basic_node: '1',
+            ss_basic_shunt_default_node: '1', ss_basic_shunt_unified: '1',
+            ss_basic_shunt_rules: encoded([{id: 'net', preset: 'netflix', target_node_id: '2', enabled: '1', ipv6_mode: 'inherit'}]),
+            ss_basic_proxy_ipv6: '1', ss_basic_shunt_ingress_mode: '2',
+            ss_basic_dns_plan: '1', ss_acl_default_mode: 'follow'
+        };
+        win.db_fss = {};
+        win.fixtureNodes = [
+            {id: '2', uid: 'N:u2', identity: 'i2', source: 'local', name: '东京', type: '4', shunt: true, front: true},
+            {id: '3', uid: 'N:u3', identity: 'i3', source: 'local', name: '新加坡', type: '4', shunt: true, front: true}
+        ];
+        const wires = [], envState = {previewError: null, lastBase: ''};
+        win.Fss4Transport = {
+            createRouterTransport() {
+                return {
+                    close() {},
+                    probe() { return Promise.resolve({ok: false}); },
+                    nativeAction(verb, data) {
+                        wires.push({verb, action: data.action, params: data.params});
+                        if (verb === 'preview') {
+                            if (envState.previewError) return Promise.resolve({state: 'error', error: envState.previewError, requestId: data.requestId, action: data.action});
+                            envState.lastBase = data.base;
+                            return Promise.resolve({state: 'ready', writes: 0, requestId: data.requestId, action: data.action});
+                        }
+                        if (verb === 'confirm') return Promise.resolve({state: 'applied', schema: 1, savedHash: envState.lastBase, requestId: data.requestId, action: data.action});
+                        return Promise.resolve({});
+                    }
+                };
+            }
+        };
+        win.$ = {ajax(o) { if (o.success) o.success({result: [o.url === '/_api/ss' ? win.db_ss : {}]}); }};
+        const mount = doc.createElement('div');
+        doc.body.appendChild(mount);
+        IUX.register(function (u) { u.state.nodes = function () { return u.win.fixtureNodes; }; });
+        const u = IUX.create(win, mount);
         u.render();
+        return {u, win, doc, wires, envState};
     }
-    const calls=actions(u);
-    const target=id=>({id,identity:'i'+id,uid:'N:u'+id,source:'local',
-        blob:schema===1?'':D.sha256Hex(win.db_fss['fss_node_'+id])});
-    assert.doesNotMatch(doc.body.textContent,/系统代理/);
-    assert.match(doc.body.textContent,/待统一/);
-    assert.equal(u.state.pathModel(true).system.id,'1');
-    click('未命中出口');
-    assert.equal(field('shunt_default_target').value,'2');
-    assert.equal(field('shunt_default_dialer').value,'3');
-    assert.match(doc.body.textContent,/内部请求香港 → 新加坡 → 东京/);
-    assert.ok(!doc.querySelector('.ux-dialog a.ux-compat'));
-    click('取消');
-    assert.equal(calls.length,0);
-    go('rules');
-    click('统一出口');
-    click('预检统一出口');
-    assert.deepEqual(calls[0].params,{target:target('2'),front:target('3')});
-    assert.equal(calls[0].action,'exit');
-    assert.match(calls[0].details,/固定规则保持不变/);
-    u.state.openExit('5','N:u5');
-    assert.equal(field('shunt_default_target').value,'5');
-    set('shunt_default_dialer','NONE');
-    click('预检统一出口');
-    assert.deepEqual(calls[1].params,{target:target('5'),front:'NONE'});
-    assert.equal(u.items().length,0);
-    check();
-    win.db_ss.ss_basic_shunt_unified='1';
-    go('home');
-    assert.doesNotMatch(doc.body.textContent,/系统代理|待统一/);
-    assert.equal(u.state.pathModel(true).system.id,'2');
-    assert.ok(u.state.references('2').includes('未命中出口'));
-    assert.ok(u.state.references('1').includes('单节点模式（保留）'));
-    click('未命中出口');
-    set('shunt_default_target','5');
-    set('shunt_default_dialer','');
-    click('预检变更');
-    assert.deepEqual(calls[2].params,{target:target('5'),front:''});
-    u.set('ss_basic_dns_plan','2',{base:'1',page:'dns'});
-    click('使用方式');
-    set('ss_basic_mode','2');
-    click('预检变更');
-    assert.equal(calls[3].action,'mode');
-    assert.deepEqual(calls[3].params,{mode:'2',ingress:'2',target:target('1'),front:''});
-    assert.match(calls[3].details,/暂停使用/);
-    win.db_ss.ss_basic_mode='2';
-    go('home');
-    assert.doesNotMatch(doc.body.textContent,/未命中出口|系统代理/);
-    click('当前节点');
-    assert.equal(field('ssconf_basic_node').value,'1');
-    set('ssconf_basic_node','4');
-    click('预检变更');
-    assert.deepEqual(calls[4].params,{target:target('4'),front:''});
-    click('使用方式');
-    set('ss_basic_mode','7');
-    set('ss_basic_shunt_ingress_mode','5');
-    click('预检变更');
-    assert.deepEqual(calls[5].params,{mode:'7',ingress:'5',target:target('2'),front:target('3')});
-    assert.match(calls[5].details,/入口将扩大/);
-    u.state.openPower();
-    assert.equal(calls[6].action,'power');
-    assert.deepEqual(calls[6].params,{enable:'0',target:''});
-    win.db_ss.ss_basic_enable='0';
-    win.db_ss.ss_basic_mode='7';
-    u.state.openPower();
-    assert.deepEqual(calls[7].params,{enable:'1',target:target('2')});
-    assert.equal(u.items().length,1);
-    assert.equal(u.get('ss_basic_dns_plan'),'2');
-}
-{
-    const {u,win,click,field,byName,doc,set,check}=setup({overrides:{ss_basic_shunt_default_node:''}});
-    const calls=actions(u);
-    click('未命中出口');
-    assert.equal(field('shunt_default_target').value,'1');
-    set('shunt_default_dialer','1');
-    assert.equal(byName('预检统一出口').disabled,true);
-    set('shunt_default_dialer','');
-    click('预检统一出口');
-    assert.equal(calls[0].params.target.uid,'N:u1');
-    check();
-    win.db_ss.ss_basic_shunt_unified='1';
-    assert.equal(u.state.canEnable(),false);
-    click('未命中出口');
-    assert.equal(field('shunt_default_target').value,'');
-    assert.equal(byName('预检变更').disabled,true);
-    set('shunt_default_target','DIRECT');
-    assert.match(doc.body.textContent,/必须使用代理的内部请求将不可用/);
-    click('预检变更');
-    assert.deepEqual(calls[1].params,{target:'DIRECT',front:''});
-    win.db_ss.ss_basic_shunt_default_node='2';
-    win.db_ss.ss_basic_shunt_default_node_identity='different';
-    click('未命中出口');
-    assert.equal(field('shunt_default_target').value,'');
-    assert.equal(byName('预检变更').disabled,true);
-    set('shunt_default_target','5');
-    win.db_ss.ss_basic_shunt_default_node='3';
-    click('预检变更');
-    assert.match(doc.body.textContent,/配置已变化/);
-    assert.equal(calls.length,2);
-}
-{
-    const {u,click,set,byName,doc,check}=setup({rules:[]});
-    click('未命中出口');
-    set('shunt_default_target','DIRECT');
-    assert.match(doc.body.textContent,/至少需要一条启用的 IPv4 代理规则/);
-    assert.equal(byName('预检统一出口').disabled,true);
-    click('取消');
-    u.state.openExit('2','stale-uid');
-    assert.match(doc.body.textContent,/无法选择节点/);
-    check();
-}
-// #285/#286. Exercise rendered buttons and the exact action parameters.
-{
-    const {u,doc,click,go,set,field,byName,check}=setup({overrides:{ss_basic_shunt_unified:'1'}});
-    const sent=actions(u);
-    go('rules');
-    assert.ok(!doc.querySelector('a.ux-compat'));
-    click('新增规则');
-    set('shunt_rule_source','netflix');
-    set('shunt_rule_target','5');
-    set('shunt_rule_dialer','5');
-    assert.equal(byName('预检规则').disabled,true);
-    set('shunt_rule_dialer','6');
-    set('shunt_rule_ipv6_mode','node');
-    set('shunt_rule_ipv6_node','4');
-    set('shunt_rule_ipv6_dialer','NONE');
-    click('预检规则');
-    assert.equal(sent.length,1);
-    assert.match(sent[0].params.id,/^u[0-9a-f]{24}$/);
-    assert.equal(sent[0].params.ipv4.front.id,'6');
-    assert.equal(sent[0].params.ipv6.front,'NONE');
-    click('编辑规则');
-    set('shunt_rule_action','direct');
-    click('预检规则');
-    assert.deepEqual(sent[1].params,{id:'net',op:'edit',ipv4:{target:'DIRECT',front:''},ipv6:null});
-    click('上移 AI');
-    click('停用 YouTube');
-    click('删除 Netflix');
-    assert.deepEqual(sent.slice(2).map(v=>v.params),[{op:'up',id:'ai'},{op:'disable',id:'yt'},{op:'delete',id:'net'}]);
-    for(const p of manifest.SHUNT_PRESET_MANIFEST) {
-        u.state.addRule(p.id);
-        assert.equal(field('shunt_rule_source').value,p.id);
-        click('取消');
+    const maskList = doc => Array.from(doc.querySelectorAll('.ux4-mask'));
+    const topMask = doc => { const m = maskList(doc); return m[m.length - 1]; };
+    function clickIn(root, text) {
+        const b = Array.from(root.querySelectorAll('button')).find(x => !x.disabled && x.textContent === text);
+        assert.ok(b, 'expected enabled button "' + text + '" inside modal');
+        b.click();
     }
-    assert.equal(sent.length,5);
-    check();
-}
-{
-    const {u,doc,go,click,set,field,check}=setup({rules:[],overrides:{ss_basic_mode:'2'}});
-    const sent=actions(u);
-    go('custom');
-    click('新增合集');
-    field('shunt_custom_name').value='Synthetic';
-    field('shunt_custom_domain').value='sample.invalid\nfull:login.sample.invalid';
-    field('shunt_custom_ip').value='255.255.255.256';
-    click('预检合集');
-    assert.match(doc.body.textContent,/第 1 行格式有误/);
-    field('shunt_custom_ip').value='2001:db8::/32\n192.0.2.1';
-    click('预检合集');
-    assert.equal(sent[0].action,'preset');
-    assert.deepEqual(sent[0].params.domains,['domain:sample.invalid','full:login.sample.invalid']);
-    assert.deepEqual(sent[0].params.ips,['2001:db8::/32','192.0.2.1/32']);
-    assert.match(sent[0].params.id,/^custom_[0-9a-f]{24}$/);
-    assert.match(sent[0].details,/仅保存合集/);
-    go('rules');
-    click('新增规则');
-    set('shunt_rule_source','netflix');
-    set('shunt_rule_target','1');
-    click('预检规则');
-    assert.match(sent[1].details,/单节点模式不变/);
-    check();
-}
-{
-    const id='custom_tv', preset=S.serializeCustomPreset({id,label:'电视',domains:'sample.invalid'});
-    const {u,click,field,byName,go,doc,check}=setup({rules:[{id:'tv',preset:id,target_node_id:'1'}],
-        overrides:{ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT',ss_basic_shunt_custom_presets:encoded([preset])}});
-    const sent=actions(u);
-    go('custom');
-    assert.equal(byName('删除合集').disabled,true);
-    click('编辑合集');
-    field('shunt_custom_name').value='TV';
-    click('预检合集');
-    assert.equal(sent[0].params.id,id);
-    assert.equal(sent[0].params.op,'edit');
-    assert.match(sent[0].details,/IPv4、IPv6 与 DNS/);
-    go('rules');
-    click('删除 电视');
-    assert.match(doc.body.textContent,/请保留一条启用的 IPv4 代理规则/);
-    assert.equal(sent.length,1);
-    check();
-}
-{
-    const rules=[{...defaults[0],target_node_id:'DIRECT',dialer_node_id:''},
-        {...defaults[1],target_node_id:'REJECT'},{...defaults[2],enabled:'0'}];
-    const {click,set,doc,byName,check}=setup({rules});
-    click('未命中出口');
-    set('shunt_default_target','DIRECT');
-    assert.match(doc.body.textContent,/至少需要一条启用的 IPv4 代理规则/);
-    assert.equal(byName('预检统一出口').disabled,true);
-    check();
-}
-{
-    const {u,click,set,go,doc,check}=setup({
-        rules:[defaults[0],{...defaults[1],target_node_id:'DIRECT'}],
-        overrides:{ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT'}});
-    const sent=actions(u);
-    go('rules');
-    click('停用 Netflix');
-    assert.match(doc.body.textContent,/请保留一条启用的 IPv4 代理规则/);
-    click('取消');
-    click('编辑规则');
-    set('shunt_rule_action','reject');
-    click('预检规则');
-    assert.match(doc.body.textContent,/请保留一条启用的 IPv4 代理规则/);
-    assert.equal(sent.length,0);
-    check();
-}
-// #310 PR4 · rule cards and editor show source context; test-path carries context without writes.
-{
-    const {u,doc,go,click,check}=setup();
-    go('rules');
-    const text=doc.body.textContent;
-    assert.match(text,/域名 36|域名36/);
-    assert.match(text,/IP 122/);
-    assert.match(text,/netflix\.com/);
-    assert.match(text,/前置/);
-    assert.match(text,/未观测/);
-    assert.doesNotMatch(text,/命中\s*0\s*次|0\s*次命中/);
-    const tv=u.items().length;
-    u.close();
-    const btnTest=doc.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='测试路径 Netflix');
-    assert.ok(btnTest,'rule row exposes 测试路径');
-    btnTest.click();
-    assert.equal(u.route(),'diag');
-    assert.equal(u.params().q,'netflix.com');
-    assert.equal(u.params().source,'rules');
-    assert.equal(u.items().length,tv);
-    check();
-}
-{
-    const preset=S.serializeCustomPreset({id:'custom_src',label:'来源样例',description:'自定义合集说明',domains:'domain:sample.example\nfull:full.sample.example'});
-    const {doc,go,click,check}=setup({rules:[{id:'r1',preset:'custom_src',target_node_id:'1'}],
-        overrides:{ss_basic_shunt_custom_presets:encoded([preset])}});
-    go('rules');
-    assert.match(doc.body.textContent,/来源样例/);
-    assert.match(doc.body.textContent,/sample\.example/);
-    click('编辑 来源样例');
-    const firstModal=doc.querySelector('.ux-dialog');
-    assert.ok(firstModal);
-    firstModal.getElementsByTagName('button').find(b=>b.textContent==='编辑规则').click();
-    const modal=doc.querySelector('.ux-dialog');
-    assert.ok(modal);
-    assert.match(modal.textContent,/内置|定制/);
-    assert.match(modal.textContent,/自定义合集说明/);
-    assert.match(modal.textContent,/sample\.example/);
-    assert.match(modal.textContent,/引用来源/);
-    assert.match(modal.textContent,/IPv4 前置/);
-    assert.ok(modal.getElementsByTagName('select').some(n=>n.id==='ux-shunt_rule_action'),'original action editor field preserved');
-    click('取消');
-    check();
-}
-async function manualFailover() {
-    const {u,win,doc,click}=setup({hash:'#fail',overrides:{ss_basic_shunt_unified:'1',
-        ss_basic_shunt_default_node_identity:'i1',ss_basic_proxy_ipv6:'0'}});
-    const backup={id:'2',uid:'N:u2'}, ss=win.db_ss, fss=win.db_fss={fss_data_schema:'2',
-        fss_node_failover_backup:'2',fss_node_failover_identity:backup.uid,fss_node_order:'1,2,3,4'};
-    for(const n of mainNodes)fss['fss_node_'+n.id]=encoded({_id:n.id,_schema:2,_identity:n.identity,type:n.type});
-    const next=()=>new Promise(resolve=>setImmediate(resolve));
-    const requests=[],sent=[];
-    let answer;
-    u.state.speedRequest=(verb,payload)=>{
-        requests.push([verb,payload.requestId]);
-        return Promise.resolve(answer);
-    };
-    u.state.nativeAction=spec=>{sent.push(spec);u.close();};
-    function sample(id) {
-        const binding=D.sha256Hex(JSON.stringify([id,'N:u'+id,'local','i'+id,D.sha256Hex(fss['fss_node_'+id])]));
-        return {requestId:'SP_case0000'+id,state:'done',at:Math.floor(Date.now()/1000),url:'gstatic',
-            completed:1,total:1,results:[{id,status:'ok',ms:33,binding}]};
+    function pickOtherTarget(sel) {
+        const opts = sel.querySelectorAll('option').length ? Array.from(sel.querySelectorAll('option')) : Array.from(sel.childNodes || []);
+        const vals = opts.map(o => o.value).filter(v => v !== undefined && v !== null && String(v) !== '').map(String);
+        const next = vals.find(v => v !== sel.value);
+        assert.ok(next, 'another node option available');
+        sel.value = next;
+        sel._listeners.filter(x => x.type === 'change').forEach(x => x.fn({target: sel, currentTarget: sel}));
+        return next;
     }
-    function controls(b=backup) {return u.state.manualFailover(b);}
-    function verifyButton(b=backup) {
-        const node=controls(b);
-        assert.ok(node && /核对并切/.test(node.textContent),node && node.textContent);
-        return node.getElementsByTagName('button').find(x=>/核对并切/.test(x.textContent));
+
+    // From path map -> editor -> preview -> 返回修改 -> save -> confirm -> back to path map with one write.
+    {
+        const env = makeStackEnv(), doc = env.doc;
+        env.u.state.openPathMap();
+        doc.querySelector('[data-ux-field="map_edit_net"]').click();
+        assert.equal(maskList(doc).length, 2, 'editor stacked above path map');
+        const chosen = pickOtherTarget(doc.getElementById('ux-shunt_rule_target'));
+        clickIn(topMask(doc), '保存并生效');
+        await tick();
+        assert.equal(maskList(doc).length, 3, 'confirm card pushed as own modal layer');
+        assert.ok(topMask(doc).textContent.includes('返回修改'), 'stacked cancel button reads 返回修改');
+        clickIn(topMask(doc), '返回修改');
+        assert.equal(maskList(doc).length, 2, 'cancel returns to rule editor layer');
+        assert.equal(doc.getElementById('ux-shunt_rule_target').value, chosen, 'rule editor choice survives confirm cancel');
+        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 0, 'cancel never sends confirm');
+
+        clickIn(topMask(doc), '保存并生效');
+        await tick();
+        clickIn(topMask(doc), '保存并生效');
+        await tick(); await tick();
+        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 1, 'verified confirm sent once');
+        assert.equal(maskList(doc).length, 1, 'after verified save editor and flow layers close, path map remains');
+        const confirmWire = env.wires.filter(w => w.verb === 'confirm' && w.action === 'rule')[0];
+        assert.ok(confirmWire, 'rule confirm wire recorded');
+        assert.equal(confirmWire.params.id, 'net');
+        assert.equal(confirmWire.params.op, 'edit');
+        assert.ok(confirmWire.params.ipv4 && String(confirmWire.params.ipv4.target) !== '', 'confirm carries IPv4 target');
     }
-    function reject(k,v,db=ss) {
-        const saved=db[k];db[k]=v;
-        assert.doesNotMatch((controls()||{}).textContent||'',/核对并切/,k);
-        if(saved===undefined)delete db[k];else db[k]=saved;
+
+    // Preview failure keeps editor layer intact underneath error card and preserves draft.
+    {
+        const env = makeStackEnv(), doc = env.doc;
+        env.u.state.openRuleEditor('net');
+        const chosen = pickOtherTarget(doc.getElementById('ux-shunt_rule_target'));
+        env.envState.previewError = 'INVALID_REQUEST';
+        clickIn(topMask(doc), '保存并生效');
+        await tick();
+        assert.equal(maskList(doc).length, 2, 'error card shown above still-open editor');
+        assert.ok(topMask(doc).textContent.includes('操作未执行'), 'preview failure shows 操作未执行');
+        clickIn(topMask(doc), '取消');
+        assert.equal(maskList(doc).length, 1, 'dismissing error returns to editor');
+        assert.equal(doc.getElementById('ux-shunt_rule_target').value, chosen, 'editor draft intact after preview failure');
+        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 0, 'failed preview never confirms');
     }
-    verifyButton();
-    assert.equal(requests.length,0);
-    reject('ss_basic_enable','0'); reject('ss_basic_shunt_unified','0'); reject('ss_basic_proxy_ipv6','1');
-    reject('ss_basic_shunt_default_node','DIRECT');reject('ss_basic_shunt_default_node_identity','gone');
-    reject('ss_basic_shunt_default_dialer_node','NONE');reject('ss_basic_shunt_default_dialer_node','4');
-    reject('fss_data_schema','1',fss);reject('fss_node_failover_identity','local:other',fss);
-    reject('fss_node_2',encoded({type:'4',_dialer_proxy:'3'}),fss);
-    reject('fss_node_1',encoded({type:'4',xray_use_json:'1'}),fss);
-    u.state.receipts=()=>[{pending:true}];assert.equal(controls(),null);u.state.receipts=()=>[];
-    u.state.syncRequired=()=>true;assert.equal(controls(),null);u.state.syncRequired=()=>false;
-    u.set('unrelated','x',{base:'',page:'fail'});assert.equal(controls(),null);u.revert('unrelated');
-    const ok=sample('2');
-    for(const bad of [null,{state:'idle'},sample('1'),{...ok,at:ok.at-900},{...ok,at:ok.at+200},
-        {...ok,state:'stale'},{...ok,completed:0},{...ok,results:[{...ok.results[0],binding:'stale'}]},
-        {...ok,results:[{...ok.results[0],status:'failed'}]}]) {
-        answer=bad;verifyButton().click();await next();
-        assert.match(doc.body.textContent,/请先测速/);
-        assert.equal(sent.length,0);click('取消');
-    }
-    answer=ok;verifyButton().click();click('取消');await next();assert.equal(sent.length,0);
-    verifyButton().click();ss.ss_basic_shunt_default_node_identity='other';await next();
-    assert.equal(sent.length,0);click('取消');ss.ss_basic_shunt_default_node_identity='i1';
-    verifyButton().click();await next();
-    assert.ok(requests.every(([op,id])=>op==='query' && id===''));
-    assert.equal(sent.length,1);
-    const spec=sent[0];
-    assert.equal(spec.action,'manualFailover');assert.equal(spec.params.before.id,'1');assert.equal(spec.params.target.id,'2');
-    assert.equal(spec.params.sample,ok.requestId);assert.equal(spec.params.front,'');
-    assert.match(spec.details.textContent,/香港 → 东京.*新备用节点香港.*33 ms.*固定分流规则保持不变/);
-    assert.ok(spec.canSwitch());
-    u.state.receipts=()=>[{pending:true}];assert.ok(!spec.canSwitch());u.state.receipts=()=>[];
-    spec.onSuccess();
-    Object.assign(ss,{ss_basic_shunt_default_node:'2',ss_basic_shunt_default_node_identity:'i2'});
-    Object.assign(fss,{fss_node_failover_backup:'1',fss_node_failover_identity:'N:u1'});
-    assert.ok(!spec.canSwitch());
-    const reverse={id:'1',uid:'N:u1'};
-    assert.match(verifyButton(reverse).textContent,/切回原节点/);
-    verifyButton(reverse).click();await next();assert.equal(sent.length,1);click('取消');
-    answer=sample('1');verifyButton(reverse).click();await next();
-    assert.equal(sent[1].label,'切回并重启');assert.equal(sent[1].params.target.id,'1');
-}
-// Only the controlled observation may run automatically. Exercise the actual API
-// envelope parser, stale-while-revalidate, clock-skew tolerance, dynamic maxAge, and race protection.
-async function runtime() {
-    const transport=require('../fancyss/res/fss4-transport'), requests=[];
-    function observe(method,args) {
-        return transport.observe(method,args,{httpPost:(url,body)=>new Promise(resolve=>{
-            requests.push({url,body,reply:data=>resolve({id:body.id,result:Buffer.from(JSON.stringify({
-                v:1,kind:'response',method,data
-            })).toString('base64url')})});
-        })});
-    }
-    const next=()=>new Promise(resolve=>setImmediate(resolve));
-    const current=()=>Math.floor(Date.now()/1000);
-    const data=()=>({schema:1,kind:'xray-observation',writes:0,sampledAt:current(),listenerOwner:true,
-        order:'matched',rules:5,outbounds:3,traffic:{targets:1,upload:0,download:1048576},
-        metrics:{rssKiB:8192,uptime:3600},samples:{at:current()-1,source:'serve',china:'ok',foreign4:'failed'}});
-    const {u,win,doc,go,click,field,set,check}=setup({observe,overrides:{ss_basic_version_local:'4.0.0-dev.39'}});
-    const content=()=>doc.body.textContent;
-    assert.equal(requests.length,1);
-    assert.match(content(),/4\.0\.0-dev\.39/);
-    assert.doesNotMatch(content(),/Xray 运行中|加载待核实|未知/);
-    u.render(); // e.g. the asynchronous ACL read completed
-    click('编辑 Netflix');
-    set('shunt_rule_target','5');
-    requests[0].reply(data());await next();
-    assert.match(content(),/Xray 运行中/);
-    assert.match(content(),/国内 正常.*代理 IPv4 异常/);
-    assert.equal(field('shunt_rule_target').value,'5');
-    click('加入草稿');click('查看变更');
-    assert.match(content(),/待应用修改（1 项）/);
-    assert.doesNotMatch(content(),/应用分流/);
-    assert.doesNotMatch(content(),/确认 1 项变更|预计动作|DNS 主方案单独确认/);
-    const compatInModal=doc.body.getElementsByTagName('a').find(x=>x.className.includes('ux-compat'));
-    assert.equal(compatInModal,undefined);
-    assert.match(content(),/返回编辑/);
-    click('返回');assert.equal(u.items().length,1);
-    // Stale-while-revalidate keeps fresh sample visible while navigating, and rejects stale late replies.
-    go('status');assert.equal(requests.length,2);
-    assert.match(content(),/Xray 运行中/);
-    assert.match(content(),/8\.0 MiB/);
-    assert.match(content(),/0 B \/ 1\.0 MiB/);
-    go('flow');assert.equal(requests.length,3);
-    requests[1].reply({...data(),metrics:{rssKiB:99999,uptime:60}});await next();
-    assert.doesNotMatch(content(),/97\.7 MiB/);
-    requests[2].reply(data());await next();
-    assert.match(content(),/8\.0 MiB/);
-    assert.match(content(),/0 B \/ 1\.0 MiB/);
-    assert.match(content(),/1 小时/);
-    win.scheduler.advance(30000);
-    assert.equal(requests.length,4);
-    doc.hidden=true;doc.dispatchEvent({type:'visibilitychange'});
-    requests[3].reply(data());await next();win.scheduler.advance(90000);
-    assert.equal(requests.length,4);assert.doesNotMatch(content(),/Xray 运行中/);
-    doc.hidden=false;doc.dispatchEvent({type:'visibilitychange'});
-    assert.equal(requests.length,5);
-    requests[4].reply({...data(),sampledAt:current()-90});await next();
-    assert.match(content(),/已过期/);assert.doesNotMatch(content(),/Xray 运行中/);
-    click('重新读取');requests[5].reply({...data(),writes:1});await next();
-    assert.match(content(),/未读到运行状态/);
-    click('重新读取');requests[6].reply({...data(),order:'different'});await next();
-    assert.match(content(),/路由顺序不一致/);assert.doesNotMatch(content(),/1\.0 MiB/);
-    // Clock skew tolerance: +10s ahead is accepted; +30s ahead is rejected.
-    go('status');
-    requests[7].reply({...data(),sampledAt:current()+10});await next();
-    assert.match(content(),/Xray 运行中/);
-    click('刷新状态');
-    requests[8].reply({...data(),sampledAt:current()+30});await next();
-    assert.match(content(),/采样时间异常或已过期/);
-    click('重新读取');
-    requests[9].reply({...data(),listenerOwner:null,order:'unknown',rules:null,outbounds:null});await next();
-    assert.match(content(),/未确认 Xray 监听/);
-    assert.doesNotMatch(content(),/国内 正常|已加载ChinaDNS|未知/);
-    // Dynamic maxAge in overview: 22s fails default 10s TTL, while 35s succeeds under maxAge=70.
-    click('刷新状态');
-    requests[10].reply({...data(),dnsReceipt:{savedRevision:2,loadedRevision:1,savedPlan:'1',loadedPlan:'2'},samples:{...data().samples,at:current()-22}});await next();
-    assert.match(content(),/暂无近期检测/);
-    assert.match(content(),/DNS 已保存ChinaDNS-NG · v2/);
-    assert.match(content(),/DNS 加载回执SmartDNS · v1/);
-    assert.equal(u.evidence().canWriteDns,false);
-    click('刷新状态');
-    requests[11].reply({...data(),samples:{...data().samples,at:current()-35,maxAge:70}});await next();
-    assert.match(content(),/国内 正常/);
-    const result=require('../fancyss/res/fss4-overview').runtimeReadback({...data(),
-        dnsReceipt:{savedRevision:1,loadedRevision:1,savedPlan:'1',loadedPlan:'2'}});
-    assert.equal(result.dnsReceipt,undefined);
-    // Even if a 30s background refresh on #home never resolves, the 60s expiry timer still clears stale data.
-    go('home');requests[12].reply({...data(),dnsReceipt:{savedRevision:2,loadedRevision:1,savedPlan:'1',loadedPlan:'2'}});await next();
-    assert.equal(u.state.latestRuntime().dnsReceipt.loadedPlan,'2');
-    win.scheduler.advance(11000);
-    assert.doesNotMatch(content(),/国内 正常|代理 IPv4 异常/);
-    assert.match(content(),/Xray 运行中/);
-    win.scheduler.advance(50000);
-    assert.equal(u.state.latestRuntime(),null);
-    assert.match(content(),/重新读取/);
-    requests[13].reply(data());await next();
-    assert.match(content(),/上次采样已过期/);
-    assert.doesNotMatch(content(),/Xray 运行中/);
-    go('rules');win.scheduler.advance(90000);
-    const totalReq=requests.length;
-    assert.equal(u.items().length,1);check();
-    for(const {url,body} of requests) {
-        assert.equal(url,'/_api/');assert.equal(body.method,'ss_fss4_bridge.sh');
-        assert.deepEqual(body.params,['runtime-read']);assert.equal(body.fields,'');
-    }
-    for(const hash of ['#home','#status','#flow']) {
-        const off=setup({hash,observe,overrides:{ss_basic_enable:'0'}});
-        assert.doesNotMatch(off.doc.body.textContent,/Xray 运行中/);
-        off.check();
-    }
-    setup({hash:'#flow',observe,overrides:{ss_basic_mode:'2'}}).check();
-    assert.equal(requests.length,totalReq);
-}
-manualFailover().then(runtime).then(()=>console.log('UX-E · manual failover, paths, runtime reads, clock skew, dynamic TTL, races and preview isolation passed'),
-    error=>{ console.error(error);process.exitCode=1; });
+})().then(() => {
+    console.log('fss4_ux_paths: all tests passed');
+}, err => {
+    console.error(err);
+    process.exit(1);
+});

@@ -5,11 +5,11 @@ PATH=/koolshare/bin:/koolshare/scripts:/bin:/usr/bin:/sbin:/usr/sbin
 export PATH
 unset FSS_INSTALL_KS_ROOT FSS_INSTALL_DATA_ROOT xri_data xri_bin ENV BASH_ENV
 umask 077
-version=4.0.0-dev.43
-url=https://github.com/astralmagic/Fancyss-Horizon/releases/download/beta-4.0.0-dev.43-hnd-full-m4/fancyss_hnd_full.tar.gz
+version=4.0.0-dev.45
+url=https://github.com/astralmagic/Fancyss-Horizon/releases/download/beta-4.0.0-dev.45-hnd-full-m4/fancyss_hnd_full.tar.gz
 archive_hash=__ARCHIVE_SHA256__
 installer_hash=edfecd0f3f8576c64bbf00c18794aed1e7bddd4a5457d751792ace2c7d159f70
-service_hash=1bfae28ae7efcbe00d46b1bfe2631259e874c00b20ef9a741e6bfe2bda20c5c7
+service_hash=a300b18197983e950a39bf5191f235d02372a33aa7c2dabe5ba9460ee73d0cdd
 receipt=/koolshare/configs/fancyss/install-v1/latest
 ks=/koolshare
 live=/tmp/shadowsocks
@@ -87,7 +87,7 @@ check_leftover() (
 )
 eligible() {
     check_shell
-    registered "$old" && package_type "$ks" || die '仅适用于登记一致的 4.0.0-dev.39、4.0.0-dev.40、4.0.0-dev.41 或 4.0.0-dev.42 HND Full。'
+    registered "$old" && package_type "$ks" || die '仅适用于登记一致的 4.0.0-dev.39、4.0.0-dev.40、4.0.0-dev.41、4.0.0-dev.42、4.0.0-dev.43 或 4.0.0-dev.44 HND Full。'
     case "$(uname -m)" in armv7l|aarch64) ;; *) die '处理器架构不匹配。';; esac
     case "$(uname -r)" in 4.1.*|4.19.*) ;; *) die '当前内核不在 HND 安装器的支持范围。';; esac
     if [ "$resume" = 1 ]; then
@@ -194,8 +194,8 @@ for cmd in dbus tar awk grep sed md5sum flock ls wc; do which "$cmd" >/dev/null 
 # Pin the source version across both preflight checks, including its receipt.
 old="$(cat "$ks/ss/version" 2>/dev/null)" || die '无法读取当前版本。'
 case "$old" in
-    4.0.0-dev.39|4.0.0-dev.40|4.0.0-dev.41|4.0.0-dev.42) ;;
-    *) die '仅支持从 4.0.0-dev.39、4.0.0-dev.40、4.0.0-dev.41 或 4.0.0-dev.42 升级。' ;;
+    4.0.0-dev.39|4.0.0-dev.40|4.0.0-dev.41|4.0.0-dev.42|4.0.0-dev.43|4.0.0-dev.44) ;;
+    *) die '仅支持从 4.0.0-dev.39、4.0.0-dev.40、4.0.0-dev.41、4.0.0-dev.42、4.0.0-dev.43 或 4.0.0-dev.44 升级。' ;;
 esac
 eligible
 native_sum=0
@@ -296,7 +296,7 @@ registered "$version" && package_type "$ks" &&
     [ -f "$receipt" ] && [ ! -L "$receipt" ] &&
     awk -v old="$before" -v ver="$version" -v en="$enabled" '
         NR==1 && NF==8 && $1~/^[0-9]+-[0-9]+$/ && $1!=old && $2==ver && $3==en &&
-        $4~/^bfa4d160c231c6b9a61cfae734628fe1:([a-f0-9-]+|unknown)$/ &&
+        $4~/^18b32606db4f005a80a822c8a67312e3:([a-f0-9-]+|unknown)$/ &&
         $5=="returned" && $6=="verified" && $7==(en==1?"restart_returned":"disabled") &&
         ($8=="unchanged" || $8=="pending") {ok=1}
         END {exit !(ok && NR==1)}' "$receipt" ||

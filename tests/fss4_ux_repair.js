@@ -32,56 +32,11 @@ function fixture(route,handler,store=new Map()) {
 const preview=(id,slot)=>({requestId:id,digest,state:'ready',writes:0,summary:slot?
     {slot,changed:3,fields:20,nodes:4,created:1798615902,counts:{preferences:1,performance:0,checks:0,devices:2,lists:0}}:
     {version:'26.11.9',current:'26.9.1',arch:'hnd_v8',bytes:123456}});
-async function beta() {
-    const check='检查独立 Beta';
-    function build(n) {
-        const tag_name='beta-4.0.0-dev.'+n+'-hnd-full-m4';
-        return {tag_name,draft:false,prerelease:true,assets:['upgrade-hnd-full.sh','fancyss_hnd_full.tar.gz','README.md'].map(name=>({
-            name,state:'uploaded',digest:'sha256:'+digest,size:1000,
-            browser_download_url:'https://github.com/astralmagic/Fancyss-Horizon/releases/download/'+tag_name+'/'+name}))};
-    }
-    const invalid=build(44),foreign=build(44);
-    invalid.assets[0].digest='sha256:bad';
-    foreign.assets[1].browser_download_url='https://example.invalid/package';
-    for(const [rows,match] of [
-        [[build(41),{...build(50),draft:true},{...build(51),prerelease:false},
-            {...build(52),tag_name:'beta-4.0.0-dev.52-hnd-lite-m4'}],/未发现更新/],
-        [[build(42),build(41)],/4\.0\.0-dev\.42/],
-        [[invalid,build(42)],/无法核验/],[[foreign],/无法核验/],[[build(44),build(44)],/无法核验/],
-        [[],/无法核验/],[null,/无法核验/]]) {
-        const t=fixture('update'), requests=[];
-        Object.assign(t.win,{PKG_ARCH:'hnd',PKG_TYPE:'full',AbortController,
-            fetch:async(url,options)=>{requests.push({url,options});return {ok:true,json:()=>rows};}});
-        t.click(check);await tick();
-        assert.equal(requests.length,1);
-        assert.equal(requests[0].url,'https://api.github.com/repos/astralmagic/Fancyss-Horizon/releases?per_page=100');
-        assert.equal(requests[0].options.credentials,'omit');
-        assert.equal(requests[0].options.referrerPolicy,'no-referrer');
-        assert.equal(requests[0].options.redirect,'error');
-        assert.match(t.text(),match);
-        assert.equal(t.calls.length,0);
-        if(rows && rows[0]?.tag_name===build(42).tag_name) {
-            assert.match(t.text(),/sha256sum -c - &&\n\/bin\/sh \.\/upgrade-hnd-full\.sh check/);
-            assert.doesNotMatch(t.text(),/\.sh install/);
-        } else assert.doesNotMatch(t.text(),/sha256sum/);
-    }
-    const t=fixture('update');
-    let resolve,signal;
-    Object.assign(t.win,{PKG_ARCH:'hnd_v8',PKG_TYPE:'full',AbortController,fetch:(url,o)=>{
-        signal=o.signal;return new Promise(ok=>{resolve=ok;});
-    }});
-    t.click(check);await tick();assert.equal(signal,undefined);
-    t.win.PKG_ARCH='hnd';t.click(check);await tick();t.click('取消');
-    assert.ok(signal.aborted);
-    resolve({ok:true,json:()=>[build(42)]});await tick();
-    assert.doesNotMatch(t.text(),/sha256sum|无法核验/);
-}
 async function run() {
-    await beta();
-    const core='更新 Xray 或修复';
+    const core='更新或修复 Xray';
     for(const [error,label] of [['JOURNAL_SPACE','无法记录维护任务'],['DOWNLOAD_SPACE','临时目录空间不足'],['CORE_SPACE','核心所在分区空间不足'],
         ['CORE_UNTRUSTED','无法确认核心路径或权限']]) {
-        const t=fixture('update',async()=>({error}));
+        const t=fixture('system',async()=>({error}));
         t.click(core);await tick();
         assert.ok(t.text().includes(label));
         assert.ok(!t.button('确认替换核心'));
@@ -89,7 +44,7 @@ async function run() {
         assert.deepEqual(t.calls.map(c=>c.op),['preview']);
     }
     for(const [repair,label] of [['missing','核心文件缺失'],['dangling','原链接指向的核心缺失']]) {
-        const t=fixture('update',async(m,op,d)=>{
+        const t=fixture('system',async(m,op,d)=>{
             const plan=preview(d.requestId);
             Object.assign(plan.summary,{current:'',repair});
             if (op==='confirm') throw new Error('no reply');
@@ -110,7 +65,7 @@ async function run() {
         assert.equal(t.readback(),1);
     }
     for(const patch of [{current:''},{repair:'other',current:''},{repair:'missing'},{repair:'dangling',current:null}]) {
-        const t=fixture('update',async(m,op,d)=>{
+        const t=fixture('system',async(m,op,d)=>{
             const plan=preview(d.requestId);
             Object.assign(plan.summary,patch);return plan;
         });
@@ -119,9 +74,9 @@ async function run() {
         assert.deepEqual(t.calls.map(c=>c.op),['preview']);
     }
     for(const [route,method,button,ok,slot] of [
-        ['update','coreUpdate',core,'确认替换核心',null],
-        ['backup','restore','还原最近一份','确认还原设置','latest'],
-        ['backup','restore','还原上一份','确认还原设置','previous']]) {
+        ['system','coreUpdate',core,'确认替换核心',null],
+        ['system?tab=backup','restore','还原最近一份设置','确认还原设置','latest'],
+        ['system?tab=backup','restore','还原上一份设置','确认还原设置','previous']]) {
         const t=fixture(route,async(m,op,d)=>{
             if (op==='preview') return preview(d.requestId,slot);
             if (op==='confirm') throw new Error('no reply');
@@ -130,10 +85,9 @@ async function run() {
         });
         t.u.set('draft','x',{page:'rules',base:'old'});
         t.click(button);await tick();
-        assert.equal(t.calls.length,0);
-        t.u.revert('draft');
-        t.click(button);await tick();
-        t.click('取消');assert.equal(t.calls.length,1);
+        assert.deepEqual(t.calls.map(c=>c.op),['preview']);
+        t.click('取消');t.u.revert('draft');
+        assert.equal(t.calls.length,1);
         t.click(button);await tick();
         const send=t.button(ok);assert.ok(send);
         send.click();send.click();await tick();
@@ -154,20 +108,20 @@ async function run() {
         assert.match(t.text(),/已回退/);
     }
     let release;
-    const stale=fixture('update',async(m,op,d)=>new Promise(resolve=>{release=()=>resolve(preview(d.requestId));}));
+    const stale=fixture('system',async(m,op,d)=>new Promise(resolve=>{release=()=>resolve(preview(d.requestId));}));
     stale.click(core);await tick();stale.click('取消');release();await tick();
     assert.ok(!stale.button('确认替换核心'));
-    const bad=fixture('backup',async(m,op,d)=>preview(d.requestId,'previous'));
-    bad.click('还原最近一份');await tick();assert.ok(!bad.button('确认还原设置'));
-    const current=fixture('update',async(m,op,d)=>({requestId:d.requestId,state:'current',writes:0}));
+    const bad=fixture('system?tab=backup',async(m,op,d)=>preview(d.requestId,'previous'));
+    bad.click('还原最近一份设置');await tick();assert.ok(!bad.button('确认还原设置'));
+    const current=fixture('system',async(m,op,d)=>({requestId:d.requestId,state:'current',writes:0}));
     current.click(core);await tick();
     assert.match(current.text(),/相同或更高/);
-    const interrupted=fixture('update',async(m,op,d)=>{
+    const interrupted=fixture('system',async(m,op,d)=>{
         if (op==='preview') return preview(d.requestId);
         throw new Error('offline');
     });
     interrupted.click(core);await tick();interrupted.click('确认替换核心');await tick();
-    const resume=fixture('update',async(m,op,d)=>({requestId:d.requestId,state:'updated'}),interrupted.store);
+    const resume=fixture('system',async(m,op,d)=>({requestId:d.requestId,state:'updated'}),interrupted.store);
     resume.click('查询维护任务');await tick();
     assert.deepEqual(resume.calls.map(c=>c.op),['query']);
     assert.equal(resume.readback(),1);

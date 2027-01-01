@@ -290,9 +290,13 @@ function runPageTests() {
 	const mEditor = nav.doc.getElementById('fss4-ds-editor');
 	const mIpv6 = nav.doc.getElementById('fss4-ds-ipv6');
 	const pRules = nav.doc.getElementById('fss4-page-shunt-rules');
-	const pIpv6 = nav.doc.getElementById('fss4-page-ipv6');
 	assert.equal(findAll(pRules, el => el === mEditor).length, 1, '#fss4-ds-editor must mount into #fss4-page-shunt-rules');
-	assert.equal(findAll(pIpv6, el => el === mIpv6).length, 1, '#fss4-ds-ipv6 must mount into #fss4-page-ipv6');
+	assert.equal(nav.doc.getElementById('fss4-page-ipv6'), null, 'retired classic #fss4-page-ipv6 container absent');
+	const dualRouteResolved = nav.win.Fss4Nav.resolveRoute('#dual');
+	assert.equal(dualRouteResolved.pageId, 'network-family');
+	assert.equal(dualRouteResolved.canonicalHash, '#network');
+	assert.equal(dualRouteResolved.params.focus, 'ipv6');
+	nav.win.Fss4DualstackPage.getHandle('dual').render();
 
 	const mgr = nav.win.Fss4DualstackPage.getManager();
 	const sanRulesDecoded = Buffer.from(mgr.getSanitizedKv().ss_basic_shunt_rules || '', 'base64').toString('utf8');
@@ -336,7 +340,8 @@ function runPageTests() {
 
 	/* Navigate to #dual via button -> real Fss4Nav.navigateHash -> check global IPv6 controls & #108 service matrix! */
 	findActionBtn(mEditor, 'goto-dual').click();
-	assert.equal(nav.navCtrl.getDiagnostics().activePageId, 'ipv6', 'Real Fss4Nav must switch to ipv6 (#dual)');
+	assert.equal(nav.navCtrl.getDiagnostics().activePageId, 'network-family', 'Real Fss4Nav must switch to canonical network-family (#dual -> #network)');
+	nav.win.Fss4DualstackPage.getHandle('dual').render();
 	assert.ok(mIpv6.textContent.includes('LA 04'));
 	assert.ok(mIpv6.textContent.includes('TW 05'));
 

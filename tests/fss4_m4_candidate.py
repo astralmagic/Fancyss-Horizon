@@ -34,9 +34,35 @@ LTS = {
         "hnd_v8_lite": "2b0ba9bad9a93cf80f7370e8fce678c41914e37292f30fbaddf8837602432eef"
     }
 }
-PAGES = set('home status welcome help rules library custom flow nodes config profiles imports defaults '
-            'speed prefs devices acl wan dns china smart dual rtc diag fail checks dig logs main update '
-            'backup cron core'.split())
+CANONICAL_PAGES = set('home rules lists nodes subscriptions speed devices network dns diag logs protection system'.split())
+LEGACY_PAGES = set('home status welcome help rules library custom flow nodes config profiles imports defaults '
+                   'speed prefs devices acl wan dns china smart dual rtc diag fail checks dig logs main update '
+                   'backup cron core'.split())
+PAGES = CANONICAL_PAGES
+CROSS_PAGE_JOURNEYS = [
+    'J01-home-device-details',
+    'J02-pathmap-stack-roundtrip',
+    'J03-rule-editor-fields',
+    'J04-presets-tab-merge',
+    'J05-nodes-icon-view-detail',
+    'J06-subscriptions-import-modal',
+    'J07-dns-engine-draft-discard',
+    'J08-network-ipv6-rtc-samepage',
+    'J09-devices-acl-inline',
+    'J10-protection-checks-merged',
+    'J11-system-sections',
+    'J12-diag-tabs',
+    'J13-legacy-hash-redirects',
+    'J14-help-search-results',
+    'J15-view-classic-retired',
+    'J16-compact-380-reflow',
+]
+
+
+def browser_screenshot_names(key):
+    return [key + '_' + s + '.png' for s in (
+        'wide_overview', 'wide_path_map', 'wide_help_search',
+        'panel760_rules', 'panel760_dns', 'compact_home')]
 
 
 def match(actual, expected, label):
@@ -84,20 +110,20 @@ def check_pair(pair):
 
 def check_browser(key, report, directory):
     checks = report['checks']
-    names = {c['name'] for c in checks if c['pass'] is True}
-    require(report['key'] == key and len(checks) == len(names) == 84, 'navigation ' + key)
-    require({'deep link #' + p + ' renders visible active page only' for p in PAGES} <= names,
-            'page coverage ' + key)
-    require({'Xray legacy entry ' + field + ' reaches #config editor'
-             for field in ('ss_basic_xray_network_security', 'ss_node_table_xray_network_security')} <= names,
-            'Xray legacy entries ' + key)
+    names = {c['name'] for c in checks if c.get('pass') is True}
+    require(report['key'] == key and len(checks) == len(names) == 62, 'navigation ' + key)
+    required = (
+        {'canonical page #' + p + ' renders visible active page only' for p in CANONICAL_PAGES} |
+        {'schema1 canonical page #' + p + ' renders visible active page only' for p in CANONICAL_PAGES} |
+        {'legacy link #' + p + ' resolves to canonical page' for p in LEGACY_PAGES} |
+        {'view=classic boots workspace without classic DOM',
+         'zero view=classic links across all 13 pages',
+         'keyboard modal stack and focus trap work'}
+    )
+    require(required <= names, 'page coverage ' + key)
     cases = report['crossPage']
-    require(len(cases) == 47 and set(cases) == m1.index.OBSERVATIONS.keys(), 'cross-page ' + key)
-    suffixes = ['wide_upgrade_modal', 'wide_overview', 'panel760_overview', 'wide_help_search',
-                'viewport760_overview', 'viewport760_shunt_inactive']
-    if key.endswith('_lite'):
-        suffixes.append('wide_anytls_limit')
-    files = [key + '_' + s + '.png' for s in suffixes]
+    require(len(cases) == len(CROSS_PAGE_JOURNEYS) and set(cases) == set(CROSS_PAGE_JOURNEYS), 'cross-page ' + key)
+    files = browser_screenshot_names(key)
     match(sorted(Path(p).name for p in report['screenshots']), sorted(files), 'screenshots ' + key)
     hashes = {}
     for name in files:
@@ -108,7 +134,7 @@ def check_browser(key, report, directory):
             stream.seek(-12, 2)
             require(stream.read() == b'\x00\x00\x00\x00IEND\xaeB\x60\x82', 'incomplete PNG ' + name)
         hashes[name] = builds.file_digest(path)
-    return dict(checks=len(names), pages=sorted(PAGES), crossPage=cases, screenshots=hashes)
+    return dict(checks=len(names), pages=sorted(CANONICAL_PAGES), crossPage=cases, screenshots=hashes)
 
 
 def check_assets(path, assets):

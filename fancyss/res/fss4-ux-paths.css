@@ -1,108 +1,88 @@
-/* UX-E · original continuous header band and compact path rows. */
-.ux4 .uxp-title, .ux4 .uxp-identity {
-    display:flex; align-items:center; gap:8px; min-width:0;
-}
-.ux4 .uxp-title { flex-wrap:wrap; font-size:15px; margin:0; line-height:1.5; }
-.ux4 .uxp-icon {
-    display:block; width:17px; height:17px; flex:none;
-    stroke:currentColor; stroke-width:1.65; fill:none; stroke-linecap:round; stroke-linejoin:round;
-}
-.ux4 .uxp-hero {
-    border:1px solid #38515b; border-radius:11px; padding:12px 16px;
-    background:linear-gradient(110deg,#1b3434,#1c2a38 75%);
-}
-.ux4 .uxp-hero .hero-row {
-    display:grid; grid-template-columns:1fr 1.1fr 1.05fr;
-    align-items:stretch; gap:0;
-}
-.ux4 .uxp-hero .uxp-slot, .ux4 .uxp-mode {
-    text-align:left; display:flex; flex-direction:column; align-items:flex-start;
-    justify-content:center; gap:6px; white-space:normal; min-width:0; line-height:1.5;
-    overflow-wrap:anywhere; padding:6px 12px 6px 0; font-weight:400;
-    background:none; color:#f4fafc; border:0; border-radius:0; font-size:13px;
-}
-.ux4 .uxp-hero .uxp-slot + .uxp-slot {
-    border-left:1px solid #35454f; padding-left:19px;
-}
-.ux4 .uxp-hero .uxp-slot:last-child { padding-right:0; }
-.ux4 .uxp-slot span { font-weight:600; color:#c6d6dd; }
-.ux4 .uxp-slot strong { font-size:16px; }
-.ux4 .uxp-hero .uxp-slot:hover strong { color:#64e2c2; }
-.ux4 .uxp-mode { border:1px solid #354a5e; border-radius:10px; padding:14px; }
-.ux4 .uxp-mode[aria-pressed=true] { background:#193438; border-color:#64e2c2; }
-.ux4 .uxp-hero small, .ux4 .uxp-mode small, .ux4 .uxp-routes small {
-    display:block; font-size:12px; font-weight:400; color:#afc1cf;
-}
-.ux4 .uxp-routes { background:#1b2632; border:1px solid #2f3d4a; border-radius:10px; }
-.ux4 .uxp-routes .route {
-    display:grid; grid-template-columns:minmax(120px,1fr) minmax(140px,1.28fr) minmax(112px,.85fr) 72px;
-    gap:8px; align-items:center; line-height:1.5; padding:10px 15px;
-    font-size:13px; min-height:62px; position:relative; overflow-wrap:anywhere;
-}
-.ux4 .uxp-routes .route + .route { border-top:1px solid #2f3d4a; }
-.ux4 .uxp-routes .route.head { min-height:36px; padding-block:8px; font-size:12px; color:#afc1cf; background:#1e2c39; }
-.ux4 .uxp-edit .route { grid-template-columns:57px 1fr 1.34fr 1fr 70px; padding-inline:12px; }
-.ux4 .uxp-routes .route.uxp-current { background:#1b3339; box-shadow:inset 3px 0 #64e2c2; }
-.ux4 .uxp-routes .route > *, .ux4 .uxp-identity > div { min-width:0; }
-.ux4 .uxp-routes .route > .tools { gap:3px; display:flex; justify-content:flex-start; }
-.ux4 .uxp-routes .route > .tools .sm { padding:4px; min-width:25px; min-height:26px; }
-.ux4 .uxp-identity .tools { flex-wrap:wrap; gap:4px 10px; }
-.ux4 .uxp-identity b { display:block; margin-bottom:2px; }
-.ux4 .uxp-identity button.sm { font-size:12px; padding:0; text-align:left; min-height:22px; white-space:normal; }
-.ux4 .uxp-badge { width:30px; height:30px; display:grid; place-items:center; border-radius:8px; flex:none; }
-.ux4 .uxp-badge.tone0 { background:#382a34; color:#ffbabc; }
-.ux4 .uxp-badge.tone1 { background:#2b2d47; color:#c6c6f5; }
-.ux4 .uxp-badge.tone2 { background:#1d373c; color:#9be4d5; }
-.ux4 .uxp-path { white-space:normal; display:block; overflow-wrap:anywhere; }
-.ux4 .uxp-path small { display:none; }
-.ux4 .uxp-diff { display:flex; flex-direction:column; gap:2px; }
-.ux4 .uxp-diff s { color:var(--sub); font-size:12px; }
-.ux4 .uxp-diff strong { color:var(--mint); font-weight:600; }
-@media (max-width:750px), (pointer:coarse) {
-    .ux4 .uxp-routes .route > .tools .sm, .ux4 .uxp-identity button.sm { min-width:44px; min-height:44px; }
-    .ux4 .uxp-routes .route.head { display:none; }
-    .ux4 .uxp-routes .route { grid-template-columns:minmax(90px,1fr) 2fr 56px; padding:10px; }
-    .ux4 .uxp-edit .route { grid-template-columns:48px minmax(84px,1fr) 2fr 48px; }
-    .ux4 .uxp-identity, .ux4 .uxp-routes .route > .tools { grid-row:1 / 3; }
-    .ux4 .uxp-routes .route > .tools:first-child { grid-column:1; }
-    .ux4 .uxp-routes .route > .tools:last-child { grid-column:-2; }
-    .ux4 .uxp-routes .route > .tools { flex-direction:column; }
-    .ux4 .uxp-identity { grid-column:1; }
-    .ux4 .uxp-edit .uxp-identity { grid-column:2; }
-    .ux4 .uxp-path { grid-column:-3; }
-    .ux4 .uxp-path small { display:inline; margin-right:5px; }
-}
-@media (max-width:510px) {
-    .ux4 .uxp-hero .hero-row { grid-template-columns:1fr 1fr; }
-    .ux4 .uxp-hero .uxp-slot:last-child { grid-column:1 / -1; border-left:0; padding-left:0; border-top:1px solid #35454f; margin-top:6px; }
-    .ux4 .uxp-hero .uxp-slot + .uxp-slot:not(:last-child) { padding-left:12px; }
-    .ux4 .uxp-hero .uxp-slot { gap:3px; }
-    .ux4 .uxp-routes .route, .ux4 .uxp-edit .route { grid-template-columns:minmax(0,1fr) auto; gap:6px; }
-    .ux4 .uxp-routes .uxp-identity { grid-column:1; grid-row:1; }
-    .ux4 .uxp-routes .route > .tools:last-child { grid-column:2; grid-row:1; flex-direction:row; flex-wrap:wrap; }
-    .ux4 .uxp-routes .route > .tools:first-child { grid-column:1 / -1; grid-row:4; flex-direction:row; }
-    .ux4 .uxp-routes .uxp-path { grid-column:1 / -1; }
-}
+/* 网络概览、分流规则与整体路径图样式 */
+.ux4 .tag.warn { background:#3b3123; color:var(--amber); }
 
+.ux4 .uxp-title { font-size:16px; margin:0; }
+.ux4 .uxp-home-status { font-size:13px; color:var(--sub); }
+.ux4 .uxp-home-heroes { gap:12px; }
+.ux4 .uxp-card-h { margin:0 0 8px; font-size:13px; color:#a7c2d4; font-weight:600; }
+.ux4 .uxp-hero-value { font-size:19px; font-weight:600; line-height:1.45; overflow-wrap:anywhere; margin-bottom:10px; }
+.ux4 .uxp-hero-foot { justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
 
-.ux4 .uxp-editor .field {grid-template-columns:minmax(0,1fr);gap:6px}
-.ux4 .uxp-editor .field select {height:42px}
-.ux4 .uxp-editor .box {padding:0}
-.ux4 .uxp-editor .line {align-items:flex-start;flex-direction:column;padding:12px 14px;gap:5px}
-.ux4 .uxp-editor .line > span.sub {max-width:none}
-.ux4 .uxp-editor .line + .line {border-top:1px solid var(--line)}
-.ux4 .uxp-editor .line>span {color:inherit;font-weight:600}
-.ux4 .uxp-editor .line>div {font-size:12px;color:var(--sub);text-align:left}
-.ux4 .uxp-routes .route .danger {background:transparent;color:#ffbabc;border-color:transparent}
-.ux4 .uxp-routes .route .danger:hover {background:#45282d}
-@container (max-width:570px) {
-    .ux4 .uxp-hero .hero-row {grid-template-columns:1fr 1fr}
-    .ux4 .uxp-hero .uxp-slot:last-child {grid-column:1/-1;border-left:0;padding-left:0;border-top:1px solid #35454f;margin-top:6px}
-    .ux4 .uxp-routes .route.head {display:none}
-    .ux4 .uxp-routes .route, .ux4 .uxp-edit .route {grid-template-columns:minmax(0,1fr) auto;gap:6px}
-    .ux4 .uxp-routes .uxp-identity {grid-column:1;grid-row:1}
-    .ux4 .uxp-routes .route > .tools:last-child {grid-column:2;grid-row:1;flex-direction:row;flex-wrap:wrap}
-    .ux4 .uxp-routes .route > .tools:first-child {grid-column:1/-1;grid-row:4;flex-direction:row}
-    .ux4 .uxp-routes .uxp-path {grid-column:1/-1}
-    .ux4 .uxp-path small {display:inline;margin-right:5px}
+.ux4 .uxp-acl-box { padding:11px 15px; }
+.ux4 .uxp-acl-row { justify-content:space-between; align-items:center; flex-wrap:nowrap; gap:12px; }
+.ux4 .uxp-acl-line { font-size:13.5px; }
+.ux4 .uxp-acl-line strong { font-weight:650; }
+
+.ux4 .uxp-section-head { margin:6px 0 2px; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+.ux4 .uxp-section-head .tools { gap:8px; flex-wrap:wrap; align-items:center; }
+
+.ux4 .uxp-rule-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 15px; outline:none; }
+.ux4 .uxp-rule-row.uxp-current, .ux4 .uxp-preset-card.uxp-current { border-color:var(--mint); background:#1d3338; }
+.ux4 .uxp-rule-main { min-width:0; flex:1; }
+.ux4 .uxp-rule-name { display:flex; align-items:center; flex-wrap:wrap; gap:5px; font-size:14px; line-height:1.5; }
+.ux4 .uxp-rule-name b { font-weight:600; margin-right:3px; }
+.ux4 .uxp-rule-exit { display:block; margin-top:4px; font-size:12.5px; overflow-wrap:anywhere; }
+.ux4 .uxp-rule-row > .tools { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:4px; flex:none; }
+
+.ux4 .uxp-menu { position:relative; display:inline-flex; }
+.ux4 .uxp-menu-items { position:absolute; right:0; top:calc(100% + 4px); z-index:6; min-width:132px;
+    background:#172634; border:1px solid #3a5266; border-radius:9px; padding:5px;
+    display:flex; flex-direction:column; gap:2px; box-shadow:0 8px 22px #0007; }
+.ux4 .uxp-menu-items button { justify-content:flex-start; width:100%; border-color:transparent; background:transparent; }
+.ux4 .uxp-menu-items button:hover { background:#243c4d; }
+.ux4 .uxp-danger-text { color:#ff9ea6; }
+
+.ux4 .uxp-summary-bar { justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; font-size:13px; }
+.ux4 .uxp-summary-bar .tools { gap:4px; }
+.ux4 .uxp-seg { display:inline-flex; align-items:center; gap:3px; background:#141f2a; border:1px solid var(--line); border-radius:9px; padding:3px; flex-wrap:wrap; }
+.ux4 .uxp-seg button, .ux4 .uxp-seg button.uxp-seg-btn, .ux4 .uxp-seg button.uxp-seg-on { border-color:transparent; background:transparent; border-radius:7px; padding:5px 11px; min-height:30px; font-size:13px; }
+.ux4 .uxp-seg button.on, .ux4 .uxp-seg button.uxp-seg-on { background:#264249; color:var(--mint); font-weight:600; }
+.ux4 .uxp-rules-tabs { margin:2px 0 0; }
+.ux4 .uxp-default-warn .row { justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+.ux4 .uxp-nonshunt-note { background:#203046; color:var(--blue); }
+
+.ux4 .uxp-filter-bar { justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+.ux4 .uxp-preset-search { max-width:260px; flex:1 1 200px; min-width:160px; }
+.ux4 .uxp-cap-row { justify-content:space-between; align-items:center; }
+.ux4 .uxp-preset-card { display:flex; flex-direction:column; gap:6px; padding:13px 15px; outline:none; }
+.ux4 .uxp-preset-card .row { justify-content:space-between; align-items:center; gap:8px; }
+.ux4 .uxp-preset-ex { font-size:12px; }
+.ux4 .uxp-card-actions { align-items:center; flex-wrap:wrap; gap:6px; margin-top:4px; }
+.ux4 .uxp-ref-note { font-size:12px; }
+
+.ux4 .uxp-editor .field { grid-template-columns:minmax(0,1fr); gap:6px; }
+.ux4 .uxp-editor .field select { height:40px; }
+.ux4 .uxp-source-detail { border:1px solid var(--line); border-radius:9px; padding:8px 12px; background:#172330; }
+.ux4 .uxp-source-detail summary { cursor:pointer; font-size:13px; color:var(--sub); }
+.ux4 .uxp-detail-lines { margin-top:6px; }
+.ux4 .uxp-detail-lines .line { padding:6px 0; }
+
+.ux4 .uxp-pathmap { min-width:0; }
+.ux4 .uxp-map-top { justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+.ux4 .uxp-map-title { font-weight:600; font-size:13.5px; margin-bottom:7px; color:#c9dbe8; }
+.ux4 .uxp-map-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:13px; }
+.ux4 .uxp-map-row + .uxp-map-row { margin-top:6px; }
+.ux4 .uxp-map-branch { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px;
+    border:1px solid #273a4b; border-radius:8px; background:#131f2b; flex-wrap:wrap; }
+.ux4 .uxp-map-branch + .uxp-map-branch { margin-top:6px; }
+.ux4 .uxp-map-branch.is-off { opacity:.62; }
+.ux4 .uxp-map-branch-main { min-width:0; flex:1; }
+.ux4 .uxp-map-branch-main strong { font-size:13.5px; overflow-wrap:anywhere; }
+.ux4 .uxp-map-branch .tools { gap:8px; flex-wrap:nowrap; align-items:center; }
+.ux4 .uxp-exit-chip { display:inline-block; padding:3px 9px; border-radius:7px; background:#1f3d40; color:var(--mint); font-size:12px; line-height:1.4; overflow-wrap:anywhere; }
+.ux4 .uxp-map-exceptions { margin-top:6px; }
+.ux4 .uxp-map-arrow { text-align:center; color:var(--mint); font-size:16px; line-height:20px; margin:4px 0; }
+.ux4 .uxp-map-fallback { border-color:#3b7368; background:#17332f; }
+.ux4 .uxp-map-fallback .row { justify-content:space-between; align-items:center; }
+.ux4 .uxp-map-val { font-size:18px; font-weight:600; margin-top:2px; overflow-wrap:anywhere; }
+
+.ux4 .uxp-rt-val { display:block; font-size:19px; margin-top:4px; }
+.ux4 .uxp-rt-controls { flex-wrap:wrap; gap:8px; }
+.ux4 .uxp-empty-title { margin:0; font-size:18px; }
+
+@media (max-width:650px) {
+    .ux4 .uxp-rule-row { flex-direction:column; align-items:stretch; }
+    .ux4 .uxp-rule-row > .tools { justify-content:flex-start; }
+    .ux4 .uxp-hero-value { font-size:16px; }
+    .ux4 .uxp-preset-search { max-width:none; width:100%; flex:1 1 100%; }
 }

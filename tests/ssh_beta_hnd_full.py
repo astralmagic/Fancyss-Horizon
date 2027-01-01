@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib
 import os
 import shutil
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -15,13 +16,13 @@ archive = Path(sys.argv[1]).resolve()
 assert "archive_hash=" + hashlib.sha256(archive.read_bytes()).hexdigest() + "\n" in src
 with tarfile.open(archive, "r:gz") as payload:
     assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_status_read.sh").read()).hexdigest() == "de295d1a1651b306b9ddb18746aff20b300671bbbd895353942f3785041e5d89"
-    assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_dig.sh").read()).hexdigest() == "2f4581d6b1ed56462359312bb05011dd69f157252d95abd0ab0809218ed97563"
+    assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_dig.sh").read()).hexdigest() == "cd33f777744f1fdd4e68f7442ecdd285dc10b2a3361c74726aff78e4e860f1f5"
     assert hashlib.sha256(payload.extractfile("shadowsocks/scripts/ss_fss4_update_read.sh").read()).hexdigest() == "ff1ffe55ce7b39b9eb7713319c1d1ed4545769c52224da645548eb7544baca6f"
-    assert hashlib.sha256(payload.extractfile("shadowsocks/ss/version").read()).hexdigest() == "68849260fc28ad3eea6dec795a7ea821946aa142b80ced21bcd598bb82018ff3"
+    assert hashlib.sha256(payload.extractfile("shadowsocks/ss/version").read()).hexdigest() == "efd28d5580098293496826df10bb3c0ec3176a7e4c3bf9daee6f6c01b8743994"
     for m in payload:
         assert (m.name == "shadowsocks" or m.name.startswith("shadowsocks/"))
         assert ".." not in Path(m.name).parts and (m.isdir() or m.isfile())
-    assert payload.extractfile("shadowsocks/ss/version").read().strip() == b"4.0.0-dev.43"
+    assert payload.extractfile("shadowsocks/ss/version").read().strip() == b"4.0.0-dev.45"
     assert payload.extractfile("shadowsocks/.valid").read().strip() == b"hnd"
 
 def executable(path, text):
@@ -108,7 +109,7 @@ exit 1""")
                 if case=="resume_receipt":
                     known = ks/"configs/fancyss/install-v1/latest"
                     known.parent.mkdir(parents=True)
-                    known.write_text("600-12 4.0.0-dev.43 1 hash:boot returned verified restart_returned unchanged\n")
+                    known.write_text("600-12 4.0.0-dev.45 1 hash:boot returned verified restart_returned unchanged\n")
                 if case=="resume_busy":
                     (temp/"fancyss_update.lock").mkdir()
                 if case=="resume":
@@ -124,15 +125,15 @@ if [ "$SCENARIO" = damaged ]; then
     exit 7
 fi
 [ "$SCENARIO" != lost ] || exit 0
-printf '4.0.0-dev.43\\n' > "$TESTROOT/koolshare/ss/version"
+printf '4.0.0-dev.45\\n' > "$TESTROOT/koolshare/ss/version"
 cp "$TESTROOT/tmp/shadowsocks/ss/ssconfig.sh" "$TESTROOT/koolshare/ss/ssconfig.sh"
 dir="$TESTROOT/koolshare/configs/fancyss/install-v1"
 mkdir -p "$dir"
 service=disabled
 [ "$ENABLED" != 1 ] || service=restart_returned
-sum=bfa4d160c231c6b9a61cfae734628fe1
+sum=18b32606db4f005a80a822c8a67312e3
 [ "$SCENARIO" != wrong_receipt ] || sum=deadbeef
-printf '600-12 4.0.0-dev.43 %s %s:abcd returned verified %s unchanged\\n' "$ENABLED" "$sum" "$service" > "$dir/latest"
+printf '600-12 4.0.0-dev.45 %s %s:abcd returned verified %s unchanged\\n' "$ENABLED" "$sum" "$service" > "$dir/latest"
 """)
         local = archive
         if case=="corrupt":
@@ -157,7 +158,7 @@ printf '600-12 4.0.0-dev.43 %s %s:abcd returned verified %s unchanged\\n' "$ENAB
         target = target.replace("/proc/$$/status", "%MOCK%/status")
         target = target.replace("/usr/bin/skipd", "%MOCK%/skipd")
         target = target.replace("PATH=%KS%/bin:", "PATH=%MOCK%:%KS%/bin:")
-        target = target.replace('install_check_nodes "$pkg/bin/jq"', "install_check_nodes /usr/bin/jq")
+        target = target.replace('install_check_nodes "$pkg/bin/jq"', "install_check_nodes " + shlex.quote(shutil.which("jq")))
         target = target.replace(":/usr/sbin:", ":%MOCK%/usr-sbin:/usr/sbin:")
         # Keep the exact interpreter invocation, replacing only the final payload
         # in our private fixture after verification; never run the real installer.
@@ -245,4 +246,6 @@ for shell in [["sh"], ["busybox","ash"]]:
         exercise(shell, scenario, "4.0.0-dev.41")
     for scenario in ["apply", "disabled", "schema2", "mismatched_version", "unverified"]:
         exercise(shell, scenario, "4.0.0-dev.42")
-    exercise(shell, "already_installed", "4.0.0-dev.43")
+        exercise(shell, scenario, "4.0.0-dev.43")
+        exercise(shell, scenario, "4.0.0-dev.44")
+    exercise(shell, "already_installed", "4.0.0-dev.45")

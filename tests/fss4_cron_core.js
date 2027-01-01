@@ -669,9 +669,11 @@ function stripCommentsAndStrings(src) {
 	assert.equal(allSkip.items.every(x => x.status === 'skipped_by_user' && x.passed === false && x.sample === null), true);
 	assert.equal(allSkip.checksLink.hash, '#checks');
 	const navResolved = Nav.resolveRoute(allSkip.checksLink.hash + '?field=' + allSkip.checksLink.params.field + '&return=' + allSkip.checksLink.params.return);
-	assert.equal(navResolved.pageId, 'check-settings');
-	assert.equal(navResolved.params.field, 'ss_basic_status_mode');
-	assert.equal(navResolved.params.return, 'core');
+	assert.equal(navResolved.pageId, 'protection');
+	assert.equal(navResolved.canonicalHash, '#protection');
+	assert.equal(navResolved.params.focus, 'ss_basic_status_mode');
+	assert.equal(allSkip.checksLink.params.field, 'ss_basic_status_mode');
+	assert.equal(allSkip.checksLink.params.return, 'core');
 
 	/* Global TFO vs per-node/HY2 protocol TFO separation & #82 Fss4Drafts staging/cancel isolation */
 	const draftSession = Drafts.createDraftSession({

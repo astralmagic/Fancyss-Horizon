@@ -13,4 +13,4 @@ PROJECT-COMPLETE.md
 CLAUDE.md
 tmp_test_file/
 doc/migration/
-/tests/__pycache__/
+__pycache__/

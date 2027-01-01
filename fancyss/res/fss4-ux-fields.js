@@ -737,27 +737,209 @@
             paint();
             return host;
         };
-        u.state.locateField=function(key,body){
-            var f=fields.filter(function(x){return x.raw===key || (x.alias || []).indexOf(key)>=0;})[0];
-            if (!f) return;
-            // Legacy anchors open the same native editor as the corresponding card.
-            if (f.raw==='ss_basic_enable' && u.state.openPower) return u.focus(u.win.document.querySelector('.ux-status-pill'));
-            if (['ss_basic_mode','ss_basic_shunt_ingress_mode'].indexOf(f.raw)>=0 && u.state.openMode) return u.state.openMode();
-            if (['ssconf_basic_node','shunt_default_target','shunt_default_dialer'].indexOf(f.raw)>=0 && u.state.openExit) return u.state.openExit();
-            if (/^(shunt_rule_|open_new_shunt_rule_editor)/.test(f.raw) && u.state.addRule) return u.state.addRule();
-            if (/^(shunt_custom_|open_shunt_custom_presets_manager)/.test(f.raw) && u.state.editPreset) return u.state.editPreset();
-            if (f.raw==='add_ss_node_conf' && u.state.newNode && String(u.fss().fss_data_schema)==='2') return u.state.newNode();
-            if (f.p==='cron' && u.state.editCron) return u.state.editCron();
-            if (f.p==='core' && u.state.editCore) return u.state.editCore();
-            var control=body.querySelectorAll('[data-ux-field]');
-            for(var j=0;j<control.length;j++) {
-                if (control[j].getAttribute('data-ux-field')===f.raw) {u.focus(control[j]);return;}
+        // Pure DNS field builders shared by the merged DNS page. All outputs are plain strings.
+        var dnsBuilders=(function(){
+            function D() { return u.win.Fss4DnsConfig; }
+            function has(o,k) { return Object.prototype.hasOwnProperty.call(o,k); }
+            function savedText(k) { return String(u.saved(k,'')); }
+            function metaDefault(k) { var m=D().FIELD_META[k]; return m && m.defaultValue!=null ? String(m.defaultValue) : ''; }
+            function valOrBase(values,k) {
+                if (values && has(values,k) && values[k]!=null) return String(values[k]);
+                return savedText(k) || metaDefault(k);
             }
-            if (u.lite && f.full) return u.toast(f.n+' 仅完整包支持。');
-            if (f.p && f.p!==u.route()) return u.go(f.p,{field:f.raw});
-            // Never submit an operation from a historical anchor. If the control
-            // depends on a selection, keep the user on the owning page.
-            u.toast(f.p==='config' ? '请先选择要编辑的节点。' : f.n+' 在当前设置下不可用。');
+            function publicAddr(net,address) {
+                var api=D(), result=api.validateChinaUpstreamAddress(net,address);
+                if (!result.ok || !result.ip || result.normalized!==address) return null;
+                if (result.net==='ipv6') return /^[23][a-f0-9]{3}:/i.test(result.ip) && result.ip.indexOf('.')<0 ? result : null;
+                var oct=result.ip.split('.').map(Number);
+                if (!oct[0] || oct[0]>=224 || oct[0]===10 || oct[0]===127 || (oct[0]===169 && oct[1]===254) ||
+                    (oct[0]===192 && oct[1]===168) || (oct[0]===172 && oct[1]>=16 && oct[1]<=31)) return null;
+                return result;
+            }
+            function dnsmasqOk(text) {
+                return !text || (text.length<=3072 && text.split('\n').length<=32 && text.split('\n').every(function(line){
+                    return /^(domain-needed|bogus-priv|no-negcache|strict-order|(cache-size|min-cache-ttl|max-cache-ttl)=(0|[1-9][0-9]{0,3}))$/.test(line);
+                }));
+            }
+            function cleanDnsmasq(text) { return String(text==null?'':text).replace(/\r\n/g,'\n').replace(/\n+$/,''); }
+            function initialDnsmasq() {
+                var raw=savedText('ss_dnsmasq');
+                if (!raw) return {ok:true,text:''};
+                try {
+                    var dec=D().base64DecodeUtf8Strict(raw);
+                    if (!dec.ok) return {ok:false,text:''};
+                    return {ok:dnsmasqOk(cleanDnsmasq(dec.text)),text:cleanDnsmasq(dec.text)};
+                } catch (e) { return {ok:false,text:''}; }
+            }
+            function chinaDraftValues() {
+                var out={}, drop=['ss_basic_chng','ss_basic_chng_ipv6_drop_direc','ss_basic_chng_ipv6_drop_proxy'];
+                drop.forEach(function(k){ out[k]=valOrBase(null,k); });
+                ['china','trust'].forEach(function(group){
+                    [1,2,3].forEach(function(i){
+                        var p='ss_basic_chng_'+group+'_';
+                        [p+'dns_'+i+'_chk',p+'net_'+i+'_typ'].forEach(function(k){ out[k]=valOrBase(null,k); });
+                        ['udp','tcp','dot'].forEach(function(net){
+                            out[p+net+'_'+i+'_opt']=valOrBase(null,p+net+'_'+i+'_opt');
+                            out[p+net+'_'+i+'_usr']=valOrBase(null,p+net+'_'+i+'_usr');
+                        });
+                    });
+                });
+                return out;
+            }
+            function chinaSlotSpec(values,group,i) {
+                var prefix='ss_basic_chng_'+group+'_', check=prefix+'dns_'+i+'_chk', type=prefix+'net_'+i+'_typ';
+                var net=valOrBase(values,type), option=prefix+net+'_'+i+'_opt', custom=prefix+net+'_'+i+'_usr';
+                var active=valOrBase(values,check)==='1', validNet=['udp','tcp','dot'].indexOf(net)>=0;
+                var keys=[check], address='';
+                if (active) {
+                    keys.push(type);
+                    if (validNet) {
+                        keys.push(option);
+                        if (valOrBase(values,option)==='99') keys.push(custom);
+                        address=valOrBase(values,option)==='99' ? valOrBase(values,custom) : valOrBase(values,option);
+                    }
+                }
+                return {check:check,type:type,net:net,option:option,custom:custom,keys:keys,active:active,
+                    validNet:validNet,address:address,name:(group==='china'?'直连 ':'代理 ')+i};
+            }
+            function chinaLock() {
+                return D().computeIpv6DropProxyLock({enabled:savedText('ss_basic_proxy_ipv6'),
+                    mode:savedText('ss_basic_mode'),outbound:savedText('ss_basic_proxy_ipv6_outbound')});
+            }
+            function strategyConflict(value) {
+                var mode=savedText('ss_basic_mode');
+                return (mode==='1' && value==='2') || ((mode==='2' || mode==='3') && value==='1');
+            }
+            function buildChina(values) {
+                var api=D(), fields={}, names=[], seen=Object.create(null), keys=[];
+                var strategyKey='ss_basic_chng', strategyVal=valOrBase(values,strategyKey);
+                if (strategyConflict(strategyVal)) return {ok:false,error:'解析策略与当前代理模式冲突，请选择智能判断。'};
+                var lock=chinaLock();
+                keys.push(strategyKey,'ss_basic_chng_ipv6_drop_direc');
+                if (!lock.locked) keys.push('ss_basic_chng_ipv6_drop_proxy');
+                var invalid='', endpoints=[], groupSpecs={china:[],trust:[]};
+                ['china','trust'].forEach(function(group){
+                    var enabled=0;
+                    [1,2,3].forEach(function(i){
+                        var s=chinaSlotSpec(values,group,i);
+                        groupSpecs[group].push(s);
+                        keys=keys.concat(s.keys);
+                        if (!s.active) return;
+                        enabled++;
+                        if (!s.validNet || !publicAddr(s.net,s.address)) invalid=s.name+' 地址无效，请填写公网 IP，DoT 需明确引导 IP。';
+                        var ep=s.net+' '+s.address;
+                        if (endpoints.indexOf(ep)>=0) invalid=s.name+' 与其他已启用上游地址重复。';
+                        endpoints.push(ep);
+                        if (group==='trust' && s.net==='udp' && savedText('ss_basic_mode')==='7' && savedText('ss_basic_shunt_unified')==='1' &&
+                            (!/^[1-9][0-9]*$/.test(savedText('ss_basic_shunt_default_node')) || !savedText('ss_basic_shunt_default_node_identity')))
+                            invalid='代理 UDP 中继需要有效的默认分流出口。';
+                    });
+                    if (!enabled) invalid=(group==='china'?'直连组':'代理组')+'需至少启用一个上游。';
+                });
+                if (invalid) return {ok:false,error:invalid};
+                keys.forEach(function(k){
+                    if (seen[k]) return;
+                    seen[k]=true;
+                    var v=valOrBase(values,k);
+                    if (savedText(k)!=='' && savedText(k)===v) return;
+                    if (k==='ss_basic_chng_ipv6_drop_proxy' && lock.locked) return;
+                    fields[k]=v;
+                    names.push(api.FIELD_META[k] ? api.FIELD_META[k].label : k);
+                });
+                return {ok:true,fields:fields,names:names,empty:Object.keys(fields).length===0};
+            }
+            function smartDefaultGroup(group) {
+                var api=D(), parsed=api.parseSmartdnsGroup('',group,api.buildCatalog());
+                return api.encodeSmartdnsGroup(parsed.items || []);
+            }
+            function smartDraftValues() {
+                var out={ss_basic_smrt:valOrBase(null,'ss_basic_smrt')};
+                out.ss_basic_smrt_chn_dns=savedText('ss_basic_smrt_chn_dns') || smartDefaultGroup('chn');
+                out.ss_basic_smrt_gfw_dns=savedText('ss_basic_smrt_gfw_dns') || smartDefaultGroup('gfw');
+                return out;
+            }
+            function buildSmart(values) {
+                var api=D(), base=smartDraftValues(), fields={}, names=[], strategyVal=valOrBase(values,'ss_basic_smrt');
+                if (['1','2','3'].indexOf(strategyVal)<0 || strategyConflict(strategyVal))
+                    return {ok:false,error:'解析策略与当前代理模式冲突，请选择智能判断。'};
+                var keys=['ss_basic_smrt','ss_basic_smrt_chn_dns','ss_basic_smrt_gfw_dns'];
+                keys.forEach(function(k){
+                    var v=values && has(values,k) ? String(values[k]) : base[k];
+                    if (v===base[k] && !(savedText(k)==='' && k==='ss_basic_smrt' && base[k]!=='')) return;
+                    if (k!=='ss_basic_smrt') {
+                        var group=k==='ss_basic_smrt_chn_dns'?'chn':'gfw';
+                        var check=api.parseSmartdnsGroup(v,group,api.buildCatalog());
+                        if (!check.ok || !check.items.length || check.items.length>api.SMARTDNS_GROUP_LIMIT)
+                            fields.__invalid=true;
+                    }
+                    fields[k]=v;
+                    names.push(api.FIELD_META[k] ? api.FIELD_META[k].label : k);
+                });
+                if (fields.__invalid) return {ok:false,error:'解析组上游配置无效，请调整后重试。'};
+                delete fields.__invalid;
+                return {ok:true,fields:fields,names:names,empty:Object.keys(fields).length===0};
+            }
+            function commonDraftValues() {
+                var out={};
+                ['ss_basic_node_ipv4_only','ss_basic_block_resov','ss_basic_dns_serverx','ss_basic_dns_hijack','ss_basic_proxy_newb'].forEach(function(k){
+                    out[k]=valOrBase(null,k)==='1'?'1':'0';
+                });
+                out.ss_dnsmasq_text=initialDnsmasq().text;
+                return out;
+            }
+            function buildCommon(values) {
+                var api=D(), fields={}, names=[];
+                var bits=['ss_basic_node_ipv4_only','ss_basic_block_resov','ss_basic_dns_serverx','ss_basic_dns_hijack','ss_basic_proxy_newb'];
+                bits.forEach(function(k){
+                    var v=values && has(values,k) ? String(values[k]) : (savedText(k)||metaDefault(k));
+                    if (!/^[01]$/.test(v)) return;
+                    var base=savedText(k)?savedText(k):metaDefault(k);
+                    if (savedText(k)!=='' && v===savedText(k)) return;
+                    if (savedText(k)==='' && v===base) return;
+                    fields[k]=v;
+                    names.push(api.FIELD_META[k] ? api.FIELD_META[k].label : k);
+                });
+                var serverx=values && has(values,'ss_basic_dns_serverx') ? String(values.ss_basic_dns_serverx) : valOrBase(null,'ss_basic_dns_serverx');
+                if (serverx!=='1') {
+                    var init=initialDnsmasq();
+                    var text=cleanDnsmasq(values ? values.ss_dnsmasq_text : init.text);
+                    if (init.ok && text!==init.text) {
+                        if (!dnsmasqOk(text)) return {ok:false,error:'dnsmasq 指令或参数超出可保存范围。'};
+                        fields.ss_dnsmasq=api.base64EncodeUtf8(text);
+                        names.push(api.FIELD_META.ss_dnsmasq ? api.FIELD_META.ss_dnsmasq.label : '自定义 dnsmasq');
+                    }
+                }
+                return {ok:true,fields:fields,names:names,empty:Object.keys(fields).length===0};
+            }
+            function canApply(route) {
+                return (route==='china' || route==='smart') && savedText('ss_basic_enable')==='1' &&
+                    (u.win.FSS4_REAL_DNS_TRANSPORT_ENABLED===undefined || u.win.FSS4_REAL_DNS_TRANSPORT_ENABLED===true) &&
+                    savedText('ss_basic_dns_plan')===(route==='china'?'1':'2') &&
+                    savedText('ss_basic_status')!=='0' &&
+                    !(route==='china' && savedText('ss_basic_airport_dns_active')==='1') &&
+                    !(savedText('ss_basic_mode')==='7' && savedText('ss_basic_shunt_unified')==='1' &&
+                        savedText('ss_basic_shunt_default_node')==='DIRECT');
+            }
+            return {
+                publicAddress:publicAddr,dnsmasqValid:dnsmasqOk,initialDnsmasq:initialDnsmasq,
+                chinaDraftValues:chinaDraftValues,chinaSlotSpec:chinaSlotSpec,chinaLock:chinaLock,buildChina:buildChina,
+                smartDraftValues:smartDraftValues,buildSmart:buildSmart,
+                commonDraftValues:commonDraftValues,buildCommon:buildCommon,canApply:canApply
+            };
+        })();
+        u.state.dnsBuilders=dnsBuilders;
+
+        u.state.locateField=function(key,body){
+            try {
+                var root=body && body.querySelectorAll ? body : u.win.document;
+                if (!root || !root.querySelectorAll) return;
+                var list=root.querySelectorAll('[data-ux-field]'), target=null;
+                for (var j=0;j<list.length;j++) {
+                    if (list[j].getAttribute('data-ux-field')===key) { target=list[j]; break; }
+                }
+                if (!target && root.getElementById) target=root.getElementById('ux-'+key);
+                if (target) u.focus(target);
+            } catch (ignore) {}
         };
     });
 })();

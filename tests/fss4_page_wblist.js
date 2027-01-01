@@ -278,7 +278,14 @@ function runPageTests() {
 	fresh.noInnerGuard.enable();
 	fresh.win.Fss4WblistPage.init({});
 	fresh.win.fss4_wblist_sync_from_dbus();
-	assert.equal(fresh.win.Fss4WblistPage.isNavHosted(), true);
+	assert.equal(fresh.win.Fss4WblistPage.isNavHosted(), false, 'classic #fss4-page-wblist host is retired in 13-page nav');
+	assert.ok(fresh.doc.getElementById('fss4-page-ip-lists'), 'canonical #fss4-page-ip-lists container exists');
+	assert.equal(fresh.doc.getElementById('fss4-page-wblist'), null, 'retired classic #fss4-page-wblist container absent');
+	const freshWanRoute = fresh.win.Fss4Nav.resolveRoute('#wan');
+	assert.equal(freshWanRoute.pageId, 'ip-lists');
+	assert.equal(freshWanRoute.canonicalHash, '#lists');
+	fresh.win.Fss4WblistPage.show();
+	assert.equal(fresh.doc.getElementById('fss4-wblist-root').style.display, 'block', 'module falls back to standalone root when classic nav host is absent');
 	const fMgr = fresh.win.Fss4WblistPage.getManager();
 	for (const k of fresh.win.Fss4Wblist.LIST_KEYS) {
 		assert.equal(fMgr.getLists()[k], '', 'empty DBus must open empty list without auto demo fixture: ' + k);
@@ -287,7 +294,7 @@ function runPageTests() {
 	fresh.noInnerGuard.restore();
 	fresh.navCtrl.stop();
 
-	/* 2. Live hydrated #wan inside REAL #fss4-page-wblist with strict no-innerHTML DOM! */
+	/* 2. Live hydrated #wan under 13-page nav (canonical container exists, classic host retired, module root fallback) with strict no-innerHTML DOM! */
 	const box = makeRealAspSandbox({navEnabled: true, hash: '#wan', pkgType: 'lite'});
 	box.noInnerGuard.enable();
 	box.win.Fss4WblistPage.init({
@@ -297,9 +304,17 @@ function runPageTests() {
 		}
 	});
 	box.win.fss4_wblist_sync_from_dbus();
+	box.win.Fss4WblistPage.show();
 
-	const pageSec = box.doc.getElementById('fss4-page-wblist');
-	assert.equal(findAll(pageSec, el => el === box.wbMount).length, 1, '#fss4-wb-wan must mount inside #fss4-page-wblist');
+	const canonicalListsSec = box.doc.getElementById('fss4-page-ip-lists');
+	assert.ok(canonicalListsSec, 'canonical #fss4-page-ip-lists container exists');
+	assert.equal(box.doc.getElementById('fss4-page-wblist'), null, 'retired classic #fss4-page-wblist container absent');
+	assert.equal(box.win.Fss4WblistPage.isNavHosted(), false);
+	const boxWanRoute = box.win.Fss4Nav.resolveRoute('#wan');
+	assert.equal(boxWanRoute.pageId, 'ip-lists');
+	assert.equal(boxWanRoute.canonicalHash, '#lists');
+	const wbRoot = box.doc.getElementById('fss4-wblist-root');
+	assert.equal(findAll(wbRoot, el => el === box.wbMount).length, 1, '#fss4-wb-wan must mount once inside #fss4-wblist-root fallback');
 
 	const mgr = box.win.Fss4WblistPage.getManager();
 	const domText = box.wbMount.textContent;
@@ -392,21 +407,35 @@ function runPageTests() {
 	assert.equal(findAll(box.wbMount, el => String(el.tagName || '').toLowerCase() === 'img').length, 0);
 	findActionBtn(box.wbMount, 'reset-list', 'data-fss4-wb-list', 'ss_wan_white_domain').click();
 
-	/* 6. REAL Fss4Nav.navigateHash jumps to #devices, #dig, and #diag with valid source=wan params! */
+	/* 6. REAL Fss4Nav.navigateHash resolves legacy jump targets (#devices, #dig, #diag) to canonical 13-page routes */
 	box.noInnerGuard.restore(); /* Fss4Nav itself uses innerHTML when rendering other pages */
 	findNavBtn(box.wbMount, 'devices').click();
-	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'net-ingress');
-	assert.ok(box.win.location.hash.includes('#devices?') && box.win.location.hash.includes('source=wan'));
+	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'device-access');
+	const devHashRoute = box.win.Fss4Nav.resolveRoute(box.win.location.hash);
+	assert.equal(devHashRoute.pageId, 'device-access');
+	assert.equal(devHashRoute.canonicalHash, '#devices');
+	assert.equal(devHashRoute.params.source, 'wan');
+	assert.ok(box.win.location.hash.startsWith('#devices?'));
 
 	box.navCtrl.navigateHash('#wan');
+	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'ip-lists', '#wan canonicalizes to ip-lists');
 	findNavBtn(box.wbMount, 'dig').click();
-	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'dns-test');
-	assert.ok(box.win.location.hash.includes('#dig?') && box.win.location.hash.includes('source=wan'));
+	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'diag-path');
+	const digHashRoute = box.win.Fss4Nav.resolveRoute(box.win.location.hash);
+	assert.equal(digHashRoute.pageId, 'diag-path');
+	assert.equal(digHashRoute.canonicalHash, '#diag');
+	assert.equal(digHashRoute.params.tab, 'dns');
+	assert.ok(box.win.location.hash.startsWith('#diag?'));
 
 	box.navCtrl.navigateHash('#wan');
+	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'ip-lists');
 	findNavBtn(box.wbMount, 'diag').click();
 	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'diag-path');
-	assert.ok(box.win.location.hash.includes('#diag?') && box.win.location.hash.includes('source=wan'));
+	const diagHashRoute = box.win.Fss4Nav.resolveRoute(box.win.location.hash);
+	assert.equal(diagHashRoute.pageId, 'diag-path');
+	assert.equal(diagHashRoute.canonicalHash, '#diag');
+	assert.equal(diagHashRoute.params.source, 'wan');
+	assert.ok(box.win.location.hash.startsWith('#diag?'));
 	assert.equal(box.getLegacyWrites(), 0);
 	box.navCtrl.stop();
 

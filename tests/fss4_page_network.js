@@ -27,6 +27,8 @@ const ASP = ASP_BUF.toString('utf8');
 const TXN_SRC = fs.readFileSync(path.join(ROOT, 'fancyss', 'res', 'fss4-txn.js'), 'utf8');
 const REFS_SRC = fs.readFileSync(path.join(ROOT, 'fancyss', 'res', 'fss4-refs.js'), 'utf8');
 const NET_SRC = fs.readFileSync(path.join(ROOT, 'fancyss', 'res', 'fss4-network.js'), 'utf8');
+const NavMod = require(path.join(ROOT, 'fancyss', 'res', 'fss4-nav.js'));
+const NavTest = require('./fss4_nav.js');
 
 // 1. Static ASP & hygiene assertions
 assert.ok(ASP_BUF[0] === 0xef && ASP_BUF[1] === 0xbb && ASP_BUF[2] === 0xbf, 'Module_shadowsocks.asp must preserve UTF-8 BOM');
@@ -192,14 +194,13 @@ function makePageSandbox({pkgType = 'full', hash = '', navEnabled = false, dbSs 
     nRoot.appendChild(nRtc);
 
     if (navEnabled) {
-        const pIng = doc.register('fss4-page-net-ingress', 'section');
-        const pIngCard = doc.createElement('div');
-        pIngCard.className = 'fss4-page-card';
-        pIng.appendChild(pIngCard);
-        const pRtc = doc.register('fss4-page-webrtc', 'section');
-        const pRtcCard = doc.createElement('div');
-        pRtcCard.className = 'fss4-page-card';
-        pRtc.appendChild(pRtcCard);
+        // Canonical Fss4Nav pages only; retired classic pages (net-ingress / webrtc / acl) are never registered.
+        for (const canonicalId of ['fss4-page-device-access', 'fss4-page-network-family']) {
+            const pageEl = doc.register(canonicalId, 'section');
+            const card = doc.createElement('div');
+            card.className = 'fss4-page-card';
+            pageEl.appendChild(card);
+        }
     }
 
     let legacyCalls = 0;
@@ -445,17 +446,24 @@ function runChecks() {
         ss_acl_mode_1: '7',
         ss_acl_port_1: '443',
     };
+    pNav.sandbox.fss4_network_sync_from_dbus();
     pNav.sandbox.history.pushState({}, '', '#devices');
 
-    const ingPage = pNav.doc.getElementById('fss4-page-net-ingress');
-    const rtcPage = pNav.doc.getElementById('fss4-page-webrtc');
-    assert.equal(pNav.sandbox.Fss4NetworkPage.isNavHosted(), true);
-    assert.equal(findAll(ingPage, el => el.getAttribute('id') === 'fss4-net-devices').length, 1);
-    assert.equal(findAll(rtcPage, el => el.getAttribute('id') === 'fss4-net-rtc').length, 1);
-    assert.equal(pNav.doc.getElementById('apply_button').style.display, 'block', 'Fss4Nav mode must NOT hide #apply_button');
-    assert.equal(pNav.doc.getElementById('tablet_0').style.display, 'block', 'Fss4Nav mode must NOT hide #tablet_0');
+    const canonicalDevPage = pNav.doc.getElementById('fss4-page-device-access');
+    const canonicalNetPage = pNav.doc.getElementById('fss4-page-network-family');
+    assert.ok(canonicalDevPage && canonicalNetPage, 'canonical workbench containers must be present');
+    for (const retiredId of ['fss4-page-net-ingress', 'fss4-page-webrtc', 'fss4-page-acl', 'fss4-page-rtc']) {
+        assert.equal(pNav.doc.getElementById(retiredId), null, 'retired classic container must not exist: ' + retiredId);
+    }
+    // Legacy inline isNavHosted() still queries retired classic ids, so it is false on the 13-page IA;
+    // the module renders into its own route containers (#fss4-net-devices / #fss4-net-rtc).
+    assert.equal(pNav.sandbox.Fss4NetworkPage.isNavHosted(), false, 'legacy classic inline host check must be false without retired containers');
+    const ingPage = pNav.doc.getElementById('fss4-net-devices');
+    pNav.sandbox.Fss4NetworkPage.show('#devices');
+    assert.equal(ingPage.style.display, 'block');
+    assert.equal(pNav.doc.getElementById('fss4-network-root').style.display, 'block', 'module root visible when rendering directly');
 
-    // Verify db_acl row arrived via pushState transition, XSS stays literal textContent, and ALL secrets redacted in DOM!
+    // Verify db_acl row arrived via DBus hydration, XSS stays literal textContent, and ALL secrets redacted in both views!
     const navCenter = pNav.sandbox.Fss4NetworkPage.getCenter();
     const navDevVm = navCenter.getViewModel('devices');
     assert.equal(navDevVm.storageSchema, 1, 'live Schema 1 must not be overwritten to Schema 2');
@@ -466,10 +474,16 @@ function runChecks() {
     assert.equal(navDevVm.webrtc.autoFallbackToSystemCount, 0);
     assert.ok(ingPage.textContent.includes('<img src=x onerror=alert(1)>'), 'XSS payload rendered only as literal textContent');
     assert.equal(findAll(ingPage, el => el.tagName === 'img' || el.tagName === 'script').length, 0, 'XSS created DOM element');
+
+    const rtcPage = pNav.doc.getElementById('fss4-net-rtc');
+    pNav.sandbox.Fss4NetworkPage.show('#rtc');
+    assert.equal(rtcPage.style.display, 'block');
+    assert.ok(rtcPage.textContent.length > 0, '#rtc module view must render content directly');
     const combinedDom = ingPage.textContent + rtcPage.textContent;
     for (const sec of [SECRET_PW, SECRET_DEV_NAME, SECRET_NODE_LABEL, SECRET_REMARK]) {
         assert.ok(!combinedDom.includes(sec), 'DOM leaked secret: ' + sec);
     }
+    pNav.sandbox.Fss4NetworkPage.show('#devices');
 
     // Clicking ACL locate & #diag handoff buttons serialize query params onto hash for real Fss4Nav.navigateHash!
     const aclLocateBtn = findAll(ingPage, el => el.tagName === 'button' && el.getAttribute('data-fss4-net-action') === 'locate-acl')[0];
@@ -478,9 +492,19 @@ function runChecks() {
     const aclNavCall = pNav.navCalls[pNav.navCalls.length - 1];
     assert.ok(aclNavCall.hash.startsWith('#acl?'), 'ACL locate must serialize query params onto hash: ' + aclNavCall.hash);
     assert.ok(aclNavCall.hash.includes('field=ss_acl_match_1') && aclNavCall.hash.includes('focus=ss_acl_row_1'), aclNavCall.hash);
-    assert.equal(aclNavCall.resolved.pageId, 'acl');
+    assert.equal(aclNavCall.resolved.pageId, 'device-access');
+    assert.equal(aclNavCall.resolved.canonicalHash, '#devices');
     assert.equal(aclNavCall.resolved.params.field, 'ss_acl_match_1', 'real Fss4Nav.resolveRoute must preserve field param');
-    assert.equal(aclNavCall.resolved.params.focus, 'ss_acl_row_1', 'real Fss4Nav.resolveRoute must preserve focus param');
+    // Legacy #acl mapping folds focus into field (field=ss_acl_match_1 wins), so no separate focus param remains.
+    assert.equal(aclNavCall.resolved.params.focus, undefined);
+
+    const devicesResolved = pNav.sandbox.Fss4Nav.resolveRoute('#devices');
+    assert.equal(devicesResolved.pageId, 'device-access');
+    assert.equal(devicesResolved.canonicalHash, '#devices');
+    const rtcResolved = pNav.sandbox.Fss4Nav.resolveRoute('#rtc');
+    assert.equal(rtcResolved.pageId, 'network-family');
+    assert.equal(rtcResolved.canonicalHash, '#network');
+    assert.equal(rtcResolved.params.focus, 'rtc', '#rtc legacy mapping must preserve focus=rtc');
 
     const handoffBtn = findAll(ingPage, el => el.tagName === 'button' && el.getAttribute('data-fss4-net-action') === 'handoff-diag')[0];
     assert.ok(handoffBtn);
@@ -489,17 +513,23 @@ function runChecks() {
     assert.ok(diagNavCall.hash.startsWith('#diag?'), 'diag handoff must serialize query params onto hash: ' + diagNavCall.hash);
     assert.ok(diagNavCall.hash.includes('device=acl_1') && diagNavCall.hash.includes('family=4') && diagNavCall.hash.includes('source=devices'), diagNavCall.hash);
     assert.equal(diagNavCall.resolved.pageId, 'diag-path');
+    assert.equal(diagNavCall.resolved.canonicalHash, '#diag');
     assert.equal(diagNavCall.resolved.params.source, 'devices');
+    assert.equal(diagNavCall.resolved.params.device, 'acl_1');
+    assert.equal(diagNavCall.resolved.params.family, '4');
 
-    // In-place win.db_acl edit with UNCHANGED key count (mode 7 -> 0) MUST refresh #devices on route transition!
+    // In-place win.db_acl edit with UNCHANGED key count (mode 7 -> 0) MUST refresh #devices on DBus sync + show!
     assert.equal(pNav.sandbox.Fss4NetworkPage.getCenter().getViewModel('devices').devices.find(d => d.id === 'acl_1').ipv4.mode, 7);
     pNav.sandbox.db_acl.ss_acl_mode_1 = '0';
-    pNav.sandbox.history.pushState({}, '', '#devices');
+    pNav.sandbox.fss4_network_sync_from_dbus();
+    pNav.sandbox.Fss4NetworkPage.show('#devices');
     assert.equal(
         pNav.sandbox.Fss4NetworkPage.getCenter().getViewModel('devices').devices.find(d => d.id === 'acl_1').ipv4.mode,
         0,
-        'in-place win.db_acl value change with unchanged key count must trigger refresh on route transition'
+        'in-place win.db_acl value change with unchanged key count must refresh view model on DBus sync'
     );
+    assert.ok(ingPage.textContent.length > 0, '#devices DOM must stay rendered after refresh');
+    assert.equal(JSON.stringify(pNav.sandbox.db_ss), pNav.dbBefore, 'navigation, rendering & DBus hydration must never mutate db_ss');
     assert.equal(pNav.getLegacyCalls(), 0);
 
     // 5. Negative test (Review Fix #1): omitting Fss4Acl MUST fail closed with unknown / DEPENDENCY_MISSING in DOM!
@@ -516,6 +546,21 @@ function runChecks() {
     assert.equal(p.sandbox.Fss4NetworkPage.unmount(), true);
     assert.equal(devEl.childNodes.length, 0);
     assert.equal(p.getLegacyCalls(), 0);
+
+    // 7. Real Fss4Nav controller: 13 canonical page containers only; legacy hashes activate canonical pages.
+    assert.equal(NavMod.PAGES.length, 13, 'Fss4Nav must expose exactly 13 canonical pages');
+    const realNavFix = NavTest.buildFixture({edition: 'full', hash: '#acl?field=ss_acl_match_1&focus=ss_acl_row_1'});
+    realNavFix.win.is_fss4_nav_enabled = () => true;
+    realNavFix.ctrl.start();
+    assert.equal(realNavFix.ctrl.getDiagnostics().activePageId, 'device-access', 'real Fss4Nav starts #acl on canonical device-access');
+    assert.ok(realNavFix.doc.getElementById('fss4-page-device-access'), 'real Fss4Nav creates #fss4-page-device-access');
+    assert.ok(realNavFix.doc.getElementById('fss4-page-network-family'), 'real Fss4Nav creates #fss4-page-network-family');
+    for (const retiredId of ['fss4-page-net-ingress', 'fss4-page-webrtc', 'fss4-page-acl', 'fss4-page-rtc']) {
+        assert.equal(realNavFix.doc.getElementById(retiredId), null, 'real Fss4Nav must NOT create retired classic container: ' + retiredId);
+    }
+    realNavFix.ctrl.navigateHash('#rtc');
+    assert.equal(realNavFix.ctrl.getDiagnostics().activePageId, 'network-family', 'real Fss4Nav routes #rtc to network-family');
+    realNavFix.ctrl.stop();
 }
 
 runChecks();

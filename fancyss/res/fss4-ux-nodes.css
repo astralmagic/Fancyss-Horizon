@@ -57,3 +57,38 @@
 	.ux4 .ux-node-search input {grid-column: 1/-1}
 	.ux4 .ux-node-results.compact .ux-node-card {grid-template-columns: minmax(0,1fr)}
 }
+.ux4 .ux-icon-seg {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border: 1px solid #2a3b4a;
+	border-radius: 9px;
+	background: #141f29;
+}
+.ux4 .ux-icon-seg .icon-tog {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 28px;
+	padding: 0;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: #9fb2c2;
+	cursor: pointer;
+}
+.ux4 .ux-icon-seg .icon-tog:hover {color: #eaf0f4; background: #1d303e}
+.ux4 .ux-icon-seg .icon-tog.on {background: #153b39; color: #64e2c2}
+.ux4 .ux-icon-seg svg {display: block}
+.ux4 .ux-node-grid {grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px}
+.ux4 .ux-node-badges {justify-content: flex-end}
+.ux4 .ux-node-params summary, .ux4 .ux-proto-help summary, .ux4 .ux-sub-more summary {cursor: pointer; padding: 6px 0; color: #c8d6e2}
+.ux4 .ux-profile-card.hl {border-color: #64e2c2}
+.ux4 .ux-profile-busy {color: #fac57e; align-self: center}
+.ux4 .ux-secure-bar {display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid #3a4d5e; border-radius: 8px}
+.ux4 .ux-import-preview {max-height: 320px; overflow: auto}
+@media (max-width:750px) {
+	.ux4 .ux-node-grid {grid-template-columns: minmax(0,1fr)}
+}

@@ -336,7 +336,7 @@
         info = info || {};
         if (!info.supported) return channelFailure('receipt_unavailable', 'dig', 'DNS 探测通道未就绪或未连接，未收到执行回执');
         if (info.threw || info.rejected) return channelFailure('execution_failed', 'dig');
-        if (!info.rawReceived) return channelFailure('receipt_unavailable', 'dig', '未收到 DNS 探测回执（dig 工具未就绪、服务未运行或代次校验未通过）');
+        if (!info.rawReceived) return channelFailure('receipt_unavailable', 'dig', '未收到 DNS 探测回执（查询工具未就绪、服务未运行或代次校验未通过）');
         if (info.expired) return channelFailure('unverifiable_response', 'dig', '采样已过期或设备时钟异常，请重新查询');
         if (info.stale) return channelFailure('unverifiable_response', 'dig', '加载方案或版本已变化，原采样不能代表当前运行');
         if (!info.validSample) return channelFailure('unverifiable_response', 'dig');
