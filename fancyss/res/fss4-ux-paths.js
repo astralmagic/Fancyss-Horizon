@@ -439,11 +439,12 @@
             var op4 = orig ? r.action : 'proxy', op6 = orig ? r.ipv6_mode : 'inherit';
             if (['inherit', 'node', 'reject'].indexOf(op6) < 0) op6 = 'inherit';
             var nodePairs = retargetableNodes(m);
-            var frontOpts = [['NONE', '不使用前置']].concat(nodePairs);
+            var frontOpts = [['', '继承节点前置'], ['NONE', '不使用前置']].concat(nodePairs.filter(function (pair) {
+                return lookup(m, ref(pair[0])).front;
+            }));
             var target4 = orig && op4 === 'proxy' ? readRef(r, 'target_node') : ref('');
-            var dialer4 = orig ? readRef(r, 'dialer_node') : ref('NONE'), target6 = readRef(r, 'ipv6_node'), dialer6 = readRef(r, 'ipv6_dialer_node');
-            var front4Sel = dialer4.id || 'NONE', front6Sel = dialer6.id || 'NONE';
-            if (dialer4.id && !front4Sel) front4Sel = 'NONE';
+            var dialer4 = readRef(r, 'dialer_node'), target6 = readRef(r, 'ipv6_node'), dialer6 = readRef(r, 'ipv6_dialer_node');
+            function pickFront(v) { return !v || v === 'NONE' ? ref(v) : choose(m, v); }
             if (spec.node) {
                 if (spec.family === '6') { op6 = 'node'; chooseTarget(r, m, spec.node, true); target6 = readRef(r, 'ipv6_node'); }
                 else { op4 = 'proxy'; chooseTarget(r, m, spec.node, false); target4 = readRef(r, 'target_node'); }
@@ -453,22 +454,20 @@
 
             function draw(focus) {
                 var candidate = copy(r), proxy = op4 === 'proxy', six = op6 === 'node';
-                var dialer4Obj = front4Sel === 'NONE' ? ref('NONE') : choose(m, front4Sel);
-                var dialer6Obj = front6Sel === 'NONE' ? ref('NONE') : choose(m, front6Sel);
-                var f4 = proxy ? frontValue(m, dialer4Obj) : '', f6 = six ? frontValue(m, dialer6Obj) : '';
+                var f4 = proxy ? frontValue(m, dialer4) : '', f6 = six ? frontValue(m, dialer6) : '';
                 var n4 = proxy ? nodeIdentity(m, target4) : op4 === 'direct' ? 'DIRECT' : 'REJECT';
                 var n6 = six ? nodeIdentity(m, target6) : '';
                 candidate.preset = selected;
                 candidate.action = op4;
                 writeRef(candidate, 'target_node', proxy ? target4 : ref(n4));
-                writeRef(candidate, 'dialer_node', proxy ? dialer4Obj : ref(''));
+                writeRef(candidate, 'dialer_node', proxy ? dialer4 : ref(''));
                 candidate.ipv6_mode = op6;
                 if (six) {
                     writeRef(candidate, 'ipv6_node', target6);
-                    writeRef(candidate, 'ipv6_dialer_node', dialer6Obj);
+                    writeRef(candidate, 'ipv6_dialer_node', dialer6);
                 }
                 var result = path(m, candidate);
-                var error = !selected ? '请选择合集' :
+                var error = !orig && !selected ? '请选择合集' :
                     proxy && (!n4 || f4 === null || typeof f4 === 'undefined') ? '请选择 IPv4 出口节点和前置节点' :
                     six && (!n6 || f6 === null || typeof f6 === 'undefined') ? '请选择 IPv6 出口节点和前置节点' :
                     ['proxy', 'direct', 'reject'].indexOf(op4) < 0 ? '请选择 IPv4 动作' :
@@ -484,7 +483,7 @@
                     };
                 }
                 function submit() {
-                    if (error || !selected) return;
+                    if (error) return;
                     if (!orig && !(u.win.crypto && u.win.crypto.getRandomValues)) return notify('请使用支持安全随机数的浏览器。');
                     var rows = m.rules.slice();
                     if (orig) rows[rows.indexOf(orig)] = candidate;
@@ -514,10 +513,10 @@
                         change('shunt_rule_ipv6_mode', function (v) { op6 = v; }), 'shunt_rule_ipv6_mode')),
                     six ? u.field('IPv6 出口节点', select(nodePairs, target6.id || '',
                         change('shunt_rule_ipv6_node', function (v) { target6 = choose(m, v); }), 'shunt_rule_ipv6_node')) : null,
-                    proxy ? u.field('前置节点', select(frontOpts, front4Sel,
-                        change('shunt_rule_dialer', function (v) { front4Sel = v; }), 'shunt_rule_dialer')) : null,
-                    six ? u.field('IPv6 前置节点', select(frontOpts, front6Sel,
-                        change('shunt_rule_ipv6_dialer', function (v) { front6Sel = v; }), 'shunt_rule_ipv6_dialer')) : null,
+                    proxy ? u.field('前置节点', select(frontOpts, f4 === null ? 'invalid' : dialer4.id,
+                        change('shunt_rule_dialer', function (v) { dialer4 = pickFront(v); }), 'shunt_rule_dialer')) : null,
+                    six ? u.field('IPv6 前置节点', select(frontOpts, f6 === null ? 'invalid' : dialer6.id,
+                        change('shunt_rule_ipv6_dialer', function (v) { dialer6 = pickFront(v); }), 'shunt_rule_ipv6_dialer')) : null,
                     !m.entry6 ? el('div', {class: 'sub'}, 'IPv6 代理未开启，IPv6 设置将在开启后生效。') : null,
                     detail,
                     error ? u.note(error, 'warn') : null);

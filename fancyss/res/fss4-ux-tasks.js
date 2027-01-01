@@ -98,8 +98,8 @@
         state.syncSavedState = syncSavedState;
         state.syncRequired = function(){return blocked;};
         function title(kind){return {workspace:'工作台配置',shunt:'分流出口',policy:'故障策略',dns:'DNS 主方案',reconcile:'保护状态核对'}[kind];}
-        function record(task,result) {
-            history.unshift({id:task.id,title:title(task.kind),result:result,at:Date.now(),pending:false});
+        function record(task,result,status) {
+            history.unshift({id:task.id,title:title(task.kind),result:result,status:status || 'failed',at:Date.now(),pending:false});
             if (history.length>30) history.pop();
         }
         // Never store tokens, configuration, node identifiers or the contents of a plan.
@@ -111,7 +111,7 @@
             } catch (ignore) { /* The original id remains in the current session. */ }
         }
         state.checkTransport=function(next) {
-            if (!anyPending() && needsBridge(next) && (!bridge || (next==='dns' && Date.now()>=grantUntil))) connect();
+            if (!anyPending() && needsBridge(next) && (!client || (next==='dns' && Date.now()>=grantUntil))) connect();
         };
         state.sampleDns=function(host,type) {
             return bridge && probe && probe.ok && probe.hasSessionToken ? bridge.sampleDns(host,type) : null;
@@ -133,12 +133,13 @@
         function unknown(){
             busy=false;
             u.render();
-            u.toast('连接中断，请点击底栏「查询原任务」核对结果。');
+            u.toast('连接中断，请在「任务与恢复」中查询结果。');
         }
-        function finish(task,text) {
+        function finish(task,text,status) {
             if (!pending || task.id!==pending.id) return;
             busy=false;
-            record(task,text);remember(null);
+            record(task,text,status);remember(null);
+            if (task.onFailure && (status==='restored' || status==='unverified')) task.onFailure(status);
             u.render();u.toast(text);
         }
         function needsReconcile(task,d) {
@@ -181,7 +182,7 @@
                     // is a new intent relative to the just-saved version.
                     if (newer!==task.target) u.set(dns,newer,{base:value,label:'DNS 主方案',page:'dns',describe:dnsName});
                 }
-                finish(task,r.state==='loaded'?'DNS 已加载并通过运行核对':'主方案已保存，尚未加载');
+                finish(task,r.state==='loaded'?'DNS 已加载并通过运行核对':'主方案已保存，尚未加载',r.state);
             } else if (queried && needsReconcile(task,r.receipt)) {
                 return offerReconcile(task);
             } else if (r.state==='protected' || r.state==='failed' || r.state==='old_running' ||
@@ -213,7 +214,7 @@
                 if (!d || d.requestId!==task.id || !/^(failed|protected|saved_only|loaded|old_running)$/.test(d.state)) return unknown();
                 // A historical receipt alone cannot prove which version is loaded now.
                 blocked=true;
-                finish(task, d.state==='failed' || d.state==='protected'?'任务失败或受保护，请同步配置后再处理':'已收到终态回执，请同步最新配置');
+                finish(task, d.state==='failed' || d.state==='protected'?'任务失败或受保护，请同步配置后再处理':'已收到终态回执，请同步最新配置',d.state);
             },unknown);
         };
         function plan(op,loadOnly) {
@@ -388,7 +389,7 @@
                 if (!pending || pending.id!==task.id) return;
                 appliedPending={change:task.change,hash:result.savedHash};
                 blocked=true;
-                finish(task,'设备已应用，请点击顶部「同步最新配置」。');
+                finish(task,'设备已应用，请点击顶部「同步最新配置」。','unverified');
             }
             if (!task.change || !win.$ || !win.$.ajax || !result.savedHash) return stale();
             win.$.ajax({type:'GET', url:'/_api/ss', dataType:'json', cache:false, timeout:8000,
@@ -396,7 +397,7 @@
                     var raw=data && data.result && data.result[0] && data.result[0].ss_basic_shunt_rules;
                     if (!pending || pending.id!==task.id) return;
                     if (!settleApplied(task.change,result.savedHash,raw)) return stale();
-                    finish(task,'分流已应用');
+                    finish(task,'分流已应用','applied');
                     if (state.observeRoute) state.observeRoute(u.route());
                     if (bridge || dnsEnabled) connect();
                 },error:function() {
@@ -410,7 +411,7 @@
         function routeResult(task,r) {
             if (!r || r.requestId!==task.id || !pending || task.id!==pending.id) return unknown();
             if (r.state==='applied') return readApplied(task,r,0);
-            if (r.state==='restored') return finish(task,'应用失败，已自动恢复原出口。');
+            if (r.state==='restored') return finish(task,'应用失败，已自动恢复原出口。','restored');
             if (r.state==='protected') {
                 blocked=true;
                 return finish(task,'恢复未核实，已开启写入保护。请检查服务和规则。');
@@ -525,12 +526,12 @@
             }
             if (r.state==='restored') {
                 blocked=true;
-                return finish(task,'操作失败，已恢复原配置，请重新同步。');
+                return finish(task,'操作失败，已恢复原配置，请重新同步。','restored');
             }
             if ((r.state!=='saved' && r.state!=='applied') || !/^[a-f0-9]{64}$/.test(r.savedHash)) return unknown();
             function stale(){
                 if (task!==pending) return;
-                blocked=true;finish(task,'设备已返回结果，配置核对不一致，请同步后核对。');
+                blocked=true;finish(task,'设备已返回结果，配置核对不一致，请同步后核对。','unverified');
             }
             if (!win.$ || !win.$.ajax) return stale();
             function verify(ss,fss){
@@ -560,10 +561,11 @@
                 if (state.invalidateTransport) state.invalidateTransport();
                 else probe=client=null;
                 if (r.action==='device' && state.ensureAcl) state.ensureAcl(true);
-                if (task.onSuccess) task.onSuccess(r);
-                finish(task,r.state==='saved'?'已保存':'已生效');
+                finish(task,r.state==='saved'?'已保存':'已生效',r.state);
                 if (state.observeRoute) state.observeRoute(u.route());
-                if (bridge) connect(); else state.checkTransport(u.route());
+                // A chained save must start after the new session is ready.
+                var refresh = needsBridge(u.route()) ? connect() : null;
+                if (task.onSuccess) Promise.resolve(refresh).then(function(){task.onSuccess(r);});
             }
             u.readSnapshot(win,function(ss,fss){
                 if (task!==pending) return;
@@ -586,31 +588,36 @@
         };
         state.taskAttention=function(){ return !!(uxDnsGuardActive() || anyBusy() || anyPending() || anyBlocked() || (probe && probe.guardState==='active')); };
         state.nativeAction=function(spec) {
-            if (state.maintenancePending && state.maintenancePending()) return u.toast('请先核对维护任务。');
+            function unavailable(message) {
+                if (spec.onFailure) spec.onFailure('UNAVAILABLE');
+                return u.toast(message);
+            }
+            if (state.maintenancePending && state.maintenancePending()) return unavailable('请先核对维护任务。');
             var params=spec.params || {}, fields=params.fields || {};
             var sensitive=spec.action==='batchNodes' || spec.action==='profile' && (params.sslinks || fields.url || fields.ua_custom) ||
                 spec.action==='localNode' && (!params.before || Object.keys(fields).some(state.nodeFieldSensitive));
-            if (sensitive && !state.profileTransportSecure()) return u.toast('修改密码或订阅需要先建立安全连接。');
+            if (sensitive && !state.profileTransportSecure()) return unavailable('修改密码或订阅需要先建立安全连接。');
             var hasGuard = uxDnsGuardActive(), hasBusy = anyBusy(), hasBlocked = anyBlocked(), hasPending = anyPending();
             if (hasGuard || hasBusy || hasBlocked || hasPending) {
-                return u.modal('操作暂不可用',u.note(hasGuard?'写入保护已开启，请先核对保护状态。':hasPending?'请先查询上次操作结果。':hasBlocked?'请先同步配置。':'正在处理其他任务。'),
+                if (spec.onFailure) spec.onFailure('BUSY');
+                return u.pushModal('操作暂不可用',u.note(hasGuard?'写入保护已开启，请先核对保护状态。':hasPending?'请先查询上次操作结果。':hasBlocked?'请先同步配置。':'正在处理其他任务。'),
                     [u.cancel(),hasGuard?u.btn('核对保护状态',function(){u.close(); if (state.openUxProtection) state.openUxProtection(); else if (state.openTasksModal) state.openTasksModal();},'primary'):
                         hasPending?u.btn('查询上次结果',function(){u.close();state.queryOriginal();}):
                         hasBlocked?u.btn('同步配置',function(){u.close();state.syncSavedState();}):null]);
             }
             if (!win.crypto || !win.crypto.getRandomValues || !win.Fss4Transport || !win.Fss4Dualstack)
-                return u.toast('当前浏览器无法建立安全的提交会话。');
+                return unavailable('当前浏览器无法建立安全的提交会话。');
             function currentProjection(){
                 if (spec.action==='manualFailover' && (!spec.canSwitch || !spec.canSwitch())) return null;
                 return projection(spec.action,spec.action==='profile'?(spec.profileKv||{}):u.db(),u.fss(),spec.params && spec.params.id);
             }
             var base=currentProjection();
-            if (!base) return u.toast('此操作不可用。');
+            if (!base) return unavailable('此操作不可用。');
             var c=routeClient(), cancelled=false, sent=false;
-            var flowStacked = spec.confirm !== false && typeof u.modalDepth === 'function' && u.modalDepth() > 0;
+            var editor = u.currentModal(), flowStacked = !!editor;
             var flowOnStack = false;
-            var task={id:requestId('UX'),kind:'workspace',at:Date.now(),action:spec.action,onSuccess:function(r){
-                if (flowStacked) { flowStacked=false; u.close(); }
+            var task={id:requestId('UX'),kind:'workspace',at:Date.now(),action:spec.action,onFailure:spec.onFailure,onSuccess:function(r){
+                if (editor && editor===u.currentModal()) u.close();
                 if (spec.onSuccess) spec.onSuccess(r);
             }};
             var data={requestId:task.id,schema:schema(),action:spec.action,base:base,params:JSON.parse(JSON.stringify(spec.params))};
@@ -660,7 +667,7 @@
             return c.nativeAction('preview',data).then(function(r){
                 if (cancelled) return;
                 if (!r || r.state!=='ready' || r.writes!==0 || r.requestId!==task.id || r.action!==task.action) return fail(r && r.error);
-                if (spec.confirm === false) { c.close();return confirm(); }
+                if (spec.confirm === false) return confirm();
                 var details=spec.details;
                 if (spec.previewDetails) {
                     try {details=spec.previewDetails(r);} catch(ignore){return fail('INVALID_REQUEST');}
@@ -733,7 +740,7 @@
             var groups={};
             Object.keys(fields).forEach(function(k){
                 var prefix=k.indexOf('fss_node_')===0 ? 'fss_node_failover_' :
-                    k.indexOf('fss_')===0 ? 'fss_failover_node_identity' : 'ss_failover_';
+                    k.indexOf('fss_')===0 ? 'fss_failover_node_identity' : k==='ss_basic_interval' ? k : 'ss_failover_';
                 (groups[prefix] || (groups[prefix]=[])).push(k);
             });
             return Promise.all(Object.keys(groups).map(function(prefix){
@@ -797,32 +804,42 @@
                         if (!same || !state.canSavePolicy() || JSON.stringify(edits)!==JSON.stringify(submitted())) {
                             u.render(); return u.toast('保存基线已变化，请同步配置后再试。');
                         }
-                        return submit();
+                        return submitPolicy(data,edits);
                     });
                 },'primary')]);
-            function submit(){
-                var task={id:requestId('FO'),kind:'policy',at:Date.now()};
-                busy=true;remember(task);
-                data.requestId=task.id;
-                return bridge.saveFailover(data,{requestId:task.id}).then(function(r){
-                    if (!r || r.requestId!==task.id) return unknown();
-                    if (r.ok && r.readbackVerified) {
-                        // Read intent against the old baseline, including an undo while saving.
-                        var intent=edits.map(function(it){return u.get(it.key,it.base);});
-                        Object.keys(data.fields).forEach(function(k){
-                            var db=k.indexOf('fss_')===0 ? u.fss() : u.db();
-                            db[k]=data.fields[k];
-                        });
-                        edits.forEach(function(it,i){
-                            u.revert(it.key);
-                            u.set(it.key,intent[i],Object.assign({},it,{base:it.value}));
-                        });
-                        finish(task,'故障策略已保存');
-                    } else if (r.writes===0) finish(task,'保存未完成，请核对策略');
-                    else unknown();
-                },unknown);
-            }
         };
+        state.savePolicy=function(data) {
+            if (!state.canSavePolicy()) return Promise.resolve(u.toast('请先核对连接及未完成的任务。'));
+            busy=true;
+            return samePolicyBase(data.fields).then(function(same){
+                busy=false;
+                if (!same || !state.canSavePolicy()) return u.toast('设备设置已变化，请核对后再保存。');
+                return submitPolicy(data,[]);
+            });
+        };
+        function submitPolicy(data,edits) {
+            var task={id:requestId('FO'),kind:'policy',at:Date.now()};
+            busy=true;remember(task);
+            data.requestId=task.id;
+            return bridge.saveFailover(data,{requestId:task.id}).then(function(r){
+                if (!r || r.requestId!==task.id) return unknown();
+                if (r.ok && r.readbackVerified) {
+                    // Read intent against the old baseline, including an undo while saving.
+                    var intent=edits.map(function(it){return u.get(it.key,it.base);});
+                    Object.keys(data.fields).forEach(function(k){
+                        var db=k.indexOf('fss_')===0 ? u.fss() : u.db();
+                        db[k]=data.fields[k];
+                    });
+                    edits.forEach(function(it,i){
+                        u.revert(it.key);
+                        u.set(it.key,intent[i],Object.assign({},it,{base:it.value}));
+                    });
+                    finish(task,'故障策略已保存','saved');
+                    return true;
+                } else if (r.writes===0) finish(task,'保存未完成，请核对策略');
+                else unknown();
+            },unknown);
+        }
         function openReconcile(original) {
             u.modal('核对并解除保护',u.note('将核对任务、配置与实时 DNS，全部通过后解除保护。不会重发原任务。','warn'),
                 [u.cancel(),u.btn('确认核对',function(){
@@ -836,11 +853,11 @@
                                 (!original || (Array.isArray(r.clearedTasks) && r.clearedTasks.indexOf(original.id)>=0))) {
                             if (original) {
                                 blocked=true;
-                                record(task,'保护状态已核对');
-                                finish(original,'保护已解除，请同步最新配置');
+                                record(task,'保护状态已核对','reconciled');
+                                finish(original,'保护已解除，请同步最新配置','reconciled');
                                 return connect();
                             } else {
-                                finish(task,'已解除保护，正在刷新状态'); connect();
+                                finish(task,'已解除保护，正在刷新状态','reconciled'); connect();
                             }
                         } else if (!original && r && r.writes===0) finish(task,'未解除保护');
                         else unknown();

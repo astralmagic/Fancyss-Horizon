@@ -78,7 +78,7 @@ function open(route='nodes', schema=2, lite=false, second=standby, setup) {
     }
     return {win,u,doc,scheduler,requests,nativeCalls,exitCalls,speedCalls,label,button,click,set,checkPrivate,checkCleanCopy,ss,fss};
 }
-function dialogTitle(doc) { const list = Array.from(doc.querySelectorAll('#ux-dialog-title')); return list.length ? list[list.length-1].textContent : ''; }
+function dialogTitle(doc) { const list = Array.from(doc.querySelectorAll('.ux-dialog h2')); return list.length ? list[list.length-1].textContent : ''; }
 function buttonByText(doc,text,root) { return Array.from((root || doc).querySelectorAll('button')).find(b=>b.textContent===text); }
 function setInput(doc,id,value,type='input') {
     const n = doc.getElementById(id); assert.ok(n,'field '+id); n.value = value;
@@ -86,6 +86,15 @@ function setInput(doc,id,value,type='input') {
 }
 
 async function main() {
+    {
+        const {doc, u} = open('nodes?q=SS-08');
+        assert.match(doc.body.textContent, /命中 1\/2/);
+        assert.ok(doc.getElementById('ux-node-8'));
+        assert.ok(!doc.getElementById('ux-node-2'));
+        u.go('config',{nodeId:'8'});
+        assert.equal(dialogTitle(doc),'节点详情');
+        assert.equal(nav.resolveRoute('#diag?target=example.org').params.q,'example.org');
+    }
     assert.equal(nav.PAGES.length,13);
     assert.equal(nav.PAGE_BY_HASH.nodes.title,'节点库');
     assert.equal(nav.PAGE_BY_HASH.subscriptions.title,'订阅与导入');

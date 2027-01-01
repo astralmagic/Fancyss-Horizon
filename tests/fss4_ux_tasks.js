@@ -72,7 +72,43 @@ function fixture(name,enabled,settings={}) {
     }
     return {u,win,doc,click,button,pickPlan,savePage,env,storage};
 }
+async function directSave() {
+    const {fixture:workspace}=require('./fss4_retarget');
+    const {env,opts}=workspace('ux-direct-editor');
+    const {win,doc}=createMiniWindow({hash:'#home'});
+    Object.assign(win,{
+        db_ss:env.readDbus(), db_fss:env.readDbus(),
+        Fss4Nav:require('../fancyss/res/fss4-nav'), Fss4Dualstack:require('../fancyss/res/fss4-dualstack'),
+        Fss4Transport:require('../fancyss/res/fss4-transport'), FSS4_REAL_DNS_TRANSPORT_OPTS:opts,
+        requestAnimationFrame(fn){fn();}, scrollTo(){}, crypto:require('node:crypto').webcrypto
+    });
+    doc.contains=n=>doc.body.contains(n);
+    const mount=doc.createElement('div');doc.body.appendChild(mount);
+    const u=UX.create(win,mount);
+    win.$={ajax(){}};
+    u.readSnapshot=(w,ok)=>ok(env.readDbus(),env.readDbus());
+    u.modal('显示偏好',u.note('编辑中'),[u.cancel()]);
+    const editor=u.currentModal();
+    let saved=0,failed=0;
+    const spec={action:'preferences',confirm:false,
+        params:{row:'16',node_cards:'1',qrcode:'0',tablet:'1',noserver:'1',dragable:'0'},
+        onSuccess(){saved++;},onFailure(){failed++;}};
+    await u.state.nativeAction({...spec,params:{...spec.params,ss_basic_enable:'0'}});
+    assert.equal(failed,1);
+    assert.equal(env.dbusSets().length,0);
+    assert.equal(u.modalDepth(),2);
+    u.close();
+    assert.equal(u.currentModal()===editor,true,'preview failure preserves the editor');
+    await u.state.nativeAction(spec);
+    assert.deepEqual(env.wsCalls.map(w=>w.header),['fss4_rpc workspace.preview','fss4_rpc workspace.preview','fss4_rpc workspace.confirm']);
+    assert.equal(env.readDbus().ss_basic_row,'16');
+    assert.equal(saved,1);
+    assert.equal(u.modalDepth(),0);
+    assert.equal(u.state.receipts()[0].status,'saved');
+}
+
 async function run(){
+    await directSave();
     {
         const {u,env,pickPlan,button,doc}=fixture('ux_disabled',false);
         pickPlan('2');

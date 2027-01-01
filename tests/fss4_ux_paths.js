@@ -303,6 +303,7 @@ function assertAclLine(mount, expected) {
     assert.equal(spec.params.id, 'net');
     assert.equal(spec.params.ipv4.target.id, '5');
     assert.equal(spec.params.ipv6.mode, 'node');
+    assert.equal(spec.params.ipv4.front, '', 'changing landing preserves inherited front');
     assert.equal(spec.params.ipv6.target.id, '6');
     assert.equal(spec.params.preset, undefined, 'edit omits preset per backend schema');
     assert.equal(u.items().length, 0, 'no session paths drafts created');
@@ -310,6 +311,26 @@ function assertAclLine(mount, expected) {
     assert.equal(footer().hidden, true);
 }
 
+{
+    const c = setup({rules:[{...defaults[0], source:'custom', preset:'', custom_b64:S.base64EncodeUtf8('example.org')}]});
+    c.byText('编辑', c.mount).click();
+    c.set('shunt_rule_target', '5');
+    c.set('shunt_rule_dialer', 'NONE');
+    assert.doesNotMatch(c.topModalText(), /请选择合集/);
+    const sent = [];
+    c.u.state.nativeAction = spec => sent.push(spec.params);
+    c.byText('保存并生效', c.masks()[0]).click();
+    assert.equal(sent[0].ipv4.front,'NONE');
+    assert.equal(sent[0].preset, undefined);
+}
+{
+    const c = setup({rules:[{...defaults[0], dialer_node_id:'3', dialer_node_identity:'original-identity'}]});
+    c.byText('编辑', c.mount).click();
+    c.set('shunt_rule_target','5');
+    assert.equal(c.byText('保存并生效', c.masks()[0]).disabled,true, 'reused front number cannot silently rebind');
+    c.set('shunt_rule_dialer','3');
+    assert.equal(c.byText('保存并生效', c.masks()[0]).disabled,false);
+}
 // 8. Stopped / non-shunt rule save uses label 保存 and confirm:false.
 {
     const {u, mount, byText, set} = setup({overrides: {ss_basic_enable: '0'}});

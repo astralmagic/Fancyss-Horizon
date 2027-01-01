@@ -333,7 +333,7 @@
 		}
 		function rowTitle(r) { return r && r.name ? r.name : '设备 ' + (r ? r.index : ''); }
 
-		function deviceEditor(vm, item) {
+		function deviceEditor(vm, item, focusMatch) {
 			devicesError = '';
 			var row = item, raw = row && row.raw || {}, eff = row && row.effective;
 			var modeOptions = [['0', '直连（不走代理）'], ['7', '按当前模式代理', String(vm.mainMode) !== '7'],
@@ -406,7 +406,7 @@
 				aclChange(vm, {op:item ? 'edit' : 'add', index:index, row:r}, item ? '保存设备设置' : '添加设备', {
 					onError:showErr,
 					onSuccess:function () { devicesError = ''; u.render(); }
-				}) && !running() && u.close();
+				});
 			}
 			u.modal(title, u.stack(errNode, block(
 				pick ? line('在线设备', '', pick) : null,
@@ -418,6 +418,7 @@
 				line('代理端口', 'all 或逗号分隔端口', port),
 				line('代理 UDP', '', udp),
 				line('QUIC', '', quic))), [u.cancel(), u.btn(item ? '保存' : '添加', submit, 'primary')]);
+			if (focusMatch) match.focus();
 		}
 
 		var devicesError = '', devicesHlDevice = '', devicesHlField = '';
@@ -451,6 +452,7 @@
 			}
 			var wantDevice = devicesHlDevice, fieldParam = devicesHlField;
 			devicesHlDevice = ''; devicesHlField = '';
+			if (fieldParam === 'acl_match') deviceEditor(vm, null, true);
 			var fs = u.formState('devices', function () { return devicesDefaultsFrom(preview() || vm); });
 			var d = fs.get(), def = d.def;
 			var allowZero = def.mode === '0' || vm.rows.length > 0 || vm.defaultRow.raw.normalizedMode === '0' || vm.defaultRow.raw.mode === '0';
@@ -1066,7 +1068,6 @@
 					e('span', {class:'sub'}, ' · 当前方案：' + planName(savedPlan))
 				] : [e('span', {class:'sub'}, '当前方案：' + planName(savedPlan))];
 			statusKids.push(e('span', {class:'sub ux-net-runtime-status'}, ev.dnsPlan ? ' · 运行方案：' + planName(String(ev.dnsPlan)) : ' · 运行状态待核实'));
-			statusKids.push(e('span', {class:'sub ux-net-runtime-status'}, ev.dnsPlan ? ' · 运行方案：' + planName(String(ev.dnsPlan)) : ' · 运行状态待核实'));
 			var planCard = e('div', {class:'box ux-net-card'},
 				e('div', {class:'row'}, e('div', {}, e('h3', {class:'ux-net-sec-title'}, 'DNS 主方案'), e('div', {class:'ux-net-plan-status'}, statusKids)), segGroup),
 				!canWritePlan ? u.stack(u.note('当前连接暂不能修改 DNS', 'warn'), u.btn('重新检查', recheckDnsTransport, 'ghost sm')) : null);
@@ -1120,10 +1121,7 @@
 				var mNeed = cmDirty && !mBuild.empty, cNeed = cDirty && !cBuild.empty, sNeed = sDirty && !sBuild.empty;
 				var targetPlan = cur.plan;
 				dnsError = '';
-				if (planDirty && !mNeed && !cNeed && !sNeed) {
-					u.dnsApplyDraft(targetPlan, {onSaved:function () { fs.clear(); dnsError = ''; u.render(); }});
-					return;
-				}
+				if (planDirty && !mNeed && !cNeed && !sNeed) return u.dnsApplyDraft(targetPlan);
 				var steps = [];
 				function upSpec(route, fields, applyFlag, names, title) {
 					var params = {route:route, fields:fields};
@@ -1145,12 +1143,10 @@
 				u.render();
 				runNativeSteps(steps, function (ok) {
 					dnsSaving = false;
-					if (ok) {
-						fs.clear();
-						dnsError = '';
-						u.render();
-						if (planDirty) u.dnsApplyDraft(targetPlan);
-					} else u.render();
+					// Keep the plan until its own receipt updates the form baseline.
+					if (ok && !planDirty) fs.clear();
+					u.render();
+					if (ok && planDirty) u.dnsApplyDraft(targetPlan);
 				});
 			}
 			var focusKey = fieldParam || focusParam;

@@ -1092,6 +1092,7 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
             pkg_audit = audit["perPkg"][pkg]
             self.assertEqual(pkg_audit["stranded"], [], f"stranded route/unnameable button entries in {pkg}")
             self.assertEqual(pkg_audit["dupActiveIds"], [], f"duplicate element IDs in rendered workspace in {pkg}")
+            self.assertTrue(pkg_audit["hasAllNonPersistedDelta"], f"{pkg} missing expected 7 non-persisted controls")
 
         # Legacy #config entry with field param must resolve to canonical #nodes while preserving field.
         for fid in ("ss_basic_xray_network_security", "ss_basic_port"):
@@ -1099,7 +1100,6 @@ class Fss4AcceptanceBaselineTests(unittest.TestCase):
             self.assertFalse(mapped["unknown"], f"#config?field={fid} resolved as unknown")
             self.assertEqual(mapped["canonicalHash"], "#nodes", f"#config?field={fid} canonical target")
             self.assertEqual(mapped["field"], fid, f"#config?field={fid} did not preserve field param")
-            self.assertTrue(pkg_audit["hasAllNonPersistedDelta"], f"{pkg} missing expected 7 non-persisted controls")
 
         # hnd_full == hnd_v8_full and hnd_lite == hnd_v8_lite in ASP control sets
         self.assertEqual(audit["perPkg"]["hnd_full"], audit["perPkg"]["hnd_v8_full"])

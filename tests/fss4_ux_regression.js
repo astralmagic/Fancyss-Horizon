@@ -355,12 +355,13 @@ test('16 stale or unreadable policy values abort before dispatch',async()=>{
   }
 });
 test('17 schema 1 backup is never guessed from a reused locator',async()=>{
-  for(const [id,expected] of [['2',''],['','']]){
+  for(const [id,expected] of [['2','invalid'],['','']]){
     const {doc,win,calls}=fixture('fail',{simulateBoot:{ss_basic_mode:'7',ssconf_basic_node:'1',
       ssconf_basic_name_1:'One',ssconf_basic__identity_1:'one',ssconf_basic_type_1:'4',
       ssconf_basic_name_2:'Two',ssconf_basic__identity_2:'new',ssconf_basic_type_2:'4',
       fss_data_schema:'1',ss_failover_s4_3:id,ss_failover_s4_2:'1',fss_failover_node_identity:'local:old'}});
     await next();assert.equal(doc.getElementById('ux-ss_failover_s4_3').value,expected);
+    if (id) assert.match(doc.getElementById('ux-ss_failover_s4_3').textContent,/原备用需重新核对/);
     assert.equal(win.db_ss.ss_failover_s4_3,id,'saved backup locator is never rewritten by display');
     assert.equal(calls.includes('/_api/fss_failover_node_identity'),!!id);
   }

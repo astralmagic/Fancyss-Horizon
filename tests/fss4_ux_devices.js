@@ -307,4 +307,11 @@ for (const schema of [1, 2]) {
     assert.doesNotThrow(() => t.u.state.familyPage('rtc'));
 }
 
+{
+    const ctx = open('devices?field=acl_match', tv);
+    ctx.win.read.finish(tv);
+    const field = ctx.doc.getElementById('ux-acl_match');
+    assert.ok(field && ctx.doc.querySelector('.ux-dialog').contains(field));
+    assert.equal(ctx.doc.activeElement === field, true);
+}
 console.log('PASS canonical devices ACL editor, direct default card and modals on schemas 1 and 2');

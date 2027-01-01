@@ -458,9 +458,18 @@ build_shunt_dns_filter() {
 	if [ -z "${FSS_DNS_FILTER_GO:-}" ]; then
 		FSS_DNS_FILTER_GO="$("${CURR_PATH}/scripts/ensure_local_go.sh")" || return 1
 	fi
-	GO111MODULE=off CGO_ENABLED=0 GOOS=linux GOARCH="${go_arch}" GOARM="${go_arm}" GOTOOLCHAIN=local \
-		"${FSS_DNS_FILTER_GO}" -C "${CURR_PATH}" build -trimpath -ldflags '-s -w' \
-		-o "${CURR_PATH}/shadowsocks/bin/fss-dns-filter" ./tool/fss-dns-filter
+	GO111MODULE=on CGO_ENABLED=0 GOOS=linux GOARCH="${go_arch}" GOARM="${go_arm}" GOTOOLCHAIN=local \
+		"${FSS_DNS_FILTER_GO}" -C "${CURR_PATH}/tool/fss-dns-filter" build -mod=readonly -trimpath -ldflags '-s -w' \
+		-o "${CURR_PATH}/shadowsocks/bin/fss-dns-filter" . || return 1
+	# Build the HND text helpers from source, never copy legacy HND executables.
+	if [ "$platform" = hnd ]; then
+		local util
+		for util in isutf8 sponge; do
+			GO111MODULE=off CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 GOTOOLCHAIN=local \
+				"${FSS_DNS_FILTER_GO}" -C "${CURR_PATH}" build -trimpath -ldflags '-s -w' \
+				-o "${CURR_PATH}/shadowsocks/bin/$util" "./tool/fss-text/$util" || return 1
+		done
+	fi
 }
 
 gen_folder(){

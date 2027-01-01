@@ -52,6 +52,12 @@ function open() {
         finish(){task={...task,state:'done',completed:task.total,results:task.results.map(r=>({...r,status:'ok',ms:27}))};}};
 }
 (async ()=>{
+    {
+        const x=open();
+        x.u.go('speed',{node:'8'});
+        assert.equal(x.doc.querySelector('[aria-label="选择 Seoul"]').checked,true);
+        assert.ok(!x.doc.querySelector('[aria-label="选择 Tokyo"]').checked);
+    }
     const p=open();await flush();
     let schedule;
     p.u.state.nativeAction=spec=>{schedule=spec;};

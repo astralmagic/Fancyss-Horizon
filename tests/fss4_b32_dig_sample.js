@@ -27,10 +27,11 @@ if (process.platform==='linux') {
         const runtimeEvidence={...epoch,source:'real_dns_executor',kind:'fss4-real-dns-runtime',schema:1,dnsPlan:'2',
             verified:true,udpVerified:true,tcpVerified:true,queryVerified:true,udp:'verified',tcp:'verified',query:'verified',lastRequestId:'R'};
         const state={...epoch,epoch,serviceEnabled:true,externalDrift:false,guardState:'unchanged',loadedDns:'2',runtimeEvidence};
-        function run(answer,{group='cdn',type='A',code=0,drift=0,live=state,trace=''}={}) {
+        function run(answer,{group='cdn',type='A',code=0,drift=0,live=state,trace='',legacy=false}={}) {
             fs.writeFileSync(root+'/state',JSON.stringify(live));
             const out=execFileSync('sh',['-c',[
                 '. "$1"','fss4_rt_root() { echo "$FSS4_BR_WORK"; }',
+                legacy ? 'timeout() { if [ "$1" = --help ]; then echo "Usage: timeout [-t SECS] [-s SIG] PROG ARGS" >&2; return 1; fi; [ "$1" = -t ] && [ "$2" = 4 ] || return 127; shift 2; "$@"; }' : '',
                 'fss4_br_read_live_state() { cat "$FSS4_BR_WORK/state" > "$1"; }','fss4_dig_sample "$2" "$3"'
             ].join('\n'),'dig',script,group,type],{encoding:'utf8',env:{...process.env,FSS4_BR_WORK:root,FSS4_BR_JQ:'jq',
                 EXPECT:L.sampleName(group)+'. '+type,TRACE:trace,ANSWER:answer,CODE:String(code),DRIFT:String(drift)}});
@@ -42,6 +43,7 @@ if (process.platform==='linux') {
         const good=';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra;\nwww.qq.com. 30 IN A 192.0.2.1\n;; Query time: 3 msec';
         const start='27 127.0.0.1/5050 query[A] www.qq.com from 127.0.0.1\n';
         const sent='27 127.0.0.1/5050 forwarded www.qq.com to 127.0.0.1#7913\n';
+        assert.equal(run(good,{legacy:true}).result,'ok');
         assert.equal(run(good,{trace:start+sent}).upstream,'loopback');
         assert.equal(run(good,{trace:start+sent+sent}).upstream,null);
         assert.equal(run(good,{trace:start+sent.replace('5050','5051')}).upstream,null);
@@ -76,6 +78,25 @@ if (process.platform==='linux') {
         assert.equal(run('error',{code:1}).result,'failed');
         for (const blocked of [{group:'custom'},{type:'TXT'},{drift:1},{live:{...state,serviceEnabled:false}},
             {live:{...state,runEpoch:5}},{live:{...state,externalDrift:true}}]) assert.throws(()=>run(good,blocked));
+        // The installed HND packages ship fss-dns-filter and no standalone dig.
+        fs.unlinkSync(root+'/koolshare/bin/dig');
+        assert.throws(()=>run(good));
+        const helper=root+'/koolshare/bin/fss-dns-filter';
+        fs.writeFileSync(helper,[
+            '#!/bin/sh','set -eu','[ "$#" = 1 ] && [ "$1" = -sample ] || exit 1',
+            'read -r query','[ "$query" = "$EXPECT" ] || exit 1',
+            'if [ "$DRIFT" = 1 ]; then echo "{}" > "$FSS4_BR_WORK/state"; fi',
+            'echo "$ANSWER"','exit "$CODE"'].join('\n')+'\n',{mode:0o700});
+        assert.equal(run('ok 2 3 1').count,2);
+        assert.equal(run('ok 2 3 1',{legacy:true}).count,2);
+        assert.equal(run('empty 0 2 0',{type:'AAAA'}).result,'empty');
+        assert.equal(run('timeout 0 2000 null').result,'timeout');
+        assert.throws(()=>run('ok 2 3 1',{drift:1}));
+        assert.throws(()=>run('ok 2 3 1',{code:1}));
+        assert.throws(()=>run('ok 2 3 1 extra'));
+        fs.renameSync(helper,helper+'.real');
+        fs.symlinkSync(helper+'.real',helper);
+        assert.throws(()=>run('ok 2 3 1'));
     } finally { fs.rmSync(root,{recursive:true,force:true}); }
 }
 console.log('PASS #103 version-bound preset samples');

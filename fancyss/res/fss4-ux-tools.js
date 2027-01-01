@@ -28,7 +28,7 @@
             {title:'延迟测试与节点测速', page:'speed', keywords:'speed 延迟测试 测速 节点延迟 ping 测速排序'},
             {title:'定时测速设置', page:'speed', keywords:'定时测速 测速计划 ss_basic_lt_cru_opts ss_basic_lt_cru_time ss_basic_latency_val 延迟测速网址'},
             {title:'设备访问控制', page:'devices', keywords:'acl 访问控制 设备访问 按设备分流 设备例外 绕过代理 内网设备 ss_acl_default_mode ss_acl_mode'},
-            {title:'访问控制匹配方式', page:'devices', params:{field:'ss_acl_default_mode'}, keywords:'acl_match ss_acl_match 匹配方式 mac地址匹配 ip匹配 ss_acl_ip ss_acl_mac'},
+            {title:'访问控制匹配方式', page:'devices', params:{field:'acl_match'}, keywords:'acl_match ss_acl_match 匹配方式 mac地址匹配 ip匹配 ss_acl_ip ss_acl_mac'},
             {title:'设备代理端口与 UDP 设置', page:'devices', keywords:'ss_acl_port ss_acl_udp ss_acl_quic 端口代理 udp代理 设备udp'},
             {title:'IPv6 代理开关', page:'network', params:{focus:'ss_basic_proxy_ipv6'}, keywords:'ipv6 开启ipv6代理 ss_basic_proxy_ipv6 IPv6开关 双栈 dual 网络'},
             {title:'IPv6 代理优先级', page:'network', params:{focus:'ipv6'}, needIpv6:true, keywords:'ipv6 优先级 ss_basic_proxy_ipv6_priority IPv6优先 双栈优先级'},

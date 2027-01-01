@@ -646,14 +646,6 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 			});
 			return {id:id, uid:found.length === 1 ? found[0].uid : null};
 		}
-		function makeRequestId(prefix) {
-			if (win.crypto && win.crypto.getRandomValues) {
-				var bytes = new Uint32Array(3);
-				win.crypto.getRandomValues(bytes);
-				return prefix + '_' + bytes[0].toString(16) + '_' + bytes[1].toString(16) + '_' + bytes[2].toString(16);
-			}
-			return prefix + '_' + Date.now() + '_' + Math.floor(Math.random() * 1000000000);
-		}
 
 		// Manual switch to saved backup via workspace manualFailover with 15-min speed sample & identity guards.
 		var manualCheckSeq = 0;
@@ -747,7 +739,7 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 		function protectionDefaults() {
 			var ctx = policyContext(), orig = readBackup(ctx), d = {
 				enable:saved(failPrefix + 'enable', defs.enable),
-				backupUid:orig.uid || '',
+				backupUid:orig.uid || (orig.id ? 'invalid' : ''),
 				interval:saved(intervalKey, '3'),
 				s5:saved(historyKey, defs.s5),
 				furl:saved('ss_basic_furl', foreignChecks[0]),
@@ -779,33 +771,6 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 			if (d.curl !== base.curl) urlPatch.ss_basic_curl = d.curl;
 			return {errors:errors, fields:fields, backupUid:backupUid, urlPatch:urlPatch, payload:{schema:ctx.schema, fields:fields, backupUid:backupUid}};
 		}
-		function groupApiPrefix(k) {
-			if (k.indexOf('fss_node_failover_') === 0) return 'fss_node_failover_';
-			if (k === 'fss_failover_node_identity') return k;
-			if (k.indexOf('ss_failover_') === 0) return 'ss_failover_';
-			return k;
-		}
-		function sameProtectionBase(fields) {
-			var keys = Object.keys(fields);
-			if (!keys.length) return Promise.resolve(true);
-			if (!(win.$ && win.$.ajax)) return Promise.resolve(false);
-			var groups = {};
-			keys.forEach(function(k) { var p = groupApiPrefix(k); (groups[p] || (groups[p] = [])).push(k); });
-			return Promise.all(Object.keys(groups).map(function(prefix) {
-				return new Promise(function(resolve) {
-					win.$.ajax({type:'GET', url:'/_api/' + prefix, dataType:'json', cache:false, timeout:12000,
-						error:function() { resolve(false); },
-						success:function(body) {
-							var values = body && body.result && body.result[0];
-							if (!values || typeof values !== 'object' || Array.isArray(values)) { resolve(false); return; }
-							resolve(groups[prefix].every(function(k) {
-								var db = k.indexOf('fss_') === 0 ? u.fss() : u.db();
-								return String(values[k] == null ? '' : values[k]) === String(db[k] == null ? '' : db[k]);
-							}));
-						}});
-				});
-			})).then(function(rs) { return rs.every(Boolean); }, function() { return false; });
-		}
 		var protSaving = false;
 		function saveProtection(fs) {
 			if (protSaving) return;
@@ -813,13 +778,10 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 			if (plan.errors.length) { u.toast(plan.errors[0]); return; }
 			var hasPolicy = Object.keys(plan.fields).length > 0, hasUrls = Object.keys(plan.urlPatch).length > 0;
 			if (!hasPolicy && !hasUrls) { fs.clear(); u.render(); return; }
-			var canStaticFo = win.Fss4Transport && typeof win.Fss4Transport.saveFailover === 'function';
-			var canInstFo = win.Fss4Transport && typeof win.Fss4Transport.createRouterTransport === 'function';
-			if (hasPolicy && !canStaticFo && !canInstFo) { u.toast('当前设备连接不可写，请稍后重试。'); return; }
+			if (hasPolicy && !state.savePolicy) { u.toast('当前设备连接不可写，请稍后重试。'); return; }
 			if (hasUrls && typeof state.nativeAction !== 'function') { u.toast('当前设备连接不可写，请稍后重试。'); return; }
 			protSaving = true;
 			u.render();
-			var sentFields = JSON.parse(JSON.stringify(plan.fields));
 			var urlPatch = JSON.parse(JSON.stringify(plan.urlPatch));
 			function finishAll() {
 				protSaving = false;
@@ -850,40 +812,11 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 				});
 			}
 			if (!hasPolicy) return runUrlsOrDone();
-			var rid = makeRequestId('FO');
-			var foPayload = {requestId:rid, schema:plan.payload.schema, backupUid:plan.backupUid, fields:sentFields};
-			function callSaveFailover() {
-				if (canStaticFo) return win.Fss4Transport.saveFailover(foPayload, win.FSS4_REAL_DNS_TRANSPORT_OPTS || {});
-				var rt = win.Fss4Transport.createRouterTransport(win.FSS4_REAL_DNS_TRANSPORT_OPTS || {});
-				return Promise.resolve(rt.saveFailover(foPayload, {requestId:rid})).then(function(r) {
-					if (rt.close) rt.close();
-					return r;
-				}, function(err) {
-					if (rt.close) rt.close();
-					throw err;
-				});
-			}
-			return sameProtectionBase(sentFields).then(function(same) {
-				if (!same) {
-					protSaving = false; u.render();
-					u.toast('设备设置已变化，请核对后再保存。'); return;
-				}
-				return callSaveFailover().then(function(r) {
-					if (r && r.ok && r.readbackVerified === true && r.requestId === rid) {
-						Object.keys(sentFields).forEach(function(k) {
-							var db = k.indexOf('fss_') === 0 ? u.fss() : u.db();
-							db[k] = sentFields[k];
-						});
-						runUrlsOrDone();
-					} else {
-						protSaving = false; u.render();
-						u.toast(r && r.writes === 0 ? '保存未完成，请核对设置后重试。' : '保存结果暂未确认，请在任务与恢复中查询。');
-					}
-				}, function() {
-					protSaving = false; u.render();
-					u.toast('连接中断，请在任务与恢复中核对结果。');
-				});
-			}, function() { protSaving = false; u.render(); u.toast('保存失败，请重试。'); });
+			return state.savePolicy(plan.payload).then(function(saved) {
+				if (saved) return runUrlsOrDone();
+				protSaving = false;
+				u.render();
+			});
 		}
 		function focusProtectionTarget(fk) {
 			var doc = win.document, node = null, all, i;
@@ -928,7 +861,7 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 				}
 			});
 			if (d.backupUid && !backupOptions.some(function(o) { return o[0] === d.backupUid; })) {
-				backupOptions.unshift([d.backupUid, '原备用需重新核对']);
+				backupOptions.unshift([d.backupUid, '原备用需重新核对', true]);
 			}
 			return stack(u.top('故障与监测', '', b('切换到备用节点', openManualSwitch, 'ghost')),
 				box(title('监测模式'),
@@ -984,7 +917,8 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 		});
 		function maskLogLine(text) {
 			return String(text == null ? '' : text)
-				.replace(/\b(?:ss|ssr|vmess|vless|trojan|hysteria2?|tuic|anytls):\/\/[^\s"'<>]+/gi, '[已隐藏链接]')
+				.replace(/使用UA[：:].*$/i, '使用已配置的 UA')
+				.replace(/\b(?:https?|ss|ssr|vmess|vless|trojan|hysteria2?|tuic|anytls):\/\/[^\s"'<>]+/gi, '[已隐藏链接]')
 				.replace(/((?:token|password|passwd|pass|secret|auth|uuid|cookie|authorization|key)\s*["']?\s*[=:]\s*["']?)[^\s&;"',}]+/gi, '$1***')
 				.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '****-****');
 		}
@@ -1141,7 +1075,7 @@ var failed = v.status === 'failed' || Boolean(logIssue);
 			return node.querySelector ? node.querySelector('button') : null;
 		}
 		state.openTasksModal = function(taskId) {
-			var events = items(), pend = events.filter(function(x) { return x.pending; })[0], ev = u.evidence() || {};
+			var events = items(), pend = events.filter(function(x) { return x.pending; })[0];
 			var wantedId = taskId == null ? '' : String(taskId), hitCard = null;
 			var bannerNode = state.guardBanner ? state.guardBanner() : null;
 			var protectedPending = events.some(function(x) { return x.pending && /保护/.test(x.result || ''); });
@@ -1153,7 +1087,12 @@ var failed = v.status === 'failed' || Boolean(logIssue);
 				guardActionBtn ? b('检查并恢复', function() { guardActionBtn.click(); }, 'primary') : null) : null;
 			function statusTag(x) {
 				if (x.pending) return tag('待确认', 'warn');
-				return /生效|加载|完成|成功/.test(String(x.result || '')) ? tag('已生效', 'ok') : tag('已保存');
+				if (x.status === 'loaded' || x.status === 'applied') return tag('已生效', 'ok');
+				if (x.status === 'saved_only' || x.status === 'saved') return tag('已保存');
+				if (x.status === 'reconciled') return tag('已核对', 'ok');
+				if (x.status === 'restored') return tag('已回滚', 'warn');
+				if (x.status === 'failed' || x.status === 'old_running') return tag('未成功', 'warn');
+				return tag('待核对', 'warn');
 			}
 			var list = events.length ? events.map(function(x) {
 				var card = box(row(title(x.title), statusTag(x)),
@@ -1161,8 +1100,8 @@ var failed = v.status === 'failed' || Boolean(logIssue);
 					e('details', {}, e('summary', {}, '技术详情'),
 						line('requestId', x.id || '—'),
 						line('结果说明', x.result || '—'),
-						line('已保存版本', ev.savedRevision != null ? 'v' + ev.savedRevision : '待核实'),
-						line('已加载版本', ev.loadedRevision != null ? 'v' + ev.loadedRevision : '待核实')));
+						x.savedRevision != null ? line('已保存版本', 'v' + x.savedRevision) : null,
+						x.loadedRevision != null ? line('已加载版本', 'v' + x.loadedRevision) : null));
 				var tid = x && x.id != null ? String(x.id) : '';
 				card.setAttribute('data-task-id', tid);
 				card.setAttribute('tabindex', '-1');

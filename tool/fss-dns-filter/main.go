@@ -386,6 +386,14 @@ func (r relay) serveTCP(listener net.Listener) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-sample" {
+		result, err := sample(os.Stdin)
+		if err != nil {
+			os.Exit(1)
+		}
+		fmt.Println(result)
+		return
+	}
 	var path, address, upstream, ready string
 	flag.StringVar(&path, "rules", "", "ordered shunt DNS policy file")
 	flag.StringVar(&address, "listen", "", "DNS listen address")

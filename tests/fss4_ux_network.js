@@ -234,7 +234,7 @@ const tv = {
 {
     const ctx = open('dns');
     const plans = [], tasks = [];
-    ctx.u.dnsApplyDraft = (p, opts) => { plans.push(p); if (opts && opts.onSaved) opts.onSaved(); };
+    ctx.u.dnsApplyDraft = p => { plans.push(p); ctx.win.db_ss.ss_basic_dns_plan = p; ctx.u.render(); };
     ctx.u.evidence = () => ({canWriteDns:true, savedRevision:1, loadedRevision:1, dnsPlan:'1'});
     ctx.u.render();
     ctx.u.state.nativeAction = s => { tasks.push(s); return Promise.resolve(); };
@@ -382,8 +382,13 @@ const tv = {
 
     tasks[1].onSuccess();
     ctx.advance();
-    assert.deepEqual(plans, ['2'], 'plan switch did not run after upstream steps');
-    assert.equal(ctx.saveBarEl(), null, 'draft not cleared at end of chain');
+    assert.equal(plans[0], '2');
+    assert(ctx.saveBarEl(), 'pending plan must survive until the receipt');
+    ctx.u.render(); // dismiss plan preview without confirming
+    assert.match(ctx.doc.body.textContent, /待保存：SmartDNS/);
+    Object.assign(ctx.win.db_ss, tasks[0].params.fields, tasks[1].params.fields, {ss_basic_dns_plan:'2'});
+    ctx.u.render();
+    assert.equal(ctx.saveBarEl(), null);
 
     // Pure builder checks for backend field allowlists.
     const b = ctx.u.state.dnsBuilders;
@@ -571,4 +576,43 @@ for (const initialQuic of ['1', '0']) {
     assert(!viaGo.doc.getElementById('ux-lists-white').className.split(/\s+/).includes('hl'), 'u.go lists kind=black white card must not have hl');
 }
 
-console.log('UX network canonical pages (lists/dns/network) and legacy redirect tests passed');
+// Use the real task runner to exercise cross-page bridge refresh and terminal rollback.
+async function serialSave() {
+    vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-tasks'), 'utf8'), {window:{Fss4UX:shell}});
+    const ctx = open('network', {ss_basic_proxy_ipv6:'0', ss_basic_block_webrtc:'0'});
+    const {win,u} = ctx, calls = [], tick = () => new Promise(resolve => setImmediate(resolve));
+    win.crypto = require('node:crypto').webcrypto;
+    win.$ = {ajax() {}};
+    u.readSnapshot = (w,ok) => ok(win.db_ss,win.db_fss);
+    win.Fss4Drafts = {};
+    let probes=0;
+    win.Fss4Transport = {createRouterTransport:() => ({
+        async probe() { probes++; return {ok:false}; },
+        async nativeAction(verb,data) {
+            calls.push([verb,data.params.page]);
+            const state = verb==='preview' ? 'ready' : data.params.page==='dual' ? 'applied' : 'restored';
+            return {requestId:data.requestId,action:data.action,state,schema:2,writes:0,savedHash:data.base};
+        },
+        close() {}
+    })};
+    u.state.checkTransport('dns');
+    await tick();
+    ctx.edit('ss_basic_proxy_ipv6', true);
+    ctx.edit('ss_basic_proxy_ipv6_outbound', 'direct');
+    ctx.edit('ss_basic_block_webrtc', true);
+    ctx.savePage(); await tick();
+    ctx.clickText('保存并生效',ctx.doc.querySelector('.ux-dialog'));
+    await tick(); ctx.advance(); await tick();
+    assert.deepEqual(calls,[['preview','dual'],['confirm','dual'],['preview','rtc'],['confirm','rtc']]);
+    assert.equal(u.state.receipts()[0].status,'restored');
+    assert.equal(probes,1, 'network saves do not need to reprobe DNS');
+    u.state.checkTransport('protection');
+    await tick();
+    assert.equal(probes,2,'a previously opened bridge needs a fresh client after a save');
+    assert.ok(ctx.saveBarEl().querySelectorAll('button').every(b=>!b.disabled), 'rollback releases the page');
+    ctx.savePage(); // blocked until sync, must still release the page
+    assert.equal(calls.length,4);
+    assert.ok(ctx.saveBarEl().querySelectorAll('button').every(b=>!b.disabled));
+}
+serialSave().then(()=>console.log('UX network canonical pages, serial saves and rollback passed'))
+    .catch(e=>{console.error(e);process.exitCode=1;});

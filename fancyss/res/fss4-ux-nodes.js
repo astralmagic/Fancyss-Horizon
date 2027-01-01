@@ -516,6 +516,10 @@
 		function library() {
 			var p = u.params(), requestedNode = p && p.node;
 			if (requestedNode) delete p.node;
+			if (p && p.q) {
+				filters.text = p.q; filters.source = ''; filters.kind = 'all'; filters.scroll = 0;
+				delete p.q;
+			}
 			var all = savedNodes(), cards = prefFlag('ss_basic_node_cards', '1');
 			var usages = Object.create(null), sources = [['', '全部来源']], known = Object.create(null);
 			try {
@@ -2009,6 +2013,15 @@
 				STALE_RULES:'配置已变更，请重试。', NOT_FOUND:'未找到该任务。', INVALID_REQUEST:'该节点或目标暂不支持测速。'};
 			function ref(n) { return speedNodeRef(n); }
 			function key(n) { return n ? win.Fss4Dualstack.sha256Hex(JSON.stringify([n.id, n.uid, n.source, n.identity, n.blob])) : ''; }
+			var params = u.params();
+			if (params.node) {
+				var found = findNode(params.node), requested = found && ref(found);
+				delete params.node;
+				if (requested && s.status !== 'running') {
+					s.selection = Object.create(null);
+					s.selection[key(requested)] = true;
+				}
+			}
 			function chosen() { return savedNodes().filter(function (n) { return !!s.selection[key(ref(n))]; }); }
 			function redraw() { if (u.route() === 'speed') u.render(); }
 			function schedule() {

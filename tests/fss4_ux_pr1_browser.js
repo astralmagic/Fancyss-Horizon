@@ -215,7 +215,7 @@ function installUxFlowSimulatorOnPage(cfg) {
                 const clone = cur.cloneNode(true);
                 clone.querySelectorAll('details, [data-fss4-technical-details]').forEach(n => n.remove());
                 window.__pr1.cards.push({
-                    title: (cur.querySelector('#ux-dialog-title') || {}).textContent || '',
+                    title: (cur.querySelector('h2') || {}).textContent || '',
                     mainText: (clone.textContent || '').replace(/\s+/g, ''),
                     detailsText: Array.from(cur.querySelectorAll('details, [data-fss4-technical-details]')).map(d => d.textContent || '').join('|'),
                     techDetailsOpen: Array.from(cur.querySelectorAll('details[data-fss4-technical-details]')).some(d => d.open),

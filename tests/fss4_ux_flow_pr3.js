@@ -401,7 +401,10 @@ test('PR3 fss4-ux unknown keeps query-original and manual reconcile without re-c
     assert.ok(findBtn(m.doc, '核对恢复'), 'unknown modal offers manual reconcile');
     assert.equal(m.sim.confirms, 1);
     const qBefore = m.sim.queries;
-    findBtn(m.doc, '查询上次结果').click();
+    findBtn(topDialog(m.doc), '关闭').click();
+    const footer = footerOf(m.doc);
+    assert.doesNotMatch(footer.textContent, /尚未改变流量|保存并生效|放弃更改/);
+    findBtn(footer, '查询上次结果').click();
     for (let i = 0; i < 100 && m.sim.queries === qBefore; i++) await sleep(5);
     await sleep(20);
     assert.ok(m.sim.queries > qBefore, 'manual query ran read-only original query');
@@ -410,6 +413,31 @@ test('PR3 fss4-ux unknown keeps query-original and manual reconcile without re-c
     findBtn(m.doc, '核对恢复').click();
     assert.ok(findBtn(m.doc, '确认核对恢复'), 'reconcile requires separate explicit confirmation');
     assert.equal(m.sim.confirms, 1);
+});
+
+test('DNS page draft offers only progress and query while a receipt is pending', async () => {
+    const m = mountUx('unknown');
+    await sleep(20);
+    selectDnsPlan(m.doc,'2');
+    clickPageSaveBtn(m.doc);
+    for (let i=0;i<100 && !findBtn(m.doc,'确认并生效');i++) await sleep(5);
+    findBtn(m.doc,'确认并生效').click();
+    findBtn(topDialog(m.doc),'收起窗口').click();
+    assert.ok(findBtn(footerOf(m.doc),'查看进度'));
+    assert.equal(!!m.doc.querySelector('[data-ux-savebar] .ux-savebar'),false);
+    for (let i=0;i<200 && !findBtn(m.doc,'查询上次结果');i++) await sleep(5);
+    assert.ok(findBtn(footerOf(m.doc),'查询上次结果'));
+    assert.equal(!!m.doc.querySelector('[data-ux-savebar] .ux-savebar'),false);
+    const box = m.doc.getElementById('ux-ss_basic_node_ipv4_only');
+    box.checked = true;
+    box._listeners.find(l=>l.type==='change').fn({target:box});
+    m.sim.resolveOnQuery = true;
+    findBtn(footerOf(m.doc),'查询上次结果').click();
+    for (let i=0;i<100 && m.u.state.receipts()[0].pending;i++) await sleep(5);
+    assert.equal(m.u.state.receipts()[0].status,'loaded');
+    assert.equal(m.doc.getElementById('ux-ss_basic_node_ipv4_only').checked,true);
+    assert.ok(m.doc.querySelector('[data-ux-savebar] .ux-savebar'));
+    assert.equal(m.sim.confirms,1);
 });
 
 function m_simLoaded(sim) { return sim.loadedRev === 13 && sim.savedRev === 13; }
@@ -465,6 +493,31 @@ test('PR5 fss4-ux explicit save-only then apply-saved pure apply writes no value
     assert.equal(Array.from(f.querySelectorAll('button')).filter(b => b.textContent === '应用已保存版本').length, 0);
     assert.ok(!findBtn(m.doc, '应用已保存版本'), 'no 应用已保存版本 action remains after apply-saved');
     assert.ok(!f.textContent.includes('加载已保存 DNS'));
+});
+
+test('applying the saved DNS version keeps a different local plan selection', async () => {
+    const m = mountUx('normal');
+    await sleep(20);
+    stageDnsDraft(m, '2');
+    findBtn(footerOf(m.doc),'仅保存（不应用到运行）').click();
+    for (let i=0;i<100 && !findBtn(m.doc,'确认仅保存');i++) await sleep(5);
+    findBtn(m.doc,'确认仅保存').click();
+    for (let i=0;i<100 && m.sim.savedRev!==13;i++) await sleep(5);
+    await sleep(20);
+    m.u.close();
+    selectDnsPlan(m.doc, '1');
+    clickPageSaveBtn(m.doc);
+    for (let i=0;i<100 && !findBtn(topDialog(m.doc),'应用已保存版本');i++) await sleep(5);
+    findBtn(topDialog(m.doc),'应用已保存版本').click();
+    for (let i=0;i<100 && !findBtn(m.doc,'确认并生效');i++) await sleep(5);
+    findBtn(m.doc,'确认并生效').click();
+    for (let i=0;i<100 && m.sim.loadedRev!==13;i++) await sleep(5);
+    await sleep(20);
+    m.u.close();
+    assert.equal(m.sim.loadedKv.ss_basic_dns_plan, '2');
+    assert.deepEqual(Array.from(m.sim.previewChanges.at(-1).changes), []);
+    assert.match(m.doc.body.textContent, /待保存：ChinaDNS-NG/);
+    assert.equal(m.doc.querySelectorAll('.ux-net-runtime-status').length,1);
 });
 
 function hasAncestorTag(node, tagName) {
@@ -644,11 +697,15 @@ test('PR311 review: protected receipt preserves pending+storage, shows protected
     assert.equal(m.u.state.receipts()[0].pending, true, 'protected task remains pending until reconciled');
     assert.ok(m.u.state.guardButton(), '#main guardButton reflects uxDns protected state');
     assert.equal(m.u.state.maintenanceBlocked(), true, 'maintenanceBlocked reflects uxDns protected state');
+    assert.equal(m.doc.querySelector('[data-ux-savebar="dns"] .ux-savebar') === null,true, 'no page actions while protected');
     // Calling nativeAction while uxDns is protected must offer 核对保护状态, not a dead 同步配置 button.
     m.u.state.nativeAction({action: 'service', title: '服务测试', params: {}});
-    assert.ok(findBtn(m.doc.querySelector('.ux-dialog'), '核对保护状态'),
+    assert.ok(findBtn(topDialog(m.doc), '核对保护状态'),
         'nativeAction during protected DNS state must direct user to 核对保护状态');
-    findBtn(m.doc.querySelector('.ux-dialog'), '取消').click();
+    findBtn(topDialog(m.doc), '取消').click();
+    findBtn(topDialog(m.doc), '关闭').click();
+    assert.ok(findBtn(footerOf(m.doc), '查看保护与恢复入口'));
+    assert.doesNotMatch(footerOf(m.doc).textContent, /尚未改变流量|保存并生效|放弃更改/);
 
     // Revert local draft and check footer still reports protection, not clean empty state.
     selectDnsPlan(m.doc, '1');

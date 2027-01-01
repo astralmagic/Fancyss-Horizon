@@ -1278,21 +1278,21 @@ sub_follow_html_redirect_chain_with_tool(){
 			return 1
 		fi
 		resolved_url=$(sub_resolve_redirect_url "${current_url}" "${redirect_target}") || {
-			echo_date "⚠️检测到HTML跳转页，但跳转链接解析失败：${redirect_target}"
+			echo_date "⚠️检测到HTML跳转页，但跳转链接解析失败"
 			return 1
 		}
 		if printf '%s\n' "${visited_urls}" | grep -Fxq "${resolved_url}";then
-			echo_date "⚠️检测到HTML跳转循环，终止继续跟随：${resolved_url}"
+			echo_date "⚠️检测到HTML跳转循环，终止继续跟随"
 			return 1
 		fi
 		hop=$((hop + 1))
-		echo_date "⤴️检测到HTML跳转页，第${hop}次跟随跳转：${resolved_url}"
+		echo_date "⤴️检测到HTML跳转页，第${hop}次跟随跳转"
 		visited_urls=$(printf '%s\n%s\n' "${visited_urls}" "${resolved_url}")
 		cp -f "${payload_file}" "${backup_file}" >/dev/null 2>&1
 		rm -f "${payload_file}" "${inspect_file}" >/dev/null 2>&1
 		download_by_curl "${resolved_url}" || {
 			[ -f "${backup_file}" ] && mv -f "${backup_file}" "${payload_file}"
-			echo_date "⚠️跟随HTML跳转后的订阅链接下载失败：${resolved_url}"
+			echo_date "⚠️跟随HTML跳转后的订阅链接下载失败"
 			return 1
 		}
 		rm -f "${backup_file}" >/dev/null 2>&1
@@ -9084,7 +9084,7 @@ download_by_curl(){
 	SUB_LAST_DOWNLOAD_PATH="shell"
 	SUB_LAST_DOWNLOAD_UA="${UA}"
 	if [ -n "${UA}" ];then
-		echo_date "🪧使用UA：${UA}"
+		echo_date "🪧使用已配置的 UA"
 		set -- --user-agent "${UA}"
 	else
 		echo_date "🪧使用UA：curl"
@@ -9158,7 +9158,7 @@ download_by_wget(){
 	SUB_LAST_DOWNLOAD_PATH="shell"
 	SUB_LAST_DOWNLOAD_UA="${UA}"
 	if [ -n "${UA}" ];then
-		echo_date "🪧使用UA：${UA}"
+		echo_date "🪧使用已配置的 UA"
 		set -- --user-agent "${UA}"
 	else
 		echo_date "🪧使用UA：wget"
@@ -9731,7 +9731,6 @@ start_node_subscribe(){
 			echo_date "➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖"
 			[ "${online_url_nu}" -gt "1" ] && echo_date "📢开始第【${sub_count}】个订阅配置：【${profile_name}】"
 			[ "${online_url_nu}" -eq "1" ] && echo_date "📢开始同步订阅配置：【${profile_name}】"
-			echo_date "🌎${url}"
 			exclude=0
 			get_online_rule_now "${url}"
 			case $? in
@@ -9758,9 +9757,7 @@ start_node_subscribe(){
 			url=$(printf '%s\n' "${online_urls}" | sed -n "${sub_count}p")
 			[ -z "${url}" ] && continue
 			echo_date "➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖"
-			[ "${online_url_nu}" -gt "1" ] && echo_date "📢开始第【${sub_count}】个订阅！订阅链接如下："
-			[ "${online_url_nu}" -eq "1" ] && echo_date "📢开始订阅！订阅链接如下："
-			echo_date "🌎${url}"
+			echo_date "📢开始第【${sub_count}】个订阅！"
 			exclude=0
 			get_online_rule_now "${url}"
 			case $? in

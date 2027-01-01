@@ -48,7 +48,7 @@ var LEGACY_ROUTE_MAP = {
 	library: { to: "rules", params: function(p) { return { tab: "presets", preset: p.preset || "", q: p.q || "" }; } },
 	custom: { to: "rules", params: function(p) { return { tab: "presets", kind: "custom", preset: p.preset || "" }; } },
 	flow: { to: "rules" },
-	config: { to: "nodes", params: function(p) { var n = p.node || p.uid || p.locator || ""; var out = {}; if (n) out.node = n; if (p.field) out.field = p.field; if (!n && !p.field) out.open = "newNode"; return out; } },
+	config: { to: "nodes", params: function(p) { var n = p.node || p.uid || p.locator || p.nodeId || ""; var out = {}; if (n) out.node = n; if (p.field) out.field = p.field; if (!n && !p.field) out.open = "newNode"; return out; } },
 	profiles: { to: "subscriptions", params: function(p) { return p.profile || p.preset ? { profile: p.profile || p.preset } : {}; } },
 	imports: { to: "subscriptions", params: function(p) { return { open: "import", importTab: p.kind || p.tab || "uri" }; } },
 	defaults: { to: "subscriptions", params: { open: "defaults" } },
@@ -272,6 +272,7 @@ function resolveRoute(rawHash, opts) {
 				var k2 = CONTEXT_KEYS[j];
 				if (params[k2] !== undefined && params[k2] !== "") out[k2] = String(params[k2]);
 			}
+			if (targetToken === "diag" && !out.q && params.target) out.q = String(params.target);
 			if (!out.node && (out.uid || out.locator)) out.node = out.uid || out.locator;
 			delete out.uid;
 			delete out.locator;

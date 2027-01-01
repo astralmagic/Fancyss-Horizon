@@ -411,16 +411,11 @@
             if (!steps.length) return;
             savingGroups = true;
             var run = ++saveRun, idx = 0;
-            if (w.setTimeout) w.setTimeout(function () {
-                if (savingGroups && run === saveRun) {
-                    savingGroups = false;
-                    if (u.route() === 'system') u.render();
-                }
-            }, 60000);
             function stop() {
                 if (run !== saveRun) return;
                 savingGroups = false;
                 saveRun++;
+                if (u.route() === 'system') u.render();
             }
             function next() {
                 if (run !== saveRun) return;
@@ -440,10 +435,8 @@
                     onSuccess: function () {
                         Promise.resolve().then(next);
                     },
-                    onCancel: function () {
-                        stop();
-                        if (u.route() === 'system') u.render();
-                    }
+                    onFailure: stop,
+                    onCancel: stop
                 });
             }
             next();
