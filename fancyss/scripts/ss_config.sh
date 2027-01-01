@@ -20,7 +20,6 @@ set_lock(){
 
 unset_lock() {
 	flock -u 1000
-	rm -rf ${LOCK_FILE}
 }
 
 pre_stop(){
@@ -261,7 +260,6 @@ stop)
 	pre_stop
 	stop_fancyss | tee -a /tmp/upload/ss_log.txt 2>&1
 	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	rm -rf ${LOCK_FILE}
 	;;
 test)
 	sleep 100
@@ -318,7 +316,6 @@ stop)
 	pre_stop
 	stop_fancyss | tee -a /tmp/upload/ss_log.txt 2>&1
 	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
-	rm -rf ${LOCK_FILE}
 	;;
 test)
 	sleep 100
