@@ -607,6 +607,94 @@ build_asset_family() {
 	done
 }
 
+preset_examples() (
+	id="$1"
+	site_assets="$2"
+	set --
+	for asset in $(printf '%s' "$site_assets" | jq -r '.[]'); do
+		[ -f "${SITE_DIR}/${asset}.txt" ] && set -- "$@" "${SITE_DIR}/${asset}.txt"
+	done
+	[ "$#" -gt 0 ] || { printf '[]'; exit 0; }
+	awk -v id="$id" '
+	BEGIN {
+		pref["proxy"] = "google.com github.com youtube.com openai.com"
+		pref["gfw"] = "google.com youtube.com x.com wikipedia.org"
+		pref["media"] = "youtube.com netflix.com spotify.com disneyplus.com"
+		pref["games"] = "steampowered.com epicgames.com nintendo.com xbox.com"
+		pref["steam"] = "steampowered.com steamcommunity.com store.steampowered.com steamstatic.com"
+		pref["chnlist"] = "baidu.com qq.com taobao.com bilibili.com"
+		pref["social-media"] = "x.com facebook.com instagram.com reddit.com"
+		pref["ai"] = "openai.com claude.com gemini.google.com anthropic.com"
+		if (id in pref) {
+			pn = split(pref[id], P, " ")
+			for (pi = 1; pi <= pn; pi++) pref_rank[P[pi]] = pi
+		}
+	}
+	function valid_domain(d,   n, L, i, tld) {
+		if (length(d) < 4 || length(d) > 253 || index(d, ".") < 1 || substr(d, 1, 1) == "." || substr(d, length(d), 1) == "." || index(d, "..") > 0) return 0
+		if (d ~ /(adult|porn|xxx|sex|japonx|japronx|hentai|nsfw|dildo|fetish|stripchat|camfun)/) return 0
+		n = split(d, L, ".")
+		tld = L[n]
+		if (tld !~ /^[a-z0-9-]+$/ || tld !~ /[a-z]/) return 0
+		for (i = 1; i <= n; i++) {
+			if (length(L[i]) < 1 || length(L[i]) > 63 || L[i] !~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/) return 0
+		}
+		return 1
+	}
+	{
+		line = tolower($0)
+		sub(/#.*/, "", line)
+		gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+		if (line == "") next
+		if (substr(line, 1, 8) == "keyword:") {
+			k = substr(line, 9)
+			if (length(k) >= 3 && length(k) <= 24 && k ~ /^[a-z0-9]+$/) kw[k] = 1
+		} else if (substr(line, 1, 7) == "domain:") {
+			d = substr(line, 8)
+			sub(/^\.+/, "", d)
+			if (valid_domain(d)) pool[d] = 0
+		} else if (substr(line, 1, 5) == "full:") {
+			d = substr(line, 6)
+			if (valid_domain(d) && !(d in pool)) pool[d] = 1
+		}
+	}
+	END {
+		base = tolower(id)
+		sub(/-.*/, "", base)
+		use_base = (length(base) >= 3)
+		for (d in pool) {
+			n = split(d, L, ".")
+			tld = L[n]
+			com = (tld == "com" ? 0 : 1)
+			pr = (d in pref_rank) ? pref_rank[d] : 99
+			g = 4
+			if (pr < 99) {
+				g = 0
+			} else if (use_base) {
+				if (n == 2 && L[1] == base) g = 1
+				else if (n == 2 && length(base) >= 4 && substr(L[1], 1, length(base)) == base) g = 2
+				else {
+					for (i = 1; i < n; i++) {
+						if (L[i] == base || (length(base) >= 4 && substr(L[i], 1, length(base)) == base)) { g = 3; break }
+					}
+				}
+			}
+			if (g == 4) {
+				for (k in kw) {
+					for (i = 1; i < n; i++) {
+						if (L[i] == k || (length(k) >= 5 && substr(L[i], 1, length(k)) == k)) { g = 3; break }
+					}
+					if (g == 3) break
+				}
+			}
+			printf "%d\t%d\t%d\t%d\t%d\t%d\t%s\n", g, pr, com, pool[d], n, length(d), d
+		}
+	}
+	' "$@" | LC_ALL=C sort -t '	' -k1,1n -k2,2n -k3,3n -k4,4n -k5,5n -k6,6n -k7,7 | awk -F '\t' '
+		!seen[$7]++ { print $7; count++; if (count >= 3) exit }
+	' | jq -R . | jq -s -c '.'
+)
+
 build_manifest() {
 	manifest_tmp="${TMP_DIR}/shunt_manifest.json.js"
 	counts_json="${COUNTS_JSON}"
@@ -630,6 +718,9 @@ build_manifest() {
 		elif [ -n "${first_ip}" ]; then
 			file_path="rules_ng2/ip/${first_ip}.txt"
 		fi
+		site_assets_json=$(printf '%s' "$preset" | jq -c '.site // []')
+		ip_assets_json=$(printf '%s' "$preset" | jq -c '.ip // []')
+		examples_json=$(preset_examples "$id" "$site_assets_json")
 		entry=$(jq -nc \
 			--arg id "$id" \
 			--arg lbl "$label_text" \
@@ -640,9 +731,10 @@ build_manifest() {
 			--argjson ip_count "$ip_count" \
 			--argjson direct "$direct" \
 			--arg policy "$policy" \
-			--argjson site_assets "$(printf '%s' "$preset" | jq -c '.site // []')" \
-			--argjson ip_assets "$(printf '%s' "$preset" | jq -c '.ip // []')" \
-			'{"id":$id,"label":$lbl,"description":$desc,"file":$file,"count":$count,"site_count":$site_count,"ip_count":$ip_count,"direct":$direct,"policy":$policy,"site_assets":$site_assets,"ip_assets":$ip_assets}')
+			--argjson site_assets "$site_assets_json" \
+			--argjson ip_assets "$ip_assets_json" \
+			--argjson examples "$examples_json" \
+			'{"id":$id,"label":$lbl,"description":$desc,"file":$file,"count":$count,"site_count":$site_count,"ip_count":$ip_count,"direct":$direct,"policy":$policy,"site_assets":$site_assets,"ip_assets":$ip_assets,"examples":$examples}')
 		if [ "$first" = "1" ]; then
 			first=0
 		else

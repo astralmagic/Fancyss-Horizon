@@ -1,0 +1,325 @@
+{
+  "issue": 310,
+  "pr": 1,
+  "baseline": "9ac5860",
+  "scope": "contract-and-fixtures-only",
+  "notes": {
+    "userViewShape": {
+      "state": "one of states.allEnum; first 8 are Issue #310 table rows, conflict/failed represent clean rejections and non-recovered failures",
+      "message": "exact user-facing main sentence from copy",
+      "title": "short user-facing title without protocol tokens",
+      "primaryAction": "{id, label} single default action; never only-save for normal apply",
+      "secondaryActions": "array of {id, label}; only-save lives here as only-save + 不应用到运行",
+      "draftKept": "boolean",
+      "autoQuery": "boolean; true for executing auto-poll and unknown auto original-id query",
+      "autoRetry": "boolean; always false (never auto re-confirm)",
+      "autoApply": "boolean; always false (never auto apply after save-only)",
+      "manualQueryRequired": "boolean; false whenever polling/auto-query is expected to run without user clicks",
+      "riskConfirmation": "null or {required: true, impact: '<user impact sentence>'}",
+      "technicalDetails": "object holding protocol fields (requestId/planId/revisions/epochs/guardState/rollback/components/code/path/retry/nextAction/failure); main strings never carry them"
+    },
+    "pureSeam": "Fss4Txn.userStatusViewModel(input) returns userView directly; receiptViewModel(x).userView deep-equals userStatusViewModel({receipt: r}) for raw receipt r (receiptIsCurrent default true) and faultViewModel(e).userView deep-equals userStatusViewModel({fault: e.data})",
+    "sessionSeam": "Fss4Drafts session.getUserStatusView() returns userView; getBottomBarModel().userView and getConfirmViewModel().userView share state/message/primaryAction/secondaryActions/riskConfirmation",
+    "pollingBoundary": "runTransaction polls change.query on the original requestId within bounded timeout/cancel; never re-sends change.confirm automatically and never reports loaded without component and runtime evidence proof"
+  },
+  "states": {
+    "tableOrder": ["clean", "editing", "saved_only", "executing", "success", "rolled_back", "unknown", "protected"],
+    "allEnum": ["clean", "editing", "saved_only", "executing", "success", "rolled_back", "unknown", "protected", "conflict", "failed"]
+  },
+  "copy": {
+    "clean": "当前配置已生效",
+    "cleanUnverified": "运行状态待核实",
+    "editingTemplate": "{count} 项待生效，尚未改变流量",
+    "savedOnly": "已保存，尚未应用到运行",
+    "executingAccepted": "正在校验",
+    "executingSaved": "正在加载",
+    "executingLoading": "正在加载",
+    "success": "已生效，运行配置已回读",
+    "rolledBack": "本次未生效，已恢复并验证旧版本",
+    "unknown": "暂时无法确认结果，配置已保留",
+    "protected": "已暂停相关变更，需检查保护范围",
+    "conflict": "版本冲突，草稿已保留"
+  },
+  "actions": {
+    "viewPlan": {"id": "view_plan", "label": "查看方案"},
+    "saveAndApply": {"id": "save_and_apply", "label": "保存并生效"},
+    "discard": {"id": "discard", "label": "放弃"},
+    "saveOnlySecondary": {"id": "save_only", "label": "仅保存（不应用到运行）"},
+    "applySaved": {"id": "apply_saved", "label": "应用已保存版本"},
+    "viewProgress": {"id": "view_progress", "label": "查看进度"},
+    "viewResult": {"id": "view_result", "label": "查看结果"},
+    "viewDiff": {"id": "view_diff", "label": "查看差异"},
+    "repair": {"id": "repair", "label": "修复"},
+    "queryOriginal": {"id": "query_original", "label": "查询原任务"},
+    "reconcile": {"id": "reconcile", "label": "人工对账"},
+    "viewProtection": {"id": "view_protection", "label": "查看保护与恢复入口"},
+    "repreview": {"id": "repreview", "label": "重新预览"}
+  },
+  "actionIds": {
+    "loadSaved": ["load_saved_dns", "load_saved", "apply_saved", "loadSavedDns"],
+    "loadSavedLabelRe": "加载已保存|应用已保存",
+    "manualQuery": ["query", "query_original", "queryOriginal"],
+    "manualQueryLabelRe": "查单|查询原任务"
+  },
+  "risk": {
+    "fullRestartImpact": "当前代理连接会短暂中断"
+  },
+  "technical": {
+    "mainForbiddenTokens": ["planId", "requestId", "baseRevision", "保存版", "已加载版", "guardState", "nextAction", "rollback=", "dns.plan", "scope:"]
+  },
+  "receiptUserCases": [
+    {
+      "id": "receipt-loaded-success",
+      "scenario": "普通变更成功终态",
+      "receipt": {
+        "requestId": "U_PR1_OK01", "state": "loaded", "savedRevision": 13, "loadedRevision": 13, "bootId": "B1", "wanEpoch": 4, "runEpoch": 8,
+        "components": {"dns": "verified", "udp": "verified", "tcp": "verified", "query": "verified"},
+        "guardState": "unchanged", "rollback": "not_required", "nextAction": "none", "failure": null
+      },
+      "expect": {
+        "state": "success", "message": "已生效，运行配置已回读",
+        "primaryAction": {"id": "view_result", "label": "查看结果"},
+        "forbidActionIds": ["query", "query_original", "queryOriginal", "load_saved_dns", "apply_saved"],
+        "loadSavedCount": 0, "autoQuery": false, "manualQueryRequired": false, "draftKept": false
+      }
+    },
+    {
+      "id": "receipt-saved-only",
+      "scenario": "显式仅保存",
+      "receipt": {
+        "requestId": "U_PR1_SO01", "state": "saved_only", "savedRevision": 13, "loadedRevision": 12, "bootId": "B1", "wanEpoch": 4, "runEpoch": 7,
+        "components": {"dns": "pending"}, "guardState": "unchanged", "rollback": "not_required", "nextAction": "apply", "failure": null
+      },
+      "expect": {
+        "state": "saved_only", "message": "已保存，尚未应用到运行",
+        "primaryAction": {"id": "apply_saved", "label": "应用已保存版本"},
+        "forbidActionIds": ["query", "query_original", "queryOriginal"],
+        "loadSavedCount": 1, "autoQuery": false, "manualQueryRequired": false, "draftKept": true
+      }
+    },
+    {
+      "id": "receipt-old-running-diff",
+      "scenario": "保存版领先且旧版运行已证实（可信差异）",
+      "receipt": {
+        "requestId": "U_PR1_OR01", "state": "old_running", "savedRevision": 13, "loadedRevision": 12, "bootId": "B1", "wanEpoch": 4, "runEpoch": 7,
+        "components": {"dns": "pending"}, "guardState": "unchanged", "rollback": "not_required", "nextAction": "apply",
+        "failure": {"code": "LOAD_INTERRUPTED", "path": "loading"}
+      },
+      "expect": {
+        "state": "saved_only", "message": "已保存，尚未应用到运行",
+        "primaryAction": {"id": "apply_saved", "label": "应用已保存版本"},
+        "loadSavedCount": 1, "autoQuery": false, "manualQueryRequired": false,
+        "extraForbiddenStrings": ["LOAD_INTERRUPTED", "loading"]
+      }
+    },
+    {
+      "id": "receipt-old-running-restored",
+      "scenario": "已恢复并验证旧版本",
+      "receipt": {
+        "requestId": "U_PR1_RB01", "state": "old_running", "savedRevision": 13, "loadedRevision": 12, "bootId": "B1", "wanEpoch": 4, "runEpoch": 7,
+        "components": {"dns": "restored", "udp": "verified", "tcp": "verified", "query": "verified"},
+        "guardState": "unchanged", "rollback": "restored", "nextAction": "apply",
+        "failure": {"code": "HOT_RELOAD_FALLBACK", "path": "reload"}
+      },
+      "expect": {
+        "state": "rolled_back", "message": "本次未生效，已恢复并验证旧版本",
+        "primaryAction": {"id": "view_diff", "label": "查看差异"},
+        "mustActionIds": ["view_diff", "repair"],
+        "loadSavedCount": 0, "autoQuery": false, "manualQueryRequired": false,
+        "extraForbiddenStrings": ["HOT_RELOAD_FALLBACK"]
+      }
+    },
+    {
+      "id": "receipt-accepted-executing",
+      "scenario": "执行中 accepted",
+      "receipt": {
+        "requestId": "U_PR1_EX01", "state": "accepted", "savedRevision": 12, "loadedRevision": 12, "bootId": "B1", "wanEpoch": 4, "runEpoch": 7,
+        "components": {"dns": "pending"}, "guardState": "unchanged", "rollback": "not_required", "nextAction": "query", "failure": null
+      },
+      "expect": {
+        "state": "executing", "message": "正在校验",
+        "primaryAction": {"id": "view_progress", "label": "查看进度"},
+        "forbidActionIds": ["query", "query_original", "queryOriginal"],
+        "loadSavedCount": 0, "autoQuery": true, "manualQueryRequired": false
+      }
+    },
+    {
+      "id": "receipt-saved-executing",
+      "scenario": "执行中 saved",
+      "receipt": {
+        "requestId": "U_PR1_EX02", "state": "saved", "savedRevision": 13, "loadedRevision": 12, "bootId": "B1", "wanEpoch": 4, "runEpoch": 7,
+        "components": {"dns": "pending"}, "guardState": "unchanged", "rollback": "not_required", "nextAction": "query", "failure": null
+      },
+      "expect": {
+        "state": "executing", "message": "正在加载",
+        "primaryAction": {"id": "view_progress", "label": "查看进度"},
+        "forbidActionIds": ["query", "query_original", "queryOriginal"],
+        "loadSavedCount": 0, "autoQuery": true, "manualQueryRequired": false
+      }
+    },
+    {
+      "id": "receipt-loading-executing",
+      "scenario": "执行中 loading",
+      "receipt": {
+        "requestId": "U_PR1_EX03", "state": "loading", "savedRevision": 13, "loadedRevision": 12, "bootId": "B1", "wanEpoch": 4, "runEpoch": 7,
+        "components": {"dns": "pending", "udp": "pending"}, "guardState": "unchanged", "rollback": "not_required", "nextAction": "query", "failure": null
+      },
+      "expect": {
+        "state": "executing", "message": "正在加载",
+        "primaryAction": {"id": "view_progress", "label": "查看进度"},
+        "forbidActionIds": ["query", "query_original", "queryOriginal"],
+        "loadSavedCount": 0, "autoQuery": true, "manualQueryRequired": false
+      }
+    },
+    {
+      "id": "receipt-unknown",
+      "scenario": "状态未知",
+      "receipt": {
+        "requestId": "U_PR1_UN01", "state": "unknown", "savedRevision": 14, "loadedRevision": null, "bootId": "B1", "wanEpoch": 4, "runEpoch": 7,
+        "components": {"dns": "unknown"}, "guardState": "unknown", "rollback": "unavailable", "nextAction": "reconcile",
+        "failure": {"code": "READBACK_TIMEOUT", "path": "readback"}
+      },
+      "expect": {
+        "state": "unknown", "message": "暂时无法确认结果，配置已保留",
+        "primaryAction": {"id": "query_original", "label": "查询原任务"},
+        "mustActionIds": ["query_original", "reconcile"],
+        "loadSavedCount": 0, "autoQuery": true, "manualQueryRequired": false, "draftKept": true,
+        "extraForbiddenStrings": ["READBACK_TIMEOUT", "readback"]
+      }
+    },
+    {
+      "id": "receipt-protected",
+      "scenario": "保护中",
+      "receipt": {
+        "requestId": "U_PR1_PT01", "state": "protected", "savedRevision": 13, "loadedRevision": null, "bootId": "B1", "wanEpoch": 4, "runEpoch": 7,
+        "components": {"dns": "unknown"}, "guardState": "active", "rollback": "unavailable", "nextAction": "reconcile",
+        "failure": {"code": "DNS_UDP_VERIFY_FAILED", "path": "dns.udp"}
+      },
+      "expect": {
+        "state": "protected", "message": "已暂停相关变更，需检查保护范围",
+        "primaryAction": {"id": "view_protection", "label": "查看保护与恢复入口"},
+        "mustActionIds": ["reconcile", "repair"],
+        "loadSavedCount": 0, "autoQuery": false, "manualQueryRequired": false, "draftKept": true,
+        "extraForbiddenStrings": ["DNS_UDP_VERIFY_FAILED", "dns.udp"]
+      }
+    }
+  ],
+  "faultUserCases": [
+    {
+      "id": "fault-conflict",
+      "scenario": "版本冲突（零业务写，保留草稿）",
+      "envelope": {
+        "v": 1, "method": "change.confirm", "kind": "error",
+        "data": {"code": "CONFLICT", "path": "baseRevision", "retry": "preview", "writes": 0, "requestId": "U_PR1_CF01", "expected": "13", "observed": "12"}
+      },
+      "expect": {
+        "state": "conflict", "message": "版本冲突，草稿已保留",
+        "primaryAction": {"id": "repreview", "label": "重新预览"},
+        "loadSavedCount": 0, "autoQuery": false, "draftKept": true,
+        "extraForbiddenStrings": ["CONFLICT"]
+      }
+    },
+    {
+      "id": "fault-disconnect",
+      "scenario": "断线/回执丢失（先自动查原任务，不重派）",
+      "envelope": {
+        "v": 1, "method": "change.confirm", "kind": "error",
+        "data": {"code": "TRANSPORT_UNAVAILABLE", "path": "transport", "retry": "query", "writes": null, "requestId": "U_PR1_DC01", "expected": null, "observed": null}
+      },
+      "expect": {
+        "state": "unknown", "message": "暂时无法确认结果，配置已保留",
+        "primaryAction": {"id": "query_original", "label": "查询原任务"},
+        "mustActionIds": ["query_original"],
+        "loadSavedCount": 0, "autoQuery": true, "manualQueryRequired": false, "draftKept": true,
+        "extraForbiddenStrings": ["TRANSPORT_UNAVAILABLE", "transport"]
+      }
+    }
+  ],
+  "contextUserCases": [
+    {
+      "id": "ctx-clean-verified",
+      "scenario": "干净且无草稿/无任务/无差异",
+      "input": {"draftCount": 0, "hasTask": false, "savedRevision": 12, "loadedRevision": 12, "runtimeEvidenceVerified": true, "savedLoadedDiffTrusted": false},
+      "expect": {
+        "state": "clean", "message": "当前配置已生效",
+        "primaryAction": {"id": "view_plan", "label": "查看方案"},
+        "loadSavedCount": 0, "autoQuery": false, "manualQueryRequired": false
+      }
+    },
+    {
+      "id": "ctx-clean-unverified-loaded-null",
+      "scenario": "干净但加载证据缺失（loadedRevision=null）",
+      "input": {"draftCount": 0, "hasTask": false, "savedRevision": 12, "loadedRevision": null, "runtimeEvidenceVerified": false, "savedLoadedDiffTrusted": false},
+      "expect": {
+        "state": "clean", "message": "运行状态待核实",
+        "primaryAction": {"id": "view_plan", "label": "查看方案"},
+        "loadSavedCount": 0, "autoQuery": false, "manualQueryRequired": false
+      }
+    },
+    {
+      "id": "ctx-clean-untrusted-version-mismatch",
+      "scenario": "版本号不同但无可信差异证据",
+      "input": {"draftCount": 0, "hasTask": false, "savedRevision": 13, "loadedRevision": 12, "runtimeEvidenceVerified": false, "savedLoadedDiffTrusted": false},
+      "expect": {
+        "state": "clean", "message": "运行状态待核实",
+        "primaryAction": {"id": "view_plan", "label": "查看方案"},
+        "loadSavedCount": 0, "autoQuery": false, "manualQueryRequired": false
+      }
+    },
+    {
+      "id": "ctx-historical-receipt-not-current-proof",
+      "scenario": "仅有历史成功回执不能替代当前运行证据",
+      "input": {
+        "draftCount": 0, "hasTask": false, "receiptIsCurrent": false,
+        "receipt": {
+          "requestId": "U_PR1_HIST1", "state": "loaded", "savedRevision": 13, "loadedRevision": 13, "bootId": "B1", "wanEpoch": 4, "runEpoch": 8,
+          "components": {"dns": "verified", "udp": "verified", "tcp": "verified", "query": "verified"},
+          "guardState": "unchanged", "rollback": "not_required", "nextAction": "none", "failure": null
+        },
+        "savedRevision": 13, "loadedRevision": 13, "runtimeEvidenceVerified": false, "savedLoadedDiffTrusted": false
+      },
+      "expect": {
+        "state": "clean", "message": "运行状态待核实",
+        "primaryAction": {"id": "view_plan", "label": "查看方案"},
+        "loadSavedCount": 0, "autoQuery": false, "manualQueryRequired": false,
+        "extraForbiddenStrings": ["U_PR1_HIST1"]
+      }
+    },
+    {
+      "id": "ctx-trusted-saved-loaded-diff",
+      "scenario": "可信 saved/loaded 差异（非显式仅保存回执）",
+      "input": {
+        "draftCount": 0, "hasTask": false, "savedRevision": 13, "loadedRevision": 12, "savedDns": "2", "loadedDns": "1",
+        "runtimeEvidenceVerified": true, "savedLoadedDiffTrusted": true, "explicitSaveOnly": false
+      },
+      "expect": {
+        "state": "saved_only", "message": "已保存，尚未应用到运行",
+        "primaryAction": {"id": "apply_saved", "label": "应用已保存版本"},
+        "loadSavedCount": 1, "autoQuery": false, "manualQueryRequired": false
+      }
+    },
+    {
+      "id": "ctx-editing-normal",
+      "scenario": "普通编辑中",
+      "input": {"draftCount": 2, "savedRevision": 12, "loadedRevision": 12, "expectedAction": "reload_dns", "effects": ["reload_dns", "verify_udp_tcp", "verify_query"], "op": "apply"},
+      "expect": {
+        "state": "editing", "message": "2 项待生效，尚未改变流量",
+        "primaryAction": {"id": "save_and_apply", "label": "保存并生效"},
+        "mustSecondaryActions": [{"id": "discard", "label": "放弃"}, {"id": "save_only", "label": "仅保存（不应用到运行）"}],
+        "riskRequired": false, "loadSavedCount": 0, "autoQuery": false
+      }
+    },
+    {
+      "id": "ctx-editing-full-restart",
+      "scenario": "完整重启风险确认",
+      "input": {"draftCount": 1, "savedRevision": 12, "loadedRevision": 12, "expectedAction": "full_restart", "effects": ["full_restart"], "op": "apply"},
+      "expect": {
+        "state": "editing",
+        "primaryAction": {"id": "save_and_apply", "label": "保存并生效"},
+        "riskRequired": true, "riskImpact": "当前代理连接会短暂中断",
+        "loadSavedCount": 0, "autoQuery": false,
+        "extraForbiddenStrings": ["full_restart"]
+      }
+    }
+  ]
+}

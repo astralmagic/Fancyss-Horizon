@@ -430,8 +430,185 @@ async function runAll() {
     console.log('tests/fss4_txn.js: all checks passed');
 }
 
-runAll().catch(err => {
-    console.error(err);
+// Issue #310 PR1 contract block. Existing runAll() above is untouched and must stay green.
+// Env switches: FSS4_UX_FLOW_PR1_ONLY=1 runs only PR1 contract cases; FSS4_UX_FLOW_BASELINE_ONLY=1 runs only pre-existing checks.
+async function runPr1UxFlowContract() {
+    const H = require('./fixtures/fss4_ux_flow_pr1_helpers.js');
+    const fixture = H.loadFixture();
+    const cases = [];
+
+    for (const c of fixture.receiptUserCases) {
+        cases.push({
+            id: c.id,
+            fn: () => {
+                assert.equal(typeof T.userStatusViewModel, 'function', 'public Fss4Txn.userStatusViewModel(input) is required for PR2');
+                const vmOut = T.receiptViewModel(c.receipt);
+                assert.ok(vmOut && vmOut.loadedVerified === (c.receipt.state === 'loaded'), 'existing receiptViewModel contract intact');
+                H.assertUserView(vmOut.userView, c.expect, fixture, {receipt: c.receipt});
+                const envVm = T.receiptViewModel({v: 1, method: 'change.query', kind: 'response', data: c.receipt});
+                assert.deepEqual(envVm.userView, vmOut.userView, 'envelope and raw receipt must yield identical userView');
+                assert.deepEqual(T.userStatusViewModel({receipt: c.receipt}), vmOut.userView,
+                    'receiptViewModel.userView must equal userStatusViewModel({receipt})');
+            },
+        });
+    }
+
+    for (const c of fixture.faultUserCases) {
+        cases.push({
+            id: c.id,
+            fn: () => {
+                assert.equal(typeof T.userStatusViewModel, 'function', 'public Fss4Txn.userStatusViewModel(input) is required for PR2');
+                const fvm = T.faultViewModel(c.envelope);
+                assert.ok(fvm && fvm.kind === 'fault' && fvm.loadedVerified === false, 'existing faultViewModel safety intact');
+                H.assertUserView(fvm.userView, c.expect, fixture, {faultData: c.envelope.data});
+                const rvm = T.receiptViewModel(c.envelope);
+                assert.deepEqual(rvm.userView, fvm.userView, 'receiptViewModel error envelope must delegate to same userView');
+                assert.deepEqual(T.userStatusViewModel({fault: c.envelope.data}), fvm.userView,
+                    'faultViewModel.userView must equal userStatusViewModel({fault})');
+            },
+        });
+    }
+
+    for (const c of fixture.contextUserCases) {
+        cases.push({
+            id: c.id,
+            fn: () => {
+                assert.equal(typeof T.userStatusViewModel, 'function', 'public Fss4Txn.userStatusViewModel(input) is required for PR2');
+                H.assertUserView(T.userStatusViewModel(c.input), c.expect, fixture);
+            },
+        });
+    }
+
+    // New safety cases that already hold on baseline protocol view models (must stay green).
+    cases.push({
+        id: 'pr1-green-existing-nonloaded-safety-invariants',
+        fn: () => {
+            for (const c of fixture.receiptUserCases) {
+                assert.equal(T.validateReceipt(c.receipt, null), true, 'fixture receipt must pass strict validator');
+                const vmOut = T.receiptViewModel(c.receipt);
+                assert.equal(vmOut.autoApply, false);
+                assert.equal(vmOut.autoRetry, false);
+                if (c.receipt.state !== 'loaded') {
+                    assert.equal(vmOut.loadedVerified, false, 'non-loaded receipt never marked loadedVerified');
+                    assert.equal(vmOut.isLoaded, false);
+                }
+            }
+        },
+    });
+    cases.push({
+        id: 'pr1-green-existing-fault-draft-kept-invariants',
+        fn: () => {
+            for (const c of fixture.faultUserCases) {
+                const fvm = T.faultViewModel(c.envelope);
+                assert.equal(fvm.draftKept, true);
+                assert.equal(fvm.loadedVerified, false);
+                assert.equal(fvm.autoApply, false);
+                assert.equal(fvm.autoRetry, false);
+            }
+        },
+    });
+
+    cases.push({
+        id: 'pr2-review-success-requires-verified-dns-components',
+        fn: () => {
+            const fullVerified = {dns: 'verified', udp: 'verified', tcp: 'verified', query: 'verified'};
+            const good = makeReceipt({state: 'loaded', savedRevision: 13, loadedRevision: 13, components: fullVerified, nextAction: 'none'});
+            H.assertUserView(T.userStatusViewModel({receipt: good}), {
+                state: 'success', message: fixture.copy.success, primaryAction: fixture.actions.viewResult, loadSavedCount: 0,
+            }, fixture, {receipt: good});
+
+            const insufficient = [
+                {dns: 'verified'},
+                {dns: 'verified', udp: 'verified'},
+                {dns: 'verified', udp: 'verified', tcp: 'verified'},
+                {dns: 'unchanged', udp: 'verified', tcp: 'verified', query: 'verified'},
+            ];
+            for (const comps of insufficient) {
+                const r = makeReceipt({state: 'loaded', savedRevision: 13, loadedRevision: 13, components: comps, nextAction: 'none'});
+                assert.equal(T.validateReceipt(r, null), true, 'schema-valid loaded receipt used as evidence boundary probe');
+                const vm = T.receiptViewModel(r);
+                assert.deepEqual(T.userStatusViewModel({receipt: r}), vm.userView, 'pure seam consistency for insufficient components');
+                assert.equal(vm.userView.state, 'clean', 'incomplete component evidence must not yield success');
+                assert.equal(vm.userView.message, fixture.copy.cleanUnverified, 'insufficient evidence must say unverified');
+                assert.equal(H.countLoadSavedActions(vm.userView, fixture), 0);
+                assert.equal(vm.userView.primaryAction.id, 'view_plan');
+            }
+            const proofFailed = T.userStatusViewModel({receipt: good, loadedVerified: false});
+            assert.equal(proofFailed.state, 'clean');
+            assert.equal(proofFailed.message, fixture.copy.cleanUnverified);
+
+            const eqVerNoEv = T.userStatusViewModel({draftCount: 0, hasTask: false, savedRevision: 12, loadedRevision: 12, runtimeEvidenceVerified: false, savedLoadedDiffTrusted: false});
+            assert.equal(eqVerNoEv.state, 'clean');
+            assert.equal(eqVerNoEv.message, fixture.copy.cleanUnverified, 'equal revisions without runtimeEvidenceVerified must be unverified');
+            const withEv = T.userStatusViewModel({draftCount: 0, hasTask: false, savedRevision: 12, loadedRevision: 12, runtimeEvidenceVerified: true, savedLoadedDiffTrusted: false});
+            assert.equal(withEv.message, fixture.copy.clean);
+        },
+    });
+
+    cases.push({
+        id: 'pr2-review-old-running-apply-saved-trusted-diff-only',
+        fn: () => {
+            const cases2 = [
+                {savedRevision: 12, loadedRevision: 12, rollback: 'not_required', wantApply: false},
+                {savedRevision: 13, loadedRevision: null, rollback: 'not_required', wantApply: false},
+                {savedRevision: 13, loadedRevision: 12, rollback: 'not_required', wantApply: true},
+            ];
+            for (const x of cases2) {
+                const r = makeReceipt({
+                    state: 'old_running', savedRevision: x.savedRevision, loadedRevision: x.loadedRevision,
+                    rollback: x.rollback, components: {dns: 'pending'}, nextAction: 'apply',
+                    failure: {code: 'LOAD_NOT_COMPLETED', path: 'loading'},
+                });
+                const uv = T.userStatusViewModel({receipt: r});
+                assert.deepEqual(T.receiptViewModel(r).userView, uv, 'receiptViewModel shares gated old_running userView');
+                if (x.wantApply) {
+                    H.assertUserView(uv, {
+                        state: 'saved_only', message: fixture.copy.savedOnly, primaryAction: fixture.actions.applySaved,
+                        loadSavedCount: 1, autoQuery: false, manualQueryRequired: false,
+                    }, fixture, {receipt: r});
+                } else {
+                    assert.equal(H.countLoadSavedActions(uv, fixture), 0, 'saved==loaded or loaded=null must not offer apply_saved: ' + JSON.stringify(x));
+                    assert.notEqual(uv.primaryAction.id, 'apply_saved');
+                    assert.equal(uv.message, fixture.copy.cleanUnverified);
+                    for (const s of uv.secondaryActions) assert.notEqual(s.id, 'apply_saved');
+                }
+            }
+            for (const revs of [{s: 13, l: 12}, {s: 12, l: 12}, {s: 13, l: null}]) {
+                const r = makeReceipt({
+                    state: 'old_running', savedRevision: revs.s, loadedRevision: revs.l,
+                    rollback: 'restored', components: {dns: 'restored'}, nextAction: 'apply',
+                    failure: {code: 'HOT_RELOAD_FALLBACK', path: 'reload'},
+                });
+                H.assertUserView(T.userStatusViewModel({receipt: r}), {
+                    state: 'rolled_back', message: fixture.copy.rolledBack, loadSavedCount: 0,
+                }, fixture, {receipt: r});
+            }
+            const so = makeReceipt({
+                state: 'saved_only', savedRevision: 13, loadedRevision: 12,
+                components: {dns: 'pending'}, nextAction: 'apply',
+            });
+            assert.equal(T.userStatusViewModel({receipt: so}).primaryAction.id, 'apply_saved');
+        },
+    });
+
+    return H.runNamedSuite('fss4_txn.js', cases, c => c.fn());
+}
+
+const PR1_ONLY = process.env.FSS4_UX_FLOW_PR1_ONLY === '1';
+const BASELINE_ONLY = process.env.FSS4_UX_FLOW_BASELINE_ONLY === '1';
+
+(async () => {
+    if (!PR1_ONLY) {
+        await runAll();
+        console.log('BASELINE_OK tests/fss4_txn.js all pre-existing assertions passed');
+    }
+    if (!BASELINE_ONLY) {
+        const summary = await runPr1UxFlowContract();
+        const totals = require('./fixtures/fss4_ux_flow_pr1_helpers.js').summarizeSuites([summary]);
+        if (totals.red > 0) process.exitCode = 1;
+    }
+})().catch(err => {
+    console.error('UNEXPECTED_SUITE_FAILURE', err);
     process.exitCode = 1;
 }).finally(() => {
     fs.rmSync(tmpDir, {recursive: true, force: true});

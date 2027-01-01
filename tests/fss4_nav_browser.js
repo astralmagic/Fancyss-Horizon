@@ -328,12 +328,15 @@ function isMigrationRequest(r) {
 }
 
 async function main() {
+    const pr1Only = process.env.FSS4_UX_FLOW_PR1_ONLY === '1';
     // Companion checks run once per Linux invocation, before the four staged browser suites.
-    require('./fss4_backup_reconnect.js');
-    require('./fss4_wan6_readback.js');
-    require('./fss4_shunt_guard.js');
-    require('./fss4_reboot_stopped.js');
-    require('./fss4_update_preflight.js');
+    if (!pr1Only) {
+        require('./fss4_backup_reconnect.js');
+        require('./fss4_wan6_readback.js');
+        require('./fss4_shunt_guard.js');
+        require('./fss4_reboot_stopped.js');
+        require('./fss4_update_preflight.js');
+    }
     const puppeteer = resolvePuppeteer();
     const browserPath = resolveBrowser();
     if (!puppeteer || !browserPath) {
@@ -357,6 +360,13 @@ async function main() {
             commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID } };
 
     try {
+        if (pr1Only) {
+            const summary = await runUxFlowPr1BrowserChecks(browser, staged, port, evidenceDir, setServerCfg);
+            const totals = require('./fixtures/fss4_ux_flow_pr1_helpers.js').summarizeSuites([summary]);
+            if (totals.red > 0) process.exitCode = 1;
+            console.log('Browser PR1 evidence dir:', evidenceDir);
+            return;
+        }
         const pkgFilter = process.env.FSS4_BROWSER_PACKAGES ? process.env.FSS4_BROWSER_PACKAGES.split(',') : null;
         for (const key of ['hnd_full', 'hnd_lite', 'hnd_v8_full', 'hnd_v8_lite']) {
             if (pkgFilter && pkgFilter.indexOf(key) === -1) continue;
@@ -1051,6 +1061,12 @@ async function main() {
         if (!pkgFilter) assert.equal(Object.keys(report.packages).length, 4, 'all four packages must produce browser evidence');
         fs.writeFileSync(path.join(evidenceDir, 'browser-evidence.json'), JSON.stringify(report, null, 2));
         console.log('Browser evidence dir:', evidenceDir);
+        console.log('BASELINE_OK tests/fss4_nav_browser.js all pre-existing browser assertions passed');
+        if (process.env.FSS4_UX_FLOW_BASELINE_ONLY !== '1') {
+            const summary = await runUxFlowPr1BrowserChecks(browser, staged, port, evidenceDir, setServerCfg);
+            const totals = require('./fixtures/fss4_ux_flow_pr1_helpers.js').summarizeSuites([summary]);
+            if (totals.red > 0) process.exitCode = 1;
+        }
     } finally {
         await browser.close();
         server.close();
@@ -1063,4 +1079,731 @@ if (require.main === module) main().catch(err => {
     process.exitCode = 1;
 });
 
-module.exports = { makeServer, buildPreviewHtml, resolvePuppeteer, resolveBrowser, setServerCfg, getServerLog };
+// Issue #310 PR1 real-browser contract checks. Uses public DOM controls and real page wire envelopes only;
+// keeps pkgReport.checks (84) and crossPage (47) untouched. Writes evidence outside repo into evidenceDir.
+function installUxFlowSimulatorOnPage(cfg) {
+    const initLoadedRev = cfg.loadedRevision === undefined ? 12 : cfg.loadedRevision;
+    const mode = cfg.mode || 'async';
+    if (cfg.pollOpts) window.FSS4_UX_FLOW_POLL_OPTS = cfg.pollOpts;
+    window.__pr1 = {cards: [], wires: [], userQueryClicks: 0, probeCount: 0, manualQueryFnCalls: 0};
+    const tracker = {lastEl: null};
+    window.__pr1Tracker = tracker;
+    window.__pr1ResetLog = () => { window.__pr1.cards = []; window.__pr1.wires = []; window.__pr1.userQueryClicks = 0; tracker.lastEl = null; };
+
+    const GOOD_CAPS = {authenticated: true, sameOrigin: true, opaqueHandle: true, queryableResponse: true, prewriteIsolated: true};
+    const sim = {
+        kv: {ss_basic_dns_plan: '1'}, loadedKv: {ss_basic_dns_plan: '1'},
+        savedRev: 12, loadedRev: initLoadedRev, runEpoch: 7,
+        dnsBefore: '1', loadedDns: initLoadedRev === null ? null : '1',
+        plans: {}, tasks: {}, seq: 0, confirmSends: 0, reloads: 0, applyCommits: 0,
+        lastPlanId: null, lastRequestId: null, runtimeEvidence: null,
+    };
+    window.__pr1Sim = sim;
+
+    function epoch() {
+        return {bootId: 'B1', wanEpoch: 4, runEpoch: sim.runEpoch, savedRevision: sim.savedRev, loadedRevision: sim.loadedRev,
+            resourceDigest: 'rules1', capabilityDigest: 'cap1'};
+    }
+    function makeProbe() {
+        return {
+            ok: true, code: null, transport: 'http', hasSessionToken: true, sessionTtlSec: 300,
+            dnsPlanAuthorized: true, allowedScopes: ['dns.plan'], realWriteScope: 'dns.plan', field: 'ss_basic_dns_plan',
+            savedRevision: sim.savedRev, loadedRevision: sim.loadedRev, dnsBefore: sim.dnsBefore, loadedDns: sim.loadedDns,
+            externalDrift: false, serviceEnabled: true, guardState: 'unchanged', bootId: 'B1', wanEpoch: 4, runEpoch: sim.runEpoch,
+            durabilityOk: true, legacyLockBusy: false, epoch: epoch(), capabilities: GOOD_CAPS,
+            tools: {ssconfig: true, listenerCheck: true, dnsclient: true},
+        };
+    }
+    let lastProbe = makeProbe();
+
+    function rec(rid, state, over) {
+        return Object.assign({
+            requestId: rid, state, savedRevision: sim.savedRev, loadedRevision: sim.loadedRev,
+            bootId: 'B1', wanEpoch: 4, runEpoch: sim.runEpoch,
+            components: state === 'loaded' ? {dns: 'verified', udp: 'verified', tcp: 'verified', query: 'verified'} : {dns: 'pending'},
+            guardState: 'unchanged', rollback: 'not_required',
+            nextAction: state === 'loaded' ? 'none' : (state === 'saved_only' ? 'apply' : 'query'), failure: null,
+        }, over || {});
+    }
+
+    function commitSave(task, rid) {
+        sim.kv.ss_basic_dns_plan = task.target;
+        sim.dnsBefore = task.target;
+        sim.savedRev += 1;
+        sim.lastRequestId = rid;
+        lastProbe = makeProbe();
+        return rec(rid, 'saved_only', {components: {dns: 'pending'}, nextAction: 'apply'});
+    }
+
+    function commitApply(task, rid) {
+        sim.kv.ss_basic_dns_plan = task.target;
+        sim.loadedKv.ss_basic_dns_plan = task.target;
+        if (!task.pure) sim.savedRev += 1;
+        sim.loadedRev = sim.savedRev;
+        sim.runEpoch += 1;
+        sim.reloads += 1;
+        sim.applyCommits += 1;
+        sim.dnsBefore = task.target;
+        sim.loadedDns = task.target;
+        sim.lastRequestId = rid;
+        sim.runtimeEvidence = {
+            dnsPlan: task.target, savedRevision: sim.savedRev, loadedRevision: sim.loadedRev, runEpoch: sim.runEpoch,
+            lastRequestId: rid, bootId: 'B1', wanEpoch: 4, verified: true, udp: 'verified', tcp: 'verified', query: 'verified',
+        };
+        lastProbe = makeProbe();
+        return rec(rid, 'loaded');
+    }
+
+    function fakeSend(raw, meta) {
+        window.__pr1.wires.push({method: meta.method, raw});
+        const m = JSON.parse(raw);
+        if (m.method === 'change.preview') {
+            sim.seq += 1;
+            if (mode === 'conflict_preview_once' && sim.seq === 1) {
+                sim.kv.ss_basic_dns_plan = '3';
+                sim.dnsBefore = '3';
+                sim.savedRev = 13;
+                lastProbe = makeProbe();
+                return JSON.stringify({v: 1, method: 'change.preview', kind: 'error', data: {
+                    code: 'CONFLICT', path: 'changes.0.before', retry: 'preview', writes: 0,
+                    requestId: null, expected: '1', observed: '3',
+                }});
+            }
+            const digest = ('abcdef0123456789'.repeat(4)).slice(0, 60) + String(1000 + sim.seq).slice(-4);
+            const planId = 'P' + digest;
+            const data = {
+                baseRevision: m.data.baseRevision, epoch: m.data.epoch, op: m.data.op, scope: m.data.scope, changes: m.data.changes,
+                planId, inputDigest: digest,
+                effects: m.data.op === 'save' ? [] : ['reload_dns', 'verify_udp_tcp', 'verify_query'],
+                untouched: ['nodes', 'fallback', 'profiles', 'businessIPv6'],
+                snapshotId: 'R12', expiresAt: null, ttlSec: 300,
+            };
+            sim.lastPlanId = planId;
+            sim.plans[planId] = {
+                op: m.data.op, pure: m.data.changes.length === 0,
+                target: (m.data.changes[0] && m.data.changes[0].after) || sim.kv.ss_basic_dns_plan,
+            };
+            return JSON.stringify({v: 1, method: 'change.preview', kind: 'response', data});
+        }
+        if (m.method === 'change.confirm') {
+            sim.confirmSends += 1;
+            const rid = m.data.requestId;
+            const p = sim.plans[m.data.planId] || {op: 'apply', target: '2', pure: false};
+            sim.lastRequestId = rid;
+            sim.tasks[rid] = {stage: 0, op: p.op, pure: p.pure, target: p.target, done: false};
+            const t = sim.tasks[rid];
+            if (mode === 'immediate') {
+                t.done = true;
+                t.finalReceipt = p.op === 'save' ? commitSave(t, rid) : commitApply(t, rid);
+                return JSON.stringify({v: 1, method: 'change.confirm', kind: 'response', data: t.finalReceipt});
+            }
+            if (mode === 'drop_reply_once') {
+                t.done = true;
+                t.finalReceipt = commitApply(t, rid);
+                return JSON.stringify({v: 1, method: 'change.confirm', kind: 'error', data: {
+                    code: 'TRANSPORT_UNAVAILABLE', path: 'transport', retry: 'query', writes: null,
+                    requestId: rid, expected: null, observed: null,
+                }});
+            }
+            return JSON.stringify({v: 1, method: 'change.confirm', kind: 'response', data: rec(rid, 'accepted')});
+        }
+        if (m.method === 'change.query') {
+            const rid = m.data.requestId;
+            if (mode === 'permanent_accepted') {
+                return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: rec(rid, 'accepted')});
+            }
+            const t = sim.tasks[rid] || {stage: 0, op: 'apply', target: '2', pure: false};
+            sim.tasks[rid] = t;
+            if (t.done && t.finalReceipt) {
+                return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: t.finalReceipt});
+            }
+            t.stage += 1;
+            if (t.stage < 3) {
+                const st = t.stage === 1 ? 'accepted' : 'loading';
+                return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: rec(rid, st)});
+            }
+            if (!t.done) {
+                t.done = true;
+                t.finalReceipt = t.op === 'save' ? commitSave(t, rid) : commitApply(t, rid);
+                return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: t.finalReceipt});
+            }
+            return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: t.finalReceipt || rec(rid, 'loaded')});
+        }
+        return JSON.stringify({v: 1, method: meta.method, kind: 'error', data: {
+            code: 'SCOPE_DENIED', path: 'method', retry: 'repair', writes: 0, requestId: null, expected: null, observed: null,
+        }});
+    }
+
+    const fakeBridge = {
+        probe: () => { window.__pr1.probeCount += 1; lastProbe = makeProbe(); return Promise.resolve(lastProbe); },
+        createDraftSessionOpts: (ov) => Object.assign({
+            schema: String(window.db_fss && window.db_fss.fss_data_schema) === '2' ? 2 : 1,
+            kv: Object.assign({}, sim.kv), loadedKv: Object.assign({}, sim.loadedKv),
+            epoch: epoch(), baseRevision: sim.savedRev, savedRevision: sim.savedRev, loadedRevision: sim.loadedRev,
+            transport: 'http', capabilities: GOOD_CAPS, send: fakeSend,
+            readLiveKv: () => Object.assign({}, sim.kv),
+            readRuntimeEvidence: () => sim.runtimeEvidence ? Object.assign({}, sim.runtimeEvidence) : null,
+        }, ov || {}),
+        getLastProbe: () => lastProbe,
+        sampleDns: () => null,
+    };
+    const fakeTransport = {
+        createRouterTransport: () => fakeBridge,
+        queryViaHttp: () => Promise.resolve({v: 1, method: 'change.query', kind: 'error', data: {
+            code: 'RECEIPT_UNAVAILABLE', path: 'requestId', retry: 'query', writes: null, requestId: null, expected: null, observed: null,
+        }}),
+    };
+    Object.defineProperty(window, 'Fss4Transport', {configurable: true, get: () => fakeTransport, set: () => {}});
+
+    let realDrafts = null;
+    const wrappedDrafts = {
+        createDraftSession: (opts) => {
+            const s = realDrafts.createDraftSession(opts);
+            window.__pr1Session = s;
+            const origQ = s.queryOriginal;
+            s.queryOriginal = function(...args) { window.__pr1.manualQueryFnCalls += 1; return origQ.apply(this, args); };
+            return s;
+        },
+    };
+    Object.defineProperty(window, 'Fss4Drafts', {
+        configurable: true, get: () => wrappedDrafts, set: (v) => { realDrafts = v; },
+    });
+
+    document.addEventListener('click', (e) => {
+        const b = e.target && e.target.closest && e.target.closest('button');
+        if (b && /查单|查询原任务/.test(b.textContent || '')) window.__pr1.userQueryClicks += 1;
+    }, true);
+
+    document.addEventListener('readystatechange', () => {
+        if (window.__pr1Obs || !document.body) return;
+        window.__pr1Obs = new MutationObserver(() => {
+            const cur = document.querySelector('section.ux-dialog');
+            if (cur && cur !== tracker.lastEl) {
+                tracker.lastEl = cur;
+                const clone = cur.cloneNode(true);
+                clone.querySelectorAll('details, [data-fss4-technical-details]').forEach(n => n.remove());
+                window.__pr1.cards.push({
+                    title: (cur.querySelector('#ux-dialog-title') || {}).textContent || '',
+                    mainText: (clone.textContent || '').replace(/\s+/g, ''),
+                    detailsText: Array.from(cur.querySelectorAll('details, [data-fss4-technical-details]')).map(d => d.textContent || '').join('|'),
+                    buttons: Array.from(cur.querySelectorAll('button')).map(b => ({text: b.textContent.trim(), cls: b.className, disabled: !!b.disabled})),
+                });
+            } else if (!cur) {
+                tracker.lastEl = null;
+            }
+        });
+        window.__pr1Obs.observe(document.body, {childList: true, subtree: true});
+    });
+}
+
+async function runUxFlowPr1BrowserChecks(browser, staged, port, evidenceDir, setServerCfgFn) {
+    const H = require('./fixtures/fss4_ux_flow_pr1_helpers.js');
+    const explicitPkg = process.env.FSS4_UX_FLOW_BROWSER_PACKAGE;
+    const explicitSchema = process.env.FSS4_UX_FLOW_BROWSER_SCHEMA;
+    const envPkgs = process.env.FSS4_BROWSER_PACKAGES ? process.env.FSS4_BROWSER_PACKAGES.split(',') : null;
+    let combos;
+    if (explicitPkg || explicitSchema) {
+        const k0 = explicitPkg || (envPkgs && envPkgs[0]) || 'hnd_full';
+        combos = [{key: k0, schema: Number(explicitSchema || 1)}];
+    } else {
+        const pkgs = (envPkgs || ['hnd_full', 'hnd_lite', 'hnd_v8_full', 'hnd_v8_lite']).filter(k => staged.dirs[k]);
+        const schemas = process.env.FSS4_UX_FLOW_MATRIX === '0' ? [1] : [1, 2];
+        combos = [];
+        for (const k of pkgs) for (const s of schemas) combos.push({key: k, schema: s});
+    }
+    const results = [];
+    const suites = [];
+    for (const c of combos) {
+        const pkgKey = staged.dirs[c.key] ? c.key : 'hnd_full';
+        const summary = await runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, setServerCfgFn, pkgKey, c.schema);
+        suites.push(summary);
+        results.push({package: pkgKey, schema: c.schema, pass: summary.pass, total: summary.total, red: summary.red});
+    }
+    const total = suites.reduce((n, s) => n + s.total, 0);
+    const pass = suites.reduce((n, s) => n + s.pass, 0);
+    const failed = suites.reduce((arr, s) => arr.concat(s.failed), []);
+    const combined = {label: 'fss4_nav_browser.js', total, pass, red: total - pass, failed, suites};
+    fs.mkdirSync(evidenceDir, {recursive: true});
+    fs.writeFileSync(path.join(evidenceDir, 'pr1-ux-flow-evidence.json'), JSON.stringify({
+        combos: results, summary: combined, generatedAt: new Date().toISOString(),
+    }, null, 2));
+    console.log('PR1/PR5 browser matrix summary: ' + JSON.stringify({combos: results.length, total, pass, red: total - pass}));
+    return combined;
+}
+
+async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, setServerCfgFn, pkgKey, schema) {
+    const H = require('./fixtures/fss4_ux_flow_pr1_helpers.js');
+    const fixture = H.loadFixture();
+    const setCfg = setServerCfgFn || setServerCfg;
+
+    async function openWorkspacePage(cfg, viewport) {
+        await setCfg(port, {schema, mode: '7', enable: true, zeroNodes: false, longName: false, qrcode: true, migrationNotice: false});
+        const page = await browser.newPage();
+        await page.setViewport(viewport || {width: 1280, height: 900});
+        page.on('dialog', d => { d.accept().catch(() => {}); });
+        await page.evaluateOnNewDocument(installUxFlowSimulatorOnPage, cfg);
+        const base = `http://127.0.0.1:${port}/pkg/${pkgKey}/Module_shadowsocks.asp?uxflow=${encodeURIComponent(cfg.name || 'case')}`;
+        await page.goto(base + '#dns', {waitUntil: 'domcontentloaded'});
+        await page.waitForFunction(() => window.__pr1 && window.__pr1.probeCount > 0, {timeout: 20000});
+        await new Promise(r => setTimeout(r, 350));
+        return page;
+    }
+
+    async function clickButton(page, scope, textReSource, flags) {
+        const handle = await page.evaluateHandle((sel, src, fl) => {
+            const re = new RegExp(src, fl);
+            return Array.from(document.querySelectorAll(sel + ' button')).find(b =>
+                !b.disabled && b.getClientRects().length > 0 && re.test(b.textContent.trim()));
+        }, scope, textReSource, flags || '');
+        const el = handle.asElement();
+        if (!el) { await handle.dispose(); return false; }
+        await el.click();
+        await handle.dispose();
+        return true;
+    }
+
+    async function footerSnapshot(page) {
+        return page.evaluate(() => ({
+            text: (document.querySelector('.ux-footer') || {}).textContent || '',
+            buttons: Array.from(document.querySelectorAll('.ux-footer button')).map(b => ({
+                text: b.textContent.trim(), disabled: !!b.disabled, visible: b.getClientRects().length > 0,
+            })),
+        }));
+    }
+
+    let normalRun = null;
+    async function runNormalApplyFlowInBrowser(page) {
+        await page.select('#ux-ss_basic_dns_plan', '2');
+        await new Promise(r => setTimeout(r, 120));
+        await page.evaluate(() => window.__pr1ResetLog());
+        const opened = await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$');
+        assert.equal(opened, true, 'clicked footer primary apply button');
+        for (let step = 0; step < 8; step++) {
+            await new Promise(r => setTimeout(r, 120));
+            const clicked = await clickButton(page, '.ux-dialog',
+                '^(保存并生效|保存并加载主方案|确认保存并加载主方案|确认应用|确认并生效|确认生效|确认保存并生效)$');
+            if (!clicked) break;
+        }
+        let autoCompleted = true;
+        try {
+            await page.waitForFunction(() => window.__pr1Sim.applyCommits === 1 && window.__pr1Sim.loadedRev === 13,
+                {timeout: 4000, polling: 100});
+        } catch (_) { autoCompleted = false; }
+        const st = await page.evaluate(() => ({
+            cards: window.__pr1.cards,
+            wires: window.__pr1.wires.map(w => ({method: w.method, raw: w.raw})),
+            userQueryClicks: window.__pr1.userQueryClicks,
+            sim: {savedRev: window.__pr1Sim.savedRev, loadedRev: window.__pr1Sim.loadedRev, reloads: window.__pr1Sim.reloads,
+                applyCommits: window.__pr1Sim.applyCommits, lastPlanId: window.__pr1Sim.lastPlanId, lastRequestId: window.__pr1Sim.lastRequestId},
+            footer: (document.querySelector('.ux-footer') || {}).textContent || '',
+            manualQueryButtons: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button'))
+                .filter(b => !b.disabled && b.getClientRects().length > 0 && /查单|查询原任务/.test(b.textContent)).map(b => b.textContent.trim()),
+        }));
+        const confirmCards = st.cards.filter(c => c.buttons.some(b =>
+            !b.disabled && /确认.*(保存|应用|加载|生效)|保存并生效|保存并加载主方案/.test(b.text) && !/仅保存/.test(b.text)));
+        return {state: st, autoCompleted, confirmCards};
+    }
+
+    async function waitForButtonText(page, scope, textReSource, timeoutMs) {
+        const end = Date.now() + (timeoutMs || 8000);
+        while (Date.now() < end) {
+            const ok = await page.evaluate((sel, src) => {
+                const re = new RegExp(src);
+                return Array.from(document.querySelectorAll(sel + ' button')).some(b =>
+                    !b.disabled && b.getClientRects().length > 0 && re.test(b.textContent.trim()));
+            }, scope, textReSource);
+            if (ok) return true;
+            await new Promise(r => setTimeout(r, 40));
+        }
+        return false;
+    }
+
+    async function openPreviewConfirmCard(page) {
+        await page.select('#ux-ss_basic_dns_plan', '2');
+        await new Promise(r => setTimeout(r, 120));
+        await page.evaluate(() => window.__pr1ResetLog());
+        assert.equal(await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$'), true, 'clicked footer primary apply button');
+        assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认并生效$', 10000), true, 'single confirmation card confirm button appeared');
+    }
+
+    const cases = [
+        {
+            id: 'pr1-browser-clean-unverified-zero-load-saved-actions',
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'clean_unverified', loadedRevision: null, mode: 'immediate'});
+                try {
+                    const f = await footerSnapshot(page);
+                    const loadBtns = f.buttons.filter(b => !b.disabled && b.visible && /加载已保存|应用已保存/.test(b.text));
+                    assert.equal(loadBtns.length, 0,
+                        `no task/draft/trusted diff must show 0 load-saved buttons in footer, got ${JSON.stringify(loadBtns)}`);
+                    assert.ok(!(f.text.includes('暂无待提交') && f.text.includes('未核实加载')),
+                        'footer must not simultaneously claim 暂无待提交 and DNS 已保存 · 未核实加载: ' + f.text);
+                    assert.ok(!f.text.includes('未核实加载'), 'loaded-unverified boundary copy should be 运行状态待核实, not 未核实加载: ' + f.text);
+                } finally { await page.close(); }
+            },
+        },
+        {
+            id: 'pr1-browser-clean-verified-zero-load-saved-and-plan-action',
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'clean_verified', loadedRevision: 12, mode: 'immediate'});
+                try {
+                    const f = await footerSnapshot(page);
+                    const loadBtns = f.buttons.filter(b => !b.disabled && b.visible && /加载已保存|应用已保存/.test(b.text));
+                    assert.equal(loadBtns.length, 0, 'clean verified state has 0 load-saved buttons');
+                    assert.ok(!f.buttons.some(b => b.text.includes('查询原任务')), 'clean state must not offer manual task query');
+                    // Non-load navigation action is present (legacy 方案总览 or target 查看方案).
+                    assert.ok(f.buttons.some(b => !b.disabled && b.visible && /方案总览|查看方案/.test(b.text)),
+                        'clean footer offers view-plan/overview action');
+                } finally { await page.close(); }
+            },
+        },
+        {
+            id: 'pr1-browser-normal-editing-footer-target-copy',
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'editing_footer', loadedRevision: 12, mode: 'immediate'});
+                try {
+                    await page.select('#ux-ss_basic_dns_plan', '2');
+                    await new Promise(r => setTimeout(r, 120));
+                    const editing = await footerSnapshot(page);
+                    assert.ok(editing.text.includes('1 项待生效，尚未改变流量'),
+                        'editing footer main text must be 1 项待生效，尚未改变流量, got: ' + editing.text);
+                    assert.equal(editing.buttons.filter(b => !b.disabled && b.text === '保存并生效').length, 1,
+                        'editing footer must have 1 保存并生效 button, buttons: ' + JSON.stringify(editing.buttons));
+                } finally { await page.close(); }
+            },
+        },
+        {
+            id: 'pr1-browser-green-normal-confirm-wire-at-most-once',
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'normal_apply', loadedRevision: 12, mode: 'async'});
+                try {
+                    normalRun = await runNormalApplyFlowInBrowser(page);
+                    const confirmWires = normalRun.state.wires.filter(w => w.method === 'change.confirm');
+                    assert.equal(confirmWires.length, 1, 'one user intent sent change.confirm exactly once (no auto re-confirm)');
+                    assert.equal(normalRun.state.userQueryClicks, 0, 'driver clicked 0 manual query buttons');
+                } finally { await page.close(); }
+            },
+        },
+        {
+            id: 'pr1-browser-normal-confirmation-cards-lte-one',
+            fn: () => {
+                assert.ok(normalRun, 'normal flow snapshot available');
+                assert.ok(normalRun.confirmCards.length <= 1,
+                    `normal flow confirmation cards must be <= 1, got ${normalRun.confirmCards.length}: ${normalRun.confirmCards.map(c => c.title).join(',')}`);
+            },
+        },
+        {
+            id: 'pr1-browser-normal-flow-zero-manual-query-buttons-and-zero-clicks',
+            fn: () => {
+                assert.ok(normalRun, 'normal flow snapshot available');
+                assert.equal(normalRun.state.userQueryClicks, 0, 'manual query clicks by user = 0');
+                assert.equal(normalRun.state.manualQueryButtons.length, 0,
+                    'normal terminal must render 0 manual query buttons, got: ' + JSON.stringify(normalRun.state.manualQueryButtons) + ' footer=' + normalRun.state.footer);
+            },
+        },
+        {
+            id: 'pr1-browser-normal-flow-auto-polls-to-loaded-terminal',
+            fn: () => {
+                assert.ok(normalRun, 'normal flow snapshot available');
+                const queryWires = normalRun.state.wires.filter(w => w.method === 'change.query');
+                assert.equal(normalRun.autoCompleted, true,
+                    `task must auto-poll original id to loaded terminal without manual click; footer=${normalRun.state.footer}; queries=${queryWires.length}`);
+                assert.equal(normalRun.state.sim.loadedRev, 13);
+                assert.ok(queryWires.length >= 1, 'orchestration automatically issued change.query');
+            },
+        },
+        {
+            id: 'pr1-browser-confirm-card-technical-fields-in-details',
+            fn: () => {
+                assert.ok(normalRun && normalRun.confirmCards.length > 0, 'at least one confirmation card recorded');
+                for (const c of normalRun.confirmCards) {
+                    for (const tok of fixture.technical.mainForbiddenTokens) {
+                        assert.ok(!c.mainText.includes(tok), `confirmation card main text leaks '${tok}': ${c.mainText.slice(0, 200)}`);
+                    }
+                    if (normalRun.state.sim.lastPlanId) {
+                        assert.ok(!c.mainText.includes(normalRun.state.sim.lastPlanId), 'card mainText leaks raw planId');
+                    }
+                }
+                assert.ok(normalRun.confirmCards.every(c => c.detailsText.length > 0) &&
+                    normalRun.confirmCards.some(c => !normalRun.state.sim.lastPlanId || c.detailsText.includes(normalRun.state.sim.lastPlanId)),
+                    'confirmation card must expose collapsible technical details containing planId');
+            },
+        },
+        {
+            id: 'pr1-browser-disconnect-auto-original-query-no-manual-click',
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'drop_reply', loadedRevision: 12, mode: 'drop_reply_once'});
+                try {
+                    await page.select('#ux-ss_basic_dns_plan', '2');
+                    await new Promise(r => setTimeout(r, 120));
+                    await page.evaluate(() => window.__pr1ResetLog());
+                    const opened = await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$');
+                    assert.equal(opened, true, 'clicked footer primary apply');
+                    for (let step = 0; step < 6; step++) {
+                        await new Promise(r => setTimeout(r, 120));
+                        const clicked = await clickButton(page, '.ux-dialog', '^(保存并生效|保存并加载主方案|确认保存并加载主方案|确认应用|确认并生效)$');
+                        if (!clicked) break;
+                    }
+                    let autoQueried = true;
+                    try {
+                        await page.waitForFunction(() => window.__pr1.wires.filter(w => w.method === 'change.query').length >= 1,
+                            {timeout: 3000, polling: 80});
+                    } catch (_) { autoQueried = false; }
+                    await new Promise(r => setTimeout(r, 500));
+                    const st = await page.evaluate(() => ({
+                        confirmCount: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
+                        queryIds: window.__pr1.wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId),
+                        lastRequestId: window.__pr1Sim.lastRequestId,
+                        userQueryClicks: window.__pr1.userQueryClicks,
+                        manualButtons: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button'))
+                            .filter(b => !b.disabled && b.getClientRects().length > 0 && /查询原任务|按原任务号查单/.test(b.textContent)).map(b => b.textContent.trim()),
+                        footer: (document.querySelector('.ux-footer') || {}).textContent || '',
+                    }));
+                    assert.equal(st.confirmCount, 1, 'disconnect must never auto re-confirm (change.confirm count 1), state=' + JSON.stringify(st));
+                    assert.equal(st.userQueryClicks, 0, 'user made 0 manual query clicks');
+                    assert.equal(autoQueried, true, 'client must automatically query original task after dropped confirm reply');
+                    assert.ok(st.queryIds.every(id => id === st.lastRequestId), 'all change.query use original requestId');
+                    assert.equal(st.manualButtons.length, 0, 'after auto-query recovery no manual 查询原任务 prompt remains: ' + st.footer);
+                } finally { await page.close(); }
+            },
+        },
+        {
+            id: 'pr1-browser-explicit-save-only-no-reload-and-apply-saved-entry',
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'save_only', loadedRevision: 12, mode: 'immediate'});
+                try {
+                    await page.select('#ux-ss_basic_dns_plan', '2');
+                    await new Promise(r => setTimeout(r, 100));
+                    await page.evaluate(() => window.__pr1ResetLog());
+                    assert.equal(await clickButton(page, '.ux-footer', '^(保存并生效|应用 DNS)$'), true, 'opened DNS review');
+                    await new Promise(r => setTimeout(r, 100));
+                    assert.equal(await clickButton(page, '.ux-dialog', '^仅保存'), true, 'clicked 仅保存 entry');
+                    await page.waitForFunction(() => Array.from(document.querySelectorAll('.ux-dialog button'))
+                        .some(b => !b.disabled && /^确认/.test(b.textContent)), {timeout: 10000});
+                    assert.equal(await clickButton(page, '.ux-dialog', '^确认'), true, 'confirmed explicit save-only');
+                    await page.waitForFunction(() => window.__pr1Sim.savedRev === 13, {timeout: 10000});
+                    await new Promise(r => setTimeout(r, 600));
+
+                    const st = await page.evaluate(() => ({
+                        savedRev: window.__pr1Sim.savedRev, loadedRev: window.__pr1Sim.loadedRev,
+                        reloads: window.__pr1Sim.reloads, loadedPlan: window.__pr1Sim.loadedKv.ss_basic_dns_plan,
+                        confirmCount: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
+                        footer: (document.querySelector('.ux-footer') || {}).textContent || '',
+                        footerButtons: Array.from(document.querySelectorAll('.ux-footer button'))
+                            .filter(b => b.getClientRects().length > 0).map(b => ({text: b.textContent.trim(), disabled: !!b.disabled})),
+                    }));
+                    // Safety freezes (already hold on baseline): save-only writes without reload and never auto-applies.
+                    assert.equal(st.savedRev, 13);
+                    assert.equal(st.loadedRev, 12, 'save-only must not advance loadedRevision');
+                    assert.equal(st.loadedPlan, '1', 'runtime DNS plan still 1 after save-only');
+                    assert.equal(st.reloads, 0, 'save-only triggered 0 reloads');
+                    assert.equal(st.confirmCount, 1, 'exactly one confirm for save-only');
+
+                    // Target UX state after explicit save-only (PR2/PR3 RED now):
+                    assert.ok(st.footer.includes('已保存，尚未应用到运行'),
+                        'explicit save-only footer copy must be 已保存，尚未应用到运行: ' + st.footer);
+                    assert.equal(st.footerButtons.filter(b => !b.disabled && b.text === '应用已保存版本').length, 1,
+                        'footer primary action after explicit save-only must be 应用已保存版本: ' + JSON.stringify(st.footerButtons));
+                    assert.equal(st.footerButtons.filter(b => b.text === '加载已保存 DNS').length, 0,
+                        'legacy 加载已保存 DNS label must be replaced by 应用已保存版本');
+                } finally { await page.close(); }
+            },
+        },
+        {
+            id: 'pr5-browser-apply-saved-after-save-only-pure-apply',
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'save_only_then_pure_apply', loadedRevision: 12, mode: 'async'});
+                try {
+                    await page.select('#ux-ss_basic_dns_plan', '2');
+                    await new Promise(r => setTimeout(r, 120));
+                    assert.equal(await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$'), true);
+                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^仅保存（不应用到运行）$'), true, 'save-only secondary action in card');
+                    assert.equal(await clickButton(page, '.ux-dialog', '^仅保存（不应用到运行）$'), true);
+                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认仅保存$'), true, 'save-only confirm card');
+                    assert.equal(await clickButton(page, '.ux-dialog', '^确认仅保存$'), true);
+                    await page.waitForFunction(() => window.__pr1Sim.savedRev === 13, {timeout: 10000, polling: 60});
+                    await new Promise(r => setTimeout(r, 600));
+                    const mid = await page.evaluate(() => ({
+                        loadedRev: window.__pr1Sim.loadedRev, reloads: window.__pr1Sim.reloads,
+                        loadedPlan: window.__pr1Sim.loadedKv.ss_basic_dns_plan,
+                    }));
+                    assert.equal(mid.loadedRev, 12);
+                    assert.equal(mid.reloads, 0);
+                    assert.equal(mid.loadedPlan, '1');
+
+                    await page.evaluate(() => window.__pr1ResetLog());
+                    assert.equal(await clickButton(page, '.ux-dialog', '^应用已保存版本$'), true, 'clicked result modal primary 应用已保存版本');
+                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认并生效$'), true, 'pure apply confirmation card');
+                    assert.equal(await clickButton(page, '.ux-dialog', '^确认并生效$'), true, 'confirmed pure apply');
+                    await page.waitForFunction(() => window.__pr1Sim.loadedRev === 13 && window.__pr1Sim.applyCommits === 1,
+                        {timeout: 10000, polling: 60});
+                    await new Promise(r => setTimeout(r, 600));
+                    const st = await page.evaluate(() => {
+                        const wires = window.__pr1.wires;
+                        const previews = wires.filter(w => w.method === 'change.preview').map(w => JSON.parse(w.raw).data);
+                        const confirmWires = wires.filter(w => w.method === 'change.confirm');
+                        const queryIds = wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId);
+                        return {
+                            savedRev: window.__pr1Sim.savedRev, loadedRev: window.__pr1Sim.loadedRev,
+                            loadedPlan: window.__pr1Sim.loadedKv.ss_basic_dns_plan,
+                            reloads: window.__pr1Sim.reloads, applyCommits: window.__pr1Sim.applyCommits,
+                            totalConfirmSends: window.__pr1Sim.confirmSends,
+                            confirmCount: confirmWires.length,
+                            confirmRids: confirmWires.map(w => JSON.parse(w.raw).data.requestId),
+                            previews, queryIds,
+                            footerText: (document.querySelector('.ux-footer') || {}).textContent || '',
+                            footerLoadSavedBtns: Array.from(document.querySelectorAll('.ux-footer button'))
+                                .filter(b => b.getClientRects().length > 0 && /应用已保存|加载已保存/.test(b.textContent)).length,
+                        };
+                    });
+                    assert.equal(st.savedRev, 13, 'pure apply after save-only must not bump savedRevision again');
+                    assert.equal(st.loadedRev, 13, 'pure apply advances loadedRevision to saved');
+                    assert.equal(st.loadedPlan, '2');
+                    assert.equal(st.reloads, 1, 'pure apply reloaded once');
+                    assert.equal(st.applyCommits, 1, 'pure apply executed once');
+                    assert.equal(st.totalConfirmSends, 2, 'one confirm for save-only and one for apply-saved');
+                    assert.equal(st.confirmCount, 1, 'apply-saved phase sent change.confirm once');
+                    assert.equal(st.previews.length, 1, 'apply-saved reused preview without re-preview on confirm');
+                    assert.equal(st.previews[0].op, 'apply');
+                    assert.deepEqual(st.previews[0].changes, [], 'apply-saved preview has changes=[] (no value rewrite)');
+                    assert.ok(st.queryIds.length >= 1 && st.queryIds.every(id => id === st.confirmRids[0]),
+                        'all apply-saved queries target the apply requestId: ' + JSON.stringify(st));
+                    assert.equal(st.footerLoadSavedBtns, 0, 'no apply-saved/load-saved button remains after loaded: ' + st.footerText);
+                } finally { await page.close(); }
+            },
+        },
+        {
+            id: 'pr5-browser-double-click-confirm-single-confirm-single-apply',
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'double_click_confirm', loadedRevision: 12, mode: 'async'});
+                try {
+                    await openPreviewConfirmCard(page);
+                    const dbl = await page.evaluate(() => {
+                        const b = Array.from(document.querySelectorAll('.ux-dialog button'))
+                            .find(x => !x.disabled && x.getClientRects().length > 0 && x.textContent.trim() === '确认并生效');
+                        if (!b) return false;
+                        b.click(); b.click();
+                        return true;
+                    });
+                    assert.equal(dbl, true, 'double-clicked confirm button synchronously');
+                    await page.waitForFunction(() => window.__pr1Sim.applyCommits === 1 && window.__pr1Sim.loadedRev === 13,
+                        {timeout: 10000, polling: 60});
+                    await new Promise(r => setTimeout(r, 500));
+                    const st = await page.evaluate(() => {
+                        const cf = window.__pr1.wires.filter(w => w.method === 'change.confirm');
+                        return {
+                            confirmWires: cf.length, confirmSends: window.__pr1Sim.confirmSends,
+                            confirmRids: cf.map(w => JSON.parse(w.raw).data.requestId),
+                            queryIds: window.__pr1.wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId),
+                            applyCommits: window.__pr1Sim.applyCommits, userQueryClicks: window.__pr1.userQueryClicks,
+                        };
+                    });
+                    assert.equal(st.confirmWires, 1, 'double-click sent change.confirm once');
+                    assert.equal(st.confirmSends, 1);
+                    assert.equal(st.applyCommits, 1, 'double-click executed apply once');
+                    assert.equal(st.userQueryClicks, 0);
+                    assert.ok(st.queryIds.every(id => id === st.confirmRids[0]), 'queries all use the single confirm requestId');
+                } finally { await page.close(); }
+            },
+        },
+        {
+            id: 'pr5-browser-preview-conflict-keeps-draft-itemized-diff-zero-writes-before-repreview',
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'conflict_preview_once', loadedRevision: 12, mode: 'conflict_preview_once'});
+                try {
+                    await page.select('#ux-ss_basic_dns_plan', '2');
+                    await new Promise(r => setTimeout(r, 120));
+                    assert.equal(await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$'), true);
+                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^重新预览$', 10000), true, 'conflict preview offers 重新预览');
+                    await new Promise(r => setTimeout(r, 200));
+                    const st = await page.evaluate(() => {
+                        const dlg = document.querySelector('.ux-dialog');
+                        const clone = dlg ? dlg.cloneNode(true) : null;
+                        if (clone) clone.querySelectorAll('details, [data-fss4-technical-details]').forEach(n => n.remove());
+                        return {
+                            mainText: clone ? clone.textContent : '',
+                            confirmWires: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
+                            previewWires: window.__pr1.wires.filter(w => w.method === 'change.preview').length,
+                            applyCommits: window.__pr1Sim.applyCommits, reloads: window.__pr1Sim.reloads,
+                            savedRev: window.__pr1Sim.savedRev, savedValue: window.__pr1Sim.kv.ss_basic_dns_plan,
+                            footerText: (document.querySelector('.ux-footer') || {}).textContent || '',
+                        };
+                    });
+                    assert.equal(st.confirmWires, 0, 'conflicted preview never reached change.confirm');
+                    assert.equal(st.applyCommits, 0, 'conflict performed 0 business applies');
+                    assert.equal(st.reloads, 0, 'conflict performed 0 reloads');
+                    assert.equal(st.savedValue, '3', 'external newer value preserved, never overwritten');
+                    assert.equal(st.savedRev, 13);
+                    assert.match(st.mainText, /当前草稿|最新值/, 'itemized conflict diff rendered in main card: ' + st.mainText);
+                    assert.ok(st.footerText.includes('1 项待生效'), 'local draft kept after conflict: ' + st.footerText);
+                    for (const tok of fixture.technical.mainForbiddenTokens) {
+                        assert.ok(!st.mainText.includes(tok), 'conflict card main area leaks token ' + tok);
+                    }
+
+                    await page.evaluate(() => { window.__pr1.wires = []; });
+                    assert.equal(await clickButton(page, '.ux-dialog', '^重新预览$'), true, 'clicked 重新预览');
+                    for (let i = 0; i < 100; i++) {
+                        const n = await page.evaluate(() => window.__pr1.wires.filter(w => w.method === 'change.preview').length);
+                        if (n >= 1) break;
+                        await new Promise(r => setTimeout(r, 50));
+                    }
+                    await new Promise(r => setTimeout(r, 500));
+                    const after = await page.evaluate(() => ({
+                        previewCount: window.__pr1.wires.filter(w => w.method === 'change.preview').length,
+                        confirmCount: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
+                        applyCommits: window.__pr1Sim.applyCommits, reloads: window.__pr1Sim.reloads,
+                    }));
+                    assert.ok(after.previewCount >= 1, 'repreview issued a new read-only change.preview');
+                    assert.equal(after.confirmCount, 0, 'repreview must not auto-confirm or write business value');
+                    assert.equal(after.applyCommits, 0);
+                    assert.equal(after.reloads, 0);
+                } finally { await page.close(); }
+            },
+        },
+        {
+            id: 'pr5-browser-permanent-accepted-bounded-polls-no-reconfirm-no-fake-loaded',
+            fn: async () => {
+                const page = await openWorkspacePage({
+                    name: 'permanent_accepted', loadedRevision: 12, mode: 'permanent_accepted',
+                    pollOpts: {pollIntervalMs: 25, maxPolls: 4, maxDurationMs: 4000},
+                });
+                try {
+                    await openPreviewConfirmCard(page);
+                    assert.equal(await clickButton(page, '.ux-dialog', '^确认并生效$'), true, 'clicked confirm once');
+                    await page.waitForFunction(() => window.__pr1.wires.filter(w => w.method === 'change.query').length >= 4,
+                        {timeout: 8000, polling: 25});
+                    const q1 = await page.evaluate(() => window.__pr1.wires.filter(w => w.method === 'change.query').length);
+                    await new Promise(r => setTimeout(r, 600));
+                    const st = await page.evaluate(() => {
+                        const ids = window.__pr1.wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId);
+                        const visibleText = Array.from(document.querySelectorAll('.ux-dialog, .ux-footer')).map(n => n.textContent || '').join(' ');
+                        return {
+                            queries: ids.length, queryIds: ids,
+                            confirmCount: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
+                            loadedRev: window.__pr1Sim.loadedRev, applyCommits: window.__pr1Sim.applyCommits,
+                            fakeLoadedClaim: visibleText.includes('已生效，运行配置已回读') ||
+                                document.querySelectorAll('[data-loaded-verified="1"]').length > 0,
+                            lastRequestId: window.__pr1Sim.lastRequestId,
+                        };
+                    });
+                    assert.equal(q1, 4, 'polled exactly maxPolls before stopping');
+                    assert.equal(st.queries, 4, 'polling stopped after budget exhausted (timer cleaned up, no extra polls)');
+                    assert.equal(st.confirmCount, 1, 'permanent accepted never auto re-confirms');
+                    assert.equal(st.loadedRev, 12, 'loadedRevision never advanced without loaded evidence');
+                    assert.equal(st.applyCommits, 0, 'permanent accepted never committed fake apply');
+                    assert.equal(st.fakeLoadedClaim, false, 'permanent accepted never renders fake loaded success');
+                    assert.ok(st.queryIds.every(id => id === st.lastRequestId), 'all polls use original requestId');
+                } finally { await page.close(); }
+            },
+        },
+    ];
+
+    const summary = await H.runNamedSuite(`fss4_nav_browser.js[${pkgKey}-s${schema}]`, cases, c => c.fn());
+    fs.mkdirSync(evidenceDir, {recursive: true});
+    fs.writeFileSync(path.join(evidenceDir, `pr1-ux-flow-evidence-${pkgKey}-s${schema}.json`), JSON.stringify({
+        package: pkgKey, schema, summary, generatedAt: new Date().toISOString(),
+    }, null, 2));
+    return summary;
+}
+
+module.exports = { makeServer, buildPreviewHtml, resolvePuppeteer, resolveBrowser, setServerCfg, getServerLog, runUxFlowPr1BrowserChecks };

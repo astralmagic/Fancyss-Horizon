@@ -147,3 +147,14 @@ body.ux4-host table.content {max-width:100%}
     body.ux4-host table.content {min-width:0!important;width:100%!important;table-layout:fixed}
     body.ux4-host .ux-panel {width:100%;min-width:0}
 }
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head) {grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) auto;row-gap:4px}
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head)>.uxp-identity {grid-column:1/-1;grid-row:1;flex-wrap:wrap;align-items:center}
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head) .uxp-identity>div {display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;flex:1}
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head) .uxp-identity b,
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head) .uxp-identity small {display:inline-block;margin:0}
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head) .uxp-identity details.uxp-source {display:inline-block;flex:0 1 auto}
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head) .uxp-identity details.uxp-source[open] {flex:1 1 100%}
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head) .uxp-identity .tools {display:inline-flex}
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head)>:nth-child(2) {grid-column:1;grid-row:2}
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head)>:nth-child(3) {grid-column:2;grid-row:2}
+.ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head)>.tools:last-child {grid-column:3;grid-row:2;justify-content:flex-end}

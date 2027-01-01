@@ -42,6 +42,7 @@ function fixture(name,enabled,settings={}) {
         Fss4Drafts:require('../fancyss/res/fss4-drafts'),
         Fss4DnsConfig:require('../fancyss/res/fss4-dns-config'),
         FSS4_REAL_DNS_TRANSPORT_ENABLED:enabled,
+        FSS4_UX_FLOW_POLL_OPTS:{pollIntervalMs:25,maxPolls:40,maxDurationMs:8000},
         FSS4_REAL_DNS_TRANSPORT_OPTS:{httpPost(url,body){
             if (drop && body.params[0]==='query'){
                 drop=false;
@@ -69,7 +70,7 @@ async function run(){
         select('ss_basic_dns_plan','2');click('预览 DNS');
         assert.match(doc.body.textContent,/当前连接未开放直接写入/);
         assert.equal(doc.querySelector('.ux-dialog a.ux-compat'), null);
-        assert.equal(button('仅保存主方案'),undefined);
+        assert.equal(button('确认仅保存'),undefined);assert.equal(button('确认并生效'),undefined);
         assert.equal(env.wsCalls.length+env.httpCalls.length,0);
         assert.equal(u.items().length,1);
     }
@@ -79,14 +80,16 @@ async function run(){
     select('ss_basic_dns_plan','2');
     u.set('ss_basic_node_ipv4_only','1',{base:'0',page:'dns',label:'节点只用 IPv4'});
     u.set('paths.rule.netflix.ipv4','B',{base:'A',page:'rules',label:'Netflix IPv4'});
-    click('保存 / 应用 DNS');click('仅保存主方案');
-    await until(()=>button('确认仅保存主方案'));
+    click('保存 / 应用 DNS');
+    await until(()=>button('确认并生效'));
+    click('仅保存（不应用到运行）');
+    await until(()=>button('确认仅保存'));
     assert.deepEqual(env.dbusSets(),[]);
     click('取消');assert.equal(u.items().length,3);
-    click('保存 / 应用 DNS');click('仅保存主方案');
-    await until(()=>button('确认仅保存主方案'));
-    click('确认仅保存主方案');
-    await until(()=>u.state.receipts()[0] && !u.state.receipts()[0].pending);
+    click('仅保存（不应用到运行）');
+    await until(()=>button('确认仅保存'));
+    click('确认仅保存');
+    await until(()=>u.state.receipts()[0] && !u.state.receipts()[0].pending && u.evidence().savedRevision===1);
     assert.deepEqual(env.dbusSets(),['set ss_basic_dns_plan=2']);
     assert.deepEqual(env.reloads(),[]);
     assert.equal(u.evidence().savedRevision,1);
@@ -96,10 +99,12 @@ async function run(){
     assert.equal(u.items().length,2);
     assert.equal(storage.size,0);
     select('ss_basic_dns_plan','1');
-    click('保存 / 应用 DNS');click('加载已保存方案');
-    await until(()=>button('确认加载已保存方案'));
-    click('确认加载已保存方案');
-    await until(()=>u.state.receipts().length===2 && !u.state.receipts()[0].pending);
+    click('保存 / 应用 DNS');
+    await until(()=>button('应用已保存版本'));
+    click('应用已保存版本');
+    await until(()=>button('确认并生效'));
+    click('确认并生效');
+    await until(()=>u.state.receipts().length===2 && !u.state.receipts()[0].pending && u.evidence().loadedRevision===1);
     assert.equal(u.evidence().loadedRevision,1);
     assert.equal(u.evidence().savedRevision,1);
     assert.equal(u.evidence().dnsPlan,'2');
@@ -117,49 +122,46 @@ async function run(){
     const once=fixture('ux_direct_apply',true);
     await until(()=>once.u.evidence().canWriteDns);
     once.select('ss_basic_dns_plan','2');
-    once.click('保存 / 应用 DNS');once.click('保存并加载主方案');
-    await until(()=>once.button('确认保存并加载主方案'));
-    const confirm=once.button('确认保存并加载主方案');
+    once.click('保存 / 应用 DNS');
+    await until(()=>once.button('确认并生效'));
+    const confirm=once.button('确认并生效');
     confirm.click();confirm.click();
-    await until(()=>once.u.state.receipts()[0] && !once.u.state.receipts()[0].pending);
+    await until(()=>once.u.state.receipts()[0] && !once.u.state.receipts()[0].pending && once.u.evidence().loadedRevision===1);
     assert.deepEqual(once.env.dbusSets(),['set ss_basic_dns_plan=2']);
     assert.equal(once.env.reloads().length,1);
     assert.equal(once.u.items().length,0);
     assert.equal(once.u.evidence().loadedRevision,1);
+
+    // Lost confirm reply AND first fallback query reply both recover by bounded auto-query on the original id,
+    // never re-sending change.confirm and never requiring a manual click.
     const lost=fixture('ux_lost_confirm',true,{dropConfirmReplyOnce:true,dropQueryOnce:true});
     await until(()=>lost.u.evidence().canWriteDns);
     lost.select('ss_basic_dns_plan','2');
-    lost.click('保存 / 应用 DNS');lost.click('保存并加载主方案');
-    await until(()=>lost.button('确认保存并加载主方案'));
-    lost.click('确认保存并加载主方案');
-    await until(()=>lost.u.state.receipts()[0] && lost.u.state.receipts()[0].result.includes('结果未知'));
-    assert.equal(lost.u.evidence().canWriteDns,false);
-    const record=JSON.parse([...lost.storage.values()][0]);
-    assert.deepEqual(Object.keys(record).sort(),['at','id','kind']);
-    // This selection cancels the local edit against the *prior* base. It must survive a late receipt.
-    lost.select('ss_basic_dns_plan','1');
-    await lost.u.state.queryOriginal();
-    assert.equal(lost.u.state.receipts()[0].id,record.id);
-    assert.equal(lost.u.state.receipts()[0].pending,false);
-    assert.equal(lost.u.saved('ss_basic_dns_plan'),'2');
-    assert.equal(lost.u.get('ss_basic_dns_plan'),'1');
-    assert.equal(lost.u.items().length,1);
-    assert.equal(lost.storage.size,0);
+    lost.click('保存 / 应用 DNS');
+    await until(()=>lost.button('确认并生效'));
+    lost.click('确认并生效');
+    await until(()=>lost.u.evidence().loadedRevision===1 && lost.u.items().length===0 && lost.storage.size===0);
+    assert.equal(lost.u.evidence().canWriteDns,true);
     assert.equal(lost.env.reloads().length,1);
     assert.deepEqual(lost.env.dbusSets(),['set ss_basic_dns_plan=2']);
     assert.equal(lost.env.wsCalls.filter(w=>w.header==='fss4_rpc change.confirm').length,1);
+    const record={id:lost.u.state.receipts()[0].id,kind:'dns',at:Date.now()};
+
+    // A persisted unresolved original task on remount remains pending until queried, with only {id,kind,at} in storage.
     lost.storage.set('fss4.ux.pending.v1',JSON.stringify(record));
     const remount=lost.doc.createElement('div');
     lost.doc.body.appendChild(remount);
     const refreshed=UX.create(lost.win,remount);
-    await until(()=>refreshed.state.receipts()[0].result.includes('结果未知'));
+    await until(()=>refreshed.state.receipts()[0] && refreshed.state.receipts()[0].result.includes('结果未知'));
     assert.equal(refreshed.evidence().canWriteDns,false);
+    assert.deepEqual(Object.keys(JSON.parse([...lost.storage.values()][0])).sort(),['at','id','kind']);
     await refreshed.state.queryOriginal();
     assert.equal(refreshed.state.receipts()[0].pending,false);
     assert.equal(refreshed.state.receipts()[0].id,record.id);
     assert.equal(refreshed.evidence().canWriteDns,false);
     assert.equal(lost.env.reloads().length,1);
     assert.equal(lost.storage.size,0);
+    assert.equal(lost.env.wsCalls.filter(w=>w.header==='fss4_rpc change.confirm').length,1);
     console.log('UX-B/C PASS real scoped preview, cancel, save, load saved, later draft, double confirm and direct apply');
 }
 run().then(()=>{

@@ -391,6 +391,287 @@
 		unavailable: '补偿结果不可用', failed: '补偿失败', not_attempted: '未尝试补偿'
 	};
 
+	var USER_COPY = {
+		clean: '当前配置已生效',
+		cleanUnverified: '运行状态待核实',
+		editingTemplate: '{count} 项待生效，尚未改变流量',
+		savedOnly: '已保存，尚未应用到运行',
+		executingAccepted: '正在校验',
+		executingLoading: '正在加载',
+		success: '已生效，运行配置已回读',
+		rolledBack: '本次未生效，已恢复并验证旧版本',
+		unknown: '暂时无法确认结果，配置已保留',
+		protected: '已暂停相关变更，需检查保护范围',
+		conflict: '版本冲突，草稿已保留',
+		failed: '本次变更未完成，草稿已保留',
+		fullRestartImpact: '当前代理连接会短暂中断'
+	};
+	var USER_ACT = {
+		viewPlan: {id: 'view_plan', label: '查看方案'},
+		saveAndApply: {id: 'save_and_apply', label: '保存并生效'},
+		discard: {id: 'discard', label: '放弃'},
+		saveOnlySecondary: {id: 'save_only', label: '仅保存（不应用到运行）'},
+		applySaved: {id: 'apply_saved', label: '应用已保存版本'},
+		viewProgress: {id: 'view_progress', label: '查看进度'},
+		viewResult: {id: 'view_result', label: '查看结果'},
+		viewDiff: {id: 'view_diff', label: '查看差异'},
+		repair: {id: 'repair', label: '修复'},
+		queryOriginal: {id: 'query_original', label: '查询原任务'},
+		reconcile: {id: 'reconcile', label: '人工对账'},
+		viewProtection: {id: 'view_protection', label: '查看保护与恢复入口'},
+		repreview: {id: 'repreview', label: '重新预览'}
+	};
+	var FAULT_CONFLICT_CODES = ['CONFLICT', 'REPLAN', 'EXPIRED', 'PLAN_USED', 'ID_REUSED', 'INPUT_CHANGED'];
+	var FAULT_UNKNOWN_CODES = [
+		'TRANSPORT_UNAVAILABLE', 'TIMEOUT', 'REPLY_LOST', 'QUERY_TIMEOUT', 'READBACK_TIMEOUT',
+		'INVALID_RESPONSE', 'RECEIPT_UNAVAILABLE', 'ORIGINAL_TASK_UNCONFIRMED_AFTER_TRANSPORT_LOSS',
+		'UNKNOWN_RECONCILE_REQUIRED', 'RECONCILE_REQUIRED'
+	];
+
+	function actCopy(a) { return {id: a.id, label: a.label}; }
+
+	function makeUserView(opts) {
+		return {
+			state: opts.state,
+			title: opts.title,
+			message: opts.message,
+			primaryAction: actCopy(opts.primaryAction),
+			secondaryActions: (opts.secondaryActions || []).map(actCopy),
+			draftKept: opts.draftKept === true,
+			autoQuery: opts.autoQuery === true,
+			autoRetry: false,
+			autoApply: false,
+			manualQueryRequired: opts.manualQueryRequired === true,
+			riskConfirmation: opts.riskConfirmation ? deepClone(opts.riskConfirmation) : null,
+			technicalDetails: opts.technicalDetails ? deepClone(opts.technicalDetails) : {}
+		};
+	}
+
+	function receiptTechnicalDetails(r) {
+		r = isObj(r) ? r : {};
+		return {
+			requestId: r.requestId === undefined ? null : r.requestId,
+			planId: r.planId === undefined ? null : r.planId,
+			baseRevision: r.baseRevision === undefined ? null : r.baseRevision,
+			savedRevision: r.savedRevision === undefined ? null : r.savedRevision,
+			loadedRevision: r.loadedRevision === undefined ? null : r.loadedRevision,
+			bootId: r.bootId === undefined ? null : r.bootId,
+			wanEpoch: r.wanEpoch === undefined ? null : r.wanEpoch,
+			runEpoch: r.runEpoch === undefined ? null : r.runEpoch,
+			guardState: r.guardState === undefined ? null : r.guardState,
+			rollback: r.rollback === undefined ? null : r.rollback,
+			nextAction: r.nextAction === undefined ? null : r.nextAction,
+			components: isObj(r.components) ? deepClone(r.components) : {},
+			failure: r.failure ? deepClone(r.failure) : null,
+			code: r.failure && r.failure.code ? r.failure.code : null,
+			path: r.failure && r.failure.path ? r.failure.path : null
+		};
+	}
+
+	function faultTechnicalDetails(d) {
+		d = isObj(d) ? d : {};
+		return {
+			requestId: d.requestId === undefined ? null : d.requestId,
+			planId: d.planId === undefined ? null : d.planId,
+			code: d.code === undefined ? null : d.code,
+			path: d.path === undefined ? null : d.path,
+			retry: d.retry === undefined ? null : d.retry,
+			writes: d.writes === undefined ? null : d.writes,
+			expected: d.expected === undefined ? null : d.expected,
+			observed: d.observed === undefined ? null : d.observed,
+			savedRevision: null,
+			loadedRevision: null,
+			guardState: null,
+			rollback: null,
+			nextAction: d.retry === undefined ? null : d.retry,
+			components: {},
+			failure: {code: d.code || 'UNKNOWN', path: d.path || 'request'}
+		};
+	}
+
+	function contextTechnicalDetails(input) {
+		input = isObj(input) ? input : {};
+		var epoch = isObj(input.epoch) ? input.epoch : {};
+		return {
+			requestId: input.requestId === undefined ? null : input.requestId,
+			planId: input.planId === undefined ? null : input.planId,
+			baseRevision: input.baseRevision === undefined ? null : input.baseRevision,
+			savedRevision: input.savedRevision === undefined ? null : input.savedRevision,
+			loadedRevision: input.loadedRevision === undefined ? null : input.loadedRevision,
+			bootId: input.bootId || epoch.bootId || null,
+			wanEpoch: input.wanEpoch === undefined ? (epoch.wanEpoch === undefined ? null : epoch.wanEpoch) : input.wanEpoch,
+			runEpoch: input.runEpoch === undefined ? (epoch.runEpoch === undefined ? null : epoch.runEpoch) : input.runEpoch,
+			guardState: input.guardState === undefined ? null : input.guardState,
+			rollback: input.rollback === undefined ? null : input.rollback,
+			nextAction: input.nextAction === undefined ? null : input.nextAction,
+			components: isObj(input.components) ? deepClone(input.components) : {},
+			failure: input.failure ? deepClone(input.failure) : null,
+			scope: Array.isArray(input.scope) ? input.scope.slice() : null
+		};
+	}
+
+	function cleanUserView(input, td) {
+		var verified = input.runtimeEvidenceVerified === true &&
+			(input.loadedRevision === undefined || input.loadedRevision !== null) &&
+			(input.savedRevision === undefined || input.loadedRevision === undefined || input.savedRevision === input.loadedRevision);
+		return makeUserView({
+			state: 'clean', title: '配置状态',
+			message: verified ? USER_COPY.clean : USER_COPY.cleanUnverified,
+			primaryAction: USER_ACT.viewPlan, secondaryActions: [],
+			draftKept: false, autoQuery: false, manualQueryRequired: false, technicalDetails: td
+		});
+	}
+
+	function unverifiedCleanUserView(td, draftKept) {
+		return makeUserView({
+			state: 'clean', title: '配置状态', message: USER_COPY.cleanUnverified,
+			primaryAction: USER_ACT.viewPlan, secondaryActions: [],
+			draftKept: draftKept === true, autoQuery: false, manualQueryRequired: false, technicalDetails: td
+		});
+	}
+
+	function savedOnlyUserView(td) {
+		return makeUserView({
+			state: 'saved_only', title: '已保存待应用', message: USER_COPY.savedOnly,
+			primaryAction: USER_ACT.applySaved, secondaryActions: [],
+			draftKept: true, autoQuery: false, manualQueryRequired: false, technicalDetails: td
+		});
+	}
+
+	function unknownUserView(td) {
+		return makeUserView({
+			state: 'unknown', title: '结果待确认', message: USER_COPY.unknown,
+			primaryAction: USER_ACT.queryOriginal, secondaryActions: [USER_ACT.reconcile],
+			draftKept: true, autoQuery: true, manualQueryRequired: false, technicalDetails: td
+		});
+	}
+
+	function protectedUserView(td) {
+		return makeUserView({
+			state: 'protected', title: '变更保护中', message: USER_COPY.protected,
+			primaryAction: USER_ACT.viewProtection, secondaryActions: [USER_ACT.reconcile, USER_ACT.repair],
+			draftKept: true, autoQuery: false, manualQueryRequired: false, technicalDetails: td
+		});
+	}
+
+	function conflictUserView(td) {
+		return makeUserView({
+			state: 'conflict', title: '版本有更新', message: USER_COPY.conflict,
+			primaryAction: USER_ACT.repreview, secondaryActions: [],
+			draftKept: true, autoQuery: false, manualQueryRequired: false, technicalDetails: td
+		});
+	}
+
+	function failedUserView(td) {
+		return makeUserView({
+			state: 'failed', title: '变更未完成', message: USER_COPY.failed,
+			primaryAction: USER_ACT.repreview, secondaryActions: [USER_ACT.viewDiff],
+			draftKept: true, autoQuery: false, manualQueryRequired: false, technicalDetails: td
+		});
+	}
+
+	function rolledBackUserView(td) {
+		return makeUserView({
+			state: 'rolled_back', title: '已恢复原版本', message: USER_COPY.rolledBack,
+			primaryAction: USER_ACT.viewDiff, secondaryActions: [USER_ACT.repair],
+			draftKept: true, autoQuery: false, manualQueryRequired: false, technicalDetails: td
+		});
+	}
+
+	function isRollbackRestored(r) {
+		return r.rollback === 'restored' || r.rollback === 'verified' || (isObj(r.components) && r.components.dns === 'restored');
+	}
+
+	function hasVerifiedLoadedComponents(r) {
+		var c = isObj(r.components) ? r.components : {};
+		return c.dns === 'verified' && c.udp === 'verified' && c.tcp === 'verified' && c.query === 'verified';
+	}
+
+	function receiptUserStatus(r, input) {
+		var td = receiptTechnicalDetails(r);
+		var st = r.state;
+		if (st === 'protected' || r.guardState === 'active') return protectedUserView(td);
+		if (st === 'loaded') {
+			var verifiedLoaded = input.loadedVerified !== false && r.nextAction === 'none' &&
+				r.loadedRevision !== null && r.loadedRevision !== undefined && r.loadedRevision === r.savedRevision &&
+				hasVerifiedLoadedComponents(r);
+			if (!verifiedLoaded) return unverifiedCleanUserView(td, true);
+			return makeUserView({
+				state: 'success', title: '已生效', message: USER_COPY.success,
+				primaryAction: USER_ACT.viewResult, secondaryActions: [USER_ACT.viewPlan],
+				draftKept: false, autoQuery: false, manualQueryRequired: false, technicalDetails: td
+			});
+		}
+		if (st === 'saved_only') return savedOnlyUserView(td);
+		if (st === 'old_running') {
+			if (isRollbackRestored(r)) return rolledBackUserView(td);
+			var hasTrustedDiff = r.loadedRevision !== null && r.loadedRevision !== undefined &&
+				typeof r.savedRevision === 'number' && r.savedRevision !== r.loadedRevision;
+			if (!hasTrustedDiff) return unverifiedCleanUserView(td, true);
+			return savedOnlyUserView(td);
+		}
+		if (st === 'accepted' || st === 'saved' || st === 'loading') {
+			return makeUserView({
+				state: 'executing', title: '正在执行',
+				message: st === 'accepted' ? USER_COPY.executingAccepted : USER_COPY.executingLoading,
+				primaryAction: USER_ACT.viewProgress, secondaryActions: [],
+				draftKept: true, autoQuery: true, manualQueryRequired: false, technicalDetails: td
+			});
+		}
+		if (st === 'unknown') return unknownUserView(td);
+		if (st === 'failed') {
+			if (isRollbackRestored(r)) return rolledBackUserView(td);
+			return failedUserView(td);
+		}
+		return cleanUserView(input, td);
+	}
+
+	function faultUserStatus(d) {
+		var td = faultTechnicalDetails(d);
+		var code = String(d.code || '');
+		if (code === 'GUARD_ACTIVE') return protectedUserView(td);
+		if (FAULT_CONFLICT_CODES.indexOf(code) !== -1) return conflictUserView(td);
+		if (FAULT_UNKNOWN_CODES.indexOf(code) !== -1 || (d.retry === 'query' && d.writes === null)) return unknownUserView(td);
+		return failedUserView(td);
+	}
+
+	function contextUserStatus(input) {
+		var td = contextTechnicalDetails(input);
+		var draftCount = typeof input.draftCount === 'number' && input.draftCount > 0 ? input.draftCount : 0;
+		if (draftCount > 0) {
+			var effs = Array.isArray(input.effects) ? input.effects : [];
+			var isFullRestart = input.expectedAction === 'full_restart' || effs.indexOf('full_restart') !== -1;
+			return makeUserView({
+				state: 'editing', title: '待生效变更',
+				message: USER_COPY.editingTemplate.replace('{count}', String(draftCount)),
+				primaryAction: USER_ACT.saveAndApply,
+				secondaryActions: [USER_ACT.discard, USER_ACT.saveOnlySecondary],
+				draftKept: true, autoQuery: false, manualQueryRequired: false,
+				riskConfirmation: isFullRestart ? {required: true, impact: USER_COPY.fullRestartImpact} : null,
+				technicalDetails: td
+			});
+		}
+		if (input.explicitSaveOnly === true || (input.savedLoadedDiffTrusted === true &&
+			input.loadedRevision !== null && input.loadedRevision !== undefined &&
+			input.savedRevision !== input.loadedRevision)) {
+			return savedOnlyUserView(td);
+		}
+		return cleanUserView(input, td);
+	}
+
+	function userStatusViewModel(input) {
+		input = isObj(input) ? input : {};
+		if (input.fault !== undefined && input.fault !== null) {
+			var f = input.fault;
+			if (isObj(f) && f.kind === 'error' && isObj(f.data)) f = f.data;
+			if (isObj(f)) return faultUserStatus(f);
+		}
+		if (input.receipt && isObj(input.receipt) && input.receiptIsCurrent !== false) {
+			return receiptUserStatus(input.receipt, input);
+		}
+		return contextUserStatus(input);
+	}
+
 	function uniquePush(arr, v) { if (arr.indexOf(v) === -1) arr.push(v); }
 
 	// #92 read-only view model. Full envelopes must be exact {v:1, method: change.confirm|change.query, kind: response|error, data}.
@@ -496,12 +777,13 @@
 				label: state === 'protected' ? '人工对账 / 查看保护详情' : '人工对账', manual: true
 			},
 			repairEntry: {visible: repairVisible, action: 'repair', manual: true, label: '修复入口'},
-			applyEntry: {visible: applyVisible, action: 'apply', manual: true, requiresPreview: true, label: '确认应用'}
+			applyEntry: {visible: applyVisible, action: 'apply', manual: true, requiresPreview: true, label: '确认应用'},
+			userView: userStatusViewModel({receipt: r})
 		};
 	}
 
 	function faultViewModel(input) {
-		var env = (input.kind === 'error') ? input : null;
+		var env = (input && input.kind === 'error') ? input : null;
 		if (!env || !exactKeys(env, ENVELOPE_KEYS) || env.v !== 1 || (env.method !== CONFIRM_METHOD && env.method !== QUERY_METHOD)) return null;
 		var d = env.data;
 		if (!d || !validateFaultData(d, null)) return null;
@@ -531,7 +813,8 @@
 			queryEntry: {visible: canQuery || Boolean(inFlight), method: QUERY_METHOD, requestId: (inFlight || rid), label: '查询原任务'},
 			reconcileEntry: {visible: false, method: QUERY_METHOD, requestId: rid, label: '人工对账', manual: true},
 			repairEntry: {visible: false, action: 'repair', manual: true},
-			applyEntry: {visible: false, action: 'apply', manual: true, requiresPreview: true}
+			applyEntry: {visible: false, action: 'apply', manual: true, requiresPreview: true},
+			userView: userStatusViewModel({fault: d})
 		};
 	}
 
@@ -562,6 +845,7 @@
 		receiptViewModel: receiptViewModel,
 		buildReceiptViewModel: receiptViewModel,
 		faultViewModel: faultViewModel,
+		userStatusViewModel: userStatusViewModel,
 		faultEnvelope: faultEnvelope
 	};
 }));

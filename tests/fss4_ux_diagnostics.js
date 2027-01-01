@@ -22,7 +22,8 @@ function fixture(route,db={},schema='2') {
         Fss4Network:require('../fancyss/res/fss4-network'),
         Fss4Logs:require('../fancyss/res/fss4-logs'),
         Fss4Failover:require('../fancyss/res/fss4-failover'),
-        Fss4Wblist:require('../fancyss/res/fss4-wblist')
+        Fss4Wblist:require('../fancyss/res/fss4-wblist'),
+        Fss4Diagnostics:require('../fancyss/res/fss4-diagnostics')
     });
     doc.contains = node => doc.body.contains(node);
     const mount=doc.createElement('div');
@@ -407,6 +408,83 @@ async function test() {
         u.go('diag',{device:'acl_2',q:'video.example'});
         click('检查路径');
         assert.match(html(),/命中优先直连/);
+    }
+    // #310 PR4 · explicit draft separation, rule context return and DIG/log failure taxonomy UI.
+    {
+        const {u,win,doc,click,control,html}=fixture('diag',{ss_basic_shunt_unified:'1',
+            ss_basic_shunt_default_node:'1',ss_basic_shunt_default_node_identity:'u1'});
+        u.state.nodes=()=>['东京','新加坡'].map((name,i)=>({id:String(i+1),uid:'N:'+(i+1),identity:'u'+(i+1),name,type:'4',shunt:true,front:true}));
+        u.state.aclPreview=()=>({ok:true,entry6:false,mainMode:7,scopeSummary:{invalidRowCount:0},
+            defaultRow:{id:'default',valid:true,raw:{},effective:{mode:7,ports:'all',udp:true,ipv6Applicable:false}},rows:[]});
+        u.state.routeInputs=()=>({});
+        u.state.pathSummary=()=>[{id:'movie',name:'电影',v4:'东京',v6:'未启用',valid:true}];
+        u.state.pathCompiler=()=>({compileRoutes:()=>({}),traceDualstackDomain:(q)=>({resolver:'china',ipv4:{family:'4',entered:true,ruleId:'movie',path:['N:1'],action:'proxy'},ipv6:null})});
+        u.go('diag',{source:'rules',q:'video.example',role:'movie',preset:'',device:'default',family:'4'});
+        click('检查路径');
+        const result=doc.getElementById('ux-diag-result');
+        assert.ok(result,'diag result container');
+        assert.match(result.textContent,/入口/);
+        assert.match(result.textContent,/有效匹配/);
+        assert.match(result.textContent,/DNS/);
+        assert.match(result.textContent,/前置/);
+        assert.match(result.textContent,/落地/);
+        assert.match(result.textContent,/证据时间/);
+        assert.match(result.textContent,/命中所选规则/);
+        assert.match(result.textContent,/未观测/);
+        assert.doesNotMatch(result.textContent,/0\s*次/);
+        assert.equal(u.items().length,0);
+    }
+    for (const [mode,label] of [['null','回执不可用'],['reject','执行失败'],['bad','响应不可验证'],['timeout','查询失败']]) {
+        const {u,doc,click,control,html}=fixture('dig');
+        u.evidence=()=>({loadedRevision:12,dnsPlan:'1'});
+        let calls=0;
+        u.state.sampleDns=()=>{
+            calls++;
+            if (mode==='null') return Promise.resolve(null);
+            if (mode==='reject') return Promise.reject(new Error('token=SECRET https://sub.example'));
+            if (mode==='bad') return Promise.resolve({schema:1,kind:'bogus',secret:'SECRET'});
+            return Promise.resolve({schema:1,kind:'dns-sample',group:'custom',type:'A',writes:0,loadedRevision:12,
+                sampledAt:Math.floor(Date.now()/1000),upstream:'external',plan:'1',count:0,elapsedMs:null,result:'timeout'});
+        };
+        control('ss_basic_dig_opt_usr','video.example','input');
+        click('执行 DIG'); await turns();
+        assert.match(html(),new RegExp(label),mode);
+        assert.doesNotMatch(html(),/SECRET|sub\.example/);
+        assert.doesNotMatch(html(),/加载 DNS|应用 DNS|加载已保存/);
+        assert.ok(Array.from(doc.querySelectorAll('button')).some(b=>b.textContent==='重新查询'),'DIG retry control for '+label);
+        assert.equal(calls,1);
+    }
+    {
+        const {win,u,click,html}=fixture('logs');
+        let failMode='http';
+        win.fetch=async ()=>{
+            if (failMode==='http') return {status:503,text:async()=>'SECRET_BODY'};
+            if (failMode==='html') return {status:200,text:async()=>'<html>SECRET_LOGIN</html>'};
+            throw new Error('token=SECRET');
+        };
+        u.go('logs'); await turns(); await turns();
+        assert.match(html(),/回执不可用/);
+        assert.doesNotMatch(html(),/SECRET/);
+        assert.doesNotMatch(html(),/加载 DNS|应用 DNS/);
+        failMode='html'; click('手动刷新'); await turns(); await turns();
+        assert.match(html(),/响应不可验证/);
+        assert.doesNotMatch(html(),/SECRET/);
+        failMode='net'; click('手动刷新'); await turns(); await turns();
+        assert.match(html(),/查询失败/);
+        assert.doesNotMatch(html(),/SECRET/);
+        win.fetch=async ()=>({status:200,text:async()=>'【20261222 12:00:01】：登录成功'});
+        click('重试读取'); await turns(); await turns();
+        assert.match(html(),/12:00:01/);
+        assert.doesNotMatch(html(),/响应不可验证|回执不可用/);
+        win.fetch=async ()=>null;
+        click('手动刷新'); await turns(); await turns();
+        assert.match(html(),/回执不可用/);
+        assert.doesNotMatch(html(),/日志读取请求失败（连接中断或请求被拒绝）/);
+        win.fetch=async ()=>undefined;
+        click('手动刷新'); await turns(); await turns();
+        assert.match(html(),/回执不可用/);
+        assert.doesNotMatch(html(),/日志读取请求失败（连接中断或请求被拒绝）/);
+        assert.equal(u.items().length,0);
     }
     console.log('UX-H diagnostics, policy, DIG, logs and query-only recovery passed');
 }

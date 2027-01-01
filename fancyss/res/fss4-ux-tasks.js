@@ -19,9 +19,17 @@
         function schema(){return String(u.fss().fss_data_schema)==='2'?2:1;}
         function dnsName(v){return ({1:'ChinaDNS-NG',2:'SmartDNS'})[v] || '待核实';}
         function current(){return String(u.get(dns,u.saved(dns,'1')));}
+        function uxDnsBusy() { var st = state.uxDnsState && state.uxDnsState(); return Boolean(st && st.busy); }
+        function uxDnsPending() { var st = state.uxDnsState && state.uxDnsState(); return Boolean(st && st.pending); }
+        function uxDnsGuardActive() { var st = state.uxDnsState && state.uxDnsState(); return Boolean(st && st.guardActive); }
+        function uxDnsBlocked() { var st = state.uxDnsState && state.uxDnsState(); return Boolean(st && (st.blocked || st.guardActive)); }
+        function anyBusy() { return Boolean(busy || uxDnsBusy()); }
+        function anyPending() { return Boolean(pending || uxDnsPending()); }
+        function anyBlocked() { return Boolean(blocked || uxDnsBlocked()); }
+        state.sharedDnsBridge=function(){return bridge || null;};
         function ready() {
             return !!(client && probe && probe.ok && probe.hasSessionToken && probe.guardState==='unchanged' &&
-                !probe.legacyLockBusy && !probe.externalDrift && !pending && !busy && !blocked);
+                !probe.legacyLockBusy && !probe.externalDrift && !anyPending() && !anyBusy() && !anyBlocked());
         }
         function evidence() {
             var runtime=state.latestRuntime && state.latestRuntime(), observedDns=runtime && runtime.dnsReceipt;
@@ -62,7 +70,7 @@
             },function(){busy=false; state.invalidateTransport(); u.render();});
         }
         function syncSavedState(silent) {
-            if (busy || pending) return;
+            if (anyBusy() || anyPending()) return;
             if (!win.$ || !win.$.ajax) return u.toast('同步配置失败，请稍后重试。');
             busy=true;
             u.render();
@@ -103,7 +111,7 @@
             } catch (ignore) { /* The original id remains in the current session. */ }
         }
         state.checkTransport=function(next) {
-            if (!pending && needsBridge(next) && (!bridge || (next==='dns' && Date.now()>=grantUntil))) connect();
+            if (!anyPending() && needsBridge(next) && (!bridge || (next==='dns' && Date.now()>=grantUntil))) connect();
         };
         state.sampleDns=function(host,type) {
             return bridge && probe && probe.ok && probe.hasSessionToken ? bridge.sampleDns(host,type) : null;
@@ -111,8 +119,9 @@
         state.startReceipts=function(){
             try {
                 var p=JSON.parse(win.sessionStorage.getItem(key));
-                if(p && /^[A-Za-z0-9_.:-]{1,96}$/.test(p.id) && /^(dns|policy|reconcile|shunt|workspace)$/.test(p.kind))
-                    pending={id:p.id,kind:p.kind,at:Number(p.at)};
+                if(p && /^[A-Za-z0-9_.:-]{1,96}$/.test(p.id) && /^(dns|policy|reconcile|shunt|workspace)$/.test(p.kind)) {
+                    if (!(p.kind==='dns' && state.uxDnsOwnsDns)) pending={id:p.id,kind:p.kind,at:Number(p.at)};
+                }
             } catch(ignore) {}
             if (pending && pending.kind==='workspace') return state.queryOriginal();
             if (pending && pending.kind==='shunt') return state.queryOriginal();
@@ -348,7 +357,7 @@
                     function(result){c.close();return result;},function(err){c.close();throw err;});
             };
         }
-        state.maintenanceBlocked=function(){return !!(busy || pending || blocked);};
+        state.maintenanceBlocked=function(){return !!(anyBusy() || anyPending() || anyBlocked());};
         state.maintenanceReadback=function(){blocked=true;syncSavedState(true);};
         state.restore=maintenanceRequest('restore');
         state.coreUpdate=maintenanceRequest('coreUpdate');
@@ -581,10 +590,12 @@
             var sensitive=spec.action==='batchNodes' || spec.action==='profile' && (params.sslinks || fields.url || fields.ua_custom) ||
                 spec.action==='localNode' && (!params.before || Object.keys(fields).some(state.nodeFieldSensitive));
             if (sensitive && !state.profileTransportSecure()) return u.toast('请先在使用帮助中核对安全连接。');
-            if (busy || blocked || pending) {
-                return u.modal('操作暂不可用',u.note(blocked?'请先同步配置。':pending?'请先查询上次操作。':'正在处理其他任务。'),
-                    [u.cancel(),blocked?u.btn('同步配置',function(){u.close();syncSavedState();}):
-                        pending?u.btn('查询原任务',function(){u.close();state.queryOriginal();}):null]);
+            var hasGuard = uxDnsGuardActive(), hasBusy = anyBusy(), hasBlocked = anyBlocked(), hasPending = anyPending();
+            if (hasGuard || hasBusy || hasBlocked || hasPending) {
+                return u.modal('操作暂不可用',u.note(hasGuard?'写入保护已开启，请先核对保护状态。':hasPending?'请先查询上次操作。':hasBlocked?'请先同步配置。':'正在处理其他任务。'),
+                    [u.cancel(),hasGuard?u.btn('核对保护状态',function(){u.close(); if (state.openUxProtection) state.openUxProtection(); else u.go('main');},'primary'):
+                        hasPending?u.btn('查询原任务',function(){u.close();state.queryOriginal();}):
+                        hasBlocked?u.btn('同步配置',function(){u.close();state.syncSavedState();}):null]);
             }
             if (!win.crypto || !win.crypto.getRandomValues || !win.Fss4Transport || !win.Fss4Dualstack)
                 return u.toast('当前浏览器无法建立安全的提交会话。');
@@ -609,10 +620,10 @@
                     INVALID_REQUEST:'设备不支持此操作或参数无效。',EMPTY_RULES:'请先添加有效的分流规则。',
                     INVALID_CHAIN:'检查节点身份和前置链。',TOOL_UNAVAILABLE:'缺少必要组件，请核对安装包。'
                 })[code] || '未能通过设备检查，请检查连接和服务状态。','warn'),
-                    [u.cancel(),code==='SAMPLE_EXPIRED'?u.link('节点测速','speed'):u.btn('同步配置',function(){u.close();syncSavedState();},'primary')]);
+                    [u.cancel(),code==='SAMPLE_EXPIRED'?u.link('节点测速','speed'):u.btn('同步配置',function(){u.close();state.syncSavedState();},'primary')]);
             }
             function confirm(){
-                if (cancelled || sent || pending) return;
+                if (cancelled || sent || anyPending()) return;
                 if (sensitive && !state.profileTransportSecure()) return fail('TRANSPORT_UNAVAILABLE');
                 if (currentProjection()!==base) return fail('STALE_RULES');
                 sent=true;remember(task);u.close();u.render();
@@ -646,14 +657,16 @@
                 if (cancelled) return;
                 if (needsSync(code)) {blocked=true;u.render();}
                 u.modal('暂时无法应用',u.note(text,'warn'),
-                    [u.cancel(), blocked ? u.btn('同步最新配置',function(){u.close();syncSavedState();},'primary') :
+                    [u.cancel(), blocked ? u.btn('同步最新配置',function(){u.close();state.syncSavedState();},'primary') :
                         u.btn('重试',function(){state.previewRetarget(key);},'ghost'),
                         u.btn('返回规则',function(){u.close();u.go('rules');},'ghost')]);
             }
-            if (busy || pending || blocked) {
-                return u.modal('暂时无法应用',u.note(blocked?'配置需要同步，请先同步最新配置。':pending?'有任务正在核对，请先查询原任务。':'设备忙，请稍后重试。','warn'),
-                    [u.cancel(), blocked ? u.btn('同步最新配置',function(){u.close();syncSavedState();},'primary') :
-                        pending ? u.btn('查询原任务',function(){u.close();state.queryOriginal();},'primary') : u.link('查看记录','main')]);
+            var retGuard = uxDnsGuardActive(), retBusy = anyBusy(), retPending = anyPending(), retBlocked = anyBlocked();
+            if (retGuard || retBusy || retPending || retBlocked) {
+                return u.modal('暂时无法应用',u.note(retGuard?'写入保护已开启，请先核对保护状态。':retPending?'有任务正在核对，请先查询原任务。':retBlocked?'配置需要同步，请先同步最新配置。':'设备忙，请稍后重试。','warn'),
+                    [u.cancel(), retGuard ? u.btn('核对保护状态',function(){u.close(); if (state.openUxProtection) state.openUxProtection(); else u.go('main');},'primary') :
+                        retPending ? u.btn('查询原任务',function(){u.close();state.queryOriginal();},'primary') :
+                        retBlocked ? u.btn('同步最新配置',function(){u.close();state.syncSavedState();},'primary') : u.link('查看记录','main')]);
             }
             if (!change || !win.Fss4Transport || !win.crypto || !win.crypto.getRandomValues)
                 return fail('无法连接分流服务，请稍后重试。');
@@ -799,7 +812,7 @@
                 var held=pending;
                 return u.btn('核对并恢复原任务',function(){recoverWorkspace(held);},'sm primary',{disabled:busy});
             }
-            if (blocked) return u.btn('同步最新配置',function(){syncSavedState();},'sm primary');
+            if (blocked) return u.btn('同步最新配置',function(){state.syncSavedState();},'sm primary');
             if (!probe || !probe.ok) return u.btn('重新连接设备',connect,'sm',{disabled:busy});
             var original=pending;
             if (probe.guardState!=='active' || !probe.hasSessionToken || probe.legacyLockBusy ||
@@ -810,7 +823,7 @@
             if (pending && pending.protected) return u.row(u.el('span',{},'上次写入未完成，配置已保护。'),state.guardButton());
             if (blocked) {
                 return u.row(u.el('span',{},'配置状态已变更，请先同步最新配置。'),
-                    u.btn('同步最新配置',function(){syncSavedState();},'sm primary',{disabled:busy}));
+                    u.btn('同步最新配置',function(){state.syncSavedState();},'sm primary',{disabled:busy}));
             }
             var original=pending;
             if (probe && probe.ok && probe.guardState==='active' && probe.hasSessionToken && !probe.legacyLockBusy &&

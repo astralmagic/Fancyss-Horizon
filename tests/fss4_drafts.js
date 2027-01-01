@@ -637,7 +637,7 @@ async function runAll() {
             capabilities: GOOD_CAPS, send: fake.send,
         });
         sFake.setFieldDraft('ss_basic_dns_plan', '2');
-        const fakeRes = await sFake.runTransaction('apply', {requestId: 'U_ACC'});
+        const fakeRes = await sFake.runTransaction('apply', {requestId: 'U_ACC', pollIntervalMs: 1, maxPolls: 5, maxDurationMs: 2000});
         assert.equal(fakeRes.receipt.state, 'accepted');
         assert.equal(fakeRes.loadedVerified, false);
         assert.equal(fakeRes.view.loadedVerified, false);
@@ -1363,7 +1363,542 @@ async function runAll() {
 
 function ssSysKey(schema) { return schema === 2 ? 'fss_node_current' : 'ssconf_basic_node'; }
 
-runAll().catch(e => {
-    console.error(e && e.stack ? e.stack : e);
+// Issue #310 PR1 session / runTransaction contract block (public seams only; production untouched).
+// Env switches: FSS4_UX_FLOW_PR1_ONLY=1 runs only PR1 cases; FSS4_UX_FLOW_BASELINE_ONLY=1 runs only pre-existing checks.
+function pr1PurePreviewEnvelope(m) {
+    const digest = 'a'.repeat(60) + String(m.data.baseRevision).padStart(4, '0');
+    return {v: 1, method: 'change.preview', kind: 'response', data: {
+        baseRevision: m.data.baseRevision, epoch: m.data.epoch, op: m.data.op, scope: m.data.scope, changes: m.data.changes,
+        planId: 'P' + digest, inputDigest: digest,
+        effects: m.data.op === 'save' ? [] : ['reload_dns', 'verify_udp_tcp', 'verify_query'],
+        untouched: ['nodes', 'fallback', 'profiles', 'businessIPv6'],
+        snapshotId: 'R12', expiresAt: null, ttlSec: 300,
+    }};
+}
+
+function pr1BaseSession(extra) {
+    const kv = makeRichKv(2);
+    return D.createDraftSession(Object.assign({
+        schema: 2, kv, loadedKv: {ss_basic_dns_plan: '1'}, epoch: Object.assign({}, EPOCH12),
+        baseRevision: 12, savedRevision: 12, loadedRevision: 12,
+        transport: 'http', capabilities: GOOD_CAPS,
+        send: () => { throw new Error('unexpected send in local-only case'); },
+    }, extra || {}));
+}
+
+function pr1SessionConsistentUserView(s, cvOp) {
+    assert.equal(typeof s.getUserStatusView, 'function', 'public session.getUserStatusView() is required');
+    const uv = s.getUserStatusView();
+    const barUv = s.getBottomBarModel().userView;
+    assert.ok(barUv && typeof barUv === 'object', 'getBottomBarModel().userView must be present');
+    for (const key of ['state', 'message', 'primaryAction', 'secondaryActions', 'riskConfirmation']) {
+        assert.deepEqual(barUv[key], uv[key], `single userView mismatch between session and bottom bar on ${key}`);
+    }
+    const cv = s.getConfirmViewModel(cvOp === undefined ? 'apply' : cvOp);
+    assert.ok(cv.userView && cv.userView.state === uv.state, 'getConfirmViewModel().userView must share single session state');
+    return uv;
+}
+
+function pr1BuildPr1DraftCases(H, fixture) {
+    const A = fixture.actions;
+    const C = fixture.copy;
+    const manualQueryIds = fixture.actionIds.manualQuery;
+    const cases = [];
+
+    cases.push({
+        id: 'pr1-green-bottombar-clean-applySaved-hidden',
+        fn: () => {
+            const s = pr1BaseSession();
+            const bar = s.getBottomBarModel();
+            assert.equal(bar.count, 0);
+            assert.equal(bar.readOnly, true);
+            assert.equal(bar.buttons.applySaved.visible, false);
+            assert.equal(bar.buttons.previewApply.enabled, false);
+        },
+    });
+
+    cases.push({
+        id: 'pr1-session-clean-and-unverified-no-load-actions',
+        fn: () => {
+            const sClean = pr1BaseSession();
+            const uvClean = pr1SessionConsistentUserView(sClean, 'apply');
+            assert.equal(uvClean.state, 'clean');
+            assert.ok([C.clean, C.cleanUnverified].includes(uvClean.message), `clean message: ${uvClean.message}`);
+            assert.equal(uvClean.primaryAction.id, A.viewPlan.id);
+            assert.equal(H.countLoadSavedActions(uvClean, fixture), 0);
+
+            const sUnk = pr1BaseSession({loadedRevision: null, epoch: Object.assign({}, EPOCH12, {loadedRevision: null})});
+            const uvUnk = pr1SessionConsistentUserView(sUnk, 'apply');
+            H.assertUserView(uvUnk, {
+                state: 'clean', message: C.cleanUnverified, primaryAction: A.viewPlan,
+                loadSavedCount: 0, autoQuery: false, manualQueryRequired: false,
+            }, fixture);
+            assert.equal(sUnk.getBottomBarModel().buttons.applySaved.visible, false);
+        },
+    });
+
+    cases.push({
+        id: 'pr1-bottombar-applySaved-hidden-when-loaded-unverified',
+        fn: () => {
+            const kv = makeRichKv(2);
+            kv.ss_basic_dns_plan = '2';
+            const s = pr1BaseSession({kv, loadedKv: {ss_basic_dns_plan: '1'}, loadedRevision: null, epoch: Object.assign({}, EPOCH12, {loadedRevision: null, savedRevision: 13}), savedRevision: 13, baseRevision: 13});
+            assert.equal(s.getDraftCount(), 0);
+            assert.equal(s.getBottomBarModel().buttons.applySaved.visible, false,
+                'unverified loadedRevision=null must not offer apply/load-saved action without explicit save-only or trusted diff');
+        },
+    });
+
+    cases.push({
+        id: 'pr1-bottombar-save-only-not-main-primary',
+        fn: () => {
+            const s = pr1BaseSession();
+            s.setFieldDraft('ss_basic_dns_plan', '2');
+            const btn = s.getBottomBarModel().buttons.saveDns;
+            assert.ok(!btn.visible || /不应用到运行/.test(btn.label),
+                '仅保存 must be secondary menu item with 不应用到运行 label, or hidden from main bar');
+        },
+    });
+
+    cases.push({
+        id: 'pr1-session-editing-normal-one-primary-copy',
+        fn: () => {
+            const s = pr1BaseSession();
+            s.setFieldDraft('ss_basic_dns_plan', '2');
+            const uv = pr1SessionConsistentUserView(s, 'apply');
+            H.assertUserView(uv, {
+                state: 'editing', message: '1 项待生效，尚未改变流量',
+                primaryAction: A.saveAndApply,
+                mustSecondaryActions: [A.discard, A.saveOnlySecondary],
+                riskRequired: false, loadSavedCount: 0, autoQuery: false,
+            }, fixture);
+            assert.equal(s.getDraftCount(), 1);
+        },
+    });
+
+    cases.push({
+        id: 'pr1-session-full-restart-risk-and-zero-write',
+        fn: () => {
+            const s = pr1BaseSession();
+            s.setFieldDraft('ss_basic_node_ipv4_only', '1');
+            assert.equal(s.getConfirmViewModel('apply').requiresFullRestartConfirm, true, 'existing full_restart gate intact');
+            assert.equal(s.getStats().requests['change.confirm'], 0);
+            const uv = pr1SessionConsistentUserView(s, 'apply');
+            H.assertUserView(uv, {
+                state: 'editing', primaryAction: A.saveAndApply,
+                riskRequired: true, riskImpact: fixture.risk.fullRestartImpact,
+                extraForbiddenStrings: ['full_restart'], loadSavedCount: 0,
+            }, fixture);
+        },
+    });
+
+    cases.push({
+        id: 'pr1-runTransaction-explicit-save-only-then-pure-apply',
+        fn: async () => {
+            const b = makeBridge('pr1_save_then_apply', 2);
+            const s = sessionFor(b);
+            s.setFieldDraft('ss_basic_dns_plan', '2');
+            const rSave = await s.runTransaction('save');
+            assert.equal(rSave.ok, true, JSON.stringify(rSave));
+            assert.equal(rSave.receipt.state, 'saved_only');
+            assert.equal(rSave.receipt.savedRevision, 13);
+            assert.equal(rSave.receipt.loadedRevision, 12);
+            assert.equal(b.readRuntime(), null, 'explicit save-only must not reload');
+            assert.equal(b.executor().businessWrites, 1);
+            assert.equal(b.readStore().loadedKv.ss_basic_dns_plan, '1', 'save-only must not auto-apply');
+            assertOnlyDnsDiff(b.initialKv, b.readStore().kv);
+
+            assert.equal(typeof s.getUserStatusView, 'function', 'public session.getUserStatusView() is required');
+            H.assertUserView(s.getUserStatusView(), {
+                state: 'saved_only', message: C.savedOnly, primaryAction: A.applySaved,
+                loadSavedCount: 1, autoQuery: false, manualQueryRequired: false,
+            }, fixture);
+            H.assertUserView(rSave.view && rSave.view.userView, {
+                state: 'saved_only', message: C.savedOnly, primaryAction: A.applySaved,
+                loadSavedCount: 1, autoQuery: false,
+            }, fixture, {receipt: rSave.receipt});
+            assert.equal(s.getBottomBarModel().buttons.applySaved.visible, true, 'explicit save-only result allows apply entry');
+
+            const rAp = await s.runTransaction('apply', {keys: []});
+            assert.equal(rAp.ok, true, JSON.stringify(rAp));
+            assert.equal(rAp.receipt.state, 'loaded');
+            assert.equal(rAp.receipt.savedRevision, 13, 'pure apply must not bump savedRevision');
+            assert.equal(rAp.receipt.loadedRevision, 13);
+            const lastPreviewRaw = b.transportWires.http.concat(b.transportWires.ws)
+                .map(w => JSON.parse(w)).filter(m => m.method === 'change.preview').pop();
+            assert.deepEqual(lastPreviewRaw.data.changes, [], 'apply already-saved version must preview changes=[]');
+            assert.equal(b.executor().businessWrites, 1, 'pure apply must add zero business writes');
+            assert.equal(b.executor().runs, 2);
+            assert.equal(typeof s.getUserStatusView, 'function', 'public session.getUserStatusView() is required');
+            H.assertUserView(s.getUserStatusView(), {
+                state: 'success', message: C.success, primaryAction: A.viewResult,
+                forbidActionIds: manualQueryIds, loadSavedCount: 0, manualQueryRequired: false, autoQuery: false,
+            }, fixture);
+            H.assertUserView(rAp.view && rAp.view.userView, {
+                state: 'success', message: C.success, primaryAction: A.viewResult,
+                forbidActionIds: manualQueryIds, loadSavedCount: 0,
+            }, fixture, {receipt: rAp.receipt});
+            assertNoSecretsInBridge(b);
+        },
+    });
+
+    cases.push({
+        id: 'pr1-runTransaction-async-polls-original-id-no-manual-query',
+        fn: async () => {
+            const sim = {savedRev: 12, loadedRev: 12, runEpoch: 7, dns: '1', kvDns: '1', confirms: 0, qids: [], ev: null};
+            function rec(rid, state, over) {
+                return Object.assign({
+                    requestId: rid, state, savedRevision: sim.savedRev, loadedRevision: sim.loadedRev, bootId: 'B1', wanEpoch: 4, runEpoch: sim.runEpoch,
+                    components: state === 'loaded' ? {dns: 'verified', udp: 'verified', tcp: 'verified', query: 'verified'} : {dns: 'pending'},
+                    guardState: 'unchanged', rollback: 'not_required',
+                    nextAction: state === 'loaded' ? 'none' : 'query', failure: null,
+                }, over || {});
+            }
+            const send = (raw, meta) => {
+                const m = JSON.parse(raw);
+                if (m.method === 'change.preview') return JSON.stringify(pr1PurePreviewEnvelope(m));
+                if (m.method === 'change.confirm') {
+                    sim.confirms += 1;
+                    const rid = m.data.requestId;
+                    sim.tasks = sim.tasks || {};
+                    sim.tasks[rid] = 0;
+                    return JSON.stringify({v: 1, method: 'change.confirm', kind: 'response', data: rec(rid, 'accepted')});
+                }
+                if (m.method === 'change.query') {
+                    const rid = m.data.requestId;
+                    sim.qids.push(rid);
+                    const step = (sim.tasks[rid] || 0) + 1;
+                    sim.tasks[rid] = step;
+                    if (step === 1) return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: rec(rid, 'accepted', {savedRevision: 13})});
+                    if (step === 2) return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: rec(rid, 'loading', {savedRevision: 13, loadedRevision: 12})});
+                    sim.savedRev = 13; sim.loadedRev = 13; sim.runEpoch = 8; sim.dns = '2'; sim.kvDns = '2';
+                    sim.ev = {dnsPlan: '2', savedRevision: 13, loadedRevision: 13, runEpoch: 8, lastRequestId: rid, bootId: 'B1', wanEpoch: 4, verified: true, udp: 'verified', tcp: 'verified', query: 'verified'};
+                    return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: rec(rid, 'loaded')});
+                }
+                throw new Error('unexpected method ' + m.method);
+            };
+            const s = D.createDraftSession({
+                schema: 2, kv: Object.assign({}, makeRichKv(2)), loadedKv: {ss_basic_dns_plan: '1'}, epoch: Object.assign({}, EPOCH12),
+                baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: GOOD_CAPS,
+                send, readLiveKv: () => Object.assign(makeRichKv(2), {ss_basic_dns_plan: sim.kvDns}), readRuntimeEvidence: () => sim.ev,
+            });
+            s.setFieldDraft('ss_basic_dns_plan', '2');
+            let externalManualQueries = 0;
+            const origQuery = s.queryOriginal;
+            s.queryOriginal = function(qo) { externalManualQueries += 1; return origQuery(qo); };
+            const res = await s.runTransaction('apply', {requestId: 'U_PR1_ASYNC1'});
+            assert.equal(externalManualQueries, 0, 'user made 0 manual query calls');
+            assert.equal(sim.confirms, 1, 'change.confirm executed exactly once, never re-dispatched');
+            assert.equal(s.getStats().requests['change.confirm'], 1);
+            assert.equal(res.ok, true, 'runTransaction must auto-poll original task to terminal state: ' + JSON.stringify({state: res.state, code: res.code}));
+            assert.equal(res.receipt.state, 'loaded');
+            assert.equal(res.loadedVerified, true);
+            assert.ok(sim.qids.length >= 3 && sim.qids.every(id => id === 'U_PR1_ASYNC1'), 'all queries target original requestId');
+            assert.equal(typeof s.getUserStatusView, 'function', 'public session.getUserStatusView() is required');
+            assert.equal(H.countManualQueryActions(s.getUserStatusView(), fixture), 0, 'terminal userView has 0 manual query actions');
+            H.assertUserView(s.getUserStatusView(), {
+                state: 'success', message: C.success, primaryAction: A.viewResult,
+                forbidActionIds: manualQueryIds, loadSavedCount: 0, manualQueryRequired: false,
+            }, fixture);
+            H.assertUserView(res.view && res.view.userView, {
+                state: 'success', message: C.success, primaryAction: A.viewResult,
+                forbidActionIds: manualQueryIds, loadSavedCount: 0,
+            }, fixture, {receipt: res.receipt});
+        },
+    });
+
+    cases.push({
+        id: 'pr1-session-conflict-keeps-draft-and-clean-user-view',
+        fn: async () => {
+            let businessWrites = 0;
+            const send = (raw, meta) => {
+                const m = JSON.parse(raw);
+                if (m.method === 'change.preview') return JSON.stringify(pr1PurePreviewEnvelope(m));
+                if (m.method === 'change.confirm') {
+                    return JSON.stringify({v: 1, method: 'change.confirm', kind: 'error', data: {
+                        code: 'CONFLICT', path: 'baseRevision', retry: 'preview', writes: 0,
+                        requestId: m.data.requestId, expected: '13', observed: '12',
+                    }});
+                }
+                return JSON.stringify({v: 1, method: 'change.query', kind: 'error', data: {
+                    code: 'RECEIPT_UNAVAILABLE', path: 'requestId', retry: 'query', writes: null, requestId: m.data.requestId, expected: null, observed: null,
+                }});
+            };
+            const s = D.createDraftSession({
+                schema: 2, kv: makeRichKv(2), loadedKv: {ss_basic_dns_plan: '1'}, epoch: Object.assign({}, EPOCH12),
+                baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: GOOD_CAPS,
+                send, readLiveKv: () => Object.assign(makeRichKv(2), {ss_basic_dns_plan: '3'}),
+            });
+            s.setFieldDraft('ss_basic_dns_plan', '2');
+            const r = await s.runTransaction('apply', {requestId: 'U_PR1_CONF1'});
+            assert.equal(r.code, 'CONFLICT');
+            assert.equal(r.draftKept, true);
+            assert.equal(r.conflictDiffs.length >= 1, true, 'existing itemized conflict diffs preserved');
+            assert.equal(s.getDraftCount(), 1, 'draft must survive CONFLICT');
+            assert.equal(businessWrites, 0);
+            assert.equal(s.getStats().requests['change.confirm'], 1, 'no auto confirm retry on conflict');
+            const uv = pr1SessionConsistentUserView(s, 'apply');
+            H.assertUserView(uv, {
+                state: 'conflict', message: C.conflict, primaryAction: A.repreview,
+                loadSavedCount: 0, autoQuery: false, draftKept: true, extraForbiddenStrings: ['baseRevision'],
+            }, fixture);
+            H.assertUserView(r.view && r.view.userView, {
+                state: 'conflict', message: C.conflict, primaryAction: A.repreview,
+                loadSavedCount: 0, extraForbiddenStrings: ['CONFLICT'],
+            }, fixture, {faultData: r.fault});
+        },
+    });
+
+    cases.push({
+        id: 'pr1-runTransaction-disconnect-queries-original-once',
+        fn: async () => {
+            const sim = {confirmSends: 0, queries: [], done: false, runEpoch: 7, ev: null};
+            const send = (raw, meta) => {
+                const m = JSON.parse(raw);
+                if (m.method === 'change.preview') return JSON.stringify(pr1PurePreviewEnvelope(m));
+                if (m.method === 'change.confirm') {
+                    sim.confirmSends += 1;
+                    sim.done = true;
+                    sim.runEpoch = 8;
+                    sim.ev = {dnsPlan: '2', savedRevision: 13, loadedRevision: 13, runEpoch: 8, lastRequestId: m.data.requestId, bootId: 'B1', wanEpoch: 4, verified: true, udp: 'verified', tcp: 'verified', query: 'verified'};
+                    // Commit happened on server, but reply lost on transport:
+                    return JSON.stringify({v: 1, method: 'change.confirm', kind: 'error', data: {
+                        code: 'TRANSPORT_UNAVAILABLE', path: 'transport', retry: 'query', writes: null,
+                        requestId: m.data.requestId, expected: null, observed: null,
+                    }});
+                }
+                if (m.method === 'change.query') {
+                    sim.queries.push(m.data.requestId);
+                    return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: {
+                        requestId: m.data.requestId, state: sim.done ? 'loaded' : 'accepted', savedRevision: 13, loadedRevision: 13,
+                        bootId: 'B1', wanEpoch: 4, runEpoch: 8,
+                        components: {dns: 'verified', udp: 'verified', tcp: 'verified', query: 'verified'},
+                        guardState: 'unchanged', rollback: 'not_required', nextAction: 'none', failure: null,
+                    }});
+                }
+                throw new Error('unexpected method');
+            };
+            const s = D.createDraftSession({
+                schema: 2, kv: makeRichKv(2), loadedKv: {ss_basic_dns_plan: '1'}, epoch: Object.assign({}, EPOCH12),
+                baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: GOOD_CAPS,
+                send, readLiveKv: () => Object.assign(makeRichKv(2), {ss_basic_dns_plan: sim.done ? '2' : '1'}), readRuntimeEvidence: () => sim.ev,
+            });
+            s.setFieldDraft('ss_basic_dns_plan', '2');
+            const res = await s.runTransaction('apply', {requestId: 'U_PR1_DROP1'});
+            assert.equal(sim.confirmSends, 1, 'disconnect never auto re-sends change.confirm');
+            assert.equal(s.getStats().requests['change.confirm'], 1);
+            assert.ok(sim.queries.length >= 1 && sim.queries.every(id => id === 'U_PR1_DROP1'), 'queries use original requestId');
+            assert.equal(res.receipt.state, 'loaded');
+            assert.equal(res.loadedVerified, true);
+            assert.equal(typeof s.getUserStatusView, 'function', 'public session.getUserStatusView() is required');
+            H.assertUserView(s.getUserStatusView(), {
+                state: 'success', message: C.success, primaryAction: A.viewResult,
+                forbidActionIds: manualQueryIds, loadSavedCount: 0, manualQueryRequired: false,
+            }, fixture);
+            H.assertUserView(res.view && res.view.userView, {
+                state: 'success', message: C.success, primaryAction: A.viewResult,
+                forbidActionIds: manualQueryIds, loadSavedCount: 0,
+            }, fixture, {receipt: res.receipt});
+        },
+    });
+
+    cases.push({
+        id: 'pr2-review-runTransaction-save-queries-original-readback',
+        fn: async () => {
+            const b = makeBridge('pr2_save_query_readback', 2);
+            const s = sessionFor(b);
+            s.setFieldDraft('ss_basic_dns_plan', '2');
+            const rSave = await s.runTransaction('save', {requestId: 'U_PR2_SAVE_Q', pollIntervalMs: 1});
+            assert.equal(rSave.ok, true, JSON.stringify(rSave));
+            assert.equal(rSave.receipt.state, 'saved_only');
+            assert.equal(rSave.confirmState, 'saved_only');
+            assert.equal(rSave.expectedState, 'saved_only');
+            assert.equal(rSave.queryState, 'saved_only', 'save-only must read back via change.query and report queryState=saved_only');
+            assert.ok(rSave.pollCount >= 1, 'pollOriginal performed at least one query');
+
+            const wires = b.transportWires.http.concat(b.transportWires.ws).map(w => JSON.parse(w));
+            const confirmIdx = wires.findIndex(m => m.method === 'change.confirm');
+            const confirmWires = wires.filter(m => m.method === 'change.confirm');
+            const queryWires = wires.filter(m => m.method === 'change.query');
+            assert.equal(confirmWires.length, 1, 'change.confirm sent exactly once');
+            assert.ok(queryWires.length >= 1, 'at least one change.query after confirm');
+            assert.ok(wires.findIndex(m => m.method === 'change.query') > confirmIdx, 'query happens after confirm');
+            for (const q of queryWires) assert.equal(q.data.requestId, confirmWires[0].data.requestId, 'query uses original requestId');
+
+            assert.equal(b.readRuntime(), null, 'save-only readback must not trigger reload');
+            assert.equal(b.readStore().loadedKv.ss_basic_dns_plan, '1', 'runtime loadedKv unchanged by save-only');
+            assert.equal(b.executor().businessWrites, 1, 'no extra business write from query readback');
+            assert.equal(b.executor().runs, 1, 'no apply/reload executor run from save-only');
+            assert.equal(s.getBottomBarModel().buttons.applySaved.visible, true, 'confirmed saved_only readback offers single apply_saved');
+            H.assertUserView(s.getUserStatusView(), {
+                state: 'saved_only', message: C.savedOnly, primaryAction: A.applySaved, loadSavedCount: 1,
+            }, fixture);
+            H.assertUserView(rSave.view && rSave.view.userView, {
+                state: 'saved_only', message: C.savedOnly, primaryAction: A.applySaved, loadSavedCount: 1,
+            }, fixture, {receipt: rSave.receipt});
+        },
+    });
+
+    cases.push({
+        id: 'pr2-review-session-clean-runtime-evidence-not-version-equality',
+        fn: () => {
+            const sNoReader = pr1BaseSession();
+            const uv0 = pr1SessionConsistentUserView(sNoReader, 'apply');
+            assert.equal(uv0.state, 'clean');
+            assert.equal(uv0.message, C.cleanUnverified, 'version equality without runtime evidence reader must not claim verified clean');
+            assert.equal(H.countLoadSavedActions(uv0, fixture), 0);
+            assert.equal(sNoReader.getBottomBarModel().buttons.applySaved.visible, false);
+
+            const badEvSessions = [
+                {dnsPlan: '1', savedRevision: 12, loadedRevision: 12, runEpoch: 7, bootId: 'B1', wanEpoch: 4, verified: false, udp: 'verified', tcp: 'verified', query: 'verified'},
+                {dnsPlan: '1', savedRevision: 12, loadedRevision: 12, runEpoch: 7, bootId: 'B1', wanEpoch: 4, verified: true, udp: 'verified', tcp: 'pending', query: 'verified'},
+                {dnsPlan: '1', savedRevision: 11, loadedRevision: 11, runEpoch: 7, bootId: 'B1', wanEpoch: 4, verified: true, udp: 'verified', tcp: 'verified', query: 'verified'},
+            ];
+            for (const ev of badEvSessions) {
+                const s = pr1BaseSession({readRuntimeEvidence: () => ev});
+                assert.equal(s.getUserStatusView().message, C.cleanUnverified, 'incomplete/mismatched runtime evidence must stay unverified: ' + JSON.stringify(ev));
+            }
+            const sGoodEv = pr1BaseSession({
+                readRuntimeEvidence: () => ({dnsPlan: '1', savedRevision: 12, loadedRevision: 12, runEpoch: 7, bootId: 'B1', wanEpoch: 4, verified: true, udp: 'verified', tcp: 'verified', query: 'verified'}),
+            });
+            assert.equal(sGoodEv.getUserStatusView().state, 'clean');
+            assert.equal(sGoodEv.getUserStatusView().message, C.clean, 'real verified runtime evidence allows verified clean copy');
+        },
+    });
+
+    cases.push({
+        id: 'pr2-review-session-old-running-untrusted-no-apply-saved',
+        fn: async () => {
+            const variants = [
+                {savedRevision: 12, loadedRevision: 12, wantApply: false},
+                {savedRevision: 13, loadedRevision: null, wantApply: false},
+                {savedRevision: 13, loadedRevision: 12, wantApply: true},
+            ];
+            for (const v of variants) {
+                const send = (raw) => {
+                    const m = JSON.parse(raw);
+                    if (m.method === 'change.preview') return JSON.stringify(pr1PurePreviewEnvelope(m));
+                    assert.equal(m.method, 'change.query');
+                    return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: {
+                        requestId: m.data.requestId, state: 'old_running', savedRevision: v.savedRevision, loadedRevision: v.loadedRevision,
+                        bootId: 'B1', wanEpoch: 4, runEpoch: 7, components: {dns: 'pending'},
+                        guardState: 'unchanged', rollback: 'not_required', nextAction: 'apply', failure: null,
+                    }});
+                };
+                const s = D.createDraftSession({
+                    schema: 2, kv: makeRichKv(2), loadedKv: {ss_basic_dns_plan: '1'}, epoch: Object.assign({}, EPOCH12),
+                    baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: GOOD_CAPS, send,
+                });
+                s.setFieldDraft('ss_basic_dns_plan', '2');
+                const pv = await s.preview('apply', {requestId: 'U_OR_SESS_1'});
+                assert.equal(pv.ok, true);
+                s.discardAll({confirmed: true});
+                assert.equal(s.getDraftCount(), 0);
+                const qr = await s.queryOriginal({requestId: 'U_OR_SESS_1'});
+                assert.equal(qr.state, 'old_running');
+                assert.equal(s.getLastReceipt().state, 'old_running');
+                const uv = s.getUserStatusView();
+                if (v.wantApply) {
+                    assert.equal(H.countLoadSavedActions(uv, fixture), 1);
+                    assert.equal(s.getBottomBarModel().buttons.applySaved.visible, true);
+                } else {
+                    assert.equal(H.countLoadSavedActions(uv, fixture), 0, 'session old_running without trusted diff must offer 0 apply_saved');
+                    assert.equal(s.getBottomBarModel().buttons.applySaved.visible, false, 'bottomBar applySaved must be hidden');
+                    assert.notEqual(uv.primaryAction.id, 'apply_saved');
+                }
+            }
+        },
+    });
+
+    cases.push({
+        id: 'pr311-review-pollOriginal-stops-on-permanent-fault-and-handles-reject',
+        fn: async () => {
+            for (const permCode of ['SCOPE_DENIED', 'FORBIDDEN', 'UNKNOWN_RECONCILE_REQUIRED']) {
+                let calls = 0;
+                const s = D.createDraftSession({
+                    schema: 2, kv: makeRichKv(2), loadedKv: {ss_basic_dns_plan: '1'}, epoch: Object.assign({}, EPOCH12),
+                    baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: GOOD_CAPS,
+                    send: (raw) => {
+                        const m = JSON.parse(raw);
+                        assert.equal(m.method, 'change.query');
+                        calls += 1;
+                        return JSON.stringify({v: 1, method: 'change.query', kind: 'error', data: {
+                            requestId: m.data.requestId, code: permCode, path: 'scope', retry: 'repair', writes: 0, expected: null, observed: null,
+                        }});
+                    },
+                });
+                const updates = [];
+                const out = await s.pollOriginal('U_PERM_' + permCode, {
+                    maxPolls: 5, pollIntervalMs: 1, maxDurationMs: 2000,
+                    onUpdate: u => updates.push(u),
+                });
+                assert.equal(calls, 1, `${permCode} must terminate after 1 poll without looping to maxPolls`);
+                assert.equal(out.pollCount, 1);
+                assert.notEqual(out.pollTimedOut, true);
+                assert.equal(out.ok, false);
+                assert.equal(out.code, permCode);
+                assert.equal(updates.length, 1, 'terminal poll notifies once without double buildPollOutput');
+            }
+
+            // Async rejection from queryFn is caught cleanly; transient fault does not mutate phase='unknown' mid-poll; cancelToken.cancel() stops sleep immediately.
+            let n = 0;
+            const phasesDuringInterim = [];
+            const sAsync = D.createDraftSession({
+                schema: 2, kv: makeRichKv(2), loadedKv: {ss_basic_dns_plan: '1'}, epoch: Object.assign({}, EPOCH12),
+                baseRevision: 12, savedRevision: 12, loadedRevision: 12, transport: 'http', capabilities: GOOD_CAPS,
+                send: () => { throw new Error('unused'); },
+            });
+            const token = {cancelled: false};
+            const pRes = sAsync.pollOriginal('U_ASYNC_1', {
+                maxPolls: 5, pollIntervalMs: 5000, maxDurationMs: 20000, cancelToken: token,
+                queryFn: async () => {
+                    n += 1;
+                    if (n === 1) throw new Error('simulated async rejection');
+                    return {ok: false, kind: 'fault', code: 'TRANSPORT_UNAVAILABLE'};
+                },
+                onUpdate: () => {
+                    phasesDuringInterim.push(sAsync.getPhase());
+                    if (n === 1 && typeof token.cancel === 'function') token.cancel();
+                    else if (n === 1) setTimeout(() => { if (typeof token.cancel === 'function') token.cancel(); else token.cancelled = true; }, 5);
+                },
+            });
+            const t0 = Date.now();
+            const outAsync = await pRes;
+            assert.equal(outAsync.pollCancelled, true, 'cancelToken cancels sleep cleanly');
+            assert.ok(Date.now() - t0 < 2000, 'cancelToken.cancel() wakes sleep immediately instead of waiting 5000ms');
+            assert.notEqual(phasesDuringInterim[0], 'unknown', 'intermediate transient poll fault must not mutate session phase to unknown before poll finishes');
+
+            // reconcile({confirmed: true}) clears stale lastReceipt/lastReceiptView so confirmView is clean.
+            const recOk = sAsync.reconcile({confirmed: true});
+            assert.equal(recOk.ok, true);
+            assert.equal(sAsync.getLastReceipt(), null, 'reconcile clears stale lastReceipt');
+            assert.equal(sAsync.getConfirmViewModel(null).receiptView, null, 'reconcile clears stale receiptView');
+        },
+    });
+
+    return cases;
+}
+
+async function runPr1UxFlowContract() {
+    const H = require('./fixtures/fss4_ux_flow_pr1_helpers.js');
+    const fixture = H.loadFixture();
+    return H.runNamedSuite('fss4_drafts.js', pr1BuildPr1DraftCases(H, fixture), c => c.fn());
+}
+
+const PR1_ONLY = process.env.FSS4_UX_FLOW_PR1_ONLY === '1';
+const BASELINE_ONLY = process.env.FSS4_UX_FLOW_BASELINE_ONLY === '1';
+
+(async () => {
+    if (!PR1_ONLY) {
+        await runAll();
+        console.log('BASELINE_OK tests/fss4_drafts.js all pre-existing assertions passed');
+    }
+    if (!BASELINE_ONLY) {
+        const summary = await runPr1UxFlowContract();
+        const totals = require('./fixtures/fss4_ux_flow_pr1_helpers.js').summarizeSuites([summary]);
+        if (totals.red > 0) process.exitCode = 1;
+    }
+})().catch(e => {
+    console.error('UNEXPECTED_SUITE_FAILURE', e && e.stack ? e.stack : e);
     process.exitCode = 1;
 });

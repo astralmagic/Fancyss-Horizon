@@ -658,6 +658,8 @@ jobs:
               for suite in tasks paths network nodes maintenance tools diagnostics regression; do
                 node "tests/fss4_ux_$suite.js"
               done
+              node tests/fss4_ux_flow_pr3.js
+              node tests/fss4_ux_rule_diag_pr4.js
               node tests/fss4_retarget.js
               node tests/proxy_form_save.js
               node tests/node_edit_save.js
