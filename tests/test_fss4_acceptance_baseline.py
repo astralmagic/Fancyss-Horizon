@@ -458,7 +458,26 @@ function auditStagedPackage(stageDir, arch, edition) {
     for (const p of Nav.PAGES) {
         const r = Nav.resolveRoute('#' + p.hash);
         if (r.unknown || r.canonicalHash !== '#' + p.hash) stranded.push(p.hash);
-        locations[p.hash] = r.pageId;
+    }
+    const overlayIds = new Set([
+        'add_fancyss_node', 'latency_test_settings', 'ss_switch_table', 'fss4-apply-dock',
+        'detail_status', 'ssf_status_div', 'ssc_status_div', 'dns_status_div', 'qrcode_show'
+    ]);
+    for (const id of nonButtons) {
+        if (id.startsWith('show_btn')) continue;
+        let cur = doc.getElementById(id), loc = '';
+        while (cur) {
+            const cid = cur.id || (cur.getAttribute && cur.getAttribute('id'));
+            if (cur.getAttribute && cur.getAttribute('data-fss4-page')) { loc = cur.getAttribute('data-fss4-page'); break; }
+            if (cid && overlayIds.has(cid)) { loc = cid; break; }
+            cur = cur.parentNode;
+        }
+        if (!loc) {
+            const hits = typeof Nav.searchHelp === 'function' ? Nav.searchHelp(id, { edition }) : [];
+            const exact = hits.find(h => h.fieldId === id);
+            loc = exact && exact.href ? exact.href : ('#asp-form:' + id);
+        }
+        locations[id] = loc;
     }
 
     // Load the staged UX shell and plugins into this package window without booting snapshot reload.
