@@ -685,13 +685,14 @@ if bash "{contender}" while_held; then
 fi
 
 # 3) Run reload_fancyss_scopes (fails -> falls back to start_fancyss), then release via unset_lock
+# Lock file inode must stay in place so concurrent openers never lock a split inode.
 reload_fancyss_scopes "reload_iptables"
 unset_lock
-[ ! -e "${{LOCK_FILE}}" ] || exit 12
+[ -f "${{LOCK_FILE}}" ] || exit 12
 
 # 4) Verify a separate subsequent process CAN re-acquire and release the lock cleanly
 bash "{contender}" after_release || exit 13
-[ ! -e "${{LOCK_FILE}}" ] || exit 14
+[ -f "${{LOCK_FILE}}" ] || exit 14
 """
             res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=15)
             self.assertEqual(res.returncode, 0, res.stderr)

@@ -25,6 +25,7 @@ FSS_IPV6_RECOVER_PID_FILE="${FSS_IPV6_RECOVER_PID_FILE:-/var/run/fss_ipv6_recove
 FSS_IPV6_RECOVER_DELAYS="${FSS_IPV6_RECOVER_DELAYS:-5 10 15 30 30 60}"
 FSS_IPV6_RECOVER_CMD="${FSS_IPV6_RECOVER_CMD:-/koolshare/ss/ssconfig.sh}"
 FSS_LAST_WAN_IP_FILE="${FSS_LAST_WAN_IP_FILE:-/var/run/fss_last_wan_ip}"
+FSS_REBOOT_FLAG_FILE="${FSS_REBOOT_FLAG_FILE:-/tmp/reboot}"
 WS_PIDFILE=/var/run/fancyss-websocketd.pid
 DNSC_PORT=53
 ISP_DNS1=""
@@ -46,9 +47,17 @@ set_lock() {
 	flock -x 1000
 }
 
+set_lock_try() {
+	exec 1000>"$LOCK_FILE"
+	flock -n -x 1000
+}
+
 unset_lock() {
 	flock -u 1000
-	rm -rf "$LOCK_FILE"
+}
+
+system_rebooting() {
+	[ -f "${FSS_REBOOT_FLAG_FILE}" ]
 }
 
 refresh_runtime_context() {
@@ -15125,7 +15134,14 @@ stop_ws(){
 case $ACTION in
 start)
 	# start on wan-start or post-mount (USB2JFFS)
-	set_lock
+	if system_rebooting; then
+		logger "[软件中心]: 系统正在重启/关机，跳过wan-start/post-mount启动科学上网。"
+		exit 0
+	fi
+	if ! set_lock_try; then
+		logger "[软件中心]: fancyss正在启动/重载中，跳过本次并发wan-start/post-mount触发。"
+		exit 0
+	fi
 	start_rc=0
 	if [ "$ss_basic_enable" = "1" ]; then
 		case "$0" in
@@ -15152,6 +15168,10 @@ start)
 	exit "${start_rc}"
 	;;
 stop)
+	if system_rebooting; then
+		logger "[软件中心]: 系统正在重启/关机，跳过插件停止与防火墙清理。"
+		exit 0
+	fi
 	set_lock
 	disable_ss
 	echo_date
@@ -15180,12 +15200,19 @@ flush_nat)
 start_nat)
 	# start on nat-start
 	start_rc=0
+	if system_rebooting; then
+		logger "[软件中心]: 系统正在重启/关机，跳过nat-start触发fancyss重载。"
+		exit 0
+	fi
 	SOCKS5_OPEN=$(fss_socks5_open_bin 2>/dev/null)
 	if [ -z "${SOCKS5_OPEN}" ];then
 		# 代理程序没有运行，可能是刚开机，不继续
 		return 0
 	fi
-	set_lock
+	if ! set_lock_try; then
+		logger "[软件中心]: nat-start检测到fancyss正在执行其他任务，跳过本次重载。"
+		exit 0
+	fi
 	if [ "$ss_basic_enable" = "1" ]; then
 		logger "[软件中心]: nat-start触发fancyss重启！"
 		true >"$LOG_FILE"
