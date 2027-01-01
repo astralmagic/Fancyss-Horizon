@@ -1,5 +1,7 @@
 /* Product dimensions are relative to the firmware panel, not the browser. */
-body.ux4-host table.content {max-width:100%}
+body.ux4-host {background:#101923;margin:0!important;min-width:0!important}
+body.ux4-host > table.content,body.ux4-host > #TopBanner,body.ux4-host > #footer,body.ux4-host > #Loading {display:none!important}
+body.ux4-host > .ux-panel {border-radius:0;min-height:100vh}
 .ux4,.ux4 * {box-sizing:border-box}
 .ux4 {
     --bg:#101923;--box:#192633;--line:#2a3b4a;--sub:#a1b5c7;--mint:#64e2c2;--blue:#94bfff;--amber:#fac57e;
@@ -31,11 +33,11 @@ body.ux4-host table.content {max-width:100%}
 .ux4 .tag.ok {background:#1c3d39}
 .ux4 .note {padding:10px 12px;border-radius:9px;color:var(--blue);background:#203046;font-size:13px}
 .ux4 .note.warn {color:var(--amber);background:#392f25}
-.ux4 button,.ux4 a.ghost,.ux4 a.primary,.ux4 a.danger,.ux4 a.link,.ux4 a.ux-compat {display:inline-flex;align-items:center;justify-content:center;gap:5px;
+.ux4 button,.ux4 a.ghost,.ux4 a.primary,.ux4 a.danger,.ux4 a.link {display:inline-flex;align-items:center;justify-content:center;gap:5px;
     min-height:34px;height:auto;width:auto;max-width:100%;font:inherit;line-height:1.35;border:1px solid #3b5064;
     border-radius:8px;background:#203040;color:inherit;padding:7px 12px;cursor:pointer;white-space:normal;
     text-decoration:none;box-shadow:none;flex-shrink:0;transition:background-color .12s}
-.ux4 button:hover,.ux4 a.ghost:hover,.ux4 a.ux-compat:hover {background-color:#2b4052}
+.ux4 button:hover,.ux4 a.ghost:hover {background-color:#2b4052}
 .ux4 button.primary,.ux4 a.primary {background:#64e2c2;color:#0d332c;border-color:transparent;font-weight:650}
 .ux4 button.primary:hover,.ux4 a.primary:hover {background:#8cf0d7}
 .ux4 button.danger,.ux4 a.danger {background:#fbaca5;color:#44140e;border-color:transparent}
@@ -144,7 +146,6 @@ body.ux4-host table.content {max-width:100%}
     .ux4 .ux-body .tools>button {white-space:normal}
 }
 @media(max-width:600px) {
-    body.ux4-host table.content {min-width:0!important;width:100%!important;table-layout:fixed}
     body.ux4-host .ux-panel {width:100%;min-width:0}
 }
 .ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head) {grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) auto;row-gap:4px}
@@ -158,3 +159,9 @@ body.ux4-host table.content {max-width:100%}
 .ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head)>:nth-child(2) {grid-column:1;grid-row:2}
 .ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head)>:nth-child(3) {grid-column:2;grid-row:2}
 .ux4 .ux-body[data-page="home"] .uxp-routes .route:not(.head)>.tools:last-child {grid-column:3;grid-row:2;justify-content:flex-end}
+
+/* Page-local save bar: rendered only when that page has unsaved changes. */
+.ux4 .ux-savebar { position:sticky; bottom:0; margin-top:16px; padding:11px 14px; background:#162836f2; border:1px solid #3a675f; border-radius:11px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; box-shadow:0 -8px 22px #0005; z-index:4; }
+.ux4 button.ux-help-btn { min-width:32px; width:32px; height:32px; padding:0; border-radius:8px; font-weight:700; }
+.ux4 .ux-map-layer { background:#162431; border:1px solid #2b4256; border-radius:11px; padding:11px 13px; }
+.ux4 .ux-map-arrow { text-align:center; color:var(--mint); font-size:16px; line-height:20px; margin:3px 0; }

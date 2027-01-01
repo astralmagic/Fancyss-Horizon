@@ -11,11 +11,13 @@ const {createMiniWindow}=require('./fss4_dom_harness');
 const UX=require('../fancyss/res/fss4-ux');
 const D=require('../fancyss/res/fss4-dns-config');
 vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-fields'),'utf8'),{window:{Fss4UX:UX}});
-UX.register(u=>['china','smart','dns'].forEach(route=>u.page(route,()=>u.state.upstreams(route))));
+let activeRoute = 'dns';
+UX.register(u=>{ u.page('dns',()=>u.state.upstreams(activeRoute)); });
 const defaults=Object.fromEntries(D.FIELD_INVENTORY.map(f=>[f.key,f.defaultValue]));
 const context='ss_basic_mode ss_basic_shunt_unified ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound'.split(' ');
 function fixture(route,overrides={}) {
-    const {win,doc}=createMiniWindow({hash:'#'+route});
+    activeRoute = route;
+    const {win,doc}=createMiniWindow({hash:'#dns'});
     win.db_ss={...defaults,ss_basic_mode:'7',...overrides};
     win.Fss4Nav=require('../fancyss/res/fss4-nav');
     win.Fss4DnsConfig=D;
@@ -143,52 +145,91 @@ const script=fs.readFileSync(path.join(__dirname,'../fancyss/scripts/ss_fss4_ups
 assert.doesNotMatch(script,/dbus\s|\/tmp\/|\beval\b|service restart/);
 console.log('advanced DNS native UI and codec roundtrip OK');
 const sh=process.env.FSS_TEST_SH || 'sh';
-if(process.platform==='win32' && !process.env.FSS_TEST_SH && spawnSync(sh,['-c','exit 0']).status!==0) {
-    console.warn('POSIX DNS validator skipped on Windows'); process.exit(0);
+{
+    const t=fixture('china');
+    const b=t.u.state.dnsBuilders;
+    assert.ok(b, 'dnsBuilders not exported');
+    const cv=b.chinaDraftValues();
+    cv.ss_basic_chng=cv.ss_basic_chng==='2'?'1':'2';
+    const cb=b.buildChina(cv);
+    assert.equal(cb.ok,true);
+    assert.equal(cb.fields.ss_basic_chng,cv.ss_basic_chng);
+    cases.push({route:'china',fields:cb.fields});
+    const cv2=b.chinaDraftValues();
+    cv2.ss_basic_chng_trust_dns_1_chk='0';
+    const cb2=b.buildChina(cv2);
+    assert.equal(cb2.ok,true);
+    assert.deepEqual({...cb2.fields},{ss_basic_chng_trust_dns_1_chk:'0'});
+    cases.push({route:'china',fields:cb2.fields});
+
+    const sv=b.smartDraftValues();
+    const svNext=Object.assign({},sv,{ss_basic_smrt:sv.ss_basic_smrt==='2'?'1':'2'});
+    const sb=b.buildSmart(svNext);
+    assert.equal(sb.ok,true);
+    cases.push({route:'smart',fields:sb.fields});
+    const cat=D.buildCatalog(), chnParsed=D.parseSmartdnsGroup(sv.ss_basic_smrt_chn_dns,'chn',cat);
+    const extraItem=D.normalizeSmartdnsItem({proto:'udp',addr:'9.9.9.9',port:53});
+    const sv2=Object.assign({},sv,{ss_basic_smrt_chn_dns:D.encodeSmartdnsGroup(chnParsed.items.concat([extraItem]))});
+    const sb2=b.buildSmart(sv2);
+    assert.equal(sb2.ok,true);
+    assert.ok(sb2.fields.ss_basic_smrt_chn_dns.indexOf('j1:')===0);
+    cases.push({route:'smart',fields:sb2.fields});
+
+    const mv=b.commonDraftValues();
+    const mvNext=Object.assign({},mv,{ss_basic_node_ipv4_only:mv.ss_basic_node_ipv4_only==='1'?'0':'1',ss_dnsmasq_text:'cache-size=1000'});
+    const mb=b.buildCommon(mvNext);
+    assert.equal(mb.ok,true);
+    assert.equal(D.base64DecodeUtf8Strict(mb.fields.ss_dnsmasq).text,'cache-size=1000');
+    cases.push({route:'dns',fields:mb.fields});
 }
-const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fss4-dns-'));
-try {
-    function write(name,text){fs.writeFileSync(path.join(dir,name),text);}
-    write('lib.sh',script);
-    write('run.sh',[
-        'set -eu','. ./lib.sh','action=upstreams w=. input=./input.json jq=jq',
-        'ux_stage(){ printf "%s=%s\\n" "$1" "$2" >> staged; }',
-        'ux_upstreams_keys > keys','if ! ux_upstreams_prepare; then exit 22; fi'
-    ].join('\n')+'\n');
-    function run(params,valid=true,overrides={}) {
-        const kv={...defaults,ss_basic_mode:'7',...overrides}, keys=D.FIELD_KEYS.concat(context);
-        write('projection',keys.map(k=>kv[k]||'').join('\n')+'\n');
-        write('input.json',JSON.stringify({action:'upstreams',params}));
-        write('staged','');
-        const result=spawnSync(sh,['run.sh'],{cwd:dir,timeout:15000,encoding:'utf8'});
-        assert.equal(result.status,valid?0:22,params.route+' '+JSON.stringify(params.fields)+' '+(result.stderr||result.error||''));
-        assert.equal(fs.readFileSync(path.join(dir,'keys'),'utf8').trim(),keys.join(' '));
-        const staged=fs.readFileSync(path.join(dir,'staged'),'utf8').trimEnd();
-        assert.equal(staged,valid?Object.entries(params.fields).map(([k,v])=>k+'='+v).join('\n'):'');
-    }
-    cases.forEach(params=>run(params));
-    run({route:'dns',apply:true,fields:{ss_basic_dns_hijack:'1'}},false);
-    run({route:'smart',apply:true,fields:{ss_basic_smrt:'1'}},false);
-    run({route:'china',apply:'1',fields:{ss_basic_chng:'1'}},false);
-    run({route:'china',apply:true,fields:{ss_basic_chng:'1'}},false,{ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT'});
-    run({route:'dns',fields:{ss_dnsmasq:''}});
-    run({route:'dns',fields:{ss_dnsmasq:''}},false,{ss_dnsmasq:D.base64EncodeUtf8('advanced=preserve')});
-    run({route:'china',fields:{ss_basic_chng_china_udp_1_opt:'99',ss_basic_chng_china_udp_1_usr:'[2606:4700:4700::1111]:53'}});
-    run({route:'china',fields:{ss_basic_chng_trust_dns_1_chk:'0'}},true,{ss_basic_chng_trust_tcp_1_opt:'invalid inactive'});
-    for(const fields of [{ss_basic_dns_plan:'2'},{ss_basic_enable:'1'},{ss_basic_dns_hijack:'2'},{ss_basic_tfo:'1'},
-        {ss_dnsmasq:D.base64EncodeUtf8('server=127.0.0.1#53')},{ss_basic_block_resov:1},{}]) run({route:'dns',fields},false);
-    for(const fields of [{ss_basic_chng_china_tcp_1_usr:'1.1.1.1'},{ss_basic_chng_china_udp_1_opt:'127.0.0.1'},
-        {ss_basic_chng_china_udp_1_opt:'1.1.1.1:0'},{ss_basic_chng_china_udp_1_opt:'1.1.1.1;echo'},
-        {ss_basic_chng_china_udp_1_opt:'::1'},{ss_basic_chng_china_dot_3_opt:'dns.invalid'},
-        {ss_basic_chng_trust_dns_1_chk:'0',ss_basic_chng_trust_dns_2_chk:'0',ss_basic_chng_trust_dns_3_chk:'0'}])
-        run({route:'china',fields},false);
-    run({route:'china',fields:{ss_basic_chng_ipv6_drop_proxy:'0'}},false,{ss_basic_proxy_ipv6:'1'});
-    run({route:'china',fields:{ss_basic_chng_trust_net_1_typ:'udp'}},false,{ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT'});
-    for(const bad of ['j1:bad',D.encodeSmartdnsGroup([]),D.encodeSmartdnsGroup([{proto:'udp',addr:'localhost'}]),
-        D.encodeSmartdnsGroup([{proto:'tcp',addr:'127.0.0.1'}]),D.encodeSmartdnsGroup([{proto:'udp',kind:'isp',slot:'1'}])])
-        run({route:'smart',fields:{ss_basic_smrt_gfw_dns:bad}},false);
-} finally {fs.rmSync(dir,{force:true,recursive:true});}
-console.log('DNS workspace projection and validation OK');
+const hasPosixTools = process.env.FSS_TEST_SH ? true : (process.platform!=='win32' && spawnSync(sh,['-c','command -v jq >/dev/null 2>&1']).status===0);
+if (!hasPosixTools) {
+    console.warn('POSIX DNS validator skipped (requires POSIX sh and jq)');
+} else {
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fss4-dns-'));
+    try {
+        function write(name,text){fs.writeFileSync(path.join(dir,name),text);}
+        write('lib.sh',script);
+        write('run.sh',[
+            'set -eu','. ./lib.sh','action=upstreams w=. input=./input.json jq=jq',
+            'ux_stage(){ printf "%s=%s\\n" "$1" "$2" >> staged; }',
+            'ux_upstreams_keys > keys','if ! ux_upstreams_prepare; then exit 22; fi'
+        ].join('\n')+'\n');
+        function run(params,valid=true,overrides={}) {
+            const kv={...defaults,ss_basic_mode:'7',...overrides}, keys=D.FIELD_KEYS.concat(context);
+            write('projection',keys.map(k=>kv[k]||'').join('\n')+'\n');
+            write('input.json',JSON.stringify({action:'upstreams',params}));
+            write('staged','');
+            const result=spawnSync(sh,['run.sh'],{cwd:dir,timeout:15000,encoding:'utf8'});
+            assert.equal(result.status,valid?0:22,params.route+' '+JSON.stringify(params.fields)+' '+(result.stderr||result.error||''));
+            assert.equal(fs.readFileSync(path.join(dir,'keys'),'utf8').trim(),keys.join(' '));
+            const staged=fs.readFileSync(path.join(dir,'staged'),'utf8').trimEnd();
+            assert.equal(staged,valid?Object.entries(params.fields).map(([k,v])=>k+'='+v).join('\n'):'');
+        }
+        cases.forEach(params=>run(params));
+        run({route:'dns',apply:true,fields:{ss_basic_dns_hijack:'1'}},false);
+        run({route:'smart',apply:true,fields:{ss_basic_smrt:'1'}},false);
+        run({route:'china',apply:'1',fields:{ss_basic_chng:'1'}},false);
+        run({route:'china',apply:true,fields:{ss_basic_chng:'1'}},false,{ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT'});
+        run({route:'dns',fields:{ss_dnsmasq:''}});
+        run({route:'dns',fields:{ss_dnsmasq:''}},false,{ss_dnsmasq:D.base64EncodeUtf8('advanced=preserve')});
+        run({route:'china',fields:{ss_basic_chng_china_udp_1_opt:'99',ss_basic_chng_china_udp_1_usr:'[2606:4700:4700::1111]:53'}});
+        run({route:'china',fields:{ss_basic_chng_trust_dns_1_chk:'0'}},true,{ss_basic_chng_trust_tcp_1_opt:'invalid inactive'});
+        for(const fields of [{ss_basic_dns_plan:'2'},{ss_basic_enable:'1'},{ss_basic_dns_hijack:'2'},{ss_basic_tfo:'1'},
+            {ss_dnsmasq:D.base64EncodeUtf8('server=127.0.0.1#53')},{ss_basic_block_resov:1},{}]) run({route:'dns',fields},false);
+        for(const fields of [{ss_basic_chng_china_tcp_1_usr:'1.1.1.1'},{ss_basic_chng_china_udp_1_opt:'127.0.0.1'},
+            {ss_basic_chng_china_udp_1_opt:'1.1.1.1:0'},{ss_basic_chng_china_udp_1_opt:'1.1.1.1;echo'},
+            {ss_basic_chng_china_udp_1_opt:'::1'},{ss_basic_chng_china_dot_3_opt:'dns.invalid'},
+            {ss_basic_chng_trust_dns_1_chk:'0',ss_basic_chng_trust_dns_2_chk:'0',ss_basic_chng_trust_dns_3_chk:'0'}])
+            run({route:'china',fields},false);
+        run({route:'china',fields:{ss_basic_chng_ipv6_drop_proxy:'0'}},false,{ss_basic_proxy_ipv6:'1'});
+        run({route:'china',fields:{ss_basic_chng_trust_net_1_typ:'udp'}},false,{ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT'});
+        for(const bad of ['j1:bad',D.encodeSmartdnsGroup([]),D.encodeSmartdnsGroup([{proto:'udp',addr:'localhost'}]),
+            D.encodeSmartdnsGroup([{proto:'tcp',addr:'127.0.0.1'}]),D.encodeSmartdnsGroup([{proto:'udp',kind:'isp',slot:'1'}])])
+            run({route:'smart',fields:{ss_basic_smrt_gfw_dns:bad}},false);
+        console.log('DNS workspace projection and validation OK');
+    } finally {fs.rmSync(dir,{force:true,recursive:true});}
+}
 
 // Exercise the real authenticated workspace, including DBus readback and
 // rollback. Only the service, daemon command lines and /proc belong to a fixture.
@@ -250,4 +291,5 @@ async function exerciseActive() {
     }
     console.log('PASS authenticated upstream apply, both engines, stale config, listener ownership and DNS query rollback');
 }
-exerciseActive().catch(err=>{console.error(err);process.exitCode=1;});
+if (process.platform==='win32' && !process.env.FSS_RUN_POSIX_INTEGRATION) console.warn('Authenticated POSIX upstream integration skipped on Windows');
+else exerciseActive().catch(err=>{console.error(err);process.exitCode=1;});

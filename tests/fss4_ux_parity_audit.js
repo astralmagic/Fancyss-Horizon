@@ -75,32 +75,47 @@ async function inspect(edition,schema,scene) {
     const {u,doc,check}=setup(edition,schema,scene);
     const catalog=u.state.catalog;
     const routes=[];
-    for (const page of lib('nav').PAGES) {
+    const Nav=lib('nav');
+    for (const page of Nav.PAGES) {
         u.go(page.hash);
         await tick();
         assert.equal(u.route(),page.hash);
         assert.doesNotMatch(doc.body.textContent,/当前安装缺少页面组件/);
         const records=catalog.filter(f=>f.p===page.hash && (!u.lite||!f.full));
-        const allowed=page.hash==='help'?['home']:[];
-        for(const {target} of links(doc)) assert.ok(allowed.includes(decodeURIComponent(target)),page.hash+' depends on '+target);
-        assert.ok(links(doc).length<=allowed.length,page.hash+' has duplicate compatibility links');
-        if (['home','rules','status','diag'].includes(page.hash)) assert.doesNotMatch(doc.body.textContent,/独立系统代理|选择系统代理/);
+        assert.deepEqual(links(doc),[],page.hash+' must have zero classic links');
+        if (['home','rules','diag'].includes(page.hash)) assert.doesNotMatch(doc.body.textContent,/独立系统代理|选择系统代理/);
         routes.push({hash:page.hash,title:page.title,records:records.length,links:links(doc)});
+        check();
+    }
+    for (const legacy of Object.keys(Nav.LEGACY_ROUTE_MAP)) {
+        const resolved=Nav.resolveRoute('#'+legacy);
+        assert.ok(Nav.PAGE_BY_ID[resolved.pageId] && Nav.PAGE_BY_HASH[Nav.PAGE_BY_ID[resolved.pageId].hash] && !resolved.unknown, 'legacy '+legacy+' resolves to canonical page');
+        u.go(legacy);
+        await tick();
+        assert.ok(Nav.PAGE_BY_HASH[u.route()],'legacy route lands on canonical page: '+legacy+' -> '+u.route());
+        assert.deepEqual(links(doc),[],'legacy '+legacy+' has zero classic links');
+        u.close();
         check();
     }
     u.go('home');
     const modals={};
-    for(const label of ['服务状态与启停',...(scene==='multi'?['未命中出口','编辑 Netflix']:[])]){
+    for(const label of ['运行状态与服务控制','搜索功能与帮助']){
         const button=doc.body.getElementsByTagName('button').find(b=>b.getAttribute('aria-label')===label||
             b.textContent.startsWith(label));
         assert.ok(button,label);
         const initial=links(doc).length;
         button.click();
+        assert.ok(doc.querySelectorAll('.ux-dialog').length>0,label+' opens a dialog');
         modals[label]=links(doc).slice(initial);
         assert.deepEqual(modals[label],[],label);
         u.close();
         check();
     }
+    u.go('help');
+    assert.ok(doc.querySelectorAll('.ux-dialog').length>0,'legacy #help opens help dialog');
+    assert.deepEqual(links(doc),[],'help dialog has zero classic links');
+    u.close();
+    assert.equal(catalog.length,379);
     const applicable=catalog.filter(f=>!u.lite||!f.full);
     return {edition,schema,scene,catalog:applicable.length,uniqueRaw:new Set(applicable.map(f=>f.raw)).size,
         pages:routes.length,linkedPages:routes.filter(x=>x.links.length).length,anchors:routes.flatMap(x=>x.links).length,

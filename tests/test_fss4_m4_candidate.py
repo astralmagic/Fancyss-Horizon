@@ -31,19 +31,24 @@ class Candidate(unittest.TestCase):
             gate.check_source(self.candidate, dict(self.source, ref='refs/tags/v4'), {})
 
     def test_browser_incomplete(self):
-        checks = [{'name': 'deep link #' + p + ' renders visible active page only', 'pass': True}
-                  for p in gate.PAGES] + [{'name': str(i), 'pass': True} for i in range(49)]
-        checks.extend({'name': 'Xray legacy entry ' + field + ' reaches #config editor', 'pass': True}
-                      for field in ('ss_basic_xray_network_security', 'ss_node_table_xray_network_security'))
-        cases = list(gate.m1.index.OBSERVATIONS)
-        report = dict(key='hnd_full', checks=checks, crossPage=cases, screenshots=[])
+        required = (
+            {'canonical page #' + p + ' renders visible active page only' for p in gate.CANONICAL_PAGES} |
+            {'schema1 canonical page #' + p + ' renders visible active page only' for p in gate.CANONICAL_PAGES} |
+            {'legacy link #' + p + ' resolves to canonical page' for p in gate.LEGACY_PAGES} |
+            {'view=classic boots workspace without classic DOM',
+             'zero view=classic links across all 13 pages',
+             'keyboard modal stack and focus trap work'})
+        self.assertEqual(len(required), 62)
+        checks = [{'name': n, 'pass': True} for n in sorted(required)]
+        cases = list(gate.CROSS_PAGE_JOURNEYS)
+        shots = gate.browser_screenshot_names('hnd_full')
+        report = dict(key='hnd_full', checks=checks, crossPage=cases, screenshots=shots)
         for name, bad in [('navigation', dict(report, checks=checks[:-1] + checks[:1])),
                           ('navigation', dict(report, checks=checks[:-1] + [dict(checks[-1], **{'pass': 1})])),
                           ('page coverage', dict(report, checks=checks[1:] + [{'name': 'extra', 'pass': True}])),
-                          ('Xray legacy entries', dict(report, checks=checks[:-1] + [{'name': 'extra', 'pass': True}])),
-                          ('navigation', dict(report, checks=checks[:-1] + checks[-2:-1])),
+                          ('page coverage', dict(report, checks=checks[:-1] + [{'name': 'extra', 'pass': True}])),
                           ('cross-page', dict(report, crossPage=cases[1:] + cases[-1:])),
-                          ('screenshots', report)]:
+                          ('screenshots', dict(report, screenshots=[]))]:
             with self.assertRaisesRegex(ValueError, name):
                 gate.check_browser('hnd_full', bad, Path('.'))
 

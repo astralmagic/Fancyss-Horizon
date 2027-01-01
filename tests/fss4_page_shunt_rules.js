@@ -309,13 +309,21 @@ function runPageTests() {
 		assert.ok(!allRenderedAndState.includes(sec), 'secret leaked in live hydrated page: ' + sec);
 	}
 
-	/* Verify mounts are inside REAL Fss4Nav page containers! */
+	/* Verify mounts in canonical Fss4Nav containers and legacy route -> canonical page mapping */
 	const pRules = nav.doc.getElementById('fss4-page-shunt-rules');
-	const pPresets = nav.doc.getElementById('fss4-page-shunt-presets');
-	const pCustom = nav.doc.getElementById('fss4-page-shunt-custom');
 	assert.equal(findAll(pRules, el => el === mRules).length, 1);
-	assert.equal(findAll(pPresets, el => el === mPresets).length, 1);
-	assert.equal(findAll(pCustom, el => el === mCustom).length, 1);
+	assert.equal(nav.doc.getElementById('fss4-page-shunt-presets'), null, 'retired #fss4-page-shunt-presets container absent');
+	assert.equal(nav.doc.getElementById('fss4-page-shunt-custom'), null, 'retired #fss4-page-shunt-custom container absent');
+	const libRoute = nav.win.Fss4Nav.resolveRoute('#library');
+	assert.equal(libRoute.pageId, 'shunt-rules');
+	assert.equal(libRoute.canonicalHash, '#rules');
+	assert.equal(libRoute.params.tab, 'presets');
+	const customRoute = nav.win.Fss4Nav.resolveRoute('#custom?edit=1');
+	assert.equal(customRoute.pageId, 'shunt-rules');
+	assert.equal(customRoute.canonicalHash, '#rules');
+	assert.equal(customRoute.params.kind, 'custom');
+	nav.win.Fss4ShuntRulesPage.getHandle('library').render();
+	nav.win.Fss4ShuntRulesPage.getHandle('custom').render();
 
 	/* Verify #rules renders fallback label, target selector, insert-position selector, and 44/44 potential shadowing! */
 	assert.ok(mRules.textContent.includes('未命中兜底'));
@@ -391,7 +399,8 @@ function runPageTests() {
 
 	/* 2. REAL Fss4Nav navigation to #library, typing continuity (SAME input element!), and jump-existing -> #rules via real Fss4Nav.navigateHash! */
 	nav.navCtrl.navigateHash('#library');
-	assert.equal(nav.navCtrl.getDiagnostics().activePageId, 'shunt-presets');
+	assert.equal(nav.navCtrl.getDiagnostics().activePageId, 'shunt-rules');
+	nav.win.Fss4ShuntRulesPage.getHandle('library').render();
 	assert.ok(mPresets.textContent.includes('40 组'));
 
 	const libSearchBefore = findField(mPresets, 'library_search');
@@ -414,7 +423,8 @@ function runPageTests() {
 
 	/* 3. #custom: live typing continuity (SAME input/textarea elements preserved!), rename/cancel, delete (cancel/replace_ref/cascade_delete), zero writes! */
 	nav.navCtrl.navigateHash('#custom?edit=1');
-	assert.equal(nav.navCtrl.getDiagnostics().activePageId, 'shunt-custom');
+	assert.equal(nav.navCtrl.getDiagnostics().activePageId, 'shunt-rules');
+	nav.win.Fss4ShuntRulesPage.getHandle('custom').render();
 
 	const customSel = findField(mCustom, 'custom_select');
 	customSel.value = 'custom_team';

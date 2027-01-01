@@ -22,7 +22,7 @@ function live() {
 }
 function response(method,data) {return {v:1,kind:'response',method,data:structuredClone(data)};}
 async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,conflict=false,protectedTask=false}={}) {
-    const device=live(), calls=[], writes=[], loads=[];
+    const device=live(), calls=[], writes=[], loads=[], previews=[];
     mutate(device);
     let planned;
     const {win,doc}=createMiniWindow({hash:'#dns'});
@@ -45,6 +45,7 @@ async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,co
             if (method==='change.preview') {
                 assert.deepEqual(data.scope,['dns.plan']);
                 assert.ok(data.changes.length<=1 && data.changes.every(c=>c.field===field));
+                previews.push({op:data.op,scope:Array.from(data.scope),changes:data.changes.map(c=>({field:c.field,after:c.after}))});
                 planned={...data,planId:'P'+'a'.repeat(64),inputDigest:'a'.repeat(64),
                     effects:data.op==='apply'?['reload_dns','verify_udp_tcp','verify_query']:[],
                     untouched:['nodes','fallback','profiles','businessIPv6'],snapshotId:'R'+device.savedRevision,
@@ -104,9 +105,7 @@ async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,co
     const button=label=>doc.querySelectorAll('button').find(b=>b.textContent===label);
     function click(label) { const b=button(label); assert.ok(b && !b.disabled,label+' · '+doc.body.textContent.slice(-380)); b.click(); }
     function select(value) {
-        const target=doc.getElementById('ux-'+field);
-        target.value=value;
-        target._listeners.find(l=>l.type==='change').fn({target});
+        u.set(field,String(value),{scope:'dns.plan'});
     }
     async function untilBtn(label, enabled=true) {
         const start=Date.now();
@@ -119,20 +118,19 @@ async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,co
     }
     async function run(action) {
         if (action==='仅保存主方案') {
-            click('仅保存（不应用到运行）');
+            u.dnsReview({op:'save'});
             (await untilBtn('确认仅保存')).click();
         } else if (action==='加载已保存方案') {
-            click('保存 / 应用 DNS');
-            (await untilBtn('应用已保存版本')).click();
+            u.dnsReview({op:'apply',keys:[]});
             (await untilBtn('确认并生效')).click();
         } else {
-            click('保存 / 应用 DNS');
+            u.dnsReview({op:'apply'});
             (await untilBtn('确认并生效')).click();
         }
         await untilBtn('关闭');
         await tick();
     }
-    return {u,device,calls,writes,loads,click,select,run,button,untilBtn,doc};
+    return {u,device,calls,writes,loads,previews,click,select,run,button,untilBtn,doc};
 }
 async function test() {
     for (const pkg of ['full','lite']) for (const schema of ['1','2']) {
@@ -166,7 +164,7 @@ async function test() {
     ]) {
         const t=await mount({mutate,flag:true});
         assert.equal(t.u.evidence().canWriteDns,false,String(mutate));
-        t.select('2');t.click('预览 DNS');
+        t.select('2');t.u.dnsReview({op:'apply'});
         assert.equal(t.button('确认仅保存'),undefined);assert.equal(t.button('仅保存（不应用到运行）'),undefined);
         assert.equal(t.doc.querySelector('.ux-dialog a.ux-compat'),null);assert.deepEqual(t.calls,[]);
     }
@@ -180,9 +178,9 @@ async function test() {
     for (const mutate of [p=>p.serviceEnabled=false,p=>p.tools.ssconfig=false,p=>p.tools.listenerCheck=false,p=>p.tools.dnsclient=false]) {
         const t=await mount({mutate});
         assert.equal(t.u.evidence().canLoadDns,false);
-        t.select('2');t.click('保存 / 应用 DNS');
+        t.select('2');t.u.dnsReview({op:'apply'});
         await t.untilBtn('确认并生效',false);
-        const dlg=t.doc.querySelector('.ux-dialog');
+        const dlgs=t.doc.querySelectorAll('.ux-dialog'),dlg=dlgs[dlgs.length-1];
         const applyBtn=Array.from(dlg.querySelectorAll('button')).find(b=>b.textContent==='确认并生效');
         const saveBtn=Array.from(dlg.querySelectorAll('button')).find(b=>b.textContent==='仅保存（不应用到运行）');
         assert.ok(applyBtn && applyBtn.disabled,'apply confirm disabled without load verification tools');
@@ -197,6 +195,31 @@ async function test() {
     const guard=await mount({protectedTask:true});guard.select('2');await guard.run('保存并加载主方案');
     assert.equal(guard.u.evidence().canWriteDns,false);assert.ok(guard.button('核对保护状态'));
     assert.notEqual(guard.u.evidence().loadedRevision,13);
+    // Real DOM click chain: SmartDNS segment button -> savebar primary -> review confirm (no u.set shortcut).
+    const domClick=await mount({});
+    const planGroup=domClick.doc.getElementById('ux-ss_basic_dns_plan');
+    assert.ok(planGroup,'DNS plan group missing');
+    const smartBtn=Array.from(planGroup.querySelectorAll('button')).find(b=>b.textContent==='SmartDNS');
+    assert.ok(smartBtn && !smartBtn.disabled,'SmartDNS button missing or disabled');
+    smartBtn.click();
+    const saveBar=domClick.doc.querySelector('[data-ux-savebar] .ux-savebar');
+    assert.ok(saveBar,'savebar missing after SmartDNS DOM click');
+    const savePrimary=saveBar.querySelector('button.primary');
+    assert.ok(savePrimary && !savePrimary.disabled && savePrimary.textContent==='保存并生效',
+        'unexpected savebar primary: '+(savePrimary && savePrimary.textContent));
+    savePrimary.click();
+    (await domClick.untilBtn('确认并生效')).click();
+    await domClick.untilBtn('关闭');
+    await tick();
+    assert.deepEqual(domClick.previews,[{op:'apply',scope:['dns.plan'],changes:[{field,after:'2'}]}]);
+    assert.equal(domClick.calls.filter(c=>c==='change.preview').length,1);
+    assert.equal(domClick.calls.filter(c=>c==='change.confirm').length,1);
+    assert.deepEqual(domClick.writes,['2']);
+    assert.deepEqual(domClick.loads,['2']);
+    assert.equal(domClick.u.evidence().savedRevision,13);
+    assert.equal(domClick.u.evidence().loadedRevision,13);
+    assert.equal(domClick.u.evidence().dnsPlan,'2');
+    assert.equal(domClick.u.items().length,0);
     console.log('PASS #290 R12 DNS workbench, scoped grant, save/load, evidence failures, conflict and protection');
 }
 test().catch(e=>{console.error(e);process.exitCode=1;});

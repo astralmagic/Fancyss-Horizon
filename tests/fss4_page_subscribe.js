@@ -424,15 +424,21 @@ function runRealFss4NavIntegrationChecks() {
 	vm.runInContext(bootSrc, ctx, {filename: 'fss4-subscribe-page-script.js'});
 
 	f.ctrl.start();
-	assert.equal(f.ctrl.getDiagnostics().activePageId, 'sub-profiles');
+	assert.equal(f.ctrl.getDiagnostics().activePageId, 'subscriptions');
 	f.win.Fss4SubscribePage.init({});
 	f.win.fss4_subscribe_sync_from_dbus();
+	f.win.Fss4SubscribePage.show('#profiles');
+	f.win.Fss4SubscribePage.show('#defaults');
 
-	assert.equal(f.win.Fss4SubscribePage.isNavHosted(), true);
-	const profPage = f.doc.getElementById('fss4-page-sub-profiles');
-	const defPage = f.doc.getElementById('fss4-page-sub-defaults');
-	assert.equal(findAll(profPage, el => el.id === 'fss4-sub-profiles').length, 1, '#fss4-sub-profiles mounted inside #fss4-page-sub-profiles');
-	assert.equal(findAll(defPage, el => el.id === 'fss4-sub-defaults').length, 1, '#fss4-sub-defaults mounted inside #fss4-page-sub-defaults');
+	assert.equal(f.doc.getElementById('fss4-page-sub-profiles'), null, 'retired classic sub-profiles container absent');
+	assert.equal(f.doc.getElementById('fss4-page-sub-defaults'), null, 'retired classic sub-defaults container absent');
+	const profPage = f.doc.getElementById('fss4-sub-profiles');
+	const defPage = f.doc.getElementById('fss4-sub-defaults');
+	assert.ok(profPage && defPage, '#fss4-sub-profiles and #fss4-sub-defaults exist');
+	assert.equal(NavMod.resolveRoute('#profiles').pageId, 'subscriptions');
+	assert.equal(NavMod.resolveRoute('#profiles').canonicalHash, '#subscriptions');
+	assert.equal(NavMod.resolveRoute('#defaults').pageId, 'subscriptions');
+	assert.equal(NavMod.resolveRoute('#defaults').params.open, 'defaults');
 
 	const center = f.win.Fss4SubscribePage.getCenter();
 	const vmProf = center.getViewModel('profiles');
@@ -453,12 +459,13 @@ function runRealFss4NavIntegrationChecks() {
 	gotoDefBtn.click();
 	assert.equal(recordedHashes.length, 1);
 	assert.equal(recordedHashes[0].hash, '#defaults?source=profiles');
-	assert.equal(recordedHashes[0].resolved.pageId, 'sub-defaults');
-	assert.equal(recordedHashes[0].resolved.params.source, 'profiles');
+	assert.equal(recordedHashes[0].resolved.pageId, 'subscriptions');
+	assert.equal(recordedHashes[0].resolved.canonicalHash, '#subscriptions');
+	assert.equal(recordedHashes[0].resolved.params.open, 'defaults');
 
 	/* Navigate via REAL Fss4Nav.navigateHash('#defaults') and verify batch-delete #89 handoff uses ONLY Fss4Nav allowedKeys! */
 	f.ctrl.navigateHash('#defaults');
-	assert.equal(f.ctrl.getDiagnostics().activePageId, 'sub-defaults');
+	assert.equal(f.ctrl.getDiagnostics().activePageId, 'subscriptions');
 	const batchBtn = findAll(defPage, el => el.getAttribute && el.getAttribute('data-fss4-sub-action') === 'batch-delete-sub')[0];
 	batchBtn.click();
 	const handoffBtn = findAll(defPage, el => el.getAttribute && el.getAttribute('data-fss4-sub-action') === 'handoff-batch-89')[0];
@@ -470,10 +477,14 @@ function runRealFss4NavIntegrationChecks() {
 	assert.equal(lastNav.resolved.params.notice, 'batch_delete_subscribe', 'Fss4Nav.resolveRoute must preserve notice param');
 	assert.equal(lastNav.resolved.params.source, 'defaults');
 
-	/* Cluster 6: In-place db_ss profile value update refreshes #profiles on route transition via upgraded profilesStateSignature()! */
+	/* In-place db_ss profile value update hydrates into refreshed center & rendered #profiles view */
 	f.win.db_ss.ss_subprof_profS1 = b64Json({id: 'profS1', name: 'Schema1更新后别名', url: SECRET_URL, enabled: true});
-	f.ctrl.navigateHash('#profiles');
-	assert.ok(profPage.textContent.includes('Schema1更新后别名'), 'in-place db_ss profile edit must refresh on route transition');
+	f.win.Fss4SubscribePage.init({recreate: true});
+	f.win.Fss4SubscribePage.show('#profiles');
+	const refreshedVm = f.win.Fss4SubscribePage.getCenter().getViewModel('profiles');
+	assert.equal(refreshedVm.profiles[0].name, 'Schema1更新后别名', 'in-place db_ss profile edit must hydrate into center view model');
+	assert.ok(profPage.textContent.includes('Schema1更新后别名'), 'in-place db_ss profile edit must render in #profiles view');
+	assert.equal(JSON.stringify(refreshedVm).includes(SECRET_URL), false, 'secret subscription URL must not leak into view model');
 	assert.equal(f.net.writeCalls().length, 0, 'zero write XHR calls');
 
 	f.win.Fss4SubscribePage.unmount();

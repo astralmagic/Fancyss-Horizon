@@ -1,4 +1,4 @@
-// #281/#282 real editor + URI/file parser. The bridge captures a preview only.
+// Local node editor + URI/YAML batch import validation, security transport and identity guards.
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), vm = require('node:vm');
@@ -7,7 +7,7 @@ const {createMiniWindow} = require('./fss4_dom_harness');
 const UX = require('../fancyss/res/fss4-ux');
 for (const part of ['fields','nodes']) {
     const filename = require.resolve('../fancyss/res/fss4-ux-' + part);
-    vm.runInNewContext(fs.readFileSync(filename,'utf8'),{window:{Fss4UX:UX}},{filename});
+    vm.runInNewContext(fs.readFileSync(filename,'utf8'), {window:{Fss4UX:UX}}, {filename});
 }
 const uuid = '32670453-c6ed-4028-8389-4194126a5118';
 const vless = {type:'4',mode:'2',name:'Fixture',server:'demo.invalid',port:'443',xray_uuid:uuid,
@@ -15,7 +15,8 @@ const vless = {type:'4',mode:'2',name:'Fixture',server:'demo.invalid',port:'443'
     xray_network_path:'/test',xray_network_security_sni:'example.invalid',xray_encryption:'none'};
 const b64 = value=>Buffer.from(value).toString('base64');
 function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
-    const {win,doc} = createMiniWindow({hash:'#'+route}), calls=[], stored=[];
+    const hash = route==='imports' ? '#subscriptions' : '#'+route;
+    const {win,doc,scheduler} = createMiniWindow({hash}), calls=[], stored=[];
     const ss = {ss_basic_mode:'7'}, fss = {fss_data_schema:schema};
     if (schema==='1') {
         if (node) for (const [key,val] of Object.entries({_identity:'fixture-8',...node}))
@@ -24,13 +25,13 @@ function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
     } else {
         fss.fss_node_order=node?'8':'';
         if (node) fss.fss_node_8=b64(JSON.stringify({_id:'8',_schema:2,_b64_mode:'raw',_identity:'fixture-8',
-        _source:'manual',_source_scope:'local',...node}));
+            _source:'manual',_source_scope:'local',...node}));
         if (active) fss.fss_node_current='8';
     }
     Object.assign(win,{Fss4Nav:require('../fancyss/res/fss4-nav'), Fss4Nodes:require('../fancyss/res/fss4-nodes'),
         Fss4NodeEditor:require('../fancyss/res/fss4-node-editor'), Fss4Imports:require('../fancyss/res/fss4-imports'),
-        Fss4Dualstack:require('../fancyss/res/fss4-dualstack'), db_ss:ss, db_fss:fss,
-        requestAnimationFrame(fn){fn();}, PKG_TYPE:lite?'lite':'full',
+        Fss4Dualstack:require('../fancyss/res/fss4-dualstack'), Fss4Subscribe:require('../fancyss/res/fss4-subscribe'),
+        db_ss:ss, db_fss:fss, requestAnimationFrame(fn){fn();}, PKG_TYPE:lite?'lite':'full',
         localStorage:{getItem(){},setItem(k,v){stored.push([k,v]);}},
         FileReader:class {readAsText(file) {this.result=file.contents; this.onload({target:this});}}});
     doc.contains = node=>doc.body.contains(node);
@@ -40,6 +41,7 @@ function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
     u.state.nativeAction=spec=>calls.push(spec);
     u.state.profileTransportSecure=()=>true;
     u.render();
+    if (route === 'imports') u.state.openImportHub('uri');
     function control(label) {
         return Array.from(doc.querySelectorAll('button')).find(b=>b.textContent===label || b.getAttribute('aria-label')===label);
     }
@@ -50,50 +52,92 @@ function open({route='nodes',node,active=false,lite=false,schema='2'}={}) {
     }
     function field(k) {return doc.getElementById('ux-local-'+k);}
     function set(k,v,event='input') {
-        const input = typeof k==='string'?field(k):k;
+        const input = typeof k==='string' ? (k.startsWith('ux-') ? doc.getElementById(k) : (doc.getElementById('ux-local-'+k) || doc.getElementById('ux-'+k))) : k;
         assert.ok(input,'missing '+k);
         if (typeof v==='boolean') input.checked=v;
         else input.value=v;
         input._listeners.find(l=>l.type===event).fn({target:input});
     }
     function preview() {
-        click('核对节点');
+        click('保存');
         assert.equal(calls.length,1,doc.body.textContent.slice(-260));
         const spec=calls[0];
         assert.equal(spec.action,'localNode');
+        assert.equal(spec.confirm,false);
         assert.match(spec.params.at,/^\d{13}$/);
         assert.doesNotMatch(doc.body.textContent+spec.details.textContent+win.location.hash+
             JSON.stringify(stored)+JSON.stringify(u.items()),/32670453|secret-sample|:\/\//);
         return spec.params;
     }
-    return {u,doc,win,calls,control,field,click,set,preview,fss};
+    function importBtn() { return doc.getElementById('ux-import-submit'); }
+    function runBatch(lines) {
+        click('清空选择');
+        for (const line of lines) set('ux-import-action-'+line,'add','change');
+        const b = importBtn();
+        assert.ok(b && !b.disabled,'batch submit disabled: '+doc.body.textContent.slice(-240));
+        b.click();
+        assert.equal(calls.length,1,doc.body.textContent.slice(-240));
+        assert.equal(calls[0].action,'batchNodes');
+        assert.equal(calls[0].confirm,false);
+        return calls[0].params;
+    }
+    return {u,doc,win,scheduler,calls,control,field,click,set,preview,fss,importBtn,runBatch};
 }
 {
-    const {u,click,doc,field,calls}=open({node:vless});
+    const {u,click,doc,field,calls,control}=open({node:vless});
     u.state.profileTransportSecure=()=>false;
     click('新增节点');
-    assert.match(doc.body.textContent,/HTTPS.*WSS/);
-    assert.ok(!field('name'));assert.equal(calls.length,0);
-    click('取消');doc.getElementById('ux-node-8').click();click('查看参数');
-    assert.equal(doc.querySelector('a.ux-compat'),null);
+    assert.match(doc.body.textContent,/修改密码需要先建立安全连接/);
+    assert.ok(field('name') && !field('name').disabled);
+    assert.ok(field('xray_uuid').disabled);
+    click('保存');
+    assert.equal(calls.length,0);
+    assert.ok(doc.getElementById('ux-local-error').textContent);
+    click('取消');
+    doc.getElementById('ux-node-8').click();
+    assert.equal(u.route(),'nodes');
+    assert.ok(!control('查看参数'));
     click('编辑节点');
     assert.ok(field('xray_uuid').disabled && !field('name').disabled);
-    assert.match(doc.body.textContent,/修改凭据需要/);
+    assert.match(doc.body.textContent,/修改密码需要先建立安全连接/);
 }
 {
-    const {u,doc,set,control,click,calls}=open({route:'imports'});
+    // Unlock flow keeps the in-progress editor draft and unlocks secret fields.
+    const {u,click,doc,field,set,scheduler,win}=open({node:vless});
+    let profileTransportSecure=false;
+    u.state.profileTransportSecure=()=>profileTransportSecure;
+    let openedSecure=0;
+    u.state.openSecureConnection=()=>{openedSecure++;};
+    click('新增节点');
+    set('name','Draft node');set('server','draft.invalid');
+    click('建立安全连接');
+    assert.equal(openedSecure,1);
+    profileTransportSecure=true;
+    scheduler.advance(1000);
+    assert.equal(field('name').value,'Draft node');
+    assert.equal(field('server').value,'draft.invalid');
+    assert.ok(!field('xray_uuid').disabled);
+    assert.equal(u.items().length,0);
+    assert.ok(win);
+    click('取消');
+}
+{
+    const {u,doc,set,click,calls,importBtn}=open({route:'imports'});
     u.state.profileTransportSecure=()=>false;
-    u.render();
-    assert.match(doc.body.textContent,/仅可本地预检.*HTTPS.*WSS/);
-    set(doc.getElementById('ux-submgr_uri_input'),'ss://'+b64('aes-256-gcm:secret-sample')+'@host.invalid:443#Fixture');
-    click('检查链接 / 文件');
-    assert.ok(!control('添加第 1 行'));assert.equal(calls.length,0);
+    u.state.openImportHub('uri');
+    assert.match(doc.body.textContent,/需要先建立安全连接/);
+    assert.doesNotMatch(doc.body.textContent,/预检|仅可本地预检/);
+    set('submgr_uri_input','ss://'+b64('aes-256-gcm:secret-sample')+'@host.invalid:443#Fixture');
+    click('检查链接');
+    assert.match(doc.body.textContent,/可导入 1/);
+    assert.ok(importBtn().disabled);
+    assert.equal(calls.length,0);
     assert.equal(doc.querySelector('a.ux-compat'),null);
 }
 for (const schema of ['1','2']) {
     const {click,set,preview,calls,doc} = open({schema});
     click('新增节点');
-    click('核对节点');
+    click('保存');
     assert.ok(doc.getElementById('ux-local-error').textContent);
     assert.equal(calls.length,0);
     for (const k of ['name','server','port','xray_uuid']) set(k,vless[k]);
@@ -108,8 +152,9 @@ for (const schema of ['1','2']) {
     assert.equal(fields.xray_network_security_alpn_h2,'0');
 }
 {
-    const {doc,click,set,preview,field,fss} = open({node:vless});
+    const {doc,click,set,preview,field,fss,u} = open({node:vless});
     doc.getElementById('ux-node-8').click();
+    assert.match(doc.querySelector('.ux-dialog').textContent,/协议参数/);
     click('编辑节点');
     assert.equal(field('xray_uuid').value,'');
     assert.equal(field('xray_xhttp_mode').value,'stream-one');
@@ -120,6 +165,16 @@ for (const schema of ['1','2']) {
     assert.equal(p.before,createHash('sha256').update(fss.fss_node_8).digest('hex'));
     assert.equal(p.fields.name,'Updated');
     for (const k of ['_identity','_source','xray_uuid','xray_network_path','xray_xhttp_mode']) assert.ok(!(k in p.fields));
+    assert.equal(u.route(),'nodes');
+}
+{
+    // Detail stays mounted below pushed editor; cancel pops editor only.
+    const {doc,click,field}=open({node:vless});
+    doc.getElementById('ux-node-8').click();
+    click('编辑节点');
+    assert.ok(field('name'));
+    click('取消');
+    assert.ok(Array.from(doc.querySelectorAll('button')).some(b=>b.textContent==='编辑节点'),'detail modal still visible after closing editor');
 }
 const subscribed={...vless,xray_show:'0',_source:'subscribe',_source_scope:'profile_p1',_profile_id:'p1',_source_url_hash:'private-hash'};
 for (const unsupported of [{xray_show:'1'},{type:'5',trojan_plugin:'ws'},{type:'5',trojan_obfs_host:'cdn.invalid'},
@@ -135,11 +190,11 @@ for (const schema of ['1','2']) {
     const source=schema==='2'?'p1':'group:travel';
     const blob=schema==='2'?fss.fss_node_8:u.state.legacyNodeProjection(win.db_ss,'8');
     doc.getElementById('ux-node-8').click();
-    assert.ok(!control('编辑节点')&&!control('删除节点'));
+    assert.ok(!control('编辑节点'));
     click('编辑本地副本');
     assert.equal(field('xray_uuid').value,'');
     assert.match(field('name').value,/本地副本/);
-    click('核对节点');
+    click('保存');
     assert.match(doc.getElementById('ux-local-error').textContent,/连接参数/);
     assert.equal(calls.length,0);
     set('xray_network_path','/copied');
@@ -149,52 +204,51 @@ for (const schema of ['1','2']) {
     assert.deepEqual({...p.copyFrom},{id:'8',source,uid:source+':fixture-8',identity:'fixture-8',
         blob:createHash('sha256').update(blob).digest('hex')});
     assert.deepEqual({...p.fields},{type:'4',name:'Fixture · 本地副本',xray_network_path:'/copied'});
-    assert.equal(calls[0].title,'确认保存本地副本');
+    assert.equal(calls[0].title,'保存本地副本');
+    assert.equal(calls[0].confirm,false);
     assert.match(calls[0].details.textContent,/当前出口与引用.*保持不变/);
     assert.doesNotMatch(JSON.stringify(p),/private-hash|32670453|demo\.invalid/);
     assert.equal(schema==='2'?fss.fss_node_8:u.state.legacyNodeProjection(win.db_ss,'8'),blob);
     calls[0].onSuccess({nodeId:'9'});
-    assert.match(win.location.hash,/config.*9/);
+    assert.equal(u.route(),'nodes');
+    assert.doesNotMatch(win.location.hash,/config/);
 }
 for(const scenario of ['unsafe','stale','cancel','reconnect']){
-    const {doc,click,set,field,u,fss,calls}=open({node:subscribed});
+    const {doc,click,set,fss,calls,u}=open({node:subscribed});
     if(scenario==='unsafe')u.state.profileTransportSecure=()=>false;
     doc.getElementById('ux-node-8').click();
-    click('查看参数');
     click('编辑本地副本');
-    if(scenario==='unsafe') assert.ok(!field('name'));
-    else if(scenario==='cancel')click('取消');
+    if(scenario==='cancel')click('取消');
     else {
         set('server','different.invalid');
         if(scenario==='stale')fss.fss_node_8=b64(JSON.stringify({...subscribed,server:'changed.invalid'}));
-        else u.state.profileTransportSecure=()=>false;
-        click('核对节点');
+        if(scenario==='reconnect'||scenario==='unsafe')u.state.profileTransportSecure=()=>false;
+        click('保存');
         assert.match(doc.getElementById('ux-local-error').textContent,/已变化/);
     }
     assert.equal(calls.length,0);
 }
 for (const opts of [{node:vless,active:true},{node:{...vless,_profile_id:'profile',_source:'subscribe'}},
     {node:{...vless,xray_use_json:'1'}},{node:vless,schema:'1',active:true},{node:{...vless,_identity:''},schema:'1'}]) {
-    const {doc,control,calls,click}=open(opts);
+    const {doc,control,calls,click,u}=open(opts);
     assert.ok(control('新增节点'));
     doc.getElementById('ux-node-8').click();
     assert.ok(!control('编辑节点'));
-    click('查看参数');
+    assert.ok(!control('查看参数'));
+    assert.equal(u.route(),'nodes');
     assert.equal(doc.querySelector('a.ux-compat'),null);
-    assert.ok(!control('编辑节点'));
     if (opts.active) assert.ok(control('查看方案'));
-    if (opts.node._profile_id) assert.ok(control('订阅档案'));
+    if (opts.node._profile_id) assert.ok(control('前往订阅'));
     if (opts.node.xray_use_json) assert.ok(control('新增节点'));
     assert.equal(calls.length,0);
 }
 const uri='vless://'+uuid+'@demo.invalid:443?type=xhttp&mode=stream-one&security=tls&alpn=h3&path=%2Ftest&sni=example.invalid#Fixture';
 for (const schema of ['1','2']) for (const input of [uri,b64(uri),uri+'\n'+uri]) {
-    const {doc,click,set,control,preview}=open({route:'imports',schema});
-    set(doc.getElementById('ux-submgr_uri_input'),input);
-    click('检查链接 / 文件');
-    assert.ok(!control('添加第 2 行'));
-    click('添加第 1 行');
-    const {fields}=preview();
+    const {doc,click,set,runBatch}=open({route:'imports',schema});
+    set('ux-submgr_uri_input',input);click('检查链接');
+    const params=runBatch([1]);
+    assert.equal(params.rows.length,1);
+    const fields=params.rows[0].fields;
     for (const [k,v] of Object.entries(vless)) assert.equal(fields[k],v,k);
 }
 const vmess='vmess://'+b64(JSON.stringify({v:'2',ps:'Fixture',add:'demo.invalid',port:'443',id:uuid,
@@ -230,11 +284,9 @@ for (const schema of ['1','2']) for (const [type,input,secret] of [
     ['8','hysteria2://secret-sample@host.invalid:443#Fixture','hy2_pass'],
     ['9','anytls://secret-sample@host.invalid:443#Fixture','anytls_pass']
 ]) {
-    const {doc,click,set,preview}=open({route:'imports',schema});
-    set(doc.getElementById('ux-submgr_uri_input'),input);
-    click('检查链接 / 文件');
-    click('添加第 1 行');
-    const {fields}=preview();
+    const {doc,click,set,runBatch}=open({route:'imports',schema});
+    set('ux-submgr_uri_input',input); click('检查链接');
+    const fields=runBatch([1]).rows[0].fields;
     assert.equal(fields.type,type);
     assert.equal(fields[secret],type==='3'?uuid:'secret-sample');
     if (type==='3') assert.equal(fields.v2ray_network_path,'/test');
@@ -247,34 +299,23 @@ for (const schema of ['1','2']) for (const [type,input,secret] of [
     }
 }
 for (const raw of [uri.replace('#Fixture','&unknown=ignored#Fixture'),tuic.replace('#Fixture','&udp_relay_mode=invalid#Fixture')]) {
-    const {doc,click,set,control,calls}=open({route:'imports'});
-    set(doc.getElementById('ux-submgr_uri_input'),raw);
-    click('检查链接 / 文件');
-    click('添加第 1 行');
-    assert.ok(!control('核对节点'));
-    assert.match(doc.body.textContent,/无法完整导入/);
+    const {doc,click,set,calls,importBtn}=open({route:'imports'});
+    set('ux-submgr_uri_input',raw); click('检查链接');
+    const b=importBtn();
+    if (b && !b.disabled) b.click();
     assert.equal(calls.length,0);
+    assert.doesNotMatch(doc.body.textContent,/仅可本地预检/);
 }
 {
     const {doc,click,set,control,calls,fss}=open({node:vless});
     doc.getElementById('ux-node-8').click();
     click('编辑节点');
     set('name','New');
-    const originalButton=control('核对节点');
-    // Reusing locator 8 while the user is editing must invalidate the old form.
+    const originalButton=control('保存');
     fss.fss_node_8=b64(JSON.stringify({...vless,_id:'8',_identity:'replacement',_schema:2,_b64_mode:'raw'}));
     originalButton.click();
     assert.match(doc.getElementById('ux-local-error').textContent,/节点已变化/);
     assert.equal(calls.length,0);
-}
-{
-    const {doc,click,set,control,preview,u,calls}=open({route:'imports'});
-    set(doc.getElementById('ux-submgr_uri_input'),uri+'\n'+ssr);
-    click('检查链接 / 文件'); click('添加第 1 行'); preview();
-    u.close(); calls[0].onSuccess({nodeId:'1'}); u.render();
-    click('继续导入');
-    assert.ok(!control('添加第 1 行'));
-    assert.ok(control('添加第 2 行'));
 }
 for (const schema of ['1','2']) {
     const {doc,click,set,preview,field}=open({schema,node:{name:'Fixture',type:'7',mode:'2',
@@ -289,21 +330,22 @@ for (const schema of ['1','2']) {
     assert.ok(!fields.tuic_json && !fields.tuic_password && !fields.tuic_uuid);
 }
 {
-    const {doc,click,set,control}=open({route:'imports',lite:true});
-    set(doc.getElementById('ux-submgr_uri_input'),'anytls://secret-sample@host.invalid:443#Fixture');
-    click('检查链接 / 文件');
-    assert.ok(!control('添加第 1 行'));
+    const {doc,click,set,importBtn}=open({route:'imports',lite:true});
+    set('ux-submgr_uri_input','anytls://secret-sample@host.invalid:443#Fixture');
+    click('检查链接');
+    assert.ok(!importBtn() || importBtn().disabled);
+    assert.doesNotMatch(doc.body.textContent,/可导入 [1-9]/);
 }
 {
-    const {doc,click,set,preview}=open({route:'imports'});
+    const {doc,click,set,runBatch}=open({route:'imports'});
     click('本地文件');
     const file=doc.getElementById('ux-submgr_yaml_file');
     const contents='proxies:\n  - name: Fixture\n    type: trojan\n    server: test.invalid\n    port: 443\n    password: secret-sample\n';
     file.files=[{name:'local.yml',size:contents.length,contents}];
     set(file,'','change');
-    click('检查链接 / 文件');
-    click('添加第 2 行');
-    assert.equal(preview().fields.trojan_uuid,'secret-sample');
+    click('检查文件');
+    const fields=runBatch([2]).rows[0].fields;
+    assert.equal(fields.trojan_uuid,'secret-sample');
 }
 {
     const {u,win,doc,click,set,preview,field}=open({schema:'1',node:vless});
@@ -333,9 +375,10 @@ for (const schema of ['1','2']) {
     const {doc,click,win,u,calls}=open({schema:'1',node:vless});
     Object.assign(win.db_ss,{ssconf_basic_name_12:'Other',ssconf_basic_type_12:'0',ssconf_basic__identity_12:'other'});
     u.render();
-    doc.getElementById('ux-node-8').click(); click('删除节点');
+    doc.getElementById('ux-node-8').click(); click('删除');
     assert.equal(calls.length,1);
     assert.equal(calls[0].action,'removeNode');
+    assert.equal(calls[0].confirm,true);
     const p=calls[0].params;
     assert.equal(p.uid,'local:fixture-8');
     assert.equal(p.identity,'fixture-8');
@@ -347,11 +390,11 @@ for (const schema of ['1','2']) {
     const {doc,click,set,win,calls}=open({schema:'1',node:vless});
     doc.getElementById('ux-node-8').click(); click('编辑节点'); set('name','Updated');
     win.db_ss.ssconf_basic__identity_8='replacement';
-    click('核对节点');
+    click('保存');
     assert.match(doc.getElementById('ux-local-error').textContent,/节点已变化/);
     assert.equal(calls.length,0);
 }
-console.log('PASS #281/#282 local editor, credential retention, identity guards, nine protocol imports and YAML preview');
+console.log('PASS #281 local editor, secure unlock draft, credential retention, identity guards, 9-protocol batch imports');
 const wgKey = Buffer.alloc(32,1).toString('base64'), peerKey = Buffer.alloc(32,2).toString('base64');
 const wgUri = 'wg://'+encodeURIComponent(wgKey)+'@wire.invalid:51820?publickey='+encodeURIComponent(peerKey)+'&address=10.4.0.2%2F32#Lab';
 const mqUri = 'masque://account:secret-sample@mesh.invalid:443?alpn=h2&sni=mesh.invalid#Mesh';
@@ -359,17 +402,16 @@ const conf='[Interface]\nPrivateKey = '+wgKey+'\nAddress = 10.4.0.2/32\n[Peer]\n
     '\nEndpoint = wire.invalid:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n';
 for (const schema of ['1','2']) for (const lite of [true,false]) {
     for (const data of [wgUri,mqUri,conf]) {
-        const {doc,set,click,preview}=open({route:'imports',schema,lite});
+        const {doc,set,click,runBatch}=open({route:'imports',schema,lite});
         if (data===conf) {
             click('本地文件');
             const input=doc.getElementById('ux-submgr_yaml_file');
             input.files=[{name:'lab.conf',size:conf.length,contents:conf}];
             set(input,'','change');
-        } else set(doc.getElementById('ux-submgr_uri_input'),data);
-        click('检查链接 / 文件');
+            click('检查文件');
+        } else { set('ux-submgr_uri_input',data); click('检查链接'); }
         assert.equal(doc.querySelector('a.ux-compat'),null);
-        click(data===conf?'添加第 4 行':'添加第 1 行');
-        const {fields}=preview();
+        const {fields}=runBatch(data===conf?[4]:[1]).rows[0];
         assert.equal(fields.type,'10');
         if (data===mqUri) {
             assert.equal(fields.masque_alpn,'h2');assert.equal(fields.masque_user,'account');
@@ -386,25 +428,29 @@ for (const schema of ['1','2']) for (const lite of [true,false]) {
 }
 for (const text of [conf.replace('0.0.0.0/0, ::/0','10.0.0.0/8'),conf+'PostUp = unsupported\n',
     mqUri.replace('alpn=h2','alpn=invalid'),wgUri.replace('#Lab','&unknown=1#Lab')]) {
-    const {doc,set,click,calls}=open({route:'imports'});
-    set(doc.getElementById('ux-submgr_uri_input'),text);
-    click('检查链接 / 文件');click(text.startsWith('[Interface]')?'添加第 4 行':'添加第 1 行');
-    assert.match(doc.body.textContent,/无法完整导入/);
+    const {doc,set,click,calls,importBtn}=open({route:'imports'});
+    set('ux-submgr_uri_input',text);
+    click('检查链接');
+    const b=importBtn();
+    if (b && !b.disabled) {
+        const first=Array.from(doc.querySelectorAll('select')).find(x=>x.id&&x.id.indexOf('ux-import-action-')===0);
+        if (first) set(first,'add','change');
+        if (!importBtn().disabled) importBtn().click();
+    }
     assert.equal(calls.length,0);
 }
 console.log('PASS native WireGuard, CONF and MASQUE imports, no implicit split route or unknown option loss');
 
-// Batch review is one native operation. Only the unmasked source is used for
-// payloads, and neither selected rows nor credentials go into browser drafts.
 const batchText=uri+'\n'+ssr+'\n'+tuic;
 for (const schema of ['1','2']) for (const input of [batchText,b64(batchText)]) {
-    const {doc,click,set,calls,control,u}=open({schema,route:'imports'});
-    set(doc.getElementById('ux-submgr_uri_input'), input); click('检查链接 / 文件');
-    assert.ok(control('核对批量导入').disabled);
-    click('选择本页可新增项'); click('核对批量导入');
+    const {doc,click,set,calls,control,u,importBtn}=open({schema,route:'imports'});
+    set('ux-submgr_uri_input', input); click('检查链接');
+    assert.ok(importBtn().disabled===false);
+    click('选择本页可新增项'); importBtn().click();
     assert.equal(calls.length,1,doc.body.textContent.slice(-300));
     const spec=calls[0];
     assert.equal(spec.action,'batchNodes');
+    assert.equal(spec.confirm,false);
     assert.equal(spec.params.rows.map(x=>x.id).join(','),'1,2,3');
     assert.equal(spec.params.rows.map(x=>x.fields.type).join(','),'4,1,7');
     assert.ok(spec.params.rows.every(x=>!x.before&&!x.identity&&!x.uid));
@@ -417,20 +463,20 @@ for (const [fileName,contents] of [
     ['source.txt',uri+'\n'+ssr],
     ['source.yaml','proxies:\n  - name: First\n    type: trojan\n    server: first.invalid\n    port: 443\n    password: secret-sample\n  - name: Second\n    type: trojan\n    server: second.invalid\n    port: 443\n    password: test\n']
 ]) {
-    const {doc,click,set,calls}=open({route:'imports'});
+    const {doc,click,set,calls,importBtn}=open({route:'imports'});
     click('本地文件');
     const file=doc.getElementById('ux-submgr_yaml_file');
     file.files=[{name:fileName,size:contents.length,contents}];
-    set(file,'','change'); click('检查链接 / 文件'); click('选择本页可新增项'); click('核对批量导入');
+    set(file,'','change'); click('检查文件'); click('选择本页可新增项'); importBtn().click();
     assert.equal(calls.length,1,doc.body.textContent.slice(-250));
     assert.equal(calls[0].params.rows.length,2);
     assert.equal(calls[0].params.rows[1].fields.type,fileName.endsWith('yaml')?'5':'1');
 }
 for (const scenario of ['new','replace','active','stale','subscription']) {
     const node=scenario==='subscription'?{...vless,_source:'subscribe',_profile_id:'test'}:vless;
-    const {doc,click,set,calls,fss}=open({route:'imports',node,active:scenario==='active'});
-    set(doc.getElementById('ux-submgr_uri_input'),uri.replace('demo.invalid','other.invalid'));
-    click('检查链接 / 文件');
+    const {doc,click,set,calls,fss,importBtn}=open({route:'imports',node,active:scenario==='active'});
+    set('ux-submgr_uri_input',uri.replace('demo.invalid','other.invalid'));
+    click('检查链接');
     const choice=doc.getElementById('ux-import-action-1');
     assert.ok(choice,doc.body.textContent.slice(-280));
     if (scenario==='subscription'||scenario==='active') {
@@ -439,10 +485,11 @@ for (const scenario of ['new','replace','active','stale','subscription']) {
         continue;
     }
     assert.match(choice.textContent,/替换本地节点/);
-    if (scenario==='new') click('选择本页可新增项');
-    else set(choice,'replace','change');
+    click('清空选择');
+    if (scenario!=='new') set(choice,'replace','change');
+    else set(choice,'add','change');
     if (scenario==='stale') fss.fss_node_8=b64(JSON.stringify({...vless,_id:'8',_identity:'changed',_source:'manual',_schema:2,_b64_mode:'raw'}));
-    click('核对批量导入');
+    importBtn().click();
     if (scenario==='stale') {assert.equal(calls.length,0);continue;}
     assert.equal(calls.length,1,doc.body.textContent.slice(-280));
     const p=calls[0].params.rows[0];
@@ -453,35 +500,40 @@ for (const scenario of ['new','replace','active','stale','subscription']) {
     if (scenario==='replace') assert.match(calls[0].details.textContent,/替换 #8/);
 }
 {
-    const {doc,click,set,calls,control,win}=open({schema:'1',route:'imports'});
+    const {doc,click,set,calls,importBtn}=open({schema:'1',route:'imports'});
     const text=Array.from({length:5},(_,i)=>uri.replace('demo.invalid','legacy'+i+'.invalid')).join('\n');
-    set(doc.getElementById('ux-submgr_uri_input'),text);click('检查链接 / 文件');click('选择本页可新增项');
+    set('ux-submgr_uri_input',text);click('检查链接');
     assert.equal(doc.getElementById('ux-import-action-5').value,'');
-    set(doc.getElementById('ux-import-action-5'),'add','change');
-    assert.ok(control('核对批量导入').disabled);
-    set(doc.getElementById('ux-import-action-5'),'','change');
-    win.db_fss.fss_data_schema='2';
-    click('核对批量导入');
+    click('选择本页可新增项');
+    assert.equal(doc.getElementById('ux-import-action-5').value,'');
+    set('ux-import-action-5','add','change');
+    assert.ok(importBtn().disabled);
+    set('ux-import-action-5','','change');
+    winSchemaSwap();
+    importBtn().click();
     assert.equal(calls.length,0);
+    function winSchemaSwap(){ doc.defaultView.db_fss.fss_data_schema='2'; }
 }
 for(const scenario of ['schema1','insecure','changed','unsupported','duplicate','overflow']) {
-    const {doc,click,set,calls,control,u}=open({schema:scenario==='schema1'?'1':'2',route:'imports'});
+    const {doc,click,set,calls,importBtn,u}=open({schema:scenario==='schema1'?'1':'2',route:'imports'});
     if (scenario==='insecure') u.state.profileTransportSecure=()=>false;
     const content=scenario==='overflow'?Array.from({length:13},(_,i)=>uri.replace('demo.invalid','test'+i+'.invalid')).join('\n'):
         uri+'\n'+(scenario==='unsupported'?ssr+'\n'+uri.replace('demo.invalid','other.invalid').replace('#Fixture','&unknown=1#Fixture'):uri);
-    set(doc.getElementById('ux-submgr_uri_input'),content); click('检查链接 / 文件');
+    set('ux-submgr_uri_input',content); click('检查链接');
     if (scenario==='insecure') {
-        assert.ok(!control('核对批量导入'));
+        assert.ok(importBtn().disabled);
+        assert.match(doc.body.textContent,/建立安全连接/);
+        assert.equal(calls.length,0);
         continue;
     }
-    click('选择本页可新增项');
+    if (scenario==='unsupported') click('选择本页可新增项');
     if(scenario==='changed') u.state.profileTransportSecure=()=>false;
     if(scenario==='overflow') {
-        set(doc.getElementById('ux-import-action-13'),'add','change');
-        assert.ok(control('核对批量导入').disabled);
+        set('ux-import-action-13','add','change');
+        assert.ok(importBtn().disabled);
         continue;
     }
-    click('核对批量导入');
+    importBtn().click();
     if(scenario==='duplicate'||scenario==='schema1') assert.equal(calls[0].params.rows.length,1);
     else assert.equal(calls.length,0);
 }

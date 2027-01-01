@@ -64,10 +64,8 @@ function fixture({schema=2,edit,hold=false}={}) {
         assert.ok(el,label+' missing on '+doc.body.textContent.slice(-220));
         el.click();
     }
-    function inspect(text) {
-        const bytes=Buffer.from(text);
-        doc.getElementById('ux-ss_file').files=[{size:bytes.length,bytes}];
-        click('核对备份文件');
+    function inspect(text,opts) {
+        return B.inspectBackupPreflight(text,{currentKv:{...ss,...fss},pkgType:'full',storeSchema:schema,...opts});
     }
     function safe() {
         assert.equal(u.get('ss_basic_mode'),'2');
@@ -93,7 +91,7 @@ async function points(){
     assert.equal(calls.length,0);
     t.click('创建恢复点');await tick();
     assert.match(t.text(),/仅保留最近两份/);
-    assert.match(t.text(),/迁移后统一使用未命中出口/);
+    assert.match(t.text(),/仅包含已保存配置，含节点密钥和订阅地址。不会切换出口/);
     t.click('取消');
     assert.deepEqual(calls.map(c=>c[0]),['preview']);
     t.click('创建恢复点');await tick();
@@ -121,7 +119,7 @@ async function run() {
     await points();
     for (const schema of [1,2]) for (const json of [true,false]) {
         const t=fixture({schema});
-        const button=json?'导出 JSON 配置':'导出旧版配置';
+        const button=json?'导出 JSON 配置':'导出兼容格式';
         assert.equal(t.requests.length,0);
         t.click(button);
         assert.equal(t.requests.length,8);
@@ -162,9 +160,12 @@ async function run() {
             assert.ok(raw.includes(B.b64EncodeUtf8(secret)));
             assert.match(raw,/dbus set ss_acl_default_port='80,443'/);
         }
-        t.inspect(raw);
-        assert.match(t.text(),/迁移后统一使用未命中出口/);
-        assert.match(t.text(),/仅本地预检/);
+        const pf=t.inspect(raw);
+        assert.ok(pf.ok && pf.readable && pf.allowed);
+        assert.equal(pf.businessWrites,0);
+        assert.equal(pf.writes,0);
+        assert.equal(pf.fileDigest,crypto.createHash('sha256').update(raw).digest('hex'));
+        assert.equal(pf.summary.nodeCount,2);
         assert.equal(t.requests.length,16);
         t.safe();
     }
@@ -193,8 +194,11 @@ async function run() {
     assert.ok(!stop.blob());
     stop.safe();
     const invalid=fixture();
-    invalid.inspect('#!/bin/sh\ndbus set ss_basic_mode=7\necho not-executed');
-    assert.match(invalid.text(),/无法读取备份/);
+    const bad=invalid.inspect('#!/bin/sh\ndbus set ss_basic_mode=7\necho not-executed');
+    assert.equal(bad.ok,false);
+    assert.equal(bad.readable,false);
+    assert.equal(bad.allowed,false);
+    assert.equal(bad.writes,0);
     assert.equal(invalid.requests.length,0);
     invalid.safe();
     console.log('native private backup download, preflight and cancellation passed');

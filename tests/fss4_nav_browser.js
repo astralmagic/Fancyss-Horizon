@@ -36,7 +36,6 @@ function stagedDigests(dir) {
     return Object.fromEntries(names.map(name =>
         [name, createHash('sha256').update(fs.readFileSync(path.join(dir, name))).digest('hex')]));
 }
-const { runCrossPage } = require('./fss4_cross_page.js');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -116,7 +115,7 @@ function buildDbSs(cfg, pkgArch, pkgType) {
         ss_basic_version_local: '3.6.10',
         ss_basic_row: '15', ss_basic_latency_val: '1', ss_basic_lt_cru_opts: '0', ss_basic_lt_web_time: '30',
         ss_basic_status_mode: 'serve', ss_basic_interval: '2',
-        ss_basic_dns_plan: '1', ss_basic_chng: '3', ss_basic_smrt: '1', ss_basic_dig_opt: '1',
+        ss_basic_dns_plan: cfg.dnsPlan !== undefined ? String(cfg.dnsPlan) : '1', ss_basic_chng: '3', ss_basic_smrt: '1', ss_basic_dig_opt: '1',
         ss_basic_dns_hijack: '1', ss_basic_proxy_ipv6: cfg.ipv6 ? '1' : '0', ss_basic_proxy_ipv6_outbound: 'follow',
         ss_basic_proxy_ipv6_priority: 'override', ss_basic_node_ipv4_only: '0', ss_basic_block_webrtc: '0',
         ss_basic_block_webrtc_action: 'reject', ss_basic_block_webrtc_ports: 'common',
@@ -329,8 +328,7 @@ function isMigrationRequest(r) {
 
 async function main() {
     const pr1Only = process.env.FSS4_UX_FLOW_PR1_ONLY === '1';
-    // Companion checks run once per Linux invocation, before the four staged browser suites.
-    if (!pr1Only) {
+    if (!pr1Only && process.platform === 'linux') {
         require('./fss4_backup_reconnect.js');
         require('./fss4_wan6_readback.js');
         require('./fss4_shunt_guard.js');
@@ -352,718 +350,316 @@ async function main() {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
     const browser = await puppeteer.launch({
-        executablePath: browserPath, headless: 'new',
+        executablePath: browserPath, headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
     });
     const report = { evidenceDir, packages: {}, generatedAt: new Date().toISOString(), screenshots: [],
         source: { repository: process.env.GITHUB_REPOSITORY, ref: process.env.GITHUB_REF,
             commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID } };
 
+    const CANONICAL_13 = ['home','rules','lists','nodes','subscriptions','speed','devices','network','dns','diag','logs','protection','system'];
+    const TITLES = { home:'网络概览', rules:'分流规则', lists:'黑白名单', nodes:'节点库', subscriptions:'订阅与导入', speed:'延迟测试',
+        devices:'设备访问控制', network:'IPv6 与防泄漏', dns:'DNS 与解析', diag:'路径诊断', logs:'日志', protection:'故障与监测', system:'系统维护' };
+    const LEGACY_33 = ['home','status','welcome','help','rules','library','custom','flow','nodes','config','profiles','imports',
+        'defaults','speed','prefs','devices','acl','wan','dns','china','smart','dual','rtc','diag','fail','checks','dig','logs',
+        'main','update','backup','cron','core'];
+    const LEGACY_TARGET = { home:'home', status:'home', welcome:'home', help:'home', rules:'rules', library:'rules', custom:'rules',
+        flow:'rules', nodes:'nodes', config:'nodes', profiles:'subscriptions', imports:'subscriptions', defaults:'subscriptions',
+        speed:'speed', prefs:'nodes', devices:'devices', acl:'devices', wan:'lists', dns:'dns', china:'dns', smart:'dns',
+        dual:'network', rtc:'network', diag:'diag', fail:'protection', checks:'protection', dig:'diag', logs:'logs', main:'home',
+        update:'system', backup:'system', cron:'system', core:'system' };
+    const CROSS_PAGE_JOURNEYS = [
+        'J01-home-device-details','J02-pathmap-stack-roundtrip','J03-rule-editor-fields','J04-presets-tab-merge',
+        'J05-nodes-icon-view-detail','J06-subscriptions-import-modal','J07-dns-engine-draft-discard',
+        'J08-network-ipv6-rtc-samepage','J09-devices-acl-inline','J10-protection-checks-merged','J11-system-sections',
+        'J12-diag-tabs','J13-legacy-hash-redirects','J14-help-search-results','J15-view-classic-retired','J16-compact-380-reflow'
+    ];
+    const SHOT_SUFFIXES = ['wide_overview','wide_path_map','wide_help_search','panel760_rules','panel760_dns','compact_home'];
+
     try {
         if (pr1Only) {
-            const summary = await runUxFlowPr1BrowserChecks(browser, staged, port, evidenceDir, setServerCfg);
+            const runPr1 = require('./fss4_ux_pr1_browser.js').runUxFlowPr1BrowserChecks;
+            const summary = await runPr1(browser, staged, port, evidenceDir, setServerCfg);
             const totals = require('./fixtures/fss4_ux_flow_pr1_helpers.js').summarizeSuites([summary]);
             if (totals.red > 0) process.exitCode = 1;
-            console.log('Browser PR1 evidence dir:', evidenceDir);
             return;
         }
         const pkgFilter = process.env.FSS4_BROWSER_PACKAGES ? process.env.FSS4_BROWSER_PACKAGES.split(',') : null;
-        for (const key of ['hnd_full', 'hnd_lite', 'hnd_v8_full', 'hnd_v8_lite']) {
-            if (pkgFilter && pkgFilter.indexOf(key) === -1) continue;
-            const [arch, typ] = key.split('_full') [0] === key ? [key.replace('_lite', ''), 'lite'] : [key.replace('_full', ''), 'full'];
-            const pkgReport = { key, assets: stagedDigests(staged.dirs[key]), checks: [], screenshots: [] };
+        for (const key of Object.keys(staged.dirs).sort()) {
+            if (pkgFilter && !pkgFilter.includes(key)) continue;
+            const pkgReport = { key, assets: stagedDigests(staged.dirs[key]), checks: [], crossPage: [], screenshots: [] };
             report.packages[key] = pkgReport;
-            const page = await browser.newPage();
-            await page.setViewport({ width: 1280, height: 1000 });
-            const pageErrors = [];
-            page.on('pageerror', e => { pageErrors.push(String(e && e.message || e)); console.error('[pageerror]', e && (e.stack || e.message)); });
-            page.on('console', msg => { if (msg.type() === 'error' || msg.type() === 'warning') console.log('[console.' + msg.type() + ']', msg.text().slice(0, 300)); });
-            let holdNextStatus = false;
-            let heldStatusReq = null;
-            await page.setRequestInterception(true);
-            page.on('request', req => {
-                if (holdNextStatus && req.url().indexOf('ss_status.txt') !== -1 && !heldStatusReq) {
-                    holdNextStatus = false;
-                    heldStatusReq = req;
-                    return;
-                }
-                if (req.url().indexOf('http://127.0.0.1:' + port) === 0) req.continue().catch(() => {});
-                else req.abort().catch(() => {});
-            });
 
-            const check = (name, ok, detail) => {
-                if (!ok) throw new Error(key + ' check failed: ' + name + (detail ? ' -> ' + JSON.stringify(detail) : ''));
-                pkgReport.checks.push({ name, pass: true, detail: detail || null });
-            };
-            let navSeq = 1;
-            const urlFor = (hash, freshTag) => `http://127.0.0.1:${port}/pkg/${key}/Module_shadowsocks.asp?view=classic${freshTag ? '&navcase=' + encodeURIComponent(freshTag) + '_' + (navSeq++) : ''}${hash || ''}`;
-
-            // --- Scenario 1: legacy schema 1 + migration notice flag = 1: real init must produce zero POST/migrations. ---
-            await setServerCfg(port, { schema: 1, migrationNotice: true, mode: '7', enable: true, zeroNodes: false, longName: true, qrcode: true });
-            await page.goto(urlFor('#home', 'state-reload'), { waitUntil: 'domcontentloaded', timeout: 30000 });
-            try {
-                await page.waitForFunction(() => window.Fss4Nav && Fss4Nav.getDiagnostics().started, { timeout: 15000 });
-            } catch (err) {
-                const snap = await page.evaluate(() => ({
-                    errors: window.__fssPageErrors, hasNav: typeof window.Fss4Nav, hasJQ: typeof window.$,
-                    readyState: document.readyState, basicRows: document.getElementById('table_basic') ? document.getElementById('table_basic').getElementsByTagName('tr').length : -1,
-                    hasInit: typeof window.init, dbSsKeys: Object.keys(window.db_ss || {}).length
-                })).catch(e => ({ evalErr: String(e) }));
-                const srv = await getServerLog(port);
-                console.error('STARTUP DEBUG', JSON.stringify({ snap, pageErrors, reqSample: srv.slice(0, 30).map(r => r.method + ' ' + r.url + ' ' + r.body.slice(0, 120)) }, null, 2));
-                throw err;
-            }
-            await new Promise(r => setTimeout(r, 300));
-            let d = await page.evaluate(() => window.Fss4Nav.getDiagnostics());
-            check('real ASP init starts Fss4Nav on plan-overview', d.activePageId === 'plan-overview' && d.visiblePageIds.length === 1, d);
-            assert.ok(await page.evaluate(() => document.querySelectorAll('[data-stage3="plan-overview"]').length === 1), 'stage 3 overview mounted');
-            check('migration upgrade auto-notice modal opened locally with 3 actions', d.modalOpen === true);
-            check('real DOM has 33 page containers', await page.evaluate(() => document.querySelectorAll('[data-fss4-page]').length) === 33);
-            check('no duplicate DOM IDs after full real ASP init', await page.evaluate(() => {
-                const seen = new Set(); const dups = [];
-                for (const el of document.querySelectorAll('[id]')) { if (seen.has(el.id)) dups.push(el.id); seen.add(el.id); }
-                return dups.length === 0;
-            }));
-            let log = await getServerLog(port);
-            check('schema 1 legacy nodes + upgrade notice produce ZERO POST and ZERO migration requests', log.filter(isWriteRequest).length === 0 && log.filter(isMigrationRequest).length === 0, log.filter(r => r.method !== 'GET' || isMigrationRequest(r)));
-
-            const modalShot = path.join(evidenceDir, `${key}_wide_upgrade_modal.png`);
-            await page.screenshot({ path: modalShot });
-            pkgReport.screenshots.push(modalShot); report.screenshots.push(modalShot);
-            const modalTabIds = [];
-            for (let ti = 0; ti < 5; ti++) { await page.keyboard.press('Tab'); modalTabIds.push(await page.evaluate(() => document.activeElement && document.activeElement.id)); }
-            check('real Tab cycling in upgrade modal stays on modal buttons', modalTabIds.every(id => id.indexOf('fss4-modal-') === 0), modalTabIds);
-            // Modal Escape via real keyboard -> closes and returns focus, still zero writes.
-            await page.keyboard.press('Escape');
-            await new Promise(r => setTimeout(r, 80));
-            d = await page.evaluate(() => window.Fss4Nav.getDiagnostics());
-            check('Escape closes upgrade modal without migration/write', !d.modalOpen);
-            log = await getServerLog(port);
-            check('still zero POST/migrations after Escape on upgrade notice', log.filter(isWriteRequest).length === 0 && log.filter(isMigrationRequest).length === 0);
-
-            // Top preserved controls visible and inside panel width.
-            const topPreserved = await page.evaluate(() => {
-                const panel = document.getElementById('FormTitle').getBoundingClientRect();
-                const ids = ['ss_switch', 'ss_state2', 'updateBtn', 'ss_version_show', 'return_btn'];
-                const vis = {};
-                for (const id of ids) { const el = document.getElementById(id); const r = el && el.getBoundingClientRect(); vis[id] = !!(r && r.width > 0 && r.height > 0); }
-                const links = Array.from(document.querySelectorAll('#ss_switch_table a')).map(a => a.textContent.trim());
-                return { vis, links, panelWidth: panel.width };
-            });
-            check('plugin switch, status, update, version, help, changelog, softcenter return preserved', topPreserved.vis.ss_switch && topPreserved.vis.ss_state2 && topPreserved.vis.updateBtn && topPreserved.vis.return_btn, topPreserved);
-
-            // --- 33 deep links via hash in real browser (location.hash assignment + hashchange). ---
-            const allPages = ['home','status','welcome','help','rules','library','custom','flow','nodes','config','profiles','imports','defaults','speed','prefs','devices','acl','wan','dns','china','smart','dual','rtc','diag','fail','checks','dig','logs','main','update','backup','cron','core'];
-            for (const h of allPages) {
-                await page.evaluate(hash => { location.hash = hash; }, h);
-                await new Promise(r => setTimeout(r, 40));
-                const info = await page.evaluate(() => {
-                    const dg = Fss4Nav.getDiagnostics();
-                    const sec = document.querySelector('[data-fss4-page="' + dg.activePageId + '"]');
-                    const cs = getComputedStyle(sec);
-                    return { pageId: dg.activePageId, visible: dg.visiblePageIds, display: cs.display, rects: sec.getClientRects().length, hash: location.hash };
-                });
-                check('deep link #' + h + ' renders visible active page only', info.visible.length === 1 && info.display !== 'none' && info.rects > 0, info);
-            }
-            log = await getServerLog(port);
-            check('visiting all 33 deep links causes ZERO writes and ZERO migration requests', log.filter(isWriteRequest).length === 0 && log.filter(isMigrationRequest).length === 0, log.filter(r => r.method !== 'GET'));
-
-            // --- Shunt mode behaviour ---
-            await page.evaluate(() => { location.hash = 'rules'; });
-            await new Promise(r => setTimeout(r, 80));
-            let shuntCount = await page.evaluate(() => document.querySelectorAll('#fss4-subnav a').length);
-            check('mode 7 shunt subnav shows all 4 pages', shuntCount === 4, shuntCount);
-            await page.evaluate(() => {
-                const m = document.getElementById('ss_basic_mode');
-                m.value = '2';
-                Fss4Nav.onModeSelected('2');
-            });
-            const shuntNonActive = await page.evaluate(() => ({
-                page: Fss4Nav.getDiagnostics().activePageId,
-                links: Array.from(document.querySelectorAll('#fss4-subnav a')).map(a => a.textContent),
-                notice: document.getElementById('fss4-page-notice-shunt-rules').textContent
-            }));
-            check('leaving mode 7 retains entry with text non-active notice', shuntNonActive.page === 'shunt-rules' && shuntNonActive.links.length === 4 && shuntNonActive.links.every(t => t.indexOf('非活动') !== -1) && shuntNonActive.notice.indexOf('非活动') !== -1, shuntNonActive);
-            // Extra assertions (plain assert so the 84 named evidence items stay intact).
-            for (const [h, pid] of [['library', 'shunt-presets'], ['custom', 'shunt-custom'], ['flow', 'shunt-status'], ['rules', 'shunt-rules']]) {
-                await page.evaluate(hash => { document.querySelector('#fss4-subnav a[data-fss4-hash="' + hash + '"]').click(); }, h);
-                assert.equal(await page.evaluate(() => Fss4Nav.getDiagnostics().activePageId), pid, 'non-mode7 subnav click to ' + h);
-            }
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#library'));
-            assert.equal(await page.evaluate(() => Fss4Nav.getDiagnostics().activePageId), 'shunt-presets');
-            await page.evaluate(() => document.querySelector('#fss4-subnav a[data-fss4-hash="rules"]').click());
-            assert.equal(await page.evaluate(() => Fss4Nav.getDiagnostics().activePageId), 'shunt-rules', '#library deep link back to rules via subnav');
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#library'));
-            await page.evaluate(() => document.querySelector('[data-fss4-page="shunt-presets"] .fss4-actions a[data-fss4-hash="rules"]').click());
-            assert.equal(await page.evaluate(() => Fss4Nav.getDiagnostics().activePageId), 'shunt-rules', '#library deep link back to rules via page action');
-            await page.evaluate(() => {
-                const m = document.getElementById('ss_basic_mode');
-                m.value = '7';
-                Fss4Nav.onModeSelected('7');
-            });
-
-            // --- Help real input search: ss_acl_match, ss_basic_node_ipv4_only, Xray security x2, AnyTLS. ---
-            await page.evaluate(() => { location.hash = 'help'; });
-            await new Promise(r => setTimeout(r, 60));
-            await page.click('#fss4-help-search');
-            await page.type('#fss4-help-search', 'ss_acl_match');
-            await page.keyboard.press('Enter'); // real Enter on help input locates top result
-            await page.waitForFunction(() => window.Fss4Nav.getDiagnostics().activePageId === 'acl' && document.getElementById('ss_acl_match'), { timeout: 8000 });
-            await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'ss_acl_match', { timeout: 5000 });
-            check('help Enter on ss_acl_match focuses real control on #acl', true);
-            const aclVals = await page.evaluate(() => ({ fresh: document.getElementById('ss_acl_match').value, row1: document.getElementById('ss_acl_match_1') && document.getElementById('ss_acl_match_1').value }));
-            check('ss_acl_match locate preserves form values (row1 stays mac)', (aclVals.fresh === '' || aclVals.fresh === 'auto') && aclVals.row1 === 'mac', aclVals);
-
-            await page.evaluate(() => { location.hash = 'help'; });
-            await new Promise(r => setTimeout(r, 50));
-            await page.evaluate(() => { const i = document.getElementById('fss4-help-search'); i.value = 'ss_basic_node_ipv4_only'; i.dispatchEvent(new Event('input', { bubbles: true })); });
-            await page.evaluate(() => { document.querySelector('#fss4-help-results a[data-fss4-help-key]').click(); });
-            await new Promise(r => setTimeout(r, 80));
-            let locInfo = await page.evaluate(() => ({ page: Fss4Nav.getDiagnostics().activePageId, focus: document.activeElement.id }));
-            check('help locate ss_basic_node_ipv4_only focuses field on DNS plan page', locInfo.page === 'dns-plan' && locInfo.focus === 'ss_basic_node_ipv4_only', locInfo);
-
-            // IPv6 cross-entry button click in real DOM.
-            await page.evaluate(() => { location.hash = 'dual'; });
-            await new Promise(r => setTimeout(r, 60));
-            await page.evaluate(() => document.getElementById('fss4-ipv6-cross-ipv4-only').click());
-            await new Promise(r => setTimeout(r, 60));
-            locInfo = await page.evaluate(() => ({ page: Fss4Nav.getDiagnostics().activePageId, focus: document.activeElement.id }));
-            check('IPv6 cross-entry lands on DNS node-ipv4-only field', locInfo.page === 'dns-plan' && locInfo.focus === 'ss_basic_node_ipv4_only', locInfo);
-
-            // Xray transport security two legacy results -> same #config editor & focus.
-            await page.evaluate(() => {
-                location.hash = 'help';
-                const i = document.getElementById('fss4-help-search');
-                i.value = 'Xray 传输安全';
-            });
-            await page.evaluate(() => { document.getElementById('fss4-help-search').dispatchEvent(new Event('input', { bubbles: true })); });
-            await new Promise(r => setTimeout(r, 60));
-            const xrayLinks = await page.evaluate(() => {
-                const items = Array.from(document.querySelectorAll('#fss4-help-results .fss4-help-item'));
-                return items.filter(it => it.querySelector('code') && (it.querySelector('code').textContent === 'ss_basic_xray_network_security' || it.querySelector('code').textContent === 'ss_node_table_xray_network_security')).map(it => ({ code: it.querySelector('code').textContent, href: it.querySelector('a[data-fss4-help-key]').getAttribute('href'), key: it.querySelector('a[data-fss4-help-key]').getAttribute('data-fss4-help-key') }));
-            });
-            check('both legacy Xray security results listed with identical href', xrayLinks.length === 2 && xrayLinks[0].href === '#config' && xrayLinks[1].href === '#config', xrayLinks);
-            const xrayFocusIds = [];
-            for (const item of xrayLinks) {
-                await page.evaluate(k => { document.querySelector('#fss4-help-results a[data-fss4-help-key="' + k + '"]').click(); }, item.key);
-                await new Promise(r => setTimeout(r, 80));
-                const xi = await page.evaluate(() => ({ page: Fss4Nav.getDiagnostics().activePageId, hash: location.hash, focus: document.activeElement.id }));
-                check('Xray legacy entry ' + item.code + ' reaches #config editor', xi.page === 'node-editor' && xi.hash === '#config', xi);
-                xrayFocusIds.push(xi.focus);
-            }
-            check('both Xray legacy entries land on identical focused editor anchor', xrayFocusIds[0] === xrayFocusIds[1] && xrayFocusIds[0].length > 0, xrayFocusIds);
-
-            // Help result link stable id/focus-key: real keyboard Enter + back restores rebuilt link focus, filter and scroll.
-            await page.evaluate(() => { location.hash = 'help'; });
-            await new Promise(r => setTimeout(r, 60));
-            await page.evaluate(() => { const i = document.getElementById('fss4-help-search'); i.value = '传输安全'; i.dispatchEvent(new Event('input', { bubbles: true })); });
-            await new Promise(r => setTimeout(r, 60));
-            const linkMeta = await page.evaluate(() => {
-                const links = Array.from(document.querySelectorAll('#fss4-help-results a[data-fss4-help-key]'));
-                const l = links.find(a => (a.getAttribute('data-fss4-help-key') || '').indexOf('ss_node_table_xray_network_security') !== -1);
-                window.__oldHelpLink = l;
-                l.focus();
-                window.scrollTo(0, 360);
-                return { id: l.id, focusKey: l.getAttribute('data-fss4-focus-key'), key: l.getAttribute('data-fss4-help-key'), scrollY: window.scrollY };
-            });
-            assert.ok(linkMeta && linkMeta.id && linkMeta.focusKey === linkMeta.key && linkMeta.scrollY > 50, 'help link stable id/focusKey and scrollable position');
-            await page.keyboard.press('Enter');
-            await page.waitForFunction(() => Fss4Nav.getDiagnostics().activePageId === 'node-editor', { timeout: 5000 });
-            await page.evaluate(() => document.getElementById('fss4-btn-back').click());
-            await page.waitForFunction(() => Fss4Nav.getDiagnostics().activePageId === 'help', { timeout: 4000 });
-            await new Promise(r => setTimeout(r, 150));
-            const linkBack = await page.evaluate(() => ({
-                q: document.getElementById('fss4-help-search').value,
-                focusKey: document.activeElement.getAttribute('data-fss4-focus-key'),
-                helpKey: document.activeElement.getAttribute('data-fss4-help-key'),
-                id: document.activeElement.id,
-                sameNode: document.activeElement === window.__oldHelpLink,
-                scrollY: window.scrollY,
-                restored: Fss4Nav.getDiagnostics().lastRestoredFocus
-            }));
-            assert.equal(linkBack.q, '传输安全', 'help filter preserved on back');
-            assert.equal(linkBack.focusKey, linkMeta.focusKey, 'focus key restored to exact result link');
-            assert.equal(linkBack.helpKey, linkMeta.key);
-            assert.equal(linkBack.id, linkMeta.id, 'deterministic id preserved');
-            assert.equal(linkBack.sameNode, false, 'focused rebuilt DOM node rather than stale element');
-            assert.ok(Math.abs(linkBack.scrollY - linkMeta.scrollY) <= 4, 'help scroll restored within 4px');
-            assert.ok(linkBack.restored && linkBack.restored.matched, 'restoration recorded as matched');
-
-            // Counterexample with active.id === '' at leave; use real browser history.goBack().
-            const idLessInfo = await page.evaluate(() => {
-                const l = Array.from(document.querySelectorAll('#fss4-help-results a[data-fss4-help-key]')).find(a => (a.getAttribute('data-fss4-help-key') || '').indexOf('ss_basic_xray_network_security') !== -1);
-                window.__idLessKey = l.getAttribute('data-fss4-help-key');
-                l.removeAttribute('id');
-                l.focus();
-                window.scrollTo(0, 240);
-                const keyAtLeave = l.getAttribute('data-fss4-help-key');
-                l.click();
-                return { keyAtLeave, idAtLeave: window.__helpIdAtLeave || '' };
-            });
-            assert.equal(await page.evaluate(() => Fss4Nav.getDiagnostics().activePageId), 'node-editor');
-            await page.goBack().catch(() => null);
-            await page.waitForFunction(() => Fss4Nav.getDiagnostics().activePageId === 'help', { timeout: 5000 });
-            await new Promise(r => setTimeout(r, 150));
-            const idLessBack = await page.evaluate(() => ({ key: document.activeElement.getAttribute('data-fss4-help-key'), id: document.activeElement.id, scrollY: window.scrollY, q: document.getElementById('fss4-help-search').value }));
-            assert.equal(idLessBack.key, idLessInfo.keyAtLeave, 'id-less focused link restored via focus/help key');
-            assert.ok(idLessBack.id && idLessBack.id.indexOf('fss4-help-link-') === 0, 're-rendered link carries stable id again');
-            assert.equal(idLessBack.q, '传输安全');
-            assert.ok(Math.abs(idLessBack.scrollY - 240) <= 4, 'scroll restored in id-less case');
-            pkgReport.helpLinkEvidence = { linkMeta, linkBack, idLessBack };
-
-            // Lite AnyTLS restriction vs Full availability.
-            await page.evaluate(() => {
-                location.hash = 'help';
-                const i = document.getElementById('fss4-help-search');
-                i.value = 'AnyTLS'; i.dispatchEvent(new Event('input', { bubbles: true }));
-            });
-            await new Promise(r => setTimeout(r, 60));
-            const anytlsInfo = await page.evaluate(() => {
-                const first = document.querySelector('#fss4-help-results .fss4-help-item');
-                const link = first.querySelector('a[data-fss4-help-key]');
-                link.click();
-                return true;
-            });
-            void anytlsInfo;
-            await new Promise(r => setTimeout(r, 100));
-            const afterAnytls = await page.evaluate(() => ({
-                page: Fss4Nav.getDiagnostics().activePageId,
-                edition: window.PKG_TYPE,
-                limVisible: (() => { const e = document.getElementById('fss4-config-limitation'); return e && !e.hidden && getComputedStyle(e).display !== 'none'; })(),
-                limText: document.getElementById('fss4-config-limitation').textContent
-            }));
-            if (typ === 'lite') {
-                check('Lite AnyTLS locate shows explicit version limit and keeps PKG_TYPE=lite', afterAnytls.page === 'node-editor' && afterAnytls.edition === 'lite' && afterAnytls.limVisible && afterAnytls.limText.indexOf('Full') !== -1 && afterAnytls.limText.indexOf('Lite') !== -1, afterAnytls);
-            } else {
-                check('Full AnyTLS locate reaches node editor without limitation banner', afterAnytls.page === 'node-editor' && afterAnytls.edition === 'full' && !afterAnytls.limVisible, afterAnytls);
-            }
-            if (typ === 'lite') {
-                const limShot = path.join(evidenceDir, `${key}_wide_anytls_limit.png`);
-                await page.screenshot({ path: limShot });
-                pkgReport.screenshots.push(limShot); report.screenshots.push(limShot);
-            }
-            // Full-only DOM fields present in Full, pruned from Lite source by build.sh.
-            const protoDom = await page.evaluate(() => ({
-                anytls: !!document.getElementById('ss_basic_anytls_server'),
-                naive: !!document.getElementById('ss_basic_naive_server'),
-                tuic: !!document.getElementById('ss_basic_tuic_json')
-            }));
-            check('Full/Lite DOM protocol fields match build.sh pruning', typ === 'full' ? (protoDom.anytls && protoDom.naive && protoDom.tuic) : (!protoDom.anytls && !protoDom.naive && !protoDom.tuic), protoDom);
-
-            // Package capability: review/simulation controls must NOT exist.
-            const simElements = await page.evaluate(() => document.querySelectorAll('[data-fss4-sim], [data-fss4-review], #fss4-review-panel, #fss4-sim-edition').length);
-            check('no review sidebar or simulation controls in runtime DOM', simElements === 0);
-
-            // --- Destinations for subscription, QR, restore, history, DNS test, logs, update. ---
-            const destinations = await page.evaluate(() => {
-                const pages = Fss4Nav ? null : null;
-                const res = {};
-                const nav = window.Fss4Nav.getDefaultController();
-                const visit = (id, hash) => { nav.navigateHash('#' + hash); };
-                const rectOk = el => !!(el && getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0);
-                visit('sub-profiles', 'profiles');
-                res.subscription = rectOk(document.getElementById('subscription_manager_row')) && typeof open_subscription_manager === 'function';
-                visit('backup-restore', 'backup');
-                res.restore = rectOk(document.getElementById('ss_file')) && Array.from(document.querySelectorAll('[data-fss4-page="backup-restore"] [onclick]')).some(b => (b.getAttribute('onclick') || '').indexOf('upload_ss_backup') !== -1);
-                visit('failover', 'fail');
-                const localSave = document.getElementById('ss_failover_save');
-                const panel = document.querySelector('[data-stage3="failover"]');
-                if (!panel || !localSave || localSave.value !== '预演本页设置') throw Error('failover preview control missing');
-                const oldPost = window.push_data, oldWs = window.push_data_ws;
-                let posts = 0;
-                window.push_data = window.push_data_ws = () => { posts++; };
-                try { localSave.click(); } finally { window.push_data = oldPost; window.push_data_ws = oldWs; }
-                if (posts || !panel.querySelector('[role=status]').textContent) throw Error('failover local save bypassed preview');
-                visit('history-logs', 'logs');
-                const hInfo = id => { const el = document.getElementById(id); if (!el) return 'missing'; const r = el.getBoundingClientRect(); return { disp: getComputedStyle(el).display, rects: el.getClientRects().length, w: r.width, h: r.height, parentTable: el.parentNode && el.parentNode.parentNode && el.parentNode.parentNode.id }; };
-                res.historyDetail = { f: hInfo('look_logf'), c: hInfo('look_logc'), t: hInfo('log_content1'), active: Fss4Nav.getDiagnostics().activePageId };
-                res.history = rectOk(document.getElementById('look_logf')) && rectOk(document.getElementById('look_logc')) && rectOk(document.getElementById('log_content1'));
-                visit('dns-test', 'dig');
-                res.dnsTest = Array.from(document.querySelectorAll('[data-fss4-page="dns-test"] a[onclick]')).filter(a => (a.getAttribute('onclick') || '').indexOf('dns_test(') !== -1).length >= 6;
-                visit('versions-rules', 'update');
-                res.update = rectOk(document.getElementById('fss4-update-plugin')) && Array.from(document.querySelectorAll('[data-fss4-page="versions-rules"] [onclick]')).some(b => (b.getAttribute('onclick') || '').indexOf('updatelist(') !== -1);
-                visit('node-display', 'prefs');
-                res.qrPref = rectOk(document.getElementById('ss_basic_qrcode')) && rectOk(document.getElementById('ss_basic_dragable'));
-                visit('node-library', 'nodes');
-                res.qrEntry = typeof open_node_card_qrcode === 'function';
-                return res;
-            });
-            check('subscription, QR, restore, history, DNS test, logs, update destinations all concrete and visible', ['subscription','restore','history','dnsTest','update','qrPref','qrEntry'].every(k => destinations[k]), destinations);
-
-            // Real subscription manager open (explicit user action) must NOT send migrate_legacy POST.
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#profiles'));
-            await new Promise(r => setTimeout(r, 80));
-            const beforeSubOpen = (await getServerLog(port)).length;
-            await page.evaluate(() => document.getElementById('fss4-profiles-open-manager').click());
-            await new Promise(r => setTimeout(r, 350));
-            const subLayerOpen = await page.evaluate(() => !!document.querySelector('.layui-layer .submgr-shell') || !!document.querySelector('.layui-layer'));
-            log = await getServerLog(port);
-            check('user clicking subscription manager opens dialog and triggers zero migrate_legacy/POST', subLayerOpen && log.filter(isMigrationRequest).length === 0, { subLayerOpen, newReqs: log.slice(beforeSubOpen).map(r => r.method + ' ' + r.url) });
-            await page.keyboard.press('Escape');
-            await new Promise(r => setTimeout(r, 80));
-
-            // Real QR overlay open via explicit action on node library, then Escape closes and restores focus.
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#nodes'));
-            await new Promise(r => setTimeout(r, 120));
-            const qrOpenerOk = await page.evaluate(() => {
-                Fss4Nav.getDefaultController().runAction('node-qrcode');
-                const q = document.getElementById('qrcode_show');
-                return q && getComputedStyle(q).display !== 'none';
-            });
-            const qrDetail = await page.evaluate(() => ({ log: Fss4Nav.getDefaultController().getActionLog().slice(-10), disp: getComputedStyle(document.getElementById('qrcode_show')).display, qrText: document.getElementById('qrcode').innerHTML.slice(0, 120), title: document.getElementById('qrtitle').innerHTML.slice(0, 120), qrCb: document.getElementById('ss_basic_qrcode') && document.getElementById('ss_basic_qrcode').checked, selNode: document.getElementById('ssconf_basic_node') && document.getElementById('ssconf_basic_node').value, note: document.getElementById('fss4-node-action-note') && document.getElementById('fss4-node-action-note').textContent }));
-            check('QR entry opens original QR panel without saving', !!qrOpenerOk, qrDetail);
-            await page.keyboard.press('Escape');
-            await new Promise(r => setTimeout(r, 120));
-
-            // --- DNS test explicit user click starts real test and overlay; Escape stops polling & closes. ---
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#dig'));
-            await new Promise(r => setTimeout(r, 80));
-            await page.evaluate(() => { document.querySelector('[data-fss4-page="dns-test"] a[onclick="dns_test(1)"]').click(); });
-            await new Promise(r => setTimeout(r, 350));
-            const dnsOpen = await page.evaluate(() => {
-                const el = document.getElementById('dns_status_div');
-                return el && getComputedStyle(el).display !== 'none' && document.getElementById('log_content_dns').value.length > 0;
-            });
-            log = await getServerLog(port);
-            const dnsPosts = log.filter(r => r.method === 'POST' && r.body.indexOf('ss_dns_test.sh') !== -1).length;
-            check('explicit DNS test click runs real dns_test and opens result overlay', dnsOpen && dnsPosts >= 1, { dnsOpen, dnsPosts });
-            await page.keyboard.press('Escape');
-            await new Promise(r => setTimeout(r, 80));
-            check('Escape closes DNS result overlay', await page.evaluate(() => getComputedStyle(document.getElementById('dns_status_div')).display === 'none'));
-            await new Promise(r => setTimeout(r, 200));
-            const dnsPollAfter1 = (await getServerLog(port)).filter(r => r.url.indexOf('dns_cdn') !== -1).length;
-            await new Promise(r => setTimeout(r, 500));
-            const dnsPollAfter2 = (await getServerLog(port)).filter(r => r.url.indexOf('dns_cdn') !== -1).length;
-            check('closing DNS overlay via Escape stops DNS result polling', dnsPollAfter1 === dnsPollAfter2, { dnsPollAfter1, dnsPollAfter2 });
-
-            // --- Log page polling starts on #logs and stops completely on leaving page (server request counts). ---
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#logs'));
-            await new Promise(r => setTimeout(r, 250));
-            const logDuring1 = (await getServerLog(port)).filter(r => r.url.indexOf('/_temp/ss_log.txt') !== -1 || r.url.indexOf('ss_subscribe_log') !== -1).length;
-            check('history-logs page performs repeated read-only log fetches while active', logDuring1 >= 2, { logDuring1 });
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#wan'));
-            await new Promise(r => setTimeout(r, 200));
-            const logAfterLeave1 = (await getServerLog(port)).filter(r => r.url.indexOf('/_temp/ss_log.txt') !== -1 || r.url.indexOf('ss_subscribe_log') !== -1).length;
-            await new Promise(r => setTimeout(r, 700));
-            const logAfterLeave2 = (await getServerLog(port)).filter(r => r.url.indexOf('/_temp/ss_log.txt') !== -1 || r.url.indexOf('ss_subscribe_log') !== -1).length;
-            check('leaving history-logs stops log polling immediately (zero further requests)', logAfterLeave1 === logAfterLeave2, { logAfterLeave1, logAfterLeave2 });
-
-            // --- Draft + filter + scroll + focus restore on notification jump & browser back. ---
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#wan'));
-            await new Promise(r => setTimeout(r, 60));
-            await page.evaluate(() => {
-                const ta = document.getElementById('ss_wan_white_domain');
-                ta.value = 'uncommitted-domain.example.invalid';
-                ta.focus();
-                window.scrollTo(0, 420);
-            });
-            const scrollBefore = await page.evaluate(() => window.scrollY);
-            check('test page scrollable for scroll restore evidence', scrollBefore > 50, scrollBefore);
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#acl?field=ss_acl_match&return=' + encodeURIComponent('#wan')));
-            await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'ss_acl_match', { timeout: 6000 });
-            await page.evaluate(() => document.getElementById('fss4-btn-back').click());
-            await new Promise(r => setTimeout(r, 150));
-            const restored = await page.evaluate(() => ({
-                page: Fss4Nav.getDiagnostics().activePageId, draft: document.getElementById('ss_wan_white_domain').value,
-                focus: document.activeElement.id, scrollY: window.scrollY
-            }));
-            check('notification jump + back restores draft, focus and scroll position', restored.page === 'wblist' && restored.draft === 'uncommitted-domain.example.invalid' && restored.focus === 'ss_wan_white_domain' && Math.abs(restored.scrollY - scrollBefore) < 3, { restored, scrollBefore });
-
-            // Browser back/forward via real keyboard Alt+Left / Alt+Right or history API.
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#nodes'));
-            await new Promise(r => setTimeout(r, 80));
-            await page.goBack({ waitUntil: 'domcontentloaded' }).catch(() => null);
-            await new Promise(r => setTimeout(r, 150));
-            check('browser goBack returns to previous route', await page.evaluate(() => Fss4Nav.getDiagnostics().activePageId === 'wblist'), await page.evaluate(() => Fss4Nav.getDiagnostics()));
-            await page.goForward({ waitUntil: 'domcontentloaded' }).catch(() => null);
-            await new Promise(r => setTimeout(r, 150));
-            check('browser goForward returns to next route', await page.evaluate(() => Fss4Nav.getDiagnostics().activePageId === 'node-library'), await page.evaluate(() => Fss4Nav.getDiagnostics()));
-
-            // --- Real-browser hanging XHR + document hidden abort/no-resurrection counterexample (plain asserts; keeps 84 checks). ---
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#wan'));
-            await new Promise(r => setTimeout(r, 120));
-            heldStatusReq = null;
-            holdNextStatus = true;
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#home'));
-            for (let wi = 0; wi < 100 && !heldStatusReq; wi++) await new Promise(r => setTimeout(r, 20));
-            assert.ok(heldStatusReq, 'status GET was held at network interception');
-            assert.equal(await page.evaluate(() => Fss4Nav.getDiagnostics().inflightCount), 1, 'held status XHR is tracked in-flight');
-            await page.evaluate(() => { document.getElementById('fss4-help-search').value = 'browser-hidden-draft'; });
-
-            const otherTab = await browser.newPage();
-            await otherTab.goto('about:blank');
-            await otherTab.bringToFront();
-            await new Promise(r => setTimeout(r, 100));
-            const nativelyHidden = await page.evaluate(() => document.hidden === true || document.visibilityState === 'hidden');
-            if (!nativelyHidden) {
-                await page.evaluate(() => {
-                    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-                    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-                    document.dispatchEvent(new Event('visibilitychange'));
-                });
-            } else {
-                await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
-            }
-            await new Promise(r => setTimeout(r, 80));
-            const hiddenDiag = await page.evaluate(() => ({ isDocVis: Fss4Nav.isDocumentVisible(), isPageAct: Fss4Nav.isPageActive('plan-overview'), dg: Fss4Nav.getDiagnostics() }));
-            assert.equal(hiddenDiag.isDocVis, false, 'document hidden recognized');
-            assert.equal(hiddenDiag.isPageAct, false, 'isPageActive false while browser hidden');
-            assert.equal(hiddenDiag.dg.inflightCount, 0, 'in-flight XHR aborted on visibility hidden');
-            assert.equal(hiddenDiag.dg.timerCount, 0, 'zero managed timers while hidden');
-
-            // Release/late-arrive held request while hidden -> must not resurrect requests or timers.
-            try { await heldStatusReq.continue(); } catch (_) {}
-            heldStatusReq = null;
-            await new Promise(r => setTimeout(r, 250));
-            const statusCountHidden1 = (await getServerLog(port)).filter(r => r.url.indexOf('ss_status.txt') !== -1).length;
-            await new Promise(r => setTimeout(r, 600));
-            const statusCountHidden2 = (await getServerLog(port)).filter(r => r.url.indexOf('ss_status.txt') !== -1).length;
-            assert.equal(statusCountHidden1, statusCountHidden2, 'zero further status polling requests while hidden');
-            assert.equal(await page.evaluate(() => Fss4Nav.getDiagnostics().timerCount), 0, 'still zero timers after late release while hidden');
-            assert.equal(await page.evaluate(() => document.getElementById('fss4-help-search').value), 'browser-hidden-draft', 'draft value preserved across hidden abort');
-
-            await otherTab.close();
-            await page.bringToFront();
-            await page.evaluate(() => {
-                if (Object.prototype.hasOwnProperty.call(document, 'hidden')) { delete document.hidden; delete document.visibilityState; }
-                document.dispatchEvent(new Event('visibilitychange'));
-            });
-            await new Promise(r => setTimeout(r, 350));
-            const visibleDiag = await page.evaluate(() => Fss4Nav.getDiagnostics());
-            assert.equal(visibleDiag.documentVisible, true, 'document visible again');
-            assert.equal(visibleDiag.activeInDom, true, 'page active resumed on visible');
-            assert.equal(visibleDiag.timerCount <= 1, true, 'at most one poll timer after resume');
-            assert.ok(visibleDiag.timerCount === 1, 'poll timer resumed once after visible');
-            pkgReport.hiddenEvidence = { method: nativelyHidden ? 'native-tab-bringToFront' : 'document-visibility-override-event', hidden: hiddenDiag, resumedTimerCount: visibleDiag.timerCount };
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#wan'));
-            await new Promise(r => setTimeout(r, 60));
-
-            // --- Schema 2 node storage read-only check ---
-            await setServerCfg(port, { schema: 2, migrationNotice: false, mode: '7', enable: true, zeroNodes: false, longName: false, qrcode: true, singleNode: false });
-            await page.goto(urlFor('#nodes', 'schema2'), { waitUntil: 'domcontentloaded', timeout: 30000 });
-            await page.waitForFunction(() => window.Fss4Nav && Fss4Nav.getDiagnostics().started, { timeout: 20000 });
-            await new Promise(r => setTimeout(r, 200));
-            const s2Info = await page.evaluate(() => ({ schema: window.db_fss.fss_data_schema, nodes: window.ss_nodes.length, nodeDom: document.querySelectorAll('[data-fss4-page="node-library"] .node-card, [data-fss4-page="node-library"] .nodeTable').length }));
-            log = await getServerLog(port);
-            check('schema 2 storage loads node library read-only with zero migration/POST', s2Info.schema === '2' && s2Info.nodes >= 2 && s2Info.nodeDom > 0 && log.filter(isMigrationRequest).length === 0 && log.filter(isWriteRequest).length === 0, { s2Info, bad: log.filter(r => r.method !== 'GET') });
-
-            // --- Four scenario states in real browser ---
-            const stateScenarios = [
-                { label: 'zero-node', cfg: { schema: 1, migrationNotice: false, mode: '2', enable: false, zeroNodes: true, singleNode: false }, expect: 'zero' },
-                { label: 'service-stopped', cfg: { schema: 1, migrationNotice: false, mode: '7', enable: false, zeroNodes: false, singleNode: false }, expect: 'stopped' },
-                { label: 'single-node', cfg: { schema: 1, migrationNotice: false, mode: '2', enable: true, zeroNodes: false, singleNode: true }, expect: 'single' },
-                { label: 'shunt', cfg: { schema: 1, migrationNotice: false, mode: '7', enable: true, zeroNodes: false, singleNode: false }, expect: 'shunt' }
-            ];
-            for (const st of stateScenarios) {
-                await setServerCfg(port, st.cfg);
-                await page.goto(urlFor('#home', 'state-reload'), { waitUntil: 'domcontentloaded', timeout: 30000 });
-                await page.waitForFunction(() => window.Fss4Nav && Fss4Nav.getDiagnostics().started, { timeout: 20000 });
-                await new Promise(r => setTimeout(r, st.expect === 'stopped' ? 450 : 150));
-                const stInfo = await page.evaluate(() => ({ d: window.Fss4Nav.getDiagnostics(), txt: document.getElementById('fss4-summary-plan-overview').textContent, visiblePages: Fss4Nav.getDiagnostics().visiblePageIds.length }));
-                const beforeCount = (await getServerLog(port)).filter(r => r.url.indexOf('ss_status.txt') !== -1).length;
-                if (st.expect === 'stopped') {
-                    await new Promise(r => setTimeout(r, 450));
-                    const afterCount = (await getServerLog(port)).filter(r => r.url.indexOf('ss_status.txt') !== -1).length;
-                    check('stopped-service state starts no status polling and shows disabled text', beforeCount === afterCount && stInfo.txt.indexOf('已停用') !== -1, { beforeCount, afterCount, txt: stInfo.txt.slice(0, 60) });
-                }
-                if (st.expect === 'zero') check('zero-node state reaches overview with zero forced modal and zero migration', stInfo.visiblePages === 1 && !stInfo.d.modalOpen, stInfo.txt.slice(0, 60));
-                if (st.expect === 'single') check('single-node state overview shows 1 node and keeps navigation', stInfo.txt.indexOf('共 1 个节点') !== -1 && stInfo.visiblePages === 1, stInfo.txt.slice(0, 60));
-                if (st.expect === 'shunt') check('shunt state overview active with shunt mode', stInfo.d.mode7 === true && stInfo.visiblePages === 1, stInfo.txt.slice(0, 60));
-                log = await getServerLog(port);
-                check(st.label + ' scenario zero POST/migration requests', log.filter(isMigrationRequest).length === 0 && log.filter(isWriteRequest).length === 0, log.filter(r => r.method !== 'GET'));
-            }
-
-            await setServerCfg(port, { schema: 1, migrationNotice: false, mode: '7', enable: true, zeroNodes: false, singleNode: false, longName: true, qrcode: true });
-            await page.goto(urlFor('#home', 'state-reload'), { waitUntil: 'domcontentloaded', timeout: 30000 });
-            await page.waitForFunction(() => window.Fss4Nav && Fss4Nav.getDiagnostics().started, { timeout: 20000 });
-
-            // --- Four-package layout checks at 760px content width and wide screen + screenshots. ---
-            for (const vp of [{ name: 'wide', width: 1280, height: 1000 }, { name: 'panel760', width: 980, height: 1000 }]) {
-                await page.setViewport({ width: vp.width, height: vp.height });
-                await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#home'));
-                await new Promise(r => setTimeout(r, 120));
-                const lay = await page.evaluate(() => {
-                    const panel = document.getElementById('FormTitle').getBoundingClientRect();
-                    const prim = Array.from(document.querySelectorAll('.fss4-primary-btn')).map(el => {
-                        const r = el.getBoundingClientRect();
-                        return { text: el.textContent, left: r.left, right: r.right, top: r.top, width: r.width, visible: getComputedStyle(el).display !== 'none' };
-                    });
-                    const primInside = prim.every(p => p.visible && p.width > 20 && p.left >= panel.left - 1 && p.right <= panel.right + 1 && p.left >= 0 && p.right <= window.innerWidth + 1);
-                    const overflowX = document.documentElement.scrollWidth - window.innerWidth;
-                    const d = Fss4Nav.getDiagnostics();
-                    const sec = document.getElementById('fss4-page-' + d.activePageId);
-                    const sr = sec.getBoundingClientRect();
-                    const actions = Array.from(sec.querySelectorAll('.fss4-actions .fss4-btn')).slice(0, 4).map(a => { const r = a.getBoundingClientRect(); return { text: a.textContent, left: r.left, right: r.right, top: r.top, bottom: r.bottom, visible: r.width > 0 && r.height > 0 }; });
-                    const primRadius = getComputedStyle(document.querySelector('.fss4-primary-btn')).borderTopLeftRadius;
-                const swBtns = Array.from(document.querySelectorAll('#ss_switch_table a.ss_btn')).map(a => { const r = a.getBoundingClientRect(); return { text: a.textContent.trim(), left: r.left, right: r.right, visible: r.width > 0 }; });
-                const swBtnsInside = swBtns.every(b => b.visible && b.left >= panel.left - 1 && b.right <= panel.right + 1 && b.right <= window.innerWidth + 1);
-                const activePrimBg = getComputedStyle(document.querySelector('.fss4-primary-btn.active')).backgroundImage; const activeSubBg = getComputedStyle(document.querySelector('.fss4-sub-link.active')).backgroundColor + ' ' + getComputedStyle(document.querySelector('.fss4-sub-link.active')).backgroundImage;
-                return { activePrimBg, activeSubBg, panelLeft: panel.left, panelRight: panel.right, panelWidth: panel.width, primRadius, swBtnsInside, swBtns, primInside, prim, overflowX, activeLeft: sr.left, activeRight: sr.right, actionsInside: actions.every(a => a.visible && a.left >= panel.left - 1 && a.right <= panel.right + 1), actions, longTextPresent: document.getElementById('fss4-summary-plan-overview').textContent.length > 10 };
-                });
-                check(vp.name + ' CSS applied and six primary entries + header buttons inside panel without truncation', lay.primInside && lay.actionsInside && lay.swBtnsInside && lay.primRadius === '6px' && lay.activePrimBg.indexOf('linear-gradient') !== -1 && lay.activeSubBg.indexOf('37, 99, 235') !== -1 && lay.overflowX <= 1, lay);
-                await page.evaluate(() => window.scrollTo(0, 0));
-                await new Promise(r => setTimeout(r, 30));
-                await page.mouse.move(0, 0);
-                const shot = path.join(evidenceDir, `${key}_${vp.name}_overview.png`);
-                await page.screenshot({ path: shot });
-                pkgReport.screenshots.push(shot);
-                report.screenshots.push(shot);
-
-                if (vp.name === 'wide') {
-                    // Also capture help page wide and shunt non-active at 760px content panel.
-                    await page.evaluate(() => {
-                        const i = location.hash; void i;
-                        Fss4Nav.getDefaultController().navigateHash('#help');
-                    });
+            for (const schema of [1, 2]) {
+                const page = await browser.newPage();
+                const pageErrors = [];
+                page.setDefaultTimeout(20000);
+                page.on('pageerror', e => pageErrors.push(String(e && e.stack || e)));
+                page.on('dialog', d => d.accept().catch(() => {}));
+                await page.setViewport({ width: 760, height: 880 });
+                await setServerCfg(port, { schema, mode: '7', enable: true, zeroNodes: false, longName: false, qrcode: true, migrationNotice: false });
+                const base = 'http://127.0.0.1:' + port + '/pkg/' + key + '/Module_shadowsocks.asp';
+                const go = async h => {
+                    await page.evaluate(target => { location.hash = target; }, h.charAt(0) === '#' ? h : '#' + h);
+                    const bare = h.replace(/^#/, '').split('?')[0];
+                    await page.waitForSelector('.ux-body[data-page="' + bare + '"]');
                     await new Promise(r => setTimeout(r, 100));
-                    await page.evaluate(() => { const s = document.getElementById('fss4-help-search'); s.value = 'ss_acl_match'; s.dispatchEvent(new Event('input', { bubbles: true })); });
-                    await new Promise(r => setTimeout(r, 80));
-                    const helpShot = path.join(evidenceDir, `${key}_wide_help_search.png`);
-                    await page.screenshot({ path: helpShot });
-                    pkgReport.screenshots.push(helpShot);
-                    report.screenshots.push(helpShot);
+                };
+                const clickLabel = async (label, scopeSel) => {
+                    const handle = await page.evaluateHandle((label, scopeSel) => {
+                        const roots = scopeSel ? [...document.querySelectorAll(scopeSel)] : [document];
+                        for (const root of roots) {
+                            const b = [...root.querySelectorAll('button')].find(x =>
+                                !x.disabled && x.getClientRects().length &&
+                                (x.innerText.trim() === label || x.getAttribute('aria-label') === label));
+                            if (b) return b;
+                        }
+                        return null;
+                    }, label, scopeSel || '');
+                    const el = handle.asElement();
+                    if (!el) throw new Error('Missing visible button ' + label + ' in ' + (scopeSel || 'document'));
+                    await el.click();
+                    await handle.dispose();
+                    await new Promise(r => setTimeout(r, 100));
+                };
+                const record = async (name, fn) => {
+                    await fn();
+                    pkgReport.checks.push({ name, pass: true });
+                };
+                const shot = async suffix => {
+                    const file = key + '_' + suffix + '.png';
+                    await page.screenshot({ path: path.join(evidenceDir, file) });
+                    if (schema === 2) {
+                        pkgReport.screenshots.push(file);
+                        report.screenshots.push(file);
+                    }
+                };
+
+                try {
+                    if (schema === 2) {
+                        // Named check: view=classic retired even on direct URL entry.
+                        await record('view=classic boots workspace without classic DOM', async () => {
+                            await page.goto(base + '?view=classic#home', { waitUntil: 'domcontentloaded' });
+                            await page.waitForSelector('#fss4-workspace .ux-body');
+                            const n = await page.$$eval('#FormTitle,.fss4-nav-shell', a => a.length);
+                            if (n !== 0) throw new Error('classic DOM present: ' + n);
+                            const layout = await page.evaluate(() => {
+                                const w = document.getElementById('fss4-workspace');
+                                return { inTable: !!(w && w.closest('table')), width: w ? w.getBoundingClientRect().width : 0 };
+                            });
+                            if (layout.inTable || layout.width < 300) throw new Error('workspace layout constrained by legacy table: ' + JSON.stringify(layout));
+                        });
+                    }
+
+                    await page.goto(base + '#home', { waitUntil: 'domcontentloaded' });
+                    await page.waitForSelector('.ux-body[data-page="home"]');
+                    await new Promise(r => setTimeout(r, 150));
+
+                    if (schema === 1) {
+                        for (const h of CANONICAL_13) {
+                            await record('schema1 canonical page #' + h + ' renders visible active page only', async () => {
+                                await go(h);
+                                const info = await page.evaluate(() => {
+                                    const b = document.querySelector('.ux-body');
+                                    return { page: b.getAttribute('data-page'), h2: (b.querySelector('h2') || {}).textContent || '' };
+                                });
+                                if (info.page !== h || info.h2 !== TITLES[h]) throw new Error(h + ' rendered ' + JSON.stringify(info));
+                            });
+                        }
+                    } else {
+                        for (const h of CANONICAL_13) {
+                            await record('canonical page #' + h + ' renders visible active page only', async () => {
+                                await go(h);
+                                const ok = await page.evaluate(h => {
+                                    const b = document.querySelector('.ux-body');
+                                    const mains = [...document.querySelectorAll('.ux-body')];
+                                    return b.getAttribute('data-page') === h && mains.length === 1 && b.getClientRects().length > 0;
+                                }, h);
+                                if (!ok) throw new Error('not uniquely rendered: ' + h);
+                            });
+                        }
+                        for (const oldH of LEGACY_33) {
+                            await record('legacy link #' + oldH + ' resolves to canonical page', async () => {
+                                await page.evaluate(h => { location.hash = h; }, '#' + oldH);
+                                const want = LEGACY_TARGET[oldH];
+                                await page.waitForSelector('.ux-body[data-page="' + want + '"]');
+                                await new Promise(r => setTimeout(r, 90));
+                                // Close any one-shot auto-opened modal (e.g. runtime/help/tasks/node detail) via Escape.
+                                await page.keyboard.press('Escape');
+                                await new Promise(r => setTimeout(r, 50));
+                            });
+                        }
+                        await record('zero view=classic links across all 13 pages', async () => {
+                            for (const h of CANONICAL_13) {
+                                await go(h);
+                                const n = await page.$$eval('a[href]', as => as.filter(a => a.href.indexOf('view=classic') >= 0).length);
+                                if (n !== 0) throw new Error('classic links on ' + h + ': ' + n);
+                            }
+                        });
+                        await record('keyboard modal stack and focus trap work', async () => {
+                            await go('home');
+                            await clickLabel('路径图', '.ux-body');
+                            await clickLabel('修改出口', '.ux-dialog');
+                            const stacked = await page.$$eval('.ux4-mask', a => a.length);
+                            if (stacked !== 2) throw new Error('expected 2 stacked modals, got ' + stacked);
+                            await page.keyboard.press('Tab');
+                            if (!await page.evaluate(() => !!document.activeElement.closest('.ux-dialog'))) throw new Error('focus escaped dialog');
+                            await page.keyboard.press('Escape');
+                            await new Promise(r => setTimeout(r, 100));
+                            if (await page.$$eval('.ux4-mask', a => a.length) !== 1) throw new Error('first Escape did not pop top modal only');
+                            await page.keyboard.press('Escape');
+                            await new Promise(r => setTimeout(r, 100));
+                            if (await page.$$eval('.ux4-mask', a => a.length) !== 0) throw new Error('second Escape did not close path map');
+                        });
+
+                        // Cross-page user journeys (real browser interactions and assertions).
+                        const journeys = {
+                            'J01-home-device-details': async () => {
+                                await go('home');
+                                await clickLabel('详情', '.ux-body');
+                                await page.waitForSelector('.ux-body[data-page="devices"]');
+                            },
+                            'J02-pathmap-stack-roundtrip': async () => {
+                                await go('home');
+                                await clickLabel('路径图', '.ux-body');
+                                if (!await page.$('.ux-dialog')) throw new Error('path map modal missing');
+                                await clickLabel('关闭', '.ux-dialog').catch(async () => page.keyboard.press('Escape'));
+                                await page.keyboard.press('Escape');
+                            },
+                            'J03-rule-editor-fields': async () => {
+                                await go('rules');
+                                await clickLabel('编辑', '.ux-body');
+                                const ok = await page.evaluate(() => !!document.getElementById('ux-shunt_rule_action') && !!document.getElementById('ux-shunt_rule_ipv6_mode'));
+                                if (!ok) throw new Error('rule editor branch fields missing');
+                                await page.keyboard.press('Escape');
+                            },
+                            'J04-presets-tab-merge': async () => {
+                                await go('rules');
+                                await clickLabel('合集库（内置 + 定制）', '.ux-body');
+                                const txt = await page.$eval('.ux-body', e => e.innerText);
+                                if (!txt.includes('内置合集') || txt.includes('建议代理')) throw new Error('presets tab labels wrong');
+                                await clickLabel('分流规则', '.ux-body');
+                            },
+                            'J05-nodes-icon-view-detail': async () => {
+                                await go('nodes');
+                                if (!await page.$('button[aria-label="隐藏服务器地址"]')) throw new Error('eye icon missing');
+                                await page.click('.ux-node-card');
+                                await page.waitForFunction(() => document.body.innerText.includes('节点详情'));
+                                await page.keyboard.press('Escape');
+                                await new Promise(r => setTimeout(r, 80));
+                            },
+                            'J06-subscriptions-import-modal': async () => {
+                                await go('subscriptions');
+                                await clickLabel('添加订阅 / 导入节点', '.ux-body');
+                                const txt = await page.$eval('.ux-dialog', e => e.innerText);
+                                if (!txt.includes('分享链接') || !txt.includes('ssLinks')) throw new Error('import hub tabs missing');
+                                await page.keyboard.press('Escape');
+                            },
+                            'J07-dns-engine-draft-discard': async () => {
+                                await go('dns');
+                                await clickLabel('SmartDNS', '.ux-body');
+                                if (!await page.$('[data-ux-savebar] .ux-savebar, .ux-savebar')) throw new Error('dns page save bar did not appear');
+                                await clickLabel('放弃', '.ux-body');
+                                if (await page.$('.ux-savebar')) throw new Error('discard did not clear dns draft');
+                            },
+                            'J08-network-ipv6-rtc-samepage': async () => {
+                                await go('network');
+                                const txt = await page.$eval('.ux-body', e => e.innerText);
+                                if (!txt.includes('IPv6 代理') || !txt.includes('WebRTC 防泄漏')) throw new Error('network merged cards missing');
+                            },
+                            'J09-devices-acl-inline': async () => {
+                                await go('devices');
+                                if (!(await page.$eval('.ux-body', e => e.innerText)).includes('默认规则')) throw new Error('inline default ACL card missing');
+                            },
+                            'J10-protection-checks-merged': async () => {
+                                await go('protection');
+                                const txt = await page.$eval('.ux-body', e => e.innerText);
+                                if (!txt.includes('检测设置') || !txt.includes('提醒条件') || txt.includes('未授权')) throw new Error('protection merge wrong');
+                            },
+                            'J11-system-sections': async () => {
+                                await go('system');
+                                await clickLabel('备份与恢复', '.ux-body');
+                                if (!(await page.$eval('.ux-body', e => e.innerText)).includes('创建恢复点')) throw new Error('backup section missing');
+                                await clickLabel('定时与性能', '.ux-body');
+                                if (!await page.$('#ux-system-cron') || !await page.$('#ux-system-core')) throw new Error('schedule section cards missing');
+                                if ((await page.$eval('.ux-body', e => e.innerText)).includes('Beta')) throw new Error('Beta UI still present');
+                            },
+                            'J12-diag-tabs': async () => {
+                                await go('diag');
+                                await clickLabel('DNS 测试', '.ux-body');
+                                if (!(await page.$eval('.ux-body', e => e.innerText)).includes('查询域名')) throw new Error('DNS test tab input missing');
+                                await clickLabel('路径检查', '.ux-body');
+                            },
+                            'J13-legacy-hash-redirects': async () => {
+                                await go('home');
+                                await page.evaluate(() => { location.hash = '#wan'; });
+                                await page.waitForSelector('.ux-body[data-page="lists"]');
+                            },
+                            'J14-help-search-results': async () => {
+                                await clickLabel('搜索功能与帮助');
+                                const inp = await page.$('.ux-dialog input');
+                                await inp.type('DNS');
+                                await new Promise(r => setTimeout(r, 100));
+                                if (!(await page.$eval('.ux-dialog', e => e.innerText)).includes('前往')) throw new Error('no help results');
+                                await page.keyboard.press('Escape');
+                            },
+                            'J15-view-classic-retired': async () => {
+                                await page.goto(base + '?view=classic#dns', { waitUntil: 'domcontentloaded' });
+                                await page.waitForSelector('#fss4-workspace .ux-body');
+                                if ((await page.$eval('.ux-body h2', e => e.textContent)) !== 'DNS 与解析') throw new Error('classic hash+view classic landing wrong');
+                                await page.goto(base + '#home', { waitUntil: 'domcontentloaded' });
+                            },
+                            'J16-compact-380-reflow': async () => {
+                                await page.setViewport({ width: 380, height: 760 });
+                                for (const h of ['home', 'rules', 'dns']) {
+                                    await go(h);
+                                    const over = await page.evaluate(() => document.querySelector('.ux-body').scrollWidth - document.querySelector('.ux-body').clientWidth);
+                                    if (over > 2) throw new Error('380px body overflow on ' + h + ': ' + over);
+                                }
+                                await page.setViewport({ width: 760, height: 880 });
+                            }
+                        };
+                        for (const id of CROSS_PAGE_JOURNEYS) {
+                            await journeys[id]();
+                            pkgReport.crossPage.push(id);
+                        }
+
+                        // Required 6 canonical screenshots per package (schema 2).
+                        await go('home'); await page.setViewport({ width: 960, height: 880 }); await shot('wide_overview');
+                        await page.setViewport({ width: 760, height: 880 }); await go('home');
+                        await clickLabel('路径图', '.ux-body'); await shot('wide_path_map');
+                        await page.keyboard.press('Escape'); await new Promise(r => setTimeout(r, 100));
+                        await go('rules'); await shot('panel760_rules');
+                        await go('dns'); await shot('panel760_dns');
+                        await page.setViewport({ width: 380, height: 760 }); await go('home'); await shot('compact_home'); await page.setViewport({ width: 760, height: 880 });
+                        await page.setViewport({ width: 960, height: 880 }); await go('home');
+                        await clickLabel('搜索功能与帮助'); await shot('wide_help_search');
+                        await page.keyboard.press('Escape'); await new Promise(r => setTimeout(r, 80));
+                    }
+
+                    if (pageErrors.length) throw new Error('uncaught page errors: ' + pageErrors.slice(0, 3).join(' | '));
+                    console.log('BROWSER OK', key, 'schema', schema, 'checks so far', pkgReport.checks.length);
+                } finally {
+                    await page.close();
                 }
             }
-            // Also 760px exact browser viewport checks & screenshots (#home, #nodes card/table, #acl, #logs, #backup, overlays).
-            await page.setViewport({ width: 760, height: 1000 });
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#home'));
-            await new Promise(r => setTimeout(r, 120));
-            const vp760 = await page.evaluate(() => {
-                const prim = Array.from(document.querySelectorAll('.fss4-primary-btn')).map(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth + 1 && r.width > 20; });
-                return { allInsideViewport: prim.every(Boolean), overflowX: document.documentElement.scrollWidth - window.innerWidth };
-            });
-            check('760px browser viewport primary buttons inside viewport with no horizontal overflow', vp760.allInsideViewport && vp760.overflowX <= 1, vp760);
-            const vp760Shot = path.join(evidenceDir, `${key}_viewport760_overview.png`);
-            await page.screenshot({ path: vp760Shot });
-            pkgReport.screenshots.push(vp760Shot);
-            report.screenshots.push(vp760Shot);
 
-            // Expanded 760px assertions (plain asserts so the 84 named evidence checks remain intact).
-            // 1) #nodes card mode & table mode: Edit/Delete controls and table fit cleanly within 760px.
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#nodes'));
-            await new Promise(r => setTimeout(r, 100));
-            const nodesCard760 = await page.evaluate(() => {
-                const panel = document.getElementById('FormTitle').getBoundingClientRect();
-                const del = document.querySelector('#fss4-page-node-library .node-card-delete');
-                const dr = del ? del.getBoundingClientRect() : null;
-                return {
-                    overflowX: document.documentElement.scrollWidth - window.innerWidth,
-                    hasDelete: !!(dr && dr.width > 0 && dr.height > 0 && dr.right <= panel.right + 1 && dr.right <= window.innerWidth + 1)
-                };
-            });
-            assert.ok(nodesCard760.overflowX <= 1, key + ' 760px #nodes card overflowX=' + nodesCard760.overflowX);
-            assert.ok(nodesCard760.hasDelete, key + ' 760px #nodes card delete button visible inside panel');
-            const nodesTable760 = await page.evaluate(() => {
-                const cb = document.getElementById('ss_basic_node_cards');
-                const prev = cb ? cb.checked : true;
-                if (cb) cb.checked = false;
-                if (typeof refresh_html === 'function') refresh_html();
-                const panel = document.getElementById('FormTitle').getBoundingClientRect();
-                const main = document.getElementById('ss_node_list_table_main');
-                const tbl = document.getElementById('ss_node_list_table');
-                const editBtn = document.querySelector('#ss_node_list_table .edit_btn');
-                const rmBtn = document.querySelector('#ss_node_list_table .remove_btn');
-                const mr = main ? main.getBoundingClientRect() : null;
-                const tr = tbl ? tbl.getBoundingClientRect() : null;
-                const er = editBtn ? editBtn.getBoundingClientRect() : null;
-                const rr = rmBtn ? rmBtn.getBoundingClientRect() : null;
-                const out = {
-                    overflowX: document.documentElement.scrollWidth - window.innerWidth,
-                    mainInside: !!(mr && mr.right <= panel.right + 2 && mr.right <= window.innerWidth + 2),
-                    tblInside: !!(tr && tr.right <= mr.right + 2),
-                    editVisible: !!(er && er.width > 0 && er.right <= mr.right + 2),
-                    rmVisible: !!(rr && rr.width > 0 && rr.right <= mr.right + 2)
-                };
-                if (cb) cb.checked = prev;
-                if (typeof refresh_html === 'function') refresh_html();
-                return out;
-            });
-            assert.ok(nodesTable760.overflowX <= 1 && nodesTable760.mainInside && nodesTable760.tblInside && nodesTable760.editVisible && nodesTable760.rmVisible, key + ' 760px #nodes table layout: ' + JSON.stringify(nodesTable760));
-
-            // 2) #acl fits 760px without document overflow.
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#acl'));
-            await new Promise(r => setTimeout(r, 120));
-            const acl760 = await page.evaluate(() => ({
-                overflowX: document.documentElement.scrollWidth - window.innerWidth,
-                hasMatch: !!document.getElementById('ss_acl_match')
-            }));
-            assert.ok(acl760.overflowX <= 1 && acl760.hasMatch, key + ' 760px #acl layout: ' + JSON.stringify(acl760));
-
-            // 3) #logs #log_content fits inside .fss4-page-card at 760px.
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#logs'));
-            await new Promise(r => setTimeout(r, 120));
-            const logs760 = await page.evaluate(() => {
-                const card = document.querySelector('#fss4-page-history-logs .fss4-page-card').getBoundingClientRect();
-                const logBox = document.getElementById('log_content').getBoundingClientRect();
-                return {
-                    overflowX: document.documentElement.scrollWidth - window.innerWidth,
-                    insideCard: logBox.right <= card.right + 2 && logBox.right <= window.innerWidth + 1
-                };
-            });
-            assert.ok(logs760.overflowX <= 1 && logs760.insideCard, key + ' 760px #logs layout: ' + JSON.stringify(logs760));
-
-            // 4) #backup controls (including clear/delete button) visible inside 760px.
-            await page.evaluate(() => Fss4Nav.getDefaultController().navigateHash('#backup'));
-            await new Promise(r => setTimeout(r, 80));
-            const backup760 = await page.evaluate(() => {
-                const card = document.querySelector('#fss4-page-backup-restore .fss4-page-card').getBoundingClientRect();
-                const btns = Array.from(document.querySelectorAll('#fss4-page-backup-restore input[type="button"], #fss4-page-backup-restore a.ss_btn'));
-                const clearBtn = btns.find(b => (b.getAttribute('onclick') || '').indexOf('remove_SS_node') !== -1);
-                const cr = clearBtn ? clearBtn.getBoundingClientRect() : null;
-                return {
-                    overflowX: document.documentElement.scrollWidth - window.innerWidth,
-                    clearVisible: !!(cr && cr.width > 0 && cr.height > 0 && cr.right <= card.right + 2 && cr.right <= window.innerWidth + 1)
-                };
-            });
-            assert.ok(backup760.overflowX <= 1 && backup760.clearVisible, key + ' 760px #backup layout: ' + JSON.stringify(backup760));
-
-            // 5) Overlay keyboard focus outline restored (overrides fancyss.css outline:none).
-            const overlayFocusOutline = await page.evaluate(() => {
-                if (typeof Add_profile === 'function') Add_profile();
-                const btn = document.getElementById('cancel_Btn');
-                if (btn) btn.focus();
-                const cs = btn ? getComputedStyle(btn) : null;
-                const info = { style: cs ? cs.outlineStyle : 'none', width: cs ? cs.outlineWidth : '0px' };
-                if (typeof cancel_add_node === 'function') cancel_add_node();
-                return info;
-            });
-            assert.ok(overlayFocusOutline.style !== 'none' && parseFloat(overlayFocusOutline.width) >= 2, key + ' overlay button focus ring: ' + JSON.stringify(overlayFocusOutline));
-
-            await page.evaluate(() => { const m = document.getElementById('ss_basic_mode'); m.value = '2'; Fss4Nav.onModeSelected('2'); Fss4Nav.getDefaultController().navigateHash('#rules'); window.scrollTo(0, 0); });
-            await new Promise(r => setTimeout(r, 80));
-            const warnText760 = await page.evaluate(() => document.getElementById('fss4-page-notice-shunt-rules').textContent || '');
-            assert.ok(warnText760.indexOf('[非活动') !== -1, key + ' 760px warning banner has explicit text indicator');
-            const inactShot = path.join(evidenceDir, `${key}_viewport760_shunt_inactive.png`);
-            await page.screenshot({ path: inactShot });
-            pkgReport.screenshots.push(inactShot); report.screenshots.push(inactShot);
-            // Narrow keyboard Tab moves focus visibly.
-            await page.keyboard.press('Tab');
-            await new Promise(r => setTimeout(r, 30));
-            const focusAfterTab = await page.evaluate(() => {
-                const a = document.activeElement; if (!a) return { tag: '' };
-                const cs = getComputedStyle(a);
-                return { id: a.id, tag: a.tagName, outlineStyle: cs.outlineStyle, outlineWidth: cs.outlineWidth };
-            });
-            check('keyboard Tab moves focus to a visible element', !!focusAfterTab.tag, focusAfterTab);
-
-            const totalWritesAfterAll = (await getServerLog(port)).filter(isMigrationRequest).length;
-            check('zero migration requests across entire package session', totalWritesAfterAll === 0);
-            check('no uncaught page errors during real browser session', pageErrors.length === 0, pageErrors.slice(0, 5));
-            check('no window error events recorded by firmware hook', await page.evaluate(() => (window.__fssPageErrors || []).length === 0), await page.evaluate(() => window.__fssPageErrors));
-
-            assert.equal(pkgReport.checks.length, 84, key + ' must keep exactly 84 named evidence checks');
-            await page.close();
-            assert.equal(new Set(pkgReport.checks.map(c => c.name)).size, 84, key + ' duplicate navigation labels');
-            pkgReport.crossPage = await runCrossPage(browser, staged.dirs[key], arch, typ);
-            assert.equal(pkgReport.crossPage.length, 47, key + ' must pass all cross-page scenarios');
-            console.log('BROWSER OK', key, pkgReport.checks.length, 'checks', pkgReport.crossPage.length, 'cross-page scenarios');
+            if (!pkgFilter) {
+                if (pkgReport.checks.length !== 62 || new Set(pkgReport.checks.map(c => c.name)).size !== 62) {
+                    throw new Error(key + ' expected 62 unique checks, got ' + pkgReport.checks.length);
+                }
+                if (pkgReport.crossPage.length !== CROSS_PAGE_JOURNEYS.length || pkgReport.screenshots.length !== SHOT_SUFFIXES.length) {
+                    throw new Error(key + ' crossPage/screenshot count mismatch: ' + pkgReport.crossPage.length + '/' + pkgReport.screenshots.length);
+                }
+            }
         }
         if (!pkgFilter) assert.equal(Object.keys(report.packages).length, 4, 'all four packages must produce browser evidence');
         fs.writeFileSync(path.join(evidenceDir, 'browser-evidence.json'), JSON.stringify(report, null, 2));
         console.log('Browser evidence dir:', evidenceDir);
-        console.log('BASELINE_OK tests/fss4_nav_browser.js all pre-existing browser assertions passed');
+
         if (process.env.FSS4_UX_FLOW_BASELINE_ONLY !== '1') {
-            const summary = await runUxFlowPr1BrowserChecks(browser, staged, port, evidenceDir, setServerCfg);
+            const runPr1 = require('./fss4_ux_pr1_browser.js').runUxFlowPr1BrowserChecks;
+            const summary = await runPr1(browser, staged, port, evidenceDir, setServerCfg);
             const totals = require('./fixtures/fss4_ux_flow_pr1_helpers.js').summarizeSuites([summary]);
             if (totals.red > 0) process.exitCode = 1;
         }
@@ -1079,731 +675,4 @@ if (require.main === module) main().catch(err => {
     process.exitCode = 1;
 });
 
-// Issue #310 PR1 real-browser contract checks. Uses public DOM controls and real page wire envelopes only;
-// keeps pkgReport.checks (84) and crossPage (47) untouched. Writes evidence outside repo into evidenceDir.
-function installUxFlowSimulatorOnPage(cfg) {
-    const initLoadedRev = cfg.loadedRevision === undefined ? 12 : cfg.loadedRevision;
-    const mode = cfg.mode || 'async';
-    if (cfg.pollOpts) window.FSS4_UX_FLOW_POLL_OPTS = cfg.pollOpts;
-    window.__pr1 = {cards: [], wires: [], userQueryClicks: 0, probeCount: 0, manualQueryFnCalls: 0};
-    const tracker = {lastEl: null};
-    window.__pr1Tracker = tracker;
-    window.__pr1ResetLog = () => { window.__pr1.cards = []; window.__pr1.wires = []; window.__pr1.userQueryClicks = 0; tracker.lastEl = null; };
-
-    const GOOD_CAPS = {authenticated: true, sameOrigin: true, opaqueHandle: true, queryableResponse: true, prewriteIsolated: true};
-    const sim = {
-        kv: {ss_basic_dns_plan: '1'}, loadedKv: {ss_basic_dns_plan: '1'},
-        savedRev: 12, loadedRev: initLoadedRev, runEpoch: 7,
-        dnsBefore: '1', loadedDns: initLoadedRev === null ? null : '1',
-        plans: {}, tasks: {}, seq: 0, confirmSends: 0, reloads: 0, applyCommits: 0,
-        lastPlanId: null, lastRequestId: null, runtimeEvidence: null,
-    };
-    window.__pr1Sim = sim;
-
-    function epoch() {
-        return {bootId: 'B1', wanEpoch: 4, runEpoch: sim.runEpoch, savedRevision: sim.savedRev, loadedRevision: sim.loadedRev,
-            resourceDigest: 'rules1', capabilityDigest: 'cap1'};
-    }
-    function makeProbe() {
-        return {
-            ok: true, code: null, transport: 'http', hasSessionToken: true, sessionTtlSec: 300,
-            dnsPlanAuthorized: true, allowedScopes: ['dns.plan'], realWriteScope: 'dns.plan', field: 'ss_basic_dns_plan',
-            savedRevision: sim.savedRev, loadedRevision: sim.loadedRev, dnsBefore: sim.dnsBefore, loadedDns: sim.loadedDns,
-            externalDrift: false, serviceEnabled: true, guardState: 'unchanged', bootId: 'B1', wanEpoch: 4, runEpoch: sim.runEpoch,
-            durabilityOk: true, legacyLockBusy: false, epoch: epoch(), capabilities: GOOD_CAPS,
-            tools: {ssconfig: true, listenerCheck: true, dnsclient: true},
-        };
-    }
-    let lastProbe = makeProbe();
-
-    function rec(rid, state, over) {
-        return Object.assign({
-            requestId: rid, state, savedRevision: sim.savedRev, loadedRevision: sim.loadedRev,
-            bootId: 'B1', wanEpoch: 4, runEpoch: sim.runEpoch,
-            components: state === 'loaded' ? {dns: 'verified', udp: 'verified', tcp: 'verified', query: 'verified'} : {dns: 'pending'},
-            guardState: 'unchanged', rollback: 'not_required',
-            nextAction: state === 'loaded' ? 'none' : (state === 'saved_only' ? 'apply' : 'query'), failure: null,
-        }, over || {});
-    }
-
-    function commitSave(task, rid) {
-        sim.kv.ss_basic_dns_plan = task.target;
-        sim.dnsBefore = task.target;
-        sim.savedRev += 1;
-        sim.lastRequestId = rid;
-        lastProbe = makeProbe();
-        return rec(rid, 'saved_only', {components: {dns: 'pending'}, nextAction: 'apply'});
-    }
-
-    function commitApply(task, rid) {
-        sim.kv.ss_basic_dns_plan = task.target;
-        sim.loadedKv.ss_basic_dns_plan = task.target;
-        if (!task.pure) sim.savedRev += 1;
-        sim.loadedRev = sim.savedRev;
-        sim.runEpoch += 1;
-        sim.reloads += 1;
-        sim.applyCommits += 1;
-        sim.dnsBefore = task.target;
-        sim.loadedDns = task.target;
-        sim.lastRequestId = rid;
-        sim.runtimeEvidence = {
-            dnsPlan: task.target, savedRevision: sim.savedRev, loadedRevision: sim.loadedRev, runEpoch: sim.runEpoch,
-            lastRequestId: rid, bootId: 'B1', wanEpoch: 4, verified: true, udp: 'verified', tcp: 'verified', query: 'verified',
-        };
-        lastProbe = makeProbe();
-        return rec(rid, 'loaded');
-    }
-
-    function fakeSend(raw, meta) {
-        window.__pr1.wires.push({method: meta.method, raw});
-        const m = JSON.parse(raw);
-        if (m.method === 'change.preview') {
-            sim.seq += 1;
-            if (mode === 'conflict_preview_once' && sim.seq === 1) {
-                sim.kv.ss_basic_dns_plan = '3';
-                sim.dnsBefore = '3';
-                sim.savedRev = 13;
-                lastProbe = makeProbe();
-                return JSON.stringify({v: 1, method: 'change.preview', kind: 'error', data: {
-                    code: 'CONFLICT', path: 'changes.0.before', retry: 'preview', writes: 0,
-                    requestId: null, expected: '1', observed: '3',
-                }});
-            }
-            const digest = ('abcdef0123456789'.repeat(4)).slice(0, 60) + String(1000 + sim.seq).slice(-4);
-            const planId = 'P' + digest;
-            const data = {
-                baseRevision: m.data.baseRevision, epoch: m.data.epoch, op: m.data.op, scope: m.data.scope, changes: m.data.changes,
-                planId, inputDigest: digest,
-                effects: m.data.op === 'save' ? [] : ['reload_dns', 'verify_udp_tcp', 'verify_query'],
-                untouched: ['nodes', 'fallback', 'profiles', 'businessIPv6'],
-                snapshotId: 'R12', expiresAt: null, ttlSec: 300,
-            };
-            sim.lastPlanId = planId;
-            sim.plans[planId] = {
-                op: m.data.op, pure: m.data.changes.length === 0,
-                target: (m.data.changes[0] && m.data.changes[0].after) || sim.kv.ss_basic_dns_plan,
-            };
-            return JSON.stringify({v: 1, method: 'change.preview', kind: 'response', data});
-        }
-        if (m.method === 'change.confirm') {
-            sim.confirmSends += 1;
-            const rid = m.data.requestId;
-            const p = sim.plans[m.data.planId] || {op: 'apply', target: '2', pure: false};
-            sim.lastRequestId = rid;
-            sim.tasks[rid] = {stage: 0, op: p.op, pure: p.pure, target: p.target, done: false};
-            const t = sim.tasks[rid];
-            if (mode === 'immediate') {
-                t.done = true;
-                t.finalReceipt = p.op === 'save' ? commitSave(t, rid) : commitApply(t, rid);
-                return JSON.stringify({v: 1, method: 'change.confirm', kind: 'response', data: t.finalReceipt});
-            }
-            if (mode === 'drop_reply_once') {
-                t.done = true;
-                t.finalReceipt = commitApply(t, rid);
-                return JSON.stringify({v: 1, method: 'change.confirm', kind: 'error', data: {
-                    code: 'TRANSPORT_UNAVAILABLE', path: 'transport', retry: 'query', writes: null,
-                    requestId: rid, expected: null, observed: null,
-                }});
-            }
-            return JSON.stringify({v: 1, method: 'change.confirm', kind: 'response', data: rec(rid, 'accepted')});
-        }
-        if (m.method === 'change.query') {
-            const rid = m.data.requestId;
-            if (mode === 'permanent_accepted') {
-                return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: rec(rid, 'accepted')});
-            }
-            const t = sim.tasks[rid] || {stage: 0, op: 'apply', target: '2', pure: false};
-            sim.tasks[rid] = t;
-            if (t.done && t.finalReceipt) {
-                return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: t.finalReceipt});
-            }
-            t.stage += 1;
-            if (t.stage < 3) {
-                const st = t.stage === 1 ? 'accepted' : 'loading';
-                return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: rec(rid, st)});
-            }
-            if (!t.done) {
-                t.done = true;
-                t.finalReceipt = t.op === 'save' ? commitSave(t, rid) : commitApply(t, rid);
-                return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: t.finalReceipt});
-            }
-            return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: t.finalReceipt || rec(rid, 'loaded')});
-        }
-        return JSON.stringify({v: 1, method: meta.method, kind: 'error', data: {
-            code: 'SCOPE_DENIED', path: 'method', retry: 'repair', writes: 0, requestId: null, expected: null, observed: null,
-        }});
-    }
-
-    const fakeBridge = {
-        probe: () => { window.__pr1.probeCount += 1; lastProbe = makeProbe(); return Promise.resolve(lastProbe); },
-        createDraftSessionOpts: (ov) => Object.assign({
-            schema: String(window.db_fss && window.db_fss.fss_data_schema) === '2' ? 2 : 1,
-            kv: Object.assign({}, sim.kv), loadedKv: Object.assign({}, sim.loadedKv),
-            epoch: epoch(), baseRevision: sim.savedRev, savedRevision: sim.savedRev, loadedRevision: sim.loadedRev,
-            transport: 'http', capabilities: GOOD_CAPS, send: fakeSend,
-            readLiveKv: () => Object.assign({}, sim.kv),
-            readRuntimeEvidence: () => sim.runtimeEvidence ? Object.assign({}, sim.runtimeEvidence) : null,
-        }, ov || {}),
-        getLastProbe: () => lastProbe,
-        sampleDns: () => null,
-    };
-    const fakeTransport = {
-        createRouterTransport: () => fakeBridge,
-        queryViaHttp: () => Promise.resolve({v: 1, method: 'change.query', kind: 'error', data: {
-            code: 'RECEIPT_UNAVAILABLE', path: 'requestId', retry: 'query', writes: null, requestId: null, expected: null, observed: null,
-        }}),
-    };
-    Object.defineProperty(window, 'Fss4Transport', {configurable: true, get: () => fakeTransport, set: () => {}});
-
-    let realDrafts = null;
-    const wrappedDrafts = {
-        createDraftSession: (opts) => {
-            const s = realDrafts.createDraftSession(opts);
-            window.__pr1Session = s;
-            const origQ = s.queryOriginal;
-            s.queryOriginal = function(...args) { window.__pr1.manualQueryFnCalls += 1; return origQ.apply(this, args); };
-            return s;
-        },
-    };
-    Object.defineProperty(window, 'Fss4Drafts', {
-        configurable: true, get: () => wrappedDrafts, set: (v) => { realDrafts = v; },
-    });
-
-    document.addEventListener('click', (e) => {
-        const b = e.target && e.target.closest && e.target.closest('button');
-        if (b && /查单|查询原任务/.test(b.textContent || '')) window.__pr1.userQueryClicks += 1;
-    }, true);
-
-    document.addEventListener('readystatechange', () => {
-        if (window.__pr1Obs || !document.body) return;
-        window.__pr1Obs = new MutationObserver(() => {
-            const cur = document.querySelector('section.ux-dialog');
-            if (cur && cur !== tracker.lastEl) {
-                tracker.lastEl = cur;
-                const clone = cur.cloneNode(true);
-                clone.querySelectorAll('details, [data-fss4-technical-details]').forEach(n => n.remove());
-                window.__pr1.cards.push({
-                    title: (cur.querySelector('#ux-dialog-title') || {}).textContent || '',
-                    mainText: (clone.textContent || '').replace(/\s+/g, ''),
-                    detailsText: Array.from(cur.querySelectorAll('details, [data-fss4-technical-details]')).map(d => d.textContent || '').join('|'),
-                    buttons: Array.from(cur.querySelectorAll('button')).map(b => ({text: b.textContent.trim(), cls: b.className, disabled: !!b.disabled})),
-                });
-            } else if (!cur) {
-                tracker.lastEl = null;
-            }
-        });
-        window.__pr1Obs.observe(document.body, {childList: true, subtree: true});
-    });
-}
-
-async function runUxFlowPr1BrowserChecks(browser, staged, port, evidenceDir, setServerCfgFn) {
-    const H = require('./fixtures/fss4_ux_flow_pr1_helpers.js');
-    const explicitPkg = process.env.FSS4_UX_FLOW_BROWSER_PACKAGE;
-    const explicitSchema = process.env.FSS4_UX_FLOW_BROWSER_SCHEMA;
-    const envPkgs = process.env.FSS4_BROWSER_PACKAGES ? process.env.FSS4_BROWSER_PACKAGES.split(',') : null;
-    let combos;
-    if (explicitPkg || explicitSchema) {
-        const k0 = explicitPkg || (envPkgs && envPkgs[0]) || 'hnd_full';
-        combos = [{key: k0, schema: Number(explicitSchema || 1)}];
-    } else {
-        const pkgs = (envPkgs || ['hnd_full', 'hnd_lite', 'hnd_v8_full', 'hnd_v8_lite']).filter(k => staged.dirs[k]);
-        const schemas = process.env.FSS4_UX_FLOW_MATRIX === '0' ? [1] : [1, 2];
-        combos = [];
-        for (const k of pkgs) for (const s of schemas) combos.push({key: k, schema: s});
-    }
-    const results = [];
-    const suites = [];
-    for (const c of combos) {
-        const pkgKey = staged.dirs[c.key] ? c.key : 'hnd_full';
-        const summary = await runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, setServerCfgFn, pkgKey, c.schema);
-        suites.push(summary);
-        results.push({package: pkgKey, schema: c.schema, pass: summary.pass, total: summary.total, red: summary.red});
-    }
-    const total = suites.reduce((n, s) => n + s.total, 0);
-    const pass = suites.reduce((n, s) => n + s.pass, 0);
-    const failed = suites.reduce((arr, s) => arr.concat(s.failed), []);
-    const combined = {label: 'fss4_nav_browser.js', total, pass, red: total - pass, failed, suites};
-    fs.mkdirSync(evidenceDir, {recursive: true});
-    fs.writeFileSync(path.join(evidenceDir, 'pr1-ux-flow-evidence.json'), JSON.stringify({
-        combos: results, summary: combined, generatedAt: new Date().toISOString(),
-    }, null, 2));
-    console.log('PR1/PR5 browser matrix summary: ' + JSON.stringify({combos: results.length, total, pass, red: total - pass}));
-    return combined;
-}
-
-async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, setServerCfgFn, pkgKey, schema) {
-    const H = require('./fixtures/fss4_ux_flow_pr1_helpers.js');
-    const fixture = H.loadFixture();
-    const setCfg = setServerCfgFn || setServerCfg;
-
-    async function openWorkspacePage(cfg, viewport) {
-        await setCfg(port, {schema, mode: '7', enable: true, zeroNodes: false, longName: false, qrcode: true, migrationNotice: false});
-        const page = await browser.newPage();
-        await page.setViewport(viewport || {width: 1280, height: 900});
-        page.on('dialog', d => { d.accept().catch(() => {}); });
-        await page.evaluateOnNewDocument(installUxFlowSimulatorOnPage, cfg);
-        const base = `http://127.0.0.1:${port}/pkg/${pkgKey}/Module_shadowsocks.asp?uxflow=${encodeURIComponent(cfg.name || 'case')}`;
-        await page.goto(base + '#dns', {waitUntil: 'domcontentloaded'});
-        await page.waitForFunction(() => window.__pr1 && window.__pr1.probeCount > 0, {timeout: 20000});
-        await new Promise(r => setTimeout(r, 350));
-        return page;
-    }
-
-    async function clickButton(page, scope, textReSource, flags) {
-        const handle = await page.evaluateHandle((sel, src, fl) => {
-            const re = new RegExp(src, fl);
-            return Array.from(document.querySelectorAll(sel + ' button')).find(b =>
-                !b.disabled && b.getClientRects().length > 0 && re.test(b.textContent.trim()));
-        }, scope, textReSource, flags || '');
-        const el = handle.asElement();
-        if (!el) { await handle.dispose(); return false; }
-        await el.click();
-        await handle.dispose();
-        return true;
-    }
-
-    async function footerSnapshot(page) {
-        return page.evaluate(() => ({
-            text: (document.querySelector('.ux-footer') || {}).textContent || '',
-            buttons: Array.from(document.querySelectorAll('.ux-footer button')).map(b => ({
-                text: b.textContent.trim(), disabled: !!b.disabled, visible: b.getClientRects().length > 0,
-            })),
-        }));
-    }
-
-    let normalRun = null;
-    async function runNormalApplyFlowInBrowser(page) {
-        await page.select('#ux-ss_basic_dns_plan', '2');
-        await new Promise(r => setTimeout(r, 120));
-        await page.evaluate(() => window.__pr1ResetLog());
-        const opened = await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$');
-        assert.equal(opened, true, 'clicked footer primary apply button');
-        for (let step = 0; step < 8; step++) {
-            await new Promise(r => setTimeout(r, 120));
-            const clicked = await clickButton(page, '.ux-dialog',
-                '^(保存并生效|保存并加载主方案|确认保存并加载主方案|确认应用|确认并生效|确认生效|确认保存并生效)$');
-            if (!clicked) break;
-        }
-        let autoCompleted = true;
-        try {
-            await page.waitForFunction(() => window.__pr1Sim.applyCommits === 1 && window.__pr1Sim.loadedRev === 13,
-                {timeout: 4000, polling: 100});
-        } catch (_) { autoCompleted = false; }
-        const st = await page.evaluate(() => ({
-            cards: window.__pr1.cards,
-            wires: window.__pr1.wires.map(w => ({method: w.method, raw: w.raw})),
-            userQueryClicks: window.__pr1.userQueryClicks,
-            sim: {savedRev: window.__pr1Sim.savedRev, loadedRev: window.__pr1Sim.loadedRev, reloads: window.__pr1Sim.reloads,
-                applyCommits: window.__pr1Sim.applyCommits, lastPlanId: window.__pr1Sim.lastPlanId, lastRequestId: window.__pr1Sim.lastRequestId},
-            footer: (document.querySelector('.ux-footer') || {}).textContent || '',
-            manualQueryButtons: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button'))
-                .filter(b => !b.disabled && b.getClientRects().length > 0 && /查单|查询原任务/.test(b.textContent)).map(b => b.textContent.trim()),
-        }));
-        const confirmCards = st.cards.filter(c => c.buttons.some(b =>
-            !b.disabled && /确认.*(保存|应用|加载|生效)|保存并生效|保存并加载主方案/.test(b.text) && !/仅保存/.test(b.text)));
-        return {state: st, autoCompleted, confirmCards};
-    }
-
-    async function waitForButtonText(page, scope, textReSource, timeoutMs) {
-        const end = Date.now() + (timeoutMs || 8000);
-        while (Date.now() < end) {
-            const ok = await page.evaluate((sel, src) => {
-                const re = new RegExp(src);
-                return Array.from(document.querySelectorAll(sel + ' button')).some(b =>
-                    !b.disabled && b.getClientRects().length > 0 && re.test(b.textContent.trim()));
-            }, scope, textReSource);
-            if (ok) return true;
-            await new Promise(r => setTimeout(r, 40));
-        }
-        return false;
-    }
-
-    async function openPreviewConfirmCard(page) {
-        await page.select('#ux-ss_basic_dns_plan', '2');
-        await new Promise(r => setTimeout(r, 120));
-        await page.evaluate(() => window.__pr1ResetLog());
-        assert.equal(await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$'), true, 'clicked footer primary apply button');
-        assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认并生效$', 10000), true, 'single confirmation card confirm button appeared');
-    }
-
-    const cases = [
-        {
-            id: 'pr1-browser-clean-unverified-zero-load-saved-actions',
-            fn: async () => {
-                const page = await openWorkspacePage({name: 'clean_unverified', loadedRevision: null, mode: 'immediate'});
-                try {
-                    const f = await footerSnapshot(page);
-                    const loadBtns = f.buttons.filter(b => !b.disabled && b.visible && /加载已保存|应用已保存/.test(b.text));
-                    assert.equal(loadBtns.length, 0,
-                        `no task/draft/trusted diff must show 0 load-saved buttons in footer, got ${JSON.stringify(loadBtns)}`);
-                    assert.ok(!(f.text.includes('暂无待提交') && f.text.includes('未核实加载')),
-                        'footer must not simultaneously claim 暂无待提交 and DNS 已保存 · 未核实加载: ' + f.text);
-                    assert.ok(!f.text.includes('未核实加载'), 'loaded-unverified boundary copy should be 运行状态待核实, not 未核实加载: ' + f.text);
-                } finally { await page.close(); }
-            },
-        },
-        {
-            id: 'pr1-browser-clean-verified-zero-load-saved-and-plan-action',
-            fn: async () => {
-                const page = await openWorkspacePage({name: 'clean_verified', loadedRevision: 12, mode: 'immediate'});
-                try {
-                    const f = await footerSnapshot(page);
-                    const loadBtns = f.buttons.filter(b => !b.disabled && b.visible && /加载已保存|应用已保存/.test(b.text));
-                    assert.equal(loadBtns.length, 0, 'clean verified state has 0 load-saved buttons');
-                    assert.ok(!f.buttons.some(b => b.text.includes('查询原任务')), 'clean state must not offer manual task query');
-                    // Non-load navigation action is present (legacy 方案总览 or target 查看方案).
-                    assert.ok(f.buttons.some(b => !b.disabled && b.visible && /方案总览|查看方案/.test(b.text)),
-                        'clean footer offers view-plan/overview action');
-                } finally { await page.close(); }
-            },
-        },
-        {
-            id: 'pr1-browser-normal-editing-footer-target-copy',
-            fn: async () => {
-                const page = await openWorkspacePage({name: 'editing_footer', loadedRevision: 12, mode: 'immediate'});
-                try {
-                    await page.select('#ux-ss_basic_dns_plan', '2');
-                    await new Promise(r => setTimeout(r, 120));
-                    const editing = await footerSnapshot(page);
-                    assert.ok(editing.text.includes('1 项待生效，尚未改变流量'),
-                        'editing footer main text must be 1 项待生效，尚未改变流量, got: ' + editing.text);
-                    assert.equal(editing.buttons.filter(b => !b.disabled && b.text === '保存并生效').length, 1,
-                        'editing footer must have 1 保存并生效 button, buttons: ' + JSON.stringify(editing.buttons));
-                } finally { await page.close(); }
-            },
-        },
-        {
-            id: 'pr1-browser-green-normal-confirm-wire-at-most-once',
-            fn: async () => {
-                const page = await openWorkspacePage({name: 'normal_apply', loadedRevision: 12, mode: 'async'});
-                try {
-                    normalRun = await runNormalApplyFlowInBrowser(page);
-                    const confirmWires = normalRun.state.wires.filter(w => w.method === 'change.confirm');
-                    assert.equal(confirmWires.length, 1, 'one user intent sent change.confirm exactly once (no auto re-confirm)');
-                    assert.equal(normalRun.state.userQueryClicks, 0, 'driver clicked 0 manual query buttons');
-                } finally { await page.close(); }
-            },
-        },
-        {
-            id: 'pr1-browser-normal-confirmation-cards-lte-one',
-            fn: () => {
-                assert.ok(normalRun, 'normal flow snapshot available');
-                assert.ok(normalRun.confirmCards.length <= 1,
-                    `normal flow confirmation cards must be <= 1, got ${normalRun.confirmCards.length}: ${normalRun.confirmCards.map(c => c.title).join(',')}`);
-            },
-        },
-        {
-            id: 'pr1-browser-normal-flow-zero-manual-query-buttons-and-zero-clicks',
-            fn: () => {
-                assert.ok(normalRun, 'normal flow snapshot available');
-                assert.equal(normalRun.state.userQueryClicks, 0, 'manual query clicks by user = 0');
-                assert.equal(normalRun.state.manualQueryButtons.length, 0,
-                    'normal terminal must render 0 manual query buttons, got: ' + JSON.stringify(normalRun.state.manualQueryButtons) + ' footer=' + normalRun.state.footer);
-            },
-        },
-        {
-            id: 'pr1-browser-normal-flow-auto-polls-to-loaded-terminal',
-            fn: () => {
-                assert.ok(normalRun, 'normal flow snapshot available');
-                const queryWires = normalRun.state.wires.filter(w => w.method === 'change.query');
-                assert.equal(normalRun.autoCompleted, true,
-                    `task must auto-poll original id to loaded terminal without manual click; footer=${normalRun.state.footer}; queries=${queryWires.length}`);
-                assert.equal(normalRun.state.sim.loadedRev, 13);
-                assert.ok(queryWires.length >= 1, 'orchestration automatically issued change.query');
-            },
-        },
-        {
-            id: 'pr1-browser-confirm-card-technical-fields-in-details',
-            fn: () => {
-                assert.ok(normalRun && normalRun.confirmCards.length > 0, 'at least one confirmation card recorded');
-                for (const c of normalRun.confirmCards) {
-                    for (const tok of fixture.technical.mainForbiddenTokens) {
-                        assert.ok(!c.mainText.includes(tok), `confirmation card main text leaks '${tok}': ${c.mainText.slice(0, 200)}`);
-                    }
-                    if (normalRun.state.sim.lastPlanId) {
-                        assert.ok(!c.mainText.includes(normalRun.state.sim.lastPlanId), 'card mainText leaks raw planId');
-                    }
-                }
-                assert.ok(normalRun.confirmCards.every(c => c.detailsText.length > 0) &&
-                    normalRun.confirmCards.some(c => !normalRun.state.sim.lastPlanId || c.detailsText.includes(normalRun.state.sim.lastPlanId)),
-                    'confirmation card must expose collapsible technical details containing planId');
-            },
-        },
-        {
-            id: 'pr1-browser-disconnect-auto-original-query-no-manual-click',
-            fn: async () => {
-                const page = await openWorkspacePage({name: 'drop_reply', loadedRevision: 12, mode: 'drop_reply_once'});
-                try {
-                    await page.select('#ux-ss_basic_dns_plan', '2');
-                    await new Promise(r => setTimeout(r, 120));
-                    await page.evaluate(() => window.__pr1ResetLog());
-                    const opened = await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$');
-                    assert.equal(opened, true, 'clicked footer primary apply');
-                    for (let step = 0; step < 6; step++) {
-                        await new Promise(r => setTimeout(r, 120));
-                        const clicked = await clickButton(page, '.ux-dialog', '^(保存并生效|保存并加载主方案|确认保存并加载主方案|确认应用|确认并生效)$');
-                        if (!clicked) break;
-                    }
-                    let autoQueried = true;
-                    try {
-                        await page.waitForFunction(() => window.__pr1.wires.filter(w => w.method === 'change.query').length >= 1,
-                            {timeout: 3000, polling: 80});
-                    } catch (_) { autoQueried = false; }
-                    await new Promise(r => setTimeout(r, 500));
-                    const st = await page.evaluate(() => ({
-                        confirmCount: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
-                        queryIds: window.__pr1.wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId),
-                        lastRequestId: window.__pr1Sim.lastRequestId,
-                        userQueryClicks: window.__pr1.userQueryClicks,
-                        manualButtons: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button'))
-                            .filter(b => !b.disabled && b.getClientRects().length > 0 && /查询原任务|按原任务号查单/.test(b.textContent)).map(b => b.textContent.trim()),
-                        footer: (document.querySelector('.ux-footer') || {}).textContent || '',
-                    }));
-                    assert.equal(st.confirmCount, 1, 'disconnect must never auto re-confirm (change.confirm count 1), state=' + JSON.stringify(st));
-                    assert.equal(st.userQueryClicks, 0, 'user made 0 manual query clicks');
-                    assert.equal(autoQueried, true, 'client must automatically query original task after dropped confirm reply');
-                    assert.ok(st.queryIds.every(id => id === st.lastRequestId), 'all change.query use original requestId');
-                    assert.equal(st.manualButtons.length, 0, 'after auto-query recovery no manual 查询原任务 prompt remains: ' + st.footer);
-                } finally { await page.close(); }
-            },
-        },
-        {
-            id: 'pr1-browser-explicit-save-only-no-reload-and-apply-saved-entry',
-            fn: async () => {
-                const page = await openWorkspacePage({name: 'save_only', loadedRevision: 12, mode: 'immediate'});
-                try {
-                    await page.select('#ux-ss_basic_dns_plan', '2');
-                    await new Promise(r => setTimeout(r, 100));
-                    await page.evaluate(() => window.__pr1ResetLog());
-                    assert.equal(await clickButton(page, '.ux-footer', '^(保存并生效|应用 DNS)$'), true, 'opened DNS review');
-                    await new Promise(r => setTimeout(r, 100));
-                    assert.equal(await clickButton(page, '.ux-dialog', '^仅保存'), true, 'clicked 仅保存 entry');
-                    await page.waitForFunction(() => Array.from(document.querySelectorAll('.ux-dialog button'))
-                        .some(b => !b.disabled && /^确认/.test(b.textContent)), {timeout: 10000});
-                    assert.equal(await clickButton(page, '.ux-dialog', '^确认'), true, 'confirmed explicit save-only');
-                    await page.waitForFunction(() => window.__pr1Sim.savedRev === 13, {timeout: 10000});
-                    await new Promise(r => setTimeout(r, 600));
-
-                    const st = await page.evaluate(() => ({
-                        savedRev: window.__pr1Sim.savedRev, loadedRev: window.__pr1Sim.loadedRev,
-                        reloads: window.__pr1Sim.reloads, loadedPlan: window.__pr1Sim.loadedKv.ss_basic_dns_plan,
-                        confirmCount: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
-                        footer: (document.querySelector('.ux-footer') || {}).textContent || '',
-                        footerButtons: Array.from(document.querySelectorAll('.ux-footer button'))
-                            .filter(b => b.getClientRects().length > 0).map(b => ({text: b.textContent.trim(), disabled: !!b.disabled})),
-                    }));
-                    // Safety freezes (already hold on baseline): save-only writes without reload and never auto-applies.
-                    assert.equal(st.savedRev, 13);
-                    assert.equal(st.loadedRev, 12, 'save-only must not advance loadedRevision');
-                    assert.equal(st.loadedPlan, '1', 'runtime DNS plan still 1 after save-only');
-                    assert.equal(st.reloads, 0, 'save-only triggered 0 reloads');
-                    assert.equal(st.confirmCount, 1, 'exactly one confirm for save-only');
-
-                    // Target UX state after explicit save-only (PR2/PR3 RED now):
-                    assert.ok(st.footer.includes('已保存，尚未应用到运行'),
-                        'explicit save-only footer copy must be 已保存，尚未应用到运行: ' + st.footer);
-                    assert.equal(st.footerButtons.filter(b => !b.disabled && b.text === '应用已保存版本').length, 1,
-                        'footer primary action after explicit save-only must be 应用已保存版本: ' + JSON.stringify(st.footerButtons));
-                    assert.equal(st.footerButtons.filter(b => b.text === '加载已保存 DNS').length, 0,
-                        'legacy 加载已保存 DNS label must be replaced by 应用已保存版本');
-                } finally { await page.close(); }
-            },
-        },
-        {
-            id: 'pr5-browser-apply-saved-after-save-only-pure-apply',
-            fn: async () => {
-                const page = await openWorkspacePage({name: 'save_only_then_pure_apply', loadedRevision: 12, mode: 'async'});
-                try {
-                    await page.select('#ux-ss_basic_dns_plan', '2');
-                    await new Promise(r => setTimeout(r, 120));
-                    assert.equal(await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$'), true);
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^仅保存（不应用到运行）$'), true, 'save-only secondary action in card');
-                    assert.equal(await clickButton(page, '.ux-dialog', '^仅保存（不应用到运行）$'), true);
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认仅保存$'), true, 'save-only confirm card');
-                    assert.equal(await clickButton(page, '.ux-dialog', '^确认仅保存$'), true);
-                    await page.waitForFunction(() => window.__pr1Sim.savedRev === 13, {timeout: 10000, polling: 60});
-                    await new Promise(r => setTimeout(r, 600));
-                    const mid = await page.evaluate(() => ({
-                        loadedRev: window.__pr1Sim.loadedRev, reloads: window.__pr1Sim.reloads,
-                        loadedPlan: window.__pr1Sim.loadedKv.ss_basic_dns_plan,
-                    }));
-                    assert.equal(mid.loadedRev, 12);
-                    assert.equal(mid.reloads, 0);
-                    assert.equal(mid.loadedPlan, '1');
-
-                    await page.evaluate(() => window.__pr1ResetLog());
-                    assert.equal(await clickButton(page, '.ux-dialog', '^应用已保存版本$'), true, 'clicked result modal primary 应用已保存版本');
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认并生效$'), true, 'pure apply confirmation card');
-                    assert.equal(await clickButton(page, '.ux-dialog', '^确认并生效$'), true, 'confirmed pure apply');
-                    await page.waitForFunction(() => window.__pr1Sim.loadedRev === 13 && window.__pr1Sim.applyCommits === 1,
-                        {timeout: 10000, polling: 60});
-                    await new Promise(r => setTimeout(r, 600));
-                    const st = await page.evaluate(() => {
-                        const wires = window.__pr1.wires;
-                        const previews = wires.filter(w => w.method === 'change.preview').map(w => JSON.parse(w.raw).data);
-                        const confirmWires = wires.filter(w => w.method === 'change.confirm');
-                        const queryIds = wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId);
-                        return {
-                            savedRev: window.__pr1Sim.savedRev, loadedRev: window.__pr1Sim.loadedRev,
-                            loadedPlan: window.__pr1Sim.loadedKv.ss_basic_dns_plan,
-                            reloads: window.__pr1Sim.reloads, applyCommits: window.__pr1Sim.applyCommits,
-                            totalConfirmSends: window.__pr1Sim.confirmSends,
-                            confirmCount: confirmWires.length,
-                            confirmRids: confirmWires.map(w => JSON.parse(w.raw).data.requestId),
-                            previews, queryIds,
-                            footerText: (document.querySelector('.ux-footer') || {}).textContent || '',
-                            footerLoadSavedBtns: Array.from(document.querySelectorAll('.ux-footer button'))
-                                .filter(b => b.getClientRects().length > 0 && /应用已保存|加载已保存/.test(b.textContent)).length,
-                        };
-                    });
-                    assert.equal(st.savedRev, 13, 'pure apply after save-only must not bump savedRevision again');
-                    assert.equal(st.loadedRev, 13, 'pure apply advances loadedRevision to saved');
-                    assert.equal(st.loadedPlan, '2');
-                    assert.equal(st.reloads, 1, 'pure apply reloaded once');
-                    assert.equal(st.applyCommits, 1, 'pure apply executed once');
-                    assert.equal(st.totalConfirmSends, 2, 'one confirm for save-only and one for apply-saved');
-                    assert.equal(st.confirmCount, 1, 'apply-saved phase sent change.confirm once');
-                    assert.equal(st.previews.length, 1, 'apply-saved reused preview without re-preview on confirm');
-                    assert.equal(st.previews[0].op, 'apply');
-                    assert.deepEqual(st.previews[0].changes, [], 'apply-saved preview has changes=[] (no value rewrite)');
-                    assert.ok(st.queryIds.length >= 1 && st.queryIds.every(id => id === st.confirmRids[0]),
-                        'all apply-saved queries target the apply requestId: ' + JSON.stringify(st));
-                    assert.equal(st.footerLoadSavedBtns, 0, 'no apply-saved/load-saved button remains after loaded: ' + st.footerText);
-                } finally { await page.close(); }
-            },
-        },
-        {
-            id: 'pr5-browser-double-click-confirm-single-confirm-single-apply',
-            fn: async () => {
-                const page = await openWorkspacePage({name: 'double_click_confirm', loadedRevision: 12, mode: 'async'});
-                try {
-                    await openPreviewConfirmCard(page);
-                    const dbl = await page.evaluate(() => {
-                        const b = Array.from(document.querySelectorAll('.ux-dialog button'))
-                            .find(x => !x.disabled && x.getClientRects().length > 0 && x.textContent.trim() === '确认并生效');
-                        if (!b) return false;
-                        b.click(); b.click();
-                        return true;
-                    });
-                    assert.equal(dbl, true, 'double-clicked confirm button synchronously');
-                    await page.waitForFunction(() => window.__pr1Sim.applyCommits === 1 && window.__pr1Sim.loadedRev === 13,
-                        {timeout: 10000, polling: 60});
-                    await new Promise(r => setTimeout(r, 500));
-                    const st = await page.evaluate(() => {
-                        const cf = window.__pr1.wires.filter(w => w.method === 'change.confirm');
-                        return {
-                            confirmWires: cf.length, confirmSends: window.__pr1Sim.confirmSends,
-                            confirmRids: cf.map(w => JSON.parse(w.raw).data.requestId),
-                            queryIds: window.__pr1.wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId),
-                            applyCommits: window.__pr1Sim.applyCommits, userQueryClicks: window.__pr1.userQueryClicks,
-                        };
-                    });
-                    assert.equal(st.confirmWires, 1, 'double-click sent change.confirm once');
-                    assert.equal(st.confirmSends, 1);
-                    assert.equal(st.applyCommits, 1, 'double-click executed apply once');
-                    assert.equal(st.userQueryClicks, 0);
-                    assert.ok(st.queryIds.every(id => id === st.confirmRids[0]), 'queries all use the single confirm requestId');
-                } finally { await page.close(); }
-            },
-        },
-        {
-            id: 'pr5-browser-preview-conflict-keeps-draft-itemized-diff-zero-writes-before-repreview',
-            fn: async () => {
-                const page = await openWorkspacePage({name: 'conflict_preview_once', loadedRevision: 12, mode: 'conflict_preview_once'});
-                try {
-                    await page.select('#ux-ss_basic_dns_plan', '2');
-                    await new Promise(r => setTimeout(r, 120));
-                    assert.equal(await clickButton(page, '.ux-footer', '^保存并生效$|^应用 DNS$'), true);
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^重新预览$', 10000), true, 'conflict preview offers 重新预览');
-                    await new Promise(r => setTimeout(r, 200));
-                    const st = await page.evaluate(() => {
-                        const dlg = document.querySelector('.ux-dialog');
-                        const clone = dlg ? dlg.cloneNode(true) : null;
-                        if (clone) clone.querySelectorAll('details, [data-fss4-technical-details]').forEach(n => n.remove());
-                        return {
-                            mainText: clone ? clone.textContent : '',
-                            confirmWires: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
-                            previewWires: window.__pr1.wires.filter(w => w.method === 'change.preview').length,
-                            applyCommits: window.__pr1Sim.applyCommits, reloads: window.__pr1Sim.reloads,
-                            savedRev: window.__pr1Sim.savedRev, savedValue: window.__pr1Sim.kv.ss_basic_dns_plan,
-                            footerText: (document.querySelector('.ux-footer') || {}).textContent || '',
-                        };
-                    });
-                    assert.equal(st.confirmWires, 0, 'conflicted preview never reached change.confirm');
-                    assert.equal(st.applyCommits, 0, 'conflict performed 0 business applies');
-                    assert.equal(st.reloads, 0, 'conflict performed 0 reloads');
-                    assert.equal(st.savedValue, '3', 'external newer value preserved, never overwritten');
-                    assert.equal(st.savedRev, 13);
-                    assert.match(st.mainText, /当前草稿|最新值/, 'itemized conflict diff rendered in main card: ' + st.mainText);
-                    assert.ok(st.footerText.includes('1 项待生效'), 'local draft kept after conflict: ' + st.footerText);
-                    for (const tok of fixture.technical.mainForbiddenTokens) {
-                        assert.ok(!st.mainText.includes(tok), 'conflict card main area leaks token ' + tok);
-                    }
-
-                    await page.evaluate(() => { window.__pr1.wires = []; });
-                    assert.equal(await clickButton(page, '.ux-dialog', '^重新预览$'), true, 'clicked 重新预览');
-                    for (let i = 0; i < 100; i++) {
-                        const n = await page.evaluate(() => window.__pr1.wires.filter(w => w.method === 'change.preview').length);
-                        if (n >= 1) break;
-                        await new Promise(r => setTimeout(r, 50));
-                    }
-                    await new Promise(r => setTimeout(r, 500));
-                    const after = await page.evaluate(() => ({
-                        previewCount: window.__pr1.wires.filter(w => w.method === 'change.preview').length,
-                        confirmCount: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
-                        applyCommits: window.__pr1Sim.applyCommits, reloads: window.__pr1Sim.reloads,
-                    }));
-                    assert.ok(after.previewCount >= 1, 'repreview issued a new read-only change.preview');
-                    assert.equal(after.confirmCount, 0, 'repreview must not auto-confirm or write business value');
-                    assert.equal(after.applyCommits, 0);
-                    assert.equal(after.reloads, 0);
-                } finally { await page.close(); }
-            },
-        },
-        {
-            id: 'pr5-browser-permanent-accepted-bounded-polls-no-reconfirm-no-fake-loaded',
-            fn: async () => {
-                const page = await openWorkspacePage({
-                    name: 'permanent_accepted', loadedRevision: 12, mode: 'permanent_accepted',
-                    pollOpts: {pollIntervalMs: 25, maxPolls: 4, maxDurationMs: 4000},
-                });
-                try {
-                    await openPreviewConfirmCard(page);
-                    assert.equal(await clickButton(page, '.ux-dialog', '^确认并生效$'), true, 'clicked confirm once');
-                    await page.waitForFunction(() => window.__pr1.wires.filter(w => w.method === 'change.query').length >= 4,
-                        {timeout: 8000, polling: 25});
-                    const q1 = await page.evaluate(() => window.__pr1.wires.filter(w => w.method === 'change.query').length);
-                    await new Promise(r => setTimeout(r, 600));
-                    const st = await page.evaluate(() => {
-                        const ids = window.__pr1.wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId);
-                        const visibleText = Array.from(document.querySelectorAll('.ux-dialog, .ux-footer')).map(n => n.textContent || '').join(' ');
-                        return {
-                            queries: ids.length, queryIds: ids,
-                            confirmCount: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
-                            loadedRev: window.__pr1Sim.loadedRev, applyCommits: window.__pr1Sim.applyCommits,
-                            fakeLoadedClaim: visibleText.includes('已生效，运行配置已回读') ||
-                                document.querySelectorAll('[data-loaded-verified="1"]').length > 0,
-                            lastRequestId: window.__pr1Sim.lastRequestId,
-                        };
-                    });
-                    assert.equal(q1, 4, 'polled exactly maxPolls before stopping');
-                    assert.equal(st.queries, 4, 'polling stopped after budget exhausted (timer cleaned up, no extra polls)');
-                    assert.equal(st.confirmCount, 1, 'permanent accepted never auto re-confirms');
-                    assert.equal(st.loadedRev, 12, 'loadedRevision never advanced without loaded evidence');
-                    assert.equal(st.applyCommits, 0, 'permanent accepted never committed fake apply');
-                    assert.equal(st.fakeLoadedClaim, false, 'permanent accepted never renders fake loaded success');
-                    assert.ok(st.queryIds.every(id => id === st.lastRequestId), 'all polls use original requestId');
-                } finally { await page.close(); }
-            },
-        },
-    ];
-
-    const summary = await H.runNamedSuite(`fss4_nav_browser.js[${pkgKey}-s${schema}]`, cases, c => c.fn());
-    fs.mkdirSync(evidenceDir, {recursive: true});
-    fs.writeFileSync(path.join(evidenceDir, `pr1-ux-flow-evidence-${pkgKey}-s${schema}.json`), JSON.stringify({
-        package: pkgKey, schema, summary, generatedAt: new Date().toISOString(),
-    }, null, 2));
-    return summary;
-}
-
-module.exports = { makeServer, buildPreviewHtml, resolvePuppeteer, resolveBrowser, setServerCfg, getServerLog, runUxFlowPr1BrowserChecks };
+module.exports = { makeServer, buildPreviewHtml, resolvePuppeteer, resolveBrowser, setServerCfg, getServerLog };

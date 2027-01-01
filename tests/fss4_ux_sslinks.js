@@ -13,7 +13,7 @@ const sha=s=>createHash('sha256').update(s).digest('hex');
 const account=sha(email),binding=sha(account+'\n'+url);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function open({secure=true,channel=false,profiles={},fail='',override={},defer}={}) {
-    const {doc,win,scheduler}=createMiniWindow({hash:'#imports'});
+    const {doc,win,scheduler}=createMiniWindow({hash:'#nodes'});
     const requests=[],writes=[],history=[],reads=[];
     if(secure) Object.assign(win.location,{protocol:'https:',origin:'https://router.test'});
     Object.assign(win,{db_ss:{},db_fss:{fss_data_schema:'2'},PKG_TYPE:'full',
@@ -41,6 +41,7 @@ function open({secure=true,channel=false,profiles={},fail='',override={},defer}=
     u.state.nativeAction=spec=>writes.push(spec);
     u.state.profileTransportSecure=()=>channel;
     u.render();
+    u.state.openImportHub('sslinks');
     function control(label){return Array.from(doc.querySelectorAll('button')).find(b=>b.textContent===label);}
     function click(label){const c=control(label);assert.ok(c&&!c.disabled,label+' missing: '+doc.body.textContent.slice(-160));c.click();}
     function input(k){return doc.getElementById('ux-sslinks_login_'+k);}
@@ -48,14 +49,13 @@ function open({secure=true,channel=false,profiles={},fail='',override={},defer}=
         input('email').value=email;input('password').value=password;
         assert.equal(input('password').getAttribute('type'),'password');
         click('登录 ssLinks');
-        assert.equal(input('password').value,'');
+        assert.doesNotMatch(doc.body.textContent, new RegExp(password));
     }
     async function login(){enter();click('确认登录');await flush();}
     function secrets(){
         assert.doesNotMatch(doc.body.textContent+win.location.hash+JSON.stringify([history,u.items()])+
             writes.map(s=>s.details.textContent).join(''),/SYNTHETIC_|alice@|auth_data|sslinks_login_result/);
     }
-    click('ssLinks');
     return {u,doc,scheduler,requests,writes,reads,control,click,input,enter,login,secrets};
 }
 async function suite(){
@@ -81,7 +81,7 @@ async function suite(){
         assert.equal(requests.length,1);
         if(action==='cancel')click('取消登录');
         if(action==='timeout')scheduler.advance(30001);
-        if(action==='navigate')u.go('nodes');
+        if(action==='navigate')u.go('speed');
         assert.ok(requests[0].options.signal.aborted);
         release();await flush();assert.equal(requests.length,1);assert.equal(writes.length,0);secrets();
     }
@@ -97,16 +97,16 @@ async function suite(){
         assert.deepEqual(JSON.parse(requests[0].options.body),{email,password});
         assert.equal(requests[1].options.headers.Authorization,token);
         assert.ok(!requests[1].options.body);assert.equal(writes.length,0);
-        click('核对订阅档案');assert.equal(writes.length,0);assert.match(doc.body.textContent,/缺少安全写入通道/);
+        click('保存为订阅档案');assert.equal(writes.length,0);assert.match(doc.body.textContent,/需要先建立安全连接/);
         click('切换账号');click('取消');assert.ok(control('退出本次登录'));
         click('切换账号');click('继续切换');assert.ok(control('登录 ssLinks'));secrets();
     }
     {
         const {login,writes,secrets,click,scheduler,control}=open({channel:true});
         await login();assert.equal(writes.length,0);
-        click('核对订阅档案');
+        click('保存为订阅档案');
         assert.equal(writes.length,1);const spec=writes[0];
-        assert.equal(spec.action,'profile');assert.equal(spec.params.op,'add');
+        assert.equal(spec.action,'profile');assert.equal(spec.params.op,'add');assert.equal(spec.confirm,false);
         assert.equal(spec.params.fields.enabled,false);assert.equal(spec.params.fields.url,url);
         assert.equal(spec.params.sslinks.account,account);assert.equal(spec.params.sslinks.binding,binding);
         assert.doesNotMatch(JSON.stringify(spec.params),/SYNTHETIC_TOKEN|SYNTHETIC_PASSWORD|alice@/);
@@ -116,7 +116,7 @@ async function suite(){
         const profile={id:'a1',name:'ssLinks',url,sslinks:{account:same?account:'other',binding}};
         const {login,writes,control,click,secrets}=open({channel:true,profiles:{ss_subprof_ids:'a1',
             ss_subprof_a1:Buffer.from(JSON.stringify(profile)).toString('base64')}});
-        await login();click('核对订阅档案');assert.equal(writes.length,0);
+        await login();click('保存为订阅档案');assert.equal(writes.length,0);
         assert.equal(!!control('查看订阅档案'),same);click('退出本次登录');secrets();
     }
     console.log('PASS #293 HTTPS approval, abort/timeout, login isolation, expiry, account matching and secure profile gate');

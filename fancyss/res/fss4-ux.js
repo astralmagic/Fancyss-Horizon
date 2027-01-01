@@ -164,33 +164,62 @@
                 }
             });
         }
-        function close() {
-            if (!dialog) return;
-            var back = trigger;
-            dialog.parentNode.removeChild(dialog);
-            dialog = trigger = cancelFn = null;
-            doc.body.classList.remove('ux4-open');
-            // ACL and capability reads can finish while a modal is open and replace the opener.
-            if (back && !back.isConnected && back.id) back = target(back.id);
-            if (!back || !back.isConnected || back.disabled || back === doc.body) back = body;
-            back.focus({preventScroll:true});
+        var modalLayers = [];
+        function syncTopModal() {
+            var topLayer = modalLayers.length ? modalLayers[modalLayers.length-1] : null;
+            dialog = topLayer ? topLayer.mask : null;
+            cancelFn = topLayer ? topLayer.cancelFn : null;
+            trigger = topLayer ? topLayer.trigger : null;
         }
-        function cancelAction() { var fn = cancelFn; close(); if (fn) fn(); }
-        function cancel() { return btn('取消',cancelAction,'ghost'); }
-        function modal(title,content,actions,onCancel) {
+        function close() {
+            if (!modalLayers.length) return;
+            var layer = modalLayers.pop(), back = layer.trigger;
+            if (layer.mask.parentNode) layer.mask.parentNode.removeChild(layer.mask);
+            syncTopModal();
+            var afterClose = layer.onAfterClose;
+            layer.onAfterClose = null;
+            if (!modalLayers.length) {
+                doc.body.classList.remove('ux4-open');
+                if (back && !back.isConnected && back.id) back = target(back.id);
+                if (!back || !back.isConnected || back.disabled || back === doc.body) back = body;
+                if (back && back.focus) back.focus({preventScroll:true});
+            } else if (dialog && dialog.querySelector) {
+                var f = dialog.querySelector('button:not([disabled]),input,select,h2');
+                if (f && f.focus) f.focus({preventScroll:true});
+            }
+            if (afterClose) afterClose();
+            drawFooter();
+        }
+        function closeAllModals() {
+            while (modalLayers.length) close();
+        }
+        function cancelAction() { if (!modalLayers.length) return; var fn = modalLayers[modalLayers.length-1].cancelFn; close(); if (fn) fn(); }
+        function cancel(label) { return btn(label || '取消',cancelAction,'ghost'); }
+        function mountLayer(replaceTop, title, content, actions, onCancel, onAfterClose) {
             message.hidden = true;
-            if (!dialog) {
-                trigger = doc.activeElement;
-                dialog = el('div',{class:'ux4 ux4-mask',onclick:function(e){ if (e.target === dialog) cancelAction(); }});
-                doc.body.appendChild(dialog);
+            var mask, layer;
+            if (replaceTop && modalLayers.length) {
+                layer = modalLayers[modalLayers.length-1];
+                mask = layer.mask;
+                layer.cancelFn = onCancel;
+                if (onAfterClose !== undefined) layer.onAfterClose = onAfterClose;
+            } else {
+                var trg = doc.activeElement;
+                mask = el('div',{class:'ux4 ux4-mask',onclick:function(e){ if (e.target === mask && dialog === mask) cancelAction(); }});
+                mask.style.zIndex = String(100000 + modalLayers.length * 20);
+                layer = {mask:mask, cancelFn:onCancel, trigger:trg, onAfterClose:onAfterClose};
+                modalLayers.push(layer);
+                doc.body.appendChild(mask);
                 doc.body.classList.add('ux4-open');
             }
-            cancelFn = onCancel;
+            syncTopModal();
             var titleNode = el('h2',{id:'ux-dialog-title',tabindex:'-1'},title);
-            put(dialog,el('section',{class:'ux-dialog',role:'dialog','aria-modal':'true','aria-labelledby':'ux-dialog-title'},
+            put(mask,el('section',{class:'ux-dialog',role:'dialog','aria-modal':'true','aria-labelledby':'ux-dialog-title'},
                 titleNode,el('div',{class:'ux-dialog-body'},content),el('div',{class:'tools ux-actions'},actions)));
-            titleNode.focus();
+            if (titleNode.focus) titleNode.focus();
         }
+        function modal(title,content,actions,onCancel,onAfterClose) { mountLayer(true,title,content,actions,onCancel,onAfterClose); }
+        function pushModal(title,content,actions,onCancel,onAfterClose) { mountLayer(false,title,content,actions,onCancel,onAfterClose); }
         function keydown(e) {
             if (!dialog) return;
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelAction(); }
@@ -203,27 +232,7 @@
                 if (nodes.length) nodes[e.shiftKey ? nodes.length-1 : 0].focus();
             }
         }
-        function compatHref(route, fieldId) {
-            return win.location.pathname + '?view=classic#' + encodeURIComponent(route) +
-                (fieldId ? '?field=' + encodeURIComponent(fieldId) : '');
-        }
-        // Open classic management in one click when there are no pending drafts or when
-        // already inside a modal; only warn when leaving active page drafts behind.
-        function compat(route, fieldId, label, style) {
-            var href = compatHref(route, fieldId);
-            var cls = 'ux-compat ' + (style || 'sm link');
-            return el('a', {
-                href: href, target: '_blank', rel: 'noopener noreferrer', class: cls,
-                onclick: function (e) {
-                    if (dialog || !session.items().length) return;
-                    if (e && e.preventDefault) e.preventDefault();
-                    modal('打开兼容管理', stack(
-                        note('当前有 ' + session.items().length + ' 项待应用修改，不会带入兼容管理。', 'warn')),
-                        [cancel(), el('a', {href: href, target: '_blank', rel: 'noopener noreferrer', class: 'primary',
-                            onclick: function () { close(); }}, '继续打开')]);
-                }
-            }, (label || '在兼容管理中编辑') + ' ↗');
-        }
+        function compat() { return null; }
         function showValue(item, value) {
             if (item.secret) return value == null || value === '' ? '空' : '已设置（隐藏）';
             if (item.describe) return item.describe(clone(value));
@@ -244,7 +253,7 @@
                     else close();
                 }
                 if (!linked.length) return applyUndo();
-                modal('同时撤回关联项？',stack(note('以下修改依赖这项草稿，将一起撤回。','warn'),
+                modal('同时撤回关联项？',stack(note('以下修改依赖这项未保存更改，将一起撤回。','warn'),
                     linked.map(function(entry){return el('div',{},entry.label);})),
                     [btn('返回',review),btn('一起撤回',applyUndo,'danger')],review);
             }
@@ -284,13 +293,56 @@
             session.clear();
             purge();
             render();
-            toast('已放弃 ' + total + ' 项草稿');
+            toast('已放弃 ' + total + ' 项未保存更改');
         }
         function saveOnlyMenuNode(label, onclick, openMenu) {
             return el('details', {class:'ux-secondary-menu ux-save-only-menu', open:openMenu ? true : null,
                 style:{'margin-top':'4px'}},
                 el('summary', {style:{cursor:'pointer'}}, openMenu ? '次操作（更多选项）' : '更多操作'),
                 el('div', {style:{'margin-top':'4px'}}, btn(label, onclick, 'ghost sm')));
+        }
+        var formStates = Object.create(null);
+        function formState(key, defaultsFn) {
+            var st = formStates[key] || (formStates[key] = {draft:null, defaultsFn:defaultsFn});
+            st.defaultsFn = defaultsFn;
+            return {
+                key:key,
+                get:function() { if (!st.draft) st.draft = clone(st.defaultsFn()); return st.draft; },
+                update:function(fn) { var d = this.get(); fn(d); render(); },
+                touch:function() { renderSaveBarSlots(); },
+                dirty:function() { if (!st.draft) return false; if (equal(st.draft, st.defaultsFn())) { st.draft = null; return false; } return true; },
+                clear:function() { st.draft = null; },
+                discard:function() { st.draft = null; render(); }
+            };
+        }
+        function anyFormDirty() {
+            return Object.keys(formStates).some(function(k){ var st = formStates[k]; return st.draft && !equal(st.draft, st.defaultsFn()); });
+        }
+        function fillSaveBar(node, fs, opts) {
+            opts = opts || {};
+            put(node, []);
+            if (!fs.dirty()) return;
+            var busy = !!(opts.busy && opts.busy());
+            var label = busy ? (opts.busyLabel || '请稍候…') : (typeof opts.saveLabel === 'function' ? opts.saveLabel() : (opts.saveLabel || '保存'));
+            var discardBtn = btn('放弃', function(){ if (opts.onDiscard) opts.onDiscard(); else fs.discard(); }, 'link sm', {disabled:busy});
+            var saveBtn = btn(label, function(){ if (opts.onSave) opts.onSave(); }, 'primary', {disabled: busy || !!(opts.disabled && opts.disabled())});
+            var barNode = el('div', {class:'ux-savebar'}, el('div',{}, el('strong',{}, opts.title || '有未保存的更改')), tools(discardBtn, saveBtn));
+            node.appendChild(barNode);
+        }
+        var saveBarOpts = Object.create(null);
+        function saveBar(fs, opts) {
+            saveBarOpts[fs.key] = opts || {};
+            var node = el('div',{'data-ux-savebar':fs.key});
+            fillSaveBar(node, fs, saveBarOpts[fs.key]);
+            return node;
+        }
+        function renderSaveBarSlots() {
+            if (!mount || !mount.querySelectorAll) return;
+            var nodes = mount.querySelectorAll('[data-ux-savebar]');
+            for (var i = 0; i < nodes.length; i++) {
+                var key = nodes[i].getAttribute('data-ux-savebar'), st = formStates[key];
+                if (st) fillSaveBar(nodes[i], {dirty:function(){return st.draft && !equal(st.draft, st.defaultsFn());}, discard:function(){st.draft=null;render();}}, saveBarOpts[key] || {});
+            }
         }
         function drawFooter() {
             if (!footer) return;
@@ -314,10 +366,16 @@
             var savedOnlyState = !count && !uxDns.busy && !uxDns.pending && !guardActiveNow && (
                 (uv && uv.state === 'saved_only') || uxSessionSavedOnly()
             );
+            if (dialog || (!count && !uxDns.busy && !uxDns.pending && !savedOnlyState && !otherPending)) {
+                footer.hidden = true;
+                put(footer, []);
+                return;
+            }
+            footer.hidden = false;
             var titleText = '', subText = '', primaryBtn = null, extraBtns = [];
             if (count && hasDnsEdit) {
                 titleText = count + ' 项待生效，尚未改变流量';
-                subText = applicableCount > 0 && applicableCount < count ? '本次仅提交 DNS 主方案，其余草稿保留' : (!ev.canWriteDns ? '当前连接未开放直接写入' : '');
+                subText = applicableCount > 0 && applicableCount < count ? '本次仅提交 DNS 主方案，其余未保存更改保留' : (!ev.canWriteDns ? '当前连接未开放直接写入' : '');
                 primaryBtn = btn('保存并生效', function () { u.dnsReview({op:'apply'}); }, 'primary');
                 extraBtns.push(ev.canWriteDns ? saveOnlyMenuNode('仅保存（不应用到运行）', function () { u.dnsReview({op:'save'}); }, false) : null);
                 extraBtns.push(btn('查看变更', review, 'sm link'));
@@ -326,31 +384,35 @@
                 primaryBtn = btn('应用分流', function () { state.previewRetarget(edits[0].key); }, 'primary');
             } else if (allFail) {
                 titleText = count + ' 项待生效，尚未改变流量';
-                subText = '仅保存故障策略，不影响其他草稿';
+                subText = '仅保存故障策略，不影响其他未保存更改';
                 primaryBtn = btn('保存故障策略', function () { state.saveFailoverDirect(); }, 'primary');
             } else if (count) {
-                titleText = count + (applicableCount > 0 ? ' 项待应用' : ' 项草稿');
+                titleText = count + (applicableCount > 0 ? ' 项待应用' : ' 项未保存更改');
                 subText = applicableCount > 0 && applicableCount < count ? '含 ' + applicableCount + ' 项可直接应用' : (applicableCount === 0 ? '尚未应用到路由器' : '');
                 primaryBtn = btn('查看变更', review, 'primary');
             } else if (uxDns.busy) {
                 titleText = uv && uv.state === 'executing' && uv.message ? uv.message : '正在校验';
-                subText = '正在自动核对原任务，无需手动查单';
+                subText = '正在自动查询上次操作结果，无需手动操作';
                 primaryBtn = btn('查看进度', function () { showUxFlowProgressModal(uxDns.flow, uv); }, 'ghost');
             } else if (guardActiveNow) {
                 titleText = (uv && uv.state === 'protected' && uv.message) ? uv.message : '已暂停相关变更，需检查保护范围';
                 primaryBtn = btn('查看保护与恢复入口', function () { openUxProtectionModal(); }, 'primary');
-                if (uxDns.pending) extraBtns.push(btn('人工对账', function () { openUxReconcileModal(uxDns.pending); }, 'sm ghost'));
+                if (uxDns.pending) extraBtns.push(btn('核对恢复', function () { openUxReconcileModal(uxDns.pending); }, 'sm ghost'));
             } else if (uxDns.pending && uv) {
                 titleText = uv.message || '暂时无法确认结果，配置已保留';
-                primaryBtn = btn('查询原任务', function () { state.queryOriginal(); }, 'primary');
-                extraBtns.push(btn('人工对账', function () { openUxReconcileModal(uxDns.pending); }, 'sm ghost'));
+                if (uv.state === 'protected') {
+                    primaryBtn = btn('查看保护与恢复入口', function () { openUxProtectionModal(); }, 'primary');
+                } else {
+                    primaryBtn = btn('查询上次结果', function () { state.queryOriginal(); }, 'primary');
+                    extraBtns.push(btn('核对恢复', function () { openUxReconcileModal(uxDns.pending); }, 'sm ghost'));
+                }
             } else if (savedOnlyState) {
                 titleText = '已保存，尚未应用到运行';
                 primaryBtn = btn('应用已保存版本', function () { u.dnsReview({op:'apply', keys:[]}); }, 'primary');
             } else if (otherPending) {
                 titleText = '结果待核对';
                 subText = '有任务正在核对结果';
-                primaryBtn = btn('查询原任务', function () { state.queryOriginal(); }, 'primary');
+                primaryBtn = btn('查询上次结果', function () { state.queryOriginal(); }, 'primary');
                 if (current !== 'main') extraBtns.push(link('查看记录','main'));
             } else {
                 titleText = '暂无待提交的更改';
@@ -360,7 +422,7 @@
             put(footer,[el('div',{},el('strong',{},titleText),
                 subText ? el('div',{class:'sub'},subText) : null),
                 tools.apply(null, extraBtns.concat([
-                    count ? btn('放弃草稿',discard,'link') : null,
+                    count ? btn('放弃更改',discard,'link') : null,
                     (singleRetarget || allFail) ? btn('查看变更', review, 'sm link') : null,
                     primaryBtn
                 ]).filter(Boolean))]);
@@ -376,7 +438,8 @@
             nodes:'M3 3h18v7H3zM3 14h18v7H3zM7 6v1m0 10v1',
             network:'M9 3h6v5H9zM2 16h6v5H2zM16 16h6v5h-6zM5 16v-4h14v4M12 8v4',
             diag:'M2 12h5l3-9 4 18 3-9h5',
-            maint:'M3 6h4m5 0h9M3 18h9m5 0h4M12 6a2.5 2.5 0 1 0 0 .1M17 18a2.5 2.5 0 1 0 0 .1'
+            maint:'M3 6h4m5 0h9M3 18h9m5 0h4M12 6a2.5 2.5 0 1 0 0 .1M17 18a2.5 2.5 0 1 0 0 .1',
+            system:'M3 6h4m5 0h9M3 18h9m5 0h4M12 6a2.5 2.5 0 1 0 0 .1M17 18a2.5 2.5 0 1 0 0 .1'
         };
         function icon(key) {
             if (!doc.createElementNS) return null;
@@ -385,41 +448,34 @@
             svg.setAttribute('viewBox','0 0 24 24');
             svg.setAttribute('aria-hidden','true');
             svg.setAttribute('class','ux-glyph');
-            path.setAttribute('d',icons[key]);
+            path.setAttribute('d',icons[key] || icons.overview);
             svg.appendChild(path);
             return svg;
         }
-        // Keep all 33 hash routes registered & deep-linkable while converging the visible
-        // secondary bar to 3-5 primary items per group. Contextual sub-pages appear when active.
-        var primaryTabs = {
-            overview: ['home', 'status', 'help'],
-            shunt: ['rules', 'library', 'custom'],
-            nodes: ['nodes', 'profiles', 'imports', 'speed'],
-            network: ['devices', 'acl', 'wan', 'dns', 'dual'],
-            diag: ['diag', 'fail', 'dig', 'logs'],
-            maint: ['main', 'update', 'backup', 'cron', 'core']
-        };
         function visibleSubPages(page) {
-            var allowed = (primaryTabs[page.group] || []).slice();
-            if (page.group === 'overview' && state.nodes && !state.nodes(true).length && allowed.indexOf('welcome') < 0) {
-                allowed.splice(1, 0, 'welcome');
-            }
-            return nav.PAGES.filter(function (p) {
-                return p.group === page.group && (allowed.indexOf(p.hash) >= 0 || p.hash === current);
-            });
+            return nav.PAGES.filter(function (p) { return p.group === page.group; });
         }
         function drawChrome(page) {
             var value = String(saved('ss_basic_enable',''));
-            var status = value==='1' ? '已启用' : value==='0' ? '已停用' : '未读取开关';
-            var pillCls = 'ux-status-pill ' + (value==='1' ? 'on' : value==='0' ? 'off' : '');
-            put(bar,[tools(icon('brand'),el('strong',{class:'ux-brand'},'Fancyss Horizon'),tag(saved('ss_basic_version_local') || '4.0'),tag(lite ? 'Lite' : 'Full')),
-                tools(btn([el('span',{class:'ux-dot','aria-hidden':'true'}),status],power,pillCls,
-                    {'aria-label':'服务状态与启停','aria-pressed':value==='1' ? true : value==='0' ? false : 'mixed'}))]);
+            var protectedNow = !!(uxDns && ((uxDns.probe && uxDns.probe.guardState==='active') || (uxDns.pending && uxDns.pending.protected)));
+            var taskAlert = protectedNow || !!(uxDns && (uxDns.pending || uxDns.blocked));
+            if (!taskAlert && state.taskAttention) { try { taskAlert = !!state.taskAttention(); } catch (ignoreT) {} }
+            var status = protectedNow ? '保护中' : value==='1' ? '运行中' : value==='0' ? '已停用' : '读取中…';
+            var pillCls = 'ux-status-pill ' + (protectedNow ? '' : value==='1' ? 'on' : value==='0' ? 'off' : '');
+            put(bar,[tools(icon('brand'),el('strong',{class:'ux-brand'},'Fancyss Horizon')),
+                tools(btn([el('span',{class:'ux-dot','aria-hidden':'true'}),status],function(){
+                    if (state.openRuntimeModal) state.openRuntimeModal(); else power();
+                },pillCls,{'aria-label':'运行状态与服务控制'}), btn('?',function(){
+                    if (state.openHelpSearch) state.openHelpSearch('');
+                },'ux-help-btn',{'aria-label':'搜索功能与帮助'}),
+                taskAlert && state.openTasksModal ? btn('任务与恢复', function(){ state.openTasksModal(); }, 'ux-task-entry', {'aria-label':'任务与恢复'}) : null)]);
             function tab(text, selected, route) {
                 return btn(text,function(){go(route);},selected ? 'on' : 'plain',{'aria-current':selected ? 'page' : 'false'});
             }
             put(primary,nav.GROUPS.map(function(g){return tab([icon(g.id),g.title],g.id===page.group,nav.PAGE_BY_ID[g.defaultPage].hash);}));
-            put(secondary,visibleSubPages(page).map(function(p){return tab(p.title,p.hash===current,p.hash);}));
+            var subs = visibleSubPages(page);
+            secondary.style.display = subs.length > 1 ? '' : 'none';
+            put(secondary,subs.map(function(p){return tab(p.title,p.hash===current,p.hash);}));
         }
         function drawBanner() {
             if (!banner) return;
@@ -436,45 +492,79 @@
             drawBanner();
             body.setAttribute('data-page',current);
             body.setAttribute('aria-label',page.title);
-            put(body,routes[current] ? routes[current]() : stack(top(page.title,'当前安装缺少页面组件'),compat(current)));
+            put(body,routes[current] ? routes[current]() : stack(top(page.title,''),note('页面组件未加载，请刷新页面。')));
             drawFooter();
             if (fieldId && !dialog && !doc.contains(active)) {
                 var n = target(fieldId);
                 if (n) n.focus({preventScroll:true});
             }
         }
-        function navigate(hash, replace) {
-            var resolved = nav.resolveRoute(hash), next = nav.PAGE_BY_ID[resolved.pageId].hash;
+        function currentPageDirty() {
+            var st = formStates[current];
+            return !!(st && st.draft && !equal(st.draft, st.defaultsFn()));
+        }
+        function handleAutoOpen(p) {
+            var kind = p && p.open;
+            if (!kind) return;
+            delete p.open;
+            if (kind === 'runtime') { if (state.openRuntimeModal) state.openRuntimeModal(); else power(); }
+            else if (kind === 'help') { if (state.openHelpSearch) state.openHelpSearch(p.q || ''); }
+            else if (kind === 'tasks') { var taskId = p.task || ''; delete p.task; if (state.openTasksModal) state.openTasksModal(taskId); }
+            else if (kind === 'import') { if (state.openImportHub) state.openImportHub(p.importTab || 'uri'); }
+            else if (kind === 'defaults') { if (state.openSubDefaults) state.openSubDefaults(); }
+            else if (kind === 'viewPrefs') { if (state.openViewPrefs) state.openViewPrefs(); }
+            else if (kind === 'newNode') { if (state.openNodeEditor) state.openNodeEditor(null); }
+            else if (kind === 'exit') { if (state.openExit) state.openExit(); }
+            else if (kind === 'mode') { if (state.openMode) state.openMode(); }
+        }
+        function navigate(hash, replace, forceLeave) {
+            var resolved = nav.resolveRoute(hash), nextPage = nav.PAGE_BY_ID[resolved.pageId], next = nextPage.hash;
             var was = current, oldY = win.scrollY || 0;
+            if (was && was !== next && !forceLeave && currentPageDirty()) {
+                var currentHash = nav.buildHashForPage(nav.PAGE_BY_HASH[was].id, params);
+                if (win.location.hash !== currentHash && win.history && win.history.replaceState) win.history.replaceState(null, '', currentHash);
+                var targetHash = resolved.fullHash, targetReplace = replace !== false;
+                modal('放弃未保存的更改？',stack(note('本页有未保存的更改，离开后这些更改将丢失。')),
+                    [btn('继续编辑',function(){close();},'ghost'),btn('放弃并离开',function(){
+                        if (formStates[was]) formStates[was].draft = null;
+                        close();
+                        navigate(targetHash, targetReplace, true);
+                    },'primary')]);
+                return;
+            }
             if (was) positions[was] = {y:oldY, id:doc.activeElement && doc.activeElement.id};
-            if (dialog) cancelAction();
+            if (modalLayers.length) closeAllModals();
             message.hidden = true;
             if (was && state.onDiagnosticsLeave) state.onDiagnosticsLeave(was,next);
             if (was && was!==next && state.onNodePageLeave) state.onNodePageLeave(was,next);
             current = next;
-            params = resolved.params || {};
-            if (win.location.hash !== resolved.fullHash) {
-                win.history[replace ? 'replaceState' : 'pushState'](null,'',resolved.fullHash);
-            }
+            params = Object.assign({}, resolved.params || {});
+            var useReplace = replace || !!resolved.legacyFrom;
+            if (win.location.hash !== resolved.fullHash && win.history) win.history[useReplace ? 'replaceState' : 'pushState'](null,'',resolved.fullHash);
             var pos = positions[current];
-            if (!startup) win.scrollTo(0, pos ? pos.y : 0);
+            if (!startup && was !== current) win.scrollTo(0, (pos && !params.focus && !params.field) ? pos.y : 0);
             render();
             var key = params.field || params.focus || params.anchor;
-            if (key) {
+            if (key && !params.open) {
                 var node = target(key);
                 if (node && !node.disabled) focus(node);
-                else if (state.locateField) state.locateField(key,body);
-            } else if (pos && pos.id && target(pos.id)) {
-                target(pos.id).focus({preventScroll:true});
-            } else if (!startup && !dialog) body.focus({preventScroll:true});
-            if (pos && current!==was) win.scrollTo(0,pos.y);
+            }
+            handleAutoOpen(params);
+            if (!dialog) {
+                if (!key && pos && pos.id && target(pos.id)) target(pos.id).focus({preventScroll:true});
+                else if (!startup && !params.open) body.focus({preventScroll:true});
+            }
+            startup = false;
             if (state.observeRoute) state.observeRoute(next);
             if (!startup && state.checkTransport) state.checkTransport(next);
-            startup = false;
         }
         function go(route, p) {
-            var page = nav.PAGE_BY_HASH[route];
-            navigate(page ? nav.buildHashForPage(page.id,p || {}) : route,false);
+            if (nav.PAGE_BY_HASH[route]) {
+                var page = nav.PAGE_BY_HASH[route];
+                navigate(nav.buildHashForPage(page.id, p || {}), false);
+            } else {
+                navigate('#' + route + (nav.serializeParams ? nav.serializeParams(p || {}) : ''), false);
+            }
         }
         function dnsPlanLabel(v) { return v === '1' ? 'ChinaDNS-NG' : v === '2' ? 'SmartDNS' : '待核实'; }
         function dnsCurrentValue() { return String(u.get('ss_basic_dns_plan', u.saved('ss_basic_dns_plan', '1'))); }
@@ -559,7 +649,7 @@
             var T = uxTxnModule();
             if (T && typeof T.userStatusViewModel === 'function') return T.userStatusViewModel(input);
             return {state:'unknown', title:'结果待确认', message:'暂时无法确认结果，配置已保留',
-                primaryAction:{id:'query_original', label:'查询原任务'}, secondaryActions:[{id:'reconcile', label:'人工对账'}],
+                primaryAction:{id:'query_original', label:'查询上次结果'}, secondaryActions:[{id:'reconcile', label:'核对恢复'}],
                 technicalDetails:{}};
         }
         function sessionUserView(s) {
@@ -589,7 +679,7 @@
             }, function() { uxDns.connecting = null; useUxProbe(null); return null; });
             return uxDns.connecting;
         }
-        function resyncAndRepreviewUx(op, keys, openPreview) {
+        function resyncAndRepreviewUx(op, keys, openPreview, targetValue) {
             if (uxDns.busy || uxDns.pending) return Promise.resolve(null);
             uxDns.blocked = false;
             uxDns.lastUserView = null;
@@ -599,7 +689,7 @@
                 return ensureUxDns().then(function() {
                     drawFooter();
                     u.render();
-                    if (openPreview) return startUxPreview(op === 'save' ? 'save' : 'apply', Array.isArray(keys) ? keys : ['ss_basic_dns_plan']);
+                    if (openPreview) return startUxPreview(op === 'save' ? 'save' : 'apply', Array.isArray(keys) ? keys : ['ss_basic_dns_plan'], targetValue);
                     u.toast('已重新核对连接与权限');
                     return null;
                 });
@@ -666,8 +756,8 @@
             var msg = uv && uv.message ? uv.message : (out && out.receipt && out.receipt.state === 'loading' ? '正在加载' : '正在校验');
             var bodyNodes = [
                 el('div', {'data-user-state':'executing', class:'ux-flow-status'}, el('strong', {}, msg)),
-                note('已提交的任务将按原任务号自动查询到终态，无需手动查单。'),
-                note('当前进度不代替运行配置与组件回读证据。', 'warn')
+                note('已提交的任务会自动查询到最终结果，无需手动操作。'),
+                note('正在写入配置并核对设备返回结果，请稍候。', 'warn')
             ];
             if (flow) bodyNodes.push(techDetailsNode(userStatusTechLines(uv)));
             var actions = flow ? [btn('收起窗口', close, 'ghost')] : [btn('关闭', close, 'ghost')];
@@ -679,17 +769,22 @@
             var id = pa && pa.id;
             if (id === 'save_and_apply') return btn('保存并生效', function() { close(); u.dnsReview({op:'apply'}); }, 'primary');
             if (id === 'apply_saved') return btn('应用已保存版本', function() { close(); u.dnsReview({op:'apply', keys:[]}); }, 'primary');
-            if (id === 'query_original') return btn('查询原任务', function() { queryUxOriginalTask(); }, 'primary');
+            if (id === 'query_original') return btn('查询上次结果', function() { queryUxOriginalTask(); }, 'primary');
             if (id === 'repreview') return btn('重新预览', function() {
                 var op = uxDns.flow && uxDns.flow.op === 'save' ? 'save' : 'apply';
                 var keys = uxDns.flow && Array.isArray(uxDns.flow.keys) ? uxDns.flow.keys.slice() : ['ss_basic_dns_plan'];
                 close();
-                resyncAndRepreviewUx(op, keys, true);
+                resyncAndRepreviewUx(op, keys, true, (uxDns.flow && uxDns.flow.target) || uxDns.lastPlanTarget);
             }, 'primary');
             if (id === 'view_protection') return btn('查看保护与恢复入口', function() { openUxProtectionModal(); }, 'primary');
-            if (id === 'reconcile') return btn('人工对账', function() { openUxReconcileModal(uxDns.pending); }, 'primary');
+            if (id === 'reconcile') return btn('核对恢复', function() { openUxReconcileModal(uxDns.pending); }, 'primary');
             if (id === 'view_progress') return btn('查看进度', function() { showUxFlowProgressModal(uxDns.flow, null); }, 'primary');
-            if (id === 'view_diff') return btn(pa.label || '查看差异', function() { close(); review(); }, 'primary');
+            if (id === 'view_diff') return btn(pa.label || '查看差异', function() {
+                close();
+                if (session.items().length) return review();
+                var fromPlan = String(u.saved('ss_basic_dns_plan', '1')), toPlan = String(uxDns.lastPlanTarget || dnsCurrentValue());
+                modal('变更预览', stack(note('以下 DNS 主方案修改为待应用修改：'), box(line('DNS 主方案', dnsPlanLabel(fromPlan) + ' → ' + dnsPlanLabel(toPlan)))), [btn('关闭', close, 'primary')]);
+            }, 'primary');
             if (id === 'view_result') return btn(pa.label || '查看结果', function() { close(); }, 'primary');
             return btn(pa && pa.label ? pa.label : '关闭', function() { close(); }, 'primary');
         }
@@ -699,8 +794,8 @@
             list.forEach(function(a) {
                 if (!a || !a.id) return;
                 if (a.id === 'save_only') out.push(saveOnlyMenuNode(a.label || '仅保存（不应用到运行）', function() { close(); u.dnsReview({op:'save'}); }, true));
-                else if (a.id === 'discard') out.push(btn('放弃草稿', function() { close(); discard(); }, 'ghost'));
-                else if (a.id === 'reconcile') out.push(btn(a.label || '人工对账', function() { openUxReconcileModal(uxDns.pending); }, 'ghost'));
+                else if (a.id === 'discard') out.push(btn('放弃更改', function() { close(); discard(); }, 'ghost'));
+                else if (a.id === 'reconcile') out.push(btn('核对恢复', function() { openUxReconcileModal(uxDns.pending); }, 'ghost'));
                 else if (a.id === 'view_plan') out.push(btn(a.label || '查看方案', function() { close(); go('dns'); }, 'ghost'));
                 else if (a.id === 'view_diff') out.push(btn(a.label || '查看差异', function() { close(); review(); }, 'ghost'));
                 else if (a.id === 'repair') out.push(btn(a.label || '修复', function() { openUxProtectionModal(); }, 'ghost'));
@@ -709,10 +804,10 @@
         }
         function renderConflictDiffs(cv) {
             if (!cv || !Array.isArray(cv.conflictDiffs) || !cv.conflictDiffs.length) return null;
-            return stack(note('版本或内容冲突逐项差异（草稿已保留，未覆盖服务端新值）：', 'warn'),
+            return stack(note('冲突内容对比（已保留你的未保存更改，未覆盖最新值）：', 'warn'),
                 cv.conflictDiffs.map(function(cd) {
                     return box(line(cd.object || cd.label || cd.field || '配置项', cd.reason || '版本已变化'),
-                        el('div', {class:'sub'}, '当前草稿：' + String(cd.observedDraftText !== undefined ? cd.observedDraftText : cd.draftBeforeText || '') +
+                        el('div', {class:'sub'}, '你的未保存值：' + String(cd.observedDraftText !== undefined ? cd.observedDraftText : cd.draftBeforeText || '') +
                             ' · 最新值：' + String(cd.liveText !== undefined ? cd.liveText : '')));
                 }));
         }
@@ -721,10 +816,13 @@
             var uv = cv && cv.userView ? cv.userView : sessionUserView(s);
             var ev = u.evidence() || {};
             var all = session.items();
-            var diffRows = all.map(function(it) {
-                return box(line(it.label || '设置变更', it.describe ? showValue(it, it.base) : String(it.base)),
+            var diffRows = all.filter(function(it) { return it.key === 'ss_basic_dns_plan'; }).map(function(it) {
+                return box(line(it.label || 'DNS 主方案', it.describe ? showValue(it, it.base) : String(it.base)),
                     el('div', {}, '修改为 ', el('strong', {}, it.describe ? showValue(it, it.value) : String(it.value))));
             });
+            if (!diffRows.length && flow.keys.length && String(flow.target) !== String(u.saved('ss_basic_dns_plan', '1'))) {
+                diffRows.push(box(line('DNS 主方案', dnsPlanLabel(String(u.saved('ss_basic_dns_plan', '1')))), el('div', {}, '修改为 ', el('strong', {}, dnsPlanLabel(String(flow.target))))));
+            }
             var pc = pv.plan && Array.isArray(pv.plan.changes) ? pv.plan.changes : [];
             var bodyNodes = [];
             bodyNodes.push(el('div', {'data-user-state':uv ? uv.state : 'editing', class:'ux-flow-status'}, el('strong', {}, uv && uv.message ? uv.message : (all.length + ' 项待生效，尚未改变流量'))));
@@ -734,7 +832,7 @@
             var effects = cv && Array.isArray(cv.effectLabels) && cv.effectLabels.length ? cv.effectLabels.join('、') : (flow.op === 'save' ? '不应用到运行（不重载服务）' : 'DNS 重载、UDP/TCP 连通验证、实际查询验证');
             bodyNodes.push(line('预计动作', flow.op === 'save' ? '仅写入主方案设置，不应用到运行' : effects));
             bodyNodes.push(note(cv && cv.untouchedText ? cv.untouchedText : '保持不变：其他业务配置、兜底、节点与规则均不写入'));
-            if (all.some(function(it) { return it.key !== 'ss_basic_dns_plan'; })) bodyNodes.push(note('其余本地草稿不在本次写集内，保持未提交状态。'));
+            if (all.some(function(it) { return it.key !== 'ss_basic_dns_plan'; })) bodyNodes.push(note('其余未保存更改不在本次提交范围内，将继续保留。'));
             if (flow.op === 'save') bodyNodes.push(note('只保存主方案，不重载服务；保存后需明确选择“应用已保存版本”才会应用到运行。', 'warn'));
             var riskReq = Boolean((cv && cv.requiresFullRestartConfirm) || (uv && uv.riskConfirmation && uv.riskConfirmation.required));
             if (riskReq) bodyNodes.push(note('风险确认：' + ((uv && uv.riskConfirmation && uv.riskConfirmation.impact) || '当前代理连接会短暂中断'), 'warn'));
@@ -745,10 +843,10 @@
                 actions.push(btn('应用已保存版本', function() { startUxPreview('apply', []); }, 'ghost'));
             }
             if (flow.op === 'save') {
-                if (ev.canWriteDns) actions.push(btn('返回保存并生效', function() { startUxPreview('apply', ['ss_basic_dns_plan']); }, 'ghost'));
+                if (ev.canWriteDns) actions.push(btn('返回保存并生效', function() { startUxPreview('apply', ['ss_basic_dns_plan'], flow.target); }, 'ghost'));
                 actions.push(btn('确认仅保存', function() { confirmUxFlow(flow); }, 'primary'));
             } else {
-                if (ev.canWriteDns) actions.push(saveOnlyMenuNode('仅保存（不应用到运行）', function() { startUxPreview('save', ['ss_basic_dns_plan']); }, true));
+                if (ev.canWriteDns) actions.push(saveOnlyMenuNode('仅保存（不应用到运行）', function() { startUxPreview('save', ['ss_basic_dns_plan'], flow.target); }, true));
                 actions.push(btn('确认并生效', function() { confirmUxFlow(flow); }, 'primary', {disabled: !ev.canLoadDns}));
             }
             var techExtra = [];
@@ -762,10 +860,11 @@
             bodyNodes.push(techDetailsNode(userStatusTechLines(uv, techExtra)));
             renderFlowModal(flow, flow.op === 'save' ? '仅保存主方案' : '保存并生效', bodyNodes, actions, function() { cancelUxFlow(flow); });
         }
-        function startUxPreview(op, keys) {
+        function startUxPreview(op, keys, targetValue) {
             var flow = {token:++uxFlowToken, op:op === 'save' ? 'save' : 'apply', keys:Array.isArray(keys) ? keys.slice() : ['ss_basic_dns_plan'], closed:false, submitting:false, running:false};
             uxDns.flow = flow;
-            flow.target = dnsCurrentValue();
+            flow.target = targetValue !== undefined && targetValue !== null ? String(targetValue) : dnsCurrentValue();
+            uxDns.lastPlanTarget = flow.target;
             renderFlowModal(flow, flow.op === 'save' ? '仅保存主方案' : '保存并生效',
                 [el('div', {class:'ux-flow-status'}, el('strong', {}, '正在校验方案')), note('正在生成服务端预览…')],
                 [u.cancel()], function() { cancelUxFlow(flow); });
@@ -820,7 +919,7 @@
             bodyNodes.push(renderConflictDiffs(res.confirmView || (uxDns.session && uxDns.session.getConfirmViewModel(op)) || null));
             var actions = [btn('关闭', close, 'ghost')];
             if (res.code === 'CONFLICT' || uv.state === 'conflict' || (uv.primaryAction && uv.primaryAction.id === 'repreview' && u.evidence().canWriteDns)) {
-                actions.unshift(btn('重新预览', function() { startUxPreview(op, flow.keys); }, 'primary'));
+                actions.unshift(btn('重新预览', function() { resyncAndRepreviewUx(op, flow.keys, true, flow.target); }, 'primary'));
             }
             bodyNodes.push(techDetailsNode(userStatusTechLines(uv)));
             renderFlowModal(flow, '变更预览', bodyNodes, actions, function() { cancelUxFlow(flow); });
@@ -854,17 +953,17 @@
                 return verifyUxSettled(task, r).then(function(verified) {
                     if (verified) {
                         var value = String(uxDns.session.getSavedKv()['ss_basic_dns_plan'] || task.target);
-                        var newer = u.get('ss_basic_dns_plan', u.saved('ss_basic_dns_plan', '1'));
+                        var newer = session.get('ss_basic_dns_plan', null);
                         u.db()['ss_basic_dns_plan'] = value;
                         session.revert('ss_basic_dns_plan');
-                        if (String(newer) !== value) {
+                        if (newer !== null && String(newer) !== value) {
                             session.set('ss_basic_dns_plan', String(newer), {base:value, label:'DNS 主方案', page:'dns', describe:dnsPlanLabel, scope:'dns.plan'});
                         }
                         if (uxDns.session.revert) uxDns.session.revert('ss_basic_dns_plan');
                         var uv = (r.view && r.view.userView) || uxUserStatus({receipt:r.receipt});
                         uxDns.lastUserView = uv;
                         uxDns.blocked = false;
-                        recordUxHistory(task, r.receipt.state === 'loaded' ? '已生效，运行配置已回读' : '已保存，尚未应用到运行');
+                        recordUxHistory(task, r.receipt.state === 'loaded' ? '已生效，运行配置已核对' : '已保存，尚未应用到运行');
                         return uv;
                     }
                     return markUxUnknown(task, r, '设备状态已变化，结果待核对');
@@ -891,7 +990,7 @@
                         return Promise.resolve(uvk);
                     }
                 }
-                return Promise.resolve(markUxUnknown(task, r, '原任务状态仍未知'));
+                return Promise.resolve(markUxUnknown(task, r, '上次操作结果仍未知'));
             }
             // Non-query results from runTransaction.
             if (r && r.kind === 'fault' && !r.receipt) {
@@ -932,8 +1031,8 @@
             uv = uv || uxDns.lastUserView || sessionUserView(uxDns.session);
             var bodyNodes = [el('div', {'data-user-state':uv ? uv.state : '', 'data-loaded-verified':(r && r.loadedVerified) ? '1' : '0', class:'ux-flow-status'}, el('strong', {}, uv && uv.title ? uv.title + ' · ' + uv.message : (uv ? uv.message : '结果待确认')))];
             if (r && r.conflictDiffs && r.conflictDiffs.length) bodyNodes.push(renderConflictDiffs(r.confirmView || (uxDns.session && uxDns.session.getConfirmViewModel(flow ? flow.op : null))));
-            if (uv && uv.state === 'unknown') bodyNodes.push(note('草稿已保留，不会自动重复提交；可继续查询原任务或选择人工对账。', 'warn'));
-            if (uv && uv.state === 'success') bodyNodes.push(note('保存与加载已完成，运行配置与组件验证均已回读。'));
+            if (uv && uv.state === 'unknown') bodyNodes.push(note('未保存的更改已保留，不会自动重复提交；可继续查询上次结果。', 'warn'));
+            if (uv && uv.state === 'success') bodyNodes.push(note('保存与加载已完成，运行配置已核对。'));
             if (uv && uv.state === 'saved_only') bodyNodes.push(note('主方案已写入保存设置，尚未应用到当前运行。'));
             var primary = actionButtonForUv(uv, true);
             var actions = secondaryButtonsForUv(uv);
@@ -1051,7 +1150,7 @@
             var task = uxDns.pending;
             uxDns.busy = true;
             drawFooter();
-            if (!dialog) modal('查询原任务', stack(note('正在查询原任务…')), [btn('关闭', close, 'ghost')]);
+            if (!dialog) modal('查询上次结果', stack(note('正在查询上次结果…')), [btn('关闭', close, 'ghost')]);
             if (task.restoredFromStorage) {
                 return ensureUxDns().then(function() {
                     if (uxDns.bridge && typeof uxDns.bridge.queryViaHttp === 'function') {
@@ -1098,13 +1197,13 @@
         function openUxProtectionModal() {
             var bodyNodes = [
                 note('已暂停相关变更，需检查保护范围。', 'warn'),
-                note('保护状态下不会自动写入或自动重试。请先核对保护范围与原任务结果。')
+                note('保护状态下不会自动写入或自动重试。请先核对保护范围与上次操作结果。')
             ];
-            if (uxDns.pending) bodyNodes.push(btn('查询原任务', function() { close(); state.queryOriginal(); }, 'sm ghost'));
+            if (uxDns.pending) bodyNodes.push(btn('查询上次结果', function() { close(); state.queryOriginal(); }, 'sm ghost'));
             bodyNodes.push(techDetailsNode(['guardState=' + ((uxDns.probe && uxDns.probe.guardState) || 'unknown')]));
             modal('保护与恢复', stack(bodyNodes), [
                 u.cancel(),
-                btn('人工对账', function() { openUxReconcileModal(uxDns.pending); }, 'ghost'),
+                btn('核对恢复', function() { openUxReconcileModal(uxDns.pending); }, 'ghost'),
                 btn('关闭', close, 'primary')
             ]);
         }
@@ -1138,7 +1237,7 @@
             uxDns.reconciling = true;
             uxDns.busy = true;
             drawFooter();
-            modal('人工对账', stack(note('正在先查询原任务并核对保护状态，不会重新提交配置…')), [btn('关闭', close, 'ghost')]);
+            modal('核对恢复', stack(note('正在先查询上次结果并核对保护状态，不会重新提交配置…')), [btn('关闭', close, 'ghost')]);
 
             var lastQuery = null;
             return ensureUxDns().then(function(ctx) {
@@ -1183,13 +1282,13 @@
                     if (!bridge || typeof bridge.reconcileGuard !== 'function') {
                         var pv0 = uxUserStatus({fault:{code:'GUARD_ACTIVE', path:'guard', retry:'reconcile', writes:null, requestId:origId}});
                         uxDns.lastUserView = pv0;
-                        finishReconcileStateModal(pv0, '当前通道不支持 change.reconcile，保护与任务已保留。');
+                        finishReconcileStateModal(pv0, '当前通道不支持恢复核对，保护与任务已保留。');
                         return {ok:false, code:'RECONCILE_UNAVAILABLE'};
                     }
                     uxDns.reconciling = true;
                     uxDns.busy = true;
                     drawFooter();
-                    modal('人工对账', stack(note('原任务核对完成，正在提交 change.reconcile 核对并解除保护…')), [btn('关闭', close, 'ghost')]);
+                    modal('核对恢复', stack(note('上次结果查询完成，正在向设备提交核对请求并解除保护…')), [btn('关闭', close, 'ghost')]);
                     var recId = makeUxReconcileRequestId();
                     var stillPend = reconcileTaskStillPending(origTask);
                     var mustCoverId = stillPend ? origTask.id :
@@ -1209,11 +1308,11 @@
                                 else keepUxTaskUnknown(uxDns.pending);
                             }
                             uxDns.lastUserView = puvFail;
-                            finishReconcileStateModal(puvFail, '人工对账未完整成功，保护与原任务状态保持不变。');
+                            finishReconcileStateModal(puvFail, '核对恢复未完整成功，保护与任务保护状态保持不变。');
                             return {ok:false, code:(rr && rr.code) || 'RECONCILE_INCOMPLETE'};
                         }
                         // Server change.reconcile succeeded; clear only the task(s) proven reconciled, never others blindly.
-                        if (stillPend) recordUxHistory(origTask, '人工对账已核对并解除保护');
+                        if (stillPend) recordUxHistory(origTask, '核对恢复已核对并解除保护');
                         else if (!uxDns.pending) rememberUxTask(null);
                         if (s && typeof s.reconcile === 'function') s.reconcile({confirmed:true});
                         if (uxDns.probe) uxDns.probe.guardState = 'unchanged';
@@ -1234,7 +1333,7 @@
                         var puvErr = stillPend && uxDns.lastUserView ? uxDns.lastUserView : uxUserStatus({fault:{code:'GUARD_ACTIVE', path:'guard', retry:'reconcile', writes:null, requestId:origId}});
                         if (stillPend && uxDns.pending && uxDns.pending.protected) keepUxTaskProtected(uxDns.pending, puvErr);
                         uxDns.lastUserView = puvErr;
-                        finishReconcileStateModal(puvErr, '对账回执不可用，保护与原任务保持不变。');
+                        finishReconcileStateModal(puvErr, '恢复核对未完成，保护与任务状态保持不变。');
                         return {ok:false, code:'TRANSPORT_UNAVAILABLE'};
                     });
                 }
@@ -1243,10 +1342,10 @@
                     // Original task query did not reach a trusted terminal state: keep pending id, storage and unknown lock.
                     keepUxTaskUnknown(uxDns.pending);
                     uxDns.lastUserView = uxUserStatus({fault:{code:'RECONCILE_REQUIRED', path:'query', retry:'query', writes:null, requestId:origTask.id}});
-                    finishReconcileStateModal(uxDns.lastUserView, '暂时无法确认原任务结果，已保留原任务、草稿与锁定状态。');
+                    finishReconcileStateModal(uxDns.lastUserView, '暂时无法确认上次操作结果，已保留未保存的更改与保护状态。');
                     return {ok:false, code:'ORIGINAL_TASK_UNRESOLVED', draftKept:true};
                 }
-                finishReconcileStateModal(info.uv || null, info.uv && info.uv.message ? info.uv.message : '已核对原任务终态。');
+                finishReconcileStateModal(info.uv || null, info.uv && info.uv.message ? info.uv.message : '已确认上次操作结果。');
                 return {ok:true, reconciled:false};
             }, function() {
                 uxDns.reconciling = false;
@@ -1254,7 +1353,7 @@
                 var puv = uxDns.pending ? (uxDns.lastUserView || uxUserStatus({fault:{code:'RECONCILE_REQUIRED', path:'query', retry:'query', writes:null, requestId:origId}})) :
                     uxUserStatus({fault:{code:'TRANSPORT_UNAVAILABLE', path:'transport', retry:'query', writes:null, requestId:null}});
                 uxDns.lastUserView = puv;
-                finishReconcileStateModal(puv, '通道不可用，未能完成对账；原任务、保护状态与存储记录均已保留。');
+                finishReconcileStateModal(puv, '通道不可用，未能完成恢复核对；任务与保护状态均已保留。');
                 return {ok:false, code:'TRANSPORT_UNAVAILABLE'};
             });
         }
@@ -1262,14 +1361,14 @@
             var t = task || uxDns.pending || null;
             var rid = (t && t.id) || (uxDns.session && uxDns.session.getRequestId && uxDns.session.getRequestId()) || null;
             var bodyNodes = [
-                note('人工对账会先查询原任务：只有拿到可信终态或 change.reconcile 完整成功才会清理任务记录。', 'warn'),
-                note('查询失败、断线或保护未解除时，将保留原任务号、草稿与保护状态，不会自动重新提交。')
+                note('核对上次操作会先查询设备端结果，确认完成后才会清除任务记录。', 'warn'),
+                note('查询失败、断线或保护未解除时，会保留未保存的更改，不会自动重新提交。')
             ];
             var tech = [];
             if (rid) tech.push('requestId=' + rid);
             tech.push('guardState=' + String((uxDns.probe && uxDns.probe.guardState) || 'unknown'));
             bodyNodes.push(techDetailsNode(tech));
-            modal('人工对账', stack(bodyNodes), [u.cancel(), btn('确认人工对账', function() { runUxManualReconcile(task); }, 'primary')]);
+            modal('核对恢复', stack(bodyNodes), [u.cancel(), btn('确认核对恢复', function() { runUxManualReconcile(task); }, 'primary')]);
         }
         function showUxDnsReadonlyModal(ev) {
             ev = ev || u.evidence() || {};
@@ -1277,10 +1376,10 @@
             var nodes = [
                 line('主方案', dirty ? dnsPlanLabel(stored) + ' → ' + dnsPlanLabel(v) : dnsPlanLabel(stored)),
                 line('当前运行方案', ev.dnsPlan ? dnsPlanLabel(ev.dnsPlan) : '运行状态待核实'),
-                note(uxDns.pending ? '有未核实的任务，请先查询原任务或核对保护状态。' : '当前连接未开放直接写入。', 'warn')
+                note(uxDns.pending ? '有未核实的任务，请先查询上次结果或核对保护状态。' : '当前连接未开放直接写入。', 'warn')
             ];
             var actions = [u.cancel()];
-            if (uxDns.pending) actions.push(btn('查询原任务', function() { close(); state.queryOriginal(); }, 'primary'));
+            if (uxDns.pending) actions.push(btn('查询上次结果', function() { close(); state.queryOriginal(); }, 'primary'));
             if (!uxDns.pending && dnsEnabledFlag() && !uxDns.busy && (!uxDns.probe || uxDns.probe.guardState !== 'active')) {
                 actions.push(btn('重新核对', function() {
                     close();
@@ -1346,7 +1445,7 @@
                 var mine = [];
                 if (uxDns.pending) {
                     mine.push({id:uxDns.pending.id, title:'DNS 主方案', at:uxDns.pending.at,
-                        result:uxDns.busy ? '正在核对' : (uxDns.pending.protected ? '配置已保护，请核对并恢复' : '结果未知，请查询原任务'), pending:true});
+                        result:uxDns.busy ? '正在核对' : (uxDns.pending.protected ? '配置已保护，请核对并恢复' : '结果未知，请查询上次结果'), pending:true});
                 }
                 mine = mine.concat(uxDns.history);
                 var ids = {};
@@ -1405,7 +1504,8 @@
             u.dnsReview = function(opts) {
                 opts = opts || {};
                 var ev = u.evidence() || {};
-                var v = dnsCurrentValue(), stored = String(u.saved('ss_basic_dns_plan', '1')), dirty = v !== String(stored);
+                var hasTv = opts.targetValue !== undefined && opts.targetValue !== null;
+                var v = hasTv ? String(opts.targetValue) : dnsCurrentValue(), stored = String(u.saved('ss_basic_dns_plan', '1')), dirty = v !== String(stored);
                 if (uxDns.busy) { showUxFlowProgressModal(uxDns.flow, null); return; }
                 if (uxDns.pending) {
                     var puv = uxDns.lastUserView || uxUserStatus({fault:{code:'RECONCILE_REQUIRED', path:'query', retry:'query', writes:null, requestId:uxDns.pending.id}});
@@ -1413,10 +1513,10 @@
                     return;
                 }
                 if (!ev.canWriteDns) { showUxDnsReadonlyModal(ev); return; }
-                if (opts.keys && opts.keys.length === 0) return startUxPreview('apply', []);
-                if (opts.op === 'save') return startUxPreview('save', ['ss_basic_dns_plan']);
+                if (opts.keys && opts.keys.length === 0) return startUxPreview('apply', [], v);
+                if (opts.op === 'save') return startUxPreview('save', ['ss_basic_dns_plan'], v);
                 if (!dirty) { showUxDnsOverview(ev, v, stored); return; }
-                return startUxPreview('apply', ['ss_basic_dns_plan']);
+                return startUxPreview('apply', ['ss_basic_dns_plan'], hasTv ? v : undefined);
             };
         }
         var uxFlowToken = 0;
@@ -1425,13 +1525,16 @@
             pref:pref, setPref:setPref, hasPrefs:hasPrefs, clearPrefs:clearPrefs,
             revert:revert, items:session.items, review:review, el:el, btn:btn, top:top, row:row, grid:grid, stack:stack,
             tools:tools, box:box, tag:tag, field:field, line:line, note:note, link:link, select:select, toggle:toggle,
-            input:input, modal:modal, close:close, cancel:cancel, toast:toast, focus:focus, compat:compat, compatHref:compatHref,
+            input:input,modal:modal,pushModal:pushModal,closeAllModals:closeAllModals,close:close,cancel:cancel,toast:toast,focus:focus,compat:compat,modalDepth:function(){ return modalLayers.length; },formState:formState,saveBar:saveBar,
             go:go, params:function(){return params;}, route:function(){return current;}, render:render,
-            page:function(k,fn){ if (routes[k]) throw new Error('Duplicate page '+k); routes[k]=fn; },
+            page:function(k,fn){ if (!nav.PAGE_BY_HASH[k]) throw new Error('Non-canonical page registration '+k); if (routes[k]) throw new Error('Duplicate page '+k); routes[k]=fn; },
             evidence:function(){return {savedRevision:null,loadedRevision:null,dnsPlan:null,canWriteDns:false};}
         };
         plugins.forEach(function(fn){fn(u);});
         installUxUnifiedFlow();
+        u.dnsApplyDraft = function(planValue) {
+            return u.dnsReview({op:'apply', targetValue:String(planValue)});
+        };
         bar = el('div',{class:'ux-bar row'});
         primary = el('nav',{class:'ux-nav','aria-label':'一级导航'});
         secondary = el('nav',{class:'ux-subnav','aria-label':'二级导航'});
@@ -1443,7 +1546,7 @@
         doc.addEventListener('keydown',keydown,true);
         win.addEventListener('hashchange',function(){navigate(win.location.hash,true);});
         win.addEventListener('beforeunload',function(e){
-            if (session.items().length) { e.preventDefault(); e.returnValue=''; }
+            if (session.items().length || anyFormDirty()) { e.preventDefault(); e.returnValue=''; }
         });
         var initial=win.location.hash || (/[?&](?:tab|page)=/.test(win.location.search) ? win.location.search.slice(1) : '');
         navigate(initial || (pref('ss_basic_tablet','0')==='1' ? '#nodes' : '#home'),true);
@@ -1451,7 +1554,7 @@
         if (state.startReceipts) state.startReceipts();
         return u;
     }
-    function enabled(win) { return !/(?:^|[?&])view=classic(?:&|$)/.test(win.location.search); }
+    function enabled() { return true; }
     function readSnapshot(win, onOk, onFail) {
         var results = {}, left = 3, failed = false;
         function finish(key, val) {
@@ -1494,8 +1597,8 @@
         root.className='ux4 ux-panel';
         root.id='fss4-workspace';
         // Do not initialize or bind the old editors. The compatibility link loads a separate document.
-        host.parentNode.insertBefore(root,host);
         host.parentNode.removeChild(host);
+        doc.body.appendChild(root);
         doc.body.classList.add('ux4-host');
         function retry() {
             root.textContent='配置读取失败，未套用默认值。';

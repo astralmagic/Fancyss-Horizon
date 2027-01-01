@@ -447,15 +447,21 @@ function runRealFss4NavChecks() {
 	vm.runInContext(bootSrc, ctx, {filename: 'fss4-backup-page-script.js'});
 
 	f.ctrl.start();
-	assert.equal(f.ctrl.getDiagnostics().activePageId, 'backup-restore');
+	assert.equal(f.ctrl.getDiagnostics().activePageId, 'system-maintenance');
 	f.win.Fss4BackupPage.init({});
 	f.win.fss4_backup_ui_sync_from_dbus();
-	assert.equal(f.win.Fss4BackupPage.isNavHosted(), true);
+	f.win.Fss4BackupPage.show('#backup');
 
-	const bkPage = f.doc.getElementById('fss4-page-backup-restore');
-	assert.equal(findAll(bkPage, el => el.id === 'fss4-backup-main').length, 1, '#fss4-backup-main mounted inside #fss4-page-backup-restore');
-	assert.equal(bkPage.textContent.includes(DOM_SECRET_PW), false);
-	assert.equal(bkPage.textContent.includes(DOM_SECRET_URL), false);
+	const backupRoute = NavMod.resolveRoute('#backup?return=main');
+	assert.equal(backupRoute.pageId, 'system-maintenance');
+	assert.equal(backupRoute.canonicalHash, '#system');
+	assert.equal(backupRoute.params.tab, 'backup');
+
+	const bkHost = f.doc.getElementById('fss4-backup-main');
+	assert.ok(bkHost, '#fss4-backup-main exists');
+	assert.equal(findAll(f.doc.getElementById('fss4-backup-root'), el => el.id === 'fss4-backup-main').length, 1, '#fss4-backup-main inside #fss4-backup-root');
+	assert.equal(bkHost.textContent.includes(DOM_SECRET_PW), false);
+	assert.equal(bkHost.textContent.includes(DOM_SECRET_URL), false);
 
 	/* Verify real Fss4Nav navigation from #backup to #main, #nodes, #profiles, #update with valid allowedKeys */
 	const recorded = [];
@@ -466,22 +472,23 @@ function runRealFss4NavChecks() {
 		return origNavHash ? origNavHash.apply(this, arguments) : f.ctrl.navigateHash(fullHash);
 	};
 
-	const bkHost = f.doc.getElementById('fss4-backup-main');
-	for (const [act, expectedPage] of [
-		['nav-main', 'txn-records'],
-		['nav-nodes', 'node-library'],
-		['nav-profiles', 'sub-profiles'],
-		['nav-update', 'versions-rules'],
-		['danger-nav-nodes', 'node-library'],
-		['danger-nav-profiles', 'sub-profiles']
+	for (const [act, expectedPage, expectedCanonicalHash, expectedSourceKept] of [
+		['nav-main', 'plan-overview', '#home', false],
+		['nav-nodes', 'node-library', '#nodes', true],
+		['nav-profiles', 'subscriptions', '#subscriptions', false],
+		['nav-update', 'system-maintenance', '#system', false],
+		['danger-nav-nodes', 'node-library', '#nodes', true],
+		['danger-nav-profiles', 'subscriptions', '#subscriptions', false]
 	]) {
 		const btn = findAll(bkHost, el => el.getAttribute && el.getAttribute('data-fss4-bk-action') === act)[0];
 		assert.ok(btn, 'missing nav button: ' + act);
 		btn.click();
 		const last = recorded[recorded.length - 1];
 		assert.equal(last.pageId, expectedPage, 'nav button ' + act + ' must route to ' + expectedPage);
-		assert.equal(last.params.source, 'backup');
+		assert.equal(NavMod.resolveRoute(last.fullHash).canonicalHash, expectedCanonicalHash);
+		if (expectedSourceKept) assert.equal(last.params.source, 'backup');
 	}
+	assert.equal(recorded.length, 6);
 
 	/* Zero DBus/XHR writes! */
 	assert.equal(f.net.writeCalls().length, 0, 'zero write XHR calls');

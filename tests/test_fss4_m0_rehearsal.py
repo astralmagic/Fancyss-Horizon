@@ -62,9 +62,16 @@ class Rehearsal(unittest.TestCase):
         rows = json.loads(re.search(r'var PAGE_ROWS = (\[.*?\n\]);', js, re.S).group(1))
         table = [line.strip('|').split('|') for line in PAGES.read_text().splitlines()
                  if line.startswith('| #')]
-        self.assertEqual(len(table), 33)
-        self.assertEqual([row[0].strip() for row in table],
-                         [f'#{key} {title} (#{issue})' for _, _, key, title, issue, *_ in rows])
+        self.assertEqual(len(rows), 13)
+        self.assertEqual(len(table), 33, 'historical M0 table preserved as legacy mapping baseline')
+        hashes = [row[2] for row in rows]
+        self.assertEqual(len(set(hashes)), 13)
+        legacy_map_keys = set(re.findall(r'^\t([a-z]+): \{ to:', js, re.M))
+        for row in table:
+            cells = row[0].strip()
+            legacy_hash = cells.split()[0].lstrip('#')
+            self.assertTrue(legacy_hash in hashes or legacy_hash in legacy_map_keys,
+                            f'legacy M0 route {legacy_hash} unmapped in canonical routes')
         for row in table:
             self.assertEqual(len(row), 7)
             self.assertTrue(all(field.strip() for field in row))

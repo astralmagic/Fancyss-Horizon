@@ -35,7 +35,7 @@ function open(node=base,opts={}) {
     u.state.nativeAction=spec=>calls.push(spec);
     u.state.references=id=>id==='2'?['当前节点']:opts.refs||[];
     u.render();
-    function control(label) {return Array.from(doc.querySelectorAll('button')).find(b=>b.textContent===label);}
+    function control(label) {return Array.from(doc.querySelectorAll('button')).find(b=>b.textContent===label || b.getAttribute('aria-label')===label);}
     function click(label) {
         const b=control(label);
         assert.ok(b&&!b.disabled,'missing '+label+' in '+doc.body.textContent.slice(-230));
@@ -61,8 +61,8 @@ const docs=[
 ];
 for (const [record,k,value] of docs) {
     const {doc,calls,copies,qrs,view,click,privateState}=open(record);
-    click('隐藏名称');click('隐藏地址');view();
-    click('二维码与分享');
+    click('隐藏服务器地址');view();
+    click('分享');
     assert.equal(qrs.length,0);
     assert.doesNotMatch(doc.body.textContent,/secret-|32670453|:\/\//);
     click('显示二维码与链接');
@@ -84,7 +84,7 @@ for (const [record,k,value] of docs) {
 }
 {
     const {view,click,qrs,fss,copies}=open();
-    click('隐藏地址');view();click('二维码与分享');
+    click('隐藏服务器地址');view();click('分享');
     fss.fss_node_8=encode('8',{...base,_identity:'changed'});
     click('显示二维码与链接');
     assert.equal(qrs.length+copies.length,0);
@@ -93,9 +93,10 @@ for (const [record,k,value] of docs) {
     const {view,click,calls,fss,privateState}=open();
     const before=JSON.stringify(fss);
     view();click('取消');assert.equal(calls.length,0);
-    view();click('删除节点');assert.equal(calls.length,1);
+    view();click('删除');assert.equal(calls.length,1);
     const spec=calls[0];
     assert.equal(spec.action,'removeNode');
+    assert.equal(spec.confirm,true);
     assert.deepEqual(JSON.parse(JSON.stringify(spec.params)),{id:'8',identity:'fixture-8',uid:'local:fixture-8',
         before:createHash('sha256').update(fss.fss_node_8).digest('hex')});
     assert.equal(JSON.stringify(fss),before);
@@ -107,7 +108,7 @@ for (const opts of [{active:{_dialer_proxy:'8'}},{refs:['Netflix IPv6（保留�
     {node:{_source:'subscribe',_profile_id:'provider'}},{node:{_identity:''}},{current:true}]) {
     const {view,control,calls}=open({...base,...opts.node},opts);
     view(opts.current?'2':'8');
-    assert.ok(!control('删除节点'));
+    assert.ok(!control('删除'));
     assert.equal(calls.length,0);
 }
 for (const action of ['draft','replaced','orphan']) {
@@ -116,7 +117,7 @@ for (const action of ['draft','replaced','orphan']) {
     view();
     if (action==='replaced') fss.fss_node_8=encode('8',{...base,_identity:'changed'});
     if (action==='orphan') fss.fss_node_order='2';
-    click('删除节点');
-    assert.equal(calls.length,0);
+    click('删除');
+    assert.equal(calls.length,action==='draft'?1:0);
 }
-console.log('PASS #283 explicit reveal, nine link roundtrips, clipboard, stale identities, draft and removal guards');
+console.log('PASS #283 explicit reveal, nine link roundtrips, clipboard, stale identities and removal guards');

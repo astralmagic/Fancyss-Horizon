@@ -6,52 +6,28 @@
 	}
 })(typeof window !== "undefined" ? window : this, function() {
 "use strict";
-
 var GROUPS = [
 	{ id: "overview", title: "概览", defaultPage: "plan-overview" },
-	{ id: "shunt", title: "分流与出口", defaultPage: "shunt-rules", shuntGroup: true },
+	{ id: "shunt", title: "分流", defaultPage: "shunt-rules", shuntGroup: true },
 	{ id: "nodes", title: "节点与订阅", defaultPage: "node-library" },
-	{ id: "network", title: "设备与网络", defaultPage: "net-ingress" },
-	{ id: "diag", title: "诊断与恢复", defaultPage: "diag-path" },
-	{ id: "maint", title: "维护", defaultPage: "txn-records" }
+	{ id: "network", title: "设备与网络", defaultPage: "device-access" },
+	{ id: "system", title: "工具与维护", defaultPage: "diag-path" }
 ];
-
 var PAGE_ROWS = [
-	["plan-overview", "overview", "home", "方案总览", 85, "当前方案、运行状态与关键入口的总览；只读展示已保存与运行信息。"],
-	["run-detail", "overview", "status", "运行详情", 85, "国内外探测、服务状态与证据来源；离开本页停止专属状态刷新。"],
-	["first-setup", "overview", "welcome", "首次配置", 85, "选择使用方式与节点来源；零节点保持停用，导入与启用分步确认。"],
-	["help", "overview", "help", "使用帮助", 84, "按旧菜单名、原字段名或协议检索去向，提供新旧菜单对照与常用操作。"],
-	["shunt-rules", "shunt", "rules", "规则与出口", 87, "分流顺序、入口策略、出口与兜底规则；非分流模式保留入口并标注非活动。"],
-	["shunt-presets", "shunt", "library", "内置合集", 87, "内置规则合集与当前引用次数只读清单；在规则页引用合集。"],
-	["shunt-custom", "shunt", "custom", "定制规则", 87, "定制合集列表与独立管理入口；管理弹窗仅在点击后打开。"],
-	["shunt-status", "shunt", "flow", "分流状态", 85, "规则数、去重目标、运行时长与流量统计；采样仅在本页且模式 7 下运行。"],
-	["node-library", "nodes", "nodes", "节点库", 86, "保留节点列表/卡片、延迟、二维码与编辑入口；临时筛选不改节点用途。"],
-	["node-editor", "nodes", "config", "节点配置", 96, "#96 统一节点编辑器承载页：原帐号协议表单与节点编辑定位共用同一入口。"],
-	["sub-profiles", "nodes", "profiles", "订阅档案", 98, "订阅档案只读摘要与订阅管理入口；按需 GET 读取，不触发旧链接迁移。"],
-	["import-login", "nodes", "imports", "导入与登录", 99, "分享链接、YAML/TXT 导入与登录能力说明；按安装包实际能力提供入口。"],
-	["sub-defaults", "nodes", "defaults", "订阅默认值", 98, "订阅默认值、计划与高级参数（原更新管理订阅设置）。"],
-	["latency-test", "nodes", "speed", "延迟测试", 97, "延迟测试缓存、批量测速控制与测速网址设置；测速不携带业务表单保存。"],
-	["node-display", "nodes", "prefs", "显示与排序", 86, "行数、二维码、拖拽、卡片视图、首页偏好与地址隐藏；保留全部原键。"],
-	["net-ingress", "network", "devices", "入口概览", 90, "设备入口、默认 ACL 端口、双栈与 WebRTC 范围汇总。"],
-	["acl", "network", "acl", "访问控制", 100, "保留 ACL 默认规则、设备行与 ss_acl_match 匹配方式原字段。"],
-	["wblist", "network", "wan", "黑白名单", 101, "直连白名单与强制代理黑名单的 IP/CIDR、域名原表单。"],
-	["dns-plan", "network", "dns", "DNS 方案", 102, "DNS 主方案、重定向、自定义 dnsmasq 与节点域名仅解析 IPv4 限制。"],
-	["chinadns", "network", "china", "ChinaDNS", 102, "ChinaDNS-NG 策略、中国/可信六路上游与 AAAA 过滤选项。"],
-	["smartdns", "network", "smart", "SmartDNS", 102, "SmartDNS 策略与分组 DNS 配置。"],
-	["ipv6", "network", "dual", "IPv6", 88, "IPv6 代理与出口优先级，并提供 DNS 页节点解析限制与 ChinaDNS 交叉入口。"],
-	["webrtc", "network", "rtc", "WebRTC", 90, "WebRTC 防泄漏行为、转发节点与 IPv6 联动范围。"],
-	["diag-path", "diag", "diag", "路径诊断", 91, "按入口、规则、出口与 DNS 分层核对预测、已加载与真实探测证据。"],
-	["failover", "diag", "fail", "故障转移", 83, "故障开关、触发阈值与切换动作；本页提供策略预演，未开放单独写入。"],
-	["check-settings", "diag", "checks", "检测设置", 91, "检测间隔、状态历史保留数与运行状态检测模式。"],
-	["dns-test", "diag", "dig", "DNS 测试", 103, "五组快捷解析测试、DIG 自定义测试与 dnsmasq 重启入口。"],
-	["history-logs", "diag", "logs", "历史与日志", 103, "插件/订阅日志切换、国内外历史状态及 DIG/解析日志下载。"],
-	["txn-records", "maint", "main", "记录与回退", 92, "维护任务与回退去向；统一回执未接入时明确标注并提供脚本日志与备份入口。"],
-	["versions-rules", "maint", "update", "版本与规则", 92, "插件、Xray 核心与基础规则版本、数量和独立更新入口。"],
-	["backup-restore", "maint", "backup", "备份与恢复", 104, "旧版兼容备份、JSON 备份、恢复与打包入口（含原恢复控件）。"],
-	["cron-reboot", "maint", "cron", "定时重启", 105, "插件定时重启计划原表单与可读计划预览；保存计划与立即重启分开。"],
-	["perf-startup", "maint", "core", "性能与启动", 105, "多核心、TFO、热重载与四项启动跳过检查；内部优化缺键仅按关闭解释。"]
+	["plan-overview", "overview", "home", "网络概览", 85, ""],
+	["shunt-rules", "shunt", "rules", "分流规则", 87, ""],
+	["ip-lists", "shunt", "lists", "黑白名单", 101, ""],
+	["node-library", "nodes", "nodes", "节点库", 86, ""],
+	["subscriptions", "nodes", "subscriptions", "订阅与导入", 98, ""],
+	["latency-test", "nodes", "speed", "延迟测试", 97, ""],
+	["device-access", "network", "devices", "设备访问控制", 100, ""],
+	["network-family", "network", "network", "IPv6 与防泄漏", 88, ""],
+	["dns-plan", "network", "dns", "DNS 与解析", 102, ""],
+	["diag-path", "system", "diag", "路径诊断", 91, ""],
+	["history-logs", "system", "logs", "日志", 103, ""],
+	["protection", "system", "protection", "故障与监测", 83, ""],
+	["system-maintenance", "system", "system", "系统维护", 92, ""]
 ];
-
 var PAGES = [];
 var PAGE_BY_ID = {};
 var PAGE_BY_HASH = {};
@@ -64,22 +40,48 @@ for (var p = 0; p < PAGE_ROWS.length; p++) {
 	PAGE_BY_ID[pageObj.id] = pageObj;
 	PAGE_BY_HASH[pageObj.hash] = pageObj;
 }
-
+// Legacy 33-route -> 13-page mapping. Canonical pages register only canonical hashes.
+var LEGACY_ROUTE_MAP = {
+	status: { to: "home", open: "runtime" },
+	welcome: { to: "home" },
+	help: { to: "home", open: "help", params: function(p) { return p.q ? { q: p.q } : {}; } },
+	library: { to: "rules", params: function(p) { return { tab: "presets", preset: p.preset || "", q: p.q || "" }; } },
+	custom: { to: "rules", params: function(p) { return { tab: "presets", kind: "custom", preset: p.preset || "" }; } },
+	flow: { to: "rules" },
+	config: { to: "nodes", params: function(p) { var n = p.node || p.uid || p.locator || ""; var out = {}; if (n) out.node = n; if (p.field) out.field = p.field; if (!n && !p.field) out.open = "newNode"; return out; } },
+	profiles: { to: "subscriptions", params: function(p) { return p.profile || p.preset ? { profile: p.profile || p.preset } : {}; } },
+	imports: { to: "subscriptions", params: function(p) { return { open: "import", importTab: p.kind || p.tab || "uri" }; } },
+	defaults: { to: "subscriptions", params: { open: "defaults" } },
+	prefs: { to: "nodes", params: { open: "viewPrefs" } },
+	acl: { to: "devices", params: function(p) { return { device: p.device || "", field: p.field || p.focus || "" }; } },
+	wan: { to: "lists", params: function(p) { return { kind: p.kind || (/white/.test(p.field || "") ? "white" : (/black/.test(p.field || "") ? "black" : "")), field: p.field || "" }; } },
+	china: { to: "dns", params: function(p) { return { engine: "china", field: p.field || p.focus || "" }; } },
+	smart: { to: "dns", params: function(p) { return { engine: "smart", field: p.field || p.focus || "" }; } },
+	dual: { to: "network", params: function(p) { return { focus: p.field || p.focus || "ipv6" }; } },
+	rtc: { to: "network", params: function(p) { return { focus: p.field || p.focus || "rtc" }; } },
+	fail: { to: "protection", params: function(p) { return { focus: p.focus || "" }; } },
+	checks: { to: "protection", params: function(p) { return { focus: p.field || p.focus || "checks" }; } },
+	dig: { to: "diag", params: function(p) { return { tab: "dns", q: p.q || p.target || "" }; } },
+	main: { to: "home", open: "tasks", params: function(p) { var t = p.task || p.notice || ""; return t ? { task: t } : {}; } },
+	update: { to: "system", params: { tab: "update" } },
+	backup: { to: "system", params: { tab: "backup" } },
+	cron: { to: "system", params: { tab: "schedule", focus: "cron" } },
+	core: { to: "system", params: { tab: "schedule", focus: "core" } }
+};
 var LEGACY_TABS = [
-	{ index: 0, label: "帐号设置", aliases: ["账号设置", "帐号", "账号"], pageId: "node-editor", extraPages: ["first-setup"], splitNote: "连接与协议参数归入节点配置；模式/使用方式在首次配置。" },
-	{ index: 1, label: "节点管理", aliases: ["节点列表"], pageId: "node-library", extraPages: ["node-editor", "latency-test", "node-display"], splitNote: "节点列表在节点库；编辑归 #96 节点配置，测速与显示偏好各自成页。" },
-	{ index: 2, label: "故障转移", aliases: ["故障切换"], pageId: "failover", extraPages: ["check-settings", "history-logs"], splitNote: "切换规则在故障转移；检测间隔/保留数在检测设置，历史按钮在历史与日志。" },
-	{ index: 3, label: "DNS设定", aliases: ["DNS设置", "DNS", "dns设定"], pageId: "dns-plan", extraPages: ["chinadns", "smartdns", "dns-test"], splitNote: "主方案与自定义 dnsmasq 在 DNS 方案；ChinaDNS、SmartDNS、DNS 测试各自成页。" },
-	{ index: 4, label: "黑白名单", aliases: ["白名单", "黑名单"], pageId: "wblist", extraPages: ["acl"], splitNote: "四个 IP/域名名单统一在黑白名单页。" },
-	{ index: 5, label: "节点分流", aliases: ["分流规则", "分流"], pageId: "shunt-rules", extraPages: ["shunt-presets", "shunt-custom", "shunt-status"], splitNote: "规则与出口为主页，内置合集、定制规则、分流状态并列；仅模式 7 活跃。" },
-	{ index: 7, label: "更新管理", aliases: ["更新", "订阅管理"], pageId: "sub-profiles", extraPages: ["versions-rules", "sub-defaults"], splitNote: "订阅档案/默认值移到节点与订阅；插件、核心与规则更新在版本与规则。" },
-	{ index: 8, label: "访问控制", aliases: ["ACL", "acl"], pageId: "acl", extraPages: ["net-ingress"], splitNote: "ACL 表单在访问控制；设备入口与默认端口范围汇总在入口概览。" },
-	{ index: 9, label: "附加功能", aliases: ["附加设置", "扩展功能"], pageId: "node-display", extraPages: ["ipv6", "webrtc", "dns-plan", "backup-restore", "cron-reboot", "perf-startup", "check-settings"], splitNote: "显示偏好、IPv6、WebRTC、DNS 附加项、备份、重启、检测与性能启动分别归入对应页。" },
-	{ index: 10, label: "查看日志", aliases: ["日志", "日志查看"], pageId: "history-logs", extraPages: ["dns-test"], splitNote: "插件/订阅日志、国内外历史与 DIG/解析下载集中在历史与日志。" }
+	{ index: 0, label: "帐号设置", aliases: ["账号设置", "帐号", "账号"], pageId: "node-library", extraPages: [], splitNote: "" },
+	{ index: 1, label: "节点管理", aliases: ["节点列表"], pageId: "node-library", extraPages: ["latency-test"], splitNote: "" },
+	{ index: 2, label: "故障转移", aliases: ["故障切换"], pageId: "protection", extraPages: [], splitNote: "" },
+	{ index: 3, label: "DNS设定", aliases: ["DNS设置", "DNS", "dns设定"], pageId: "dns-plan", extraPages: ["diag-path"], splitNote: "" },
+	{ index: 4, label: "黑白名单", aliases: ["白名单", "黑名单"], pageId: "ip-lists", extraPages: [], splitNote: "" },
+	{ index: 5, label: "节点分流", aliases: ["分流规则", "分流"], pageId: "shunt-rules", extraPages: [], splitNote: "" },
+	{ index: 7, label: "更新管理", aliases: ["更新", "订阅管理"], pageId: "subscriptions", extraPages: ["system-maintenance"], splitNote: "" },
+	{ index: 8, label: "访问控制", aliases: ["ACL", "acl"], pageId: "device-access", extraPages: [], splitNote: "" },
+	{ index: 9, label: "附加功能", aliases: ["附加设置", "扩展功能"], pageId: "network-family", extraPages: ["system-maintenance"], splitNote: "" },
+	{ index: 10, label: "查看日志", aliases: ["日志", "日志查看"], pageId: "history-logs", extraPages: [], splitNote: "" }
 ];
 var LEGACY_BY_INDEX = {};
 for (var li = 0; li < LEGACY_TABS.length; li++) LEGACY_BY_INDEX[LEGACY_TABS[li].index] = LEGACY_TABS[li];
-
 var PROTOCOLS = {
 	"0": { name: "Shadowsocks (SS)", fullOnly: false, shunt: true, front: true, udp: true },
 	"1": { name: "ShadowsocksR (SSR)", fullOnly: false, shunt: false, front: false, udp: true },
@@ -92,7 +94,6 @@ var PROTOCOLS = {
 	"9": { name: "AnyTLS", fullOnly: true, shunt: false, front: false, udp: false, keyword: "AnyTLS" },
 	"10": { name: "L3 隧道 (WG / MASQUE)", fullOnly: false, shunt: true, front: false, udp: true, l3Tunnel: true }
 };
-
 function protocolCapability(type, edition, extra) {
 	var key = String(type);
 	var proto = PROTOCOLS[key] || { name: "未知协议(" + key + ")", fullOnly: false, shunt: false, front: false, udp: false };
@@ -120,24 +121,26 @@ function protocolCapability(type, edition, extra) {
 		limitation: !allowed ? proto.name + " 为 Full 专属协议。当前为 Lite 安装包，仅保留已有数据，不提供参数编辑、运行或分享；切换到 Full 包后才可使用，定位不会修改版本。" : ""
 	};
 }
-
 var CANONICAL_ALIAS = {
-	"plan-overview": "home", "run-detail": "status", "first-setup": "welcome", "node-editor": "config",
-	"sub-profiles": "profiles", "import-login": "imports", "sub-defaults": "defaults", "latency-test": "speed",
-	"node-display": "prefs", "net-ingress": "devices", "dns-plan": "dns", "chinadns": "china", "smartdns": "smart",
-	"ipv6": "dual", "webrtc": "rtc", "diag-path": "diag", "failover": "fail", "check-settings": "checks",
-	"dns-test": "dig", "history-logs": "logs", "txn-records": "main", "versions-rules": "update",
+	"network-overview": "home", "plan-overview": "home", "run-detail": "status", "first-setup": "welcome",
+	"shunt-rules": "rules", "shunt-presets": "library", "shunt-custom": "custom", "shunt-status": "flow",
+	"node-library": "nodes", "node-editor": "config", "sub-profiles": "profiles", "import-login": "imports",
+	"sub-defaults": "defaults", "latency-test": "speed", "node-display": "prefs",
+	"device-access": "devices", "net-ingress": "devices", "wblist": "wan", "ip-lists": "lists",
+	"dns-plan": "dns", "chinadns": "china", "smartdns": "smart",
+	"network-family": "network", "ipv6": "dual", "webrtc": "rtc",
+	"diag-path": "diag", "failover": "fail", "check-settings": "checks", "dns-test": "dig",
+	"history-logs": "logs", "txn-records": "main", "versions-rules": "update",
 	"backup-restore": "backup", "cron-reboot": "cron", "perf-startup": "core",
-	"overview": "home", "shunt": "rules", "nodes-home": "nodes", "network": "devices", "diag-home": "diag", "maint-home": "main",
+	"overview": "home", "shunt": "rules", "network": "network", "system": "system", "maint": "system", "diag-home": "diag",
 	"account": "config", "account-settings": "config", "node": "nodes", "node-manage": "nodes", "node-management": "nodes",
 	"node-shunt": "rules", "shunt-tab": "rules", "shunt-old": "rules",
-	"failover-tab": "fail", "failover-old": "fail", "failover-old-tab": "fail",
-	"dns-old": "dns", "dns-setting": "dns", "whitelist": "wan", "wblist": "wan", "wblist-old": "wan",
-	"subscribe": "profiles", "subscription": "profiles", "subscriptions": "profiles", "subscribe-old": "profiles",
-	"access-control": "acl", "acl-old": "acl", "addon": "prefs", "addons": "prefs", "extra": "prefs",
+	"failover-tab": "protection", "failover-old": "protection", "failover-old-tab": "protection",
+	"dns-old": "dns", "dns-setting": "dns", "whitelist": "lists", "wblist-old": "lists",
+	"subscribe": "subscriptions", "subscription": "subscriptions", "subscribe-old": "subscriptions",
+	"access-control": "devices", "acl-old": "devices", "addon": "network", "addons": "network", "extra": "network",
 	"log": "logs", "logs-old": "logs"
 };
-
 function trim(s) { return String(s === null || typeof s === "undefined" ? "" : s).replace(/^\s+|\s+$/g, ""); }
 function lower(s) { return String(s || "").toLowerCase(); }
 function escapeHtml(s) {
@@ -159,7 +162,6 @@ function safeDecode(s) {
 	try { return decodeURIComponent(String(s || "").replace(/\+/g, " ")); } catch (e) { return String(s || ""); }
 }
 function safeEncode(s) { return encodeURIComponent(String(s)); }
-
 function parseQuery(qs) {
 	var out = {};
 	if (!qs) return out;
@@ -173,7 +175,6 @@ function parseQuery(qs) {
 	}
 	return out;
 }
-
 function serializeParams(params) {
 	if (!params) return "";
 	var keys = Object.keys(params).sort();
@@ -185,22 +186,7 @@ function serializeParams(params) {
 	}
 	return parts.length ? "?" + parts.join("&") : "";
 }
-
 function legacyByIndex(idx) { return LEGACY_BY_INDEX[String(idx)] ? LEGACY_BY_INDEX[parseInt(idx, 10)] : null; }
-
-function pageFromToken(token) {
-	var t = lower(trim(token)).replace(/^#/, "").replace(/^!/, "").replace(/^\/+/, "");
-	if (!t) return null;
-	if (PAGE_BY_HASH[t]) return PAGE_BY_HASH[t];
-	if (PAGE_BY_ID[t]) return PAGE_BY_ID[t];
-	if (CANONICAL_ALIAS[t] && PAGE_BY_HASH[CANONICAL_ALIAS[t]]) return PAGE_BY_HASH[CANONICAL_ALIAS[t]];
-	var m = /^(?:p|page|view|route)\/([\w-]+)$/.exec(t);
-	if (m) return pageFromToken(m[1]);
-	m = /^(?:p|page|view|route)=([\w-]+)$/.exec(t);
-	if (m) return pageFromToken(m[1]);
-	return null;
-}
-
 function legacyTokenIndex(token) {
 	var t = lower(trim(token)).replace(/^#/, "").replace(/^!/, "").replace(/^\/+/, "");
 	var patterns = [
@@ -213,17 +199,22 @@ function legacyTokenIndex(token) {
 	}
 	return null;
 }
-
 function buildHashForPage(pageId, params) {
-	var page = PAGE_BY_ID[pageId] || PAGE_BY_ID["plan-overview"];
+	var page = PAGE_BY_ID[pageId] || PAGE_BY_HASH[pageId];
+	if (!page) {
+		var resolved = resolveRoute("#" + String(pageId || "home"));
+		page = PAGE_BY_ID[resolved.pageId];
+	}
 	return "#" + page.hash + serializeParams(params || {});
 }
-
+var CONTEXT_KEYS = ["field", "focus", "anchor", "q", "limitation", "return", "notice", "editor", "source", "preset", "node", "uid", "locator", "role", "family", "device", "tabName", "tab", "engine", "kind", "open", "profile", "task", "from", "fromLabel", "importTab"];
 function resolveRoute(rawHash, opts) {
 	opts = opts || {};
-	var defaultPage = PAGE_BY_ID[opts.defaultPageId] ? opts.defaultPageId : "plan-overview";
+	var defaultPage = PAGE_BY_HASH[opts.defaultPageHash] || PAGE_BY_ID[opts.defaultPageId] || PAGE_BY_HASH["home"];
 	var raw = String(rawHash || "");
-	if (!raw || raw === "#") return { pageId: defaultPage, fullHash: buildHashForPage(defaultPage), canonicalHash: "#" + PAGE_BY_ID[defaultPage].hash, params: {}, legacyTab: null, unknown: false };
+	if (!raw || raw === "#") {
+		return { pageId: defaultPage.id, fullHash: buildHashForPage(defaultPage.id), canonicalHash: "#" + defaultPage.hash, params: {}, legacyTab: null, unknown: false, legacyFrom: "" };
+	}
 	var body = raw.replace(/^#/, "").replace(/^!/, "");
 	var pathPart = body, queryPart = "";
 	var qIdx = body.indexOf("?");
@@ -236,42 +227,72 @@ function resolveRoute(rawHash, opts) {
 	}
 	var params = parseQuery(queryPart);
 	var legacyIdx = null;
-	if (typeof params.tab !== "undefined") legacyIdx = legacyTokenIndex("tab=" + params.tab);
-	else if (typeof params.legacy_tab !== "undefined") legacyIdx = legacyTokenIndex("tab=" + params.legacy_tab);
+	if (!pathPart && typeof params.tab !== "undefined" && legacyTokenIndex("tab=" + params.tab) !== null && /^\d+$/.test(String(params.tab))) {
+		legacyIdx = parseInt(params.tab, 10);
+	} else if (typeof params.legacy_tab !== "undefined") legacyIdx = legacyTokenIndex("tab=" + params.legacy_tab);
 	else if (typeof params.legacyTab !== "undefined") legacyIdx = legacyTokenIndex("tab=" + params.legacyTab);
 	if (legacyIdx === null) legacyIdx = legacyTokenIndex(pathPart);
-
-	var page = null;
-	if (legacyIdx !== null) {
-		page = PAGE_BY_ID[LEGACY_BY_INDEX[legacyIdx].pageId];
+	var pathToken = trim(pathPart).replace(/^\/+/, '');
+	var pm = /^(?:p|page|view|route)[\/=]([\w-]+)$/i.exec(pathToken);
+	if (pm) pathToken = pm[1];
+	if (!pathToken && params.page) pathToken = String(params.page);
+	var tokenLower = lower(pathToken);
+	var targetToken = tokenLower, legacyFrom = "";
+	if (legacyIdx !== null && LEGACY_BY_INDEX[legacyIdx]) {
+		targetToken = PAGE_BY_ID[LEGACY_BY_INDEX[legacyIdx].pageId].hash;
+		legacyFrom = "tab=" + legacyIdx;
 	} else {
-		var trimmedPath = trim(pathPart).replace(/^\/+/, "");
-		var directAlias = CANONICAL_ALIAS[lower(trimmedPath)];
-		if (directAlias && PAGE_BY_HASH[directAlias]) page = PAGE_BY_HASH[directAlias];
-		else page = pageFromToken(trimmedPath);
+		// Follow alias chains up to 3 hops (e.g. net-ingress -> devices, node-editor -> config -> nodes).
+		var hops = 0, cur = tokenLower;
+		while (CANONICAL_ALIAS[cur] && hops < 4) { cur = CANONICAL_ALIAS[cur]; hops++; }
+		if (hops > 0) {
+			targetToken = cur;
+			if (targetToken !== tokenLower) legacyFrom = tokenLower;
+		}
 	}
-	if (!page && params.page) page = pageFromToken(params.page);
+	var legacyDef = LEGACY_ROUTE_MAP[targetToken];
+	var page = PAGE_BY_HASH[targetToken];
+	var out = {};
+	if (legacyDef) {
+		var mapped = typeof legacyDef.params === "function" ? legacyDef.params(params) : Object.assign({}, legacyDef.params || {});
+		Object.keys(mapped).forEach(function(mk) { if (mapped[mk] !== "" && mapped[mk] !== null && mapped[mk] !== undefined) out[mk] = String(mapped[mk]); });
+		if (legacyDef.open && !out.open) out.open = legacyDef.open;
+		page = PAGE_BY_HASH[legacyDef.to];
+		if (!legacyFrom) legacyFrom = targetToken;
+	} else {
+		if (!page) {
+			// Forward common context params onto fallback page only when explicit.
+			for (var i = 0; i < CONTEXT_KEYS.length; i++) {
+				var pk = CONTEXT_KEYS[i];
+				if (params[pk] !== undefined && params[pk] !== "") out[pk] = String(params[pk]);
+			}
+		} else {
+			// Canonical page: forward supported context params.
+			for (var j = 0; j < CONTEXT_KEYS.length; j++) {
+				var k2 = CONTEXT_KEYS[j];
+				if (params[k2] !== undefined && params[k2] !== "") out[k2] = String(params[k2]);
+			}
+			if (!out.node && (out.uid || out.locator)) out.node = out.uid || out.locator;
+			delete out.uid;
+			delete out.locator;
+		}
+	}
 	var unknown = false;
 	if (!page) {
 		unknown = true;
-		page = PAGE_BY_ID[defaultPage] || PAGE_BY_ID["plan-overview"];
-	}
-	var forwardParams = {};
-	var allowedKeys = ["field", "focus", "anchor", "q", "limitation", "return", "notice", "editor", "source", "preset", "node", "role", "family", "device", "tabName"];
-	for (var i = 0; i < allowedKeys.length; i++) {
-		var k = allowedKeys[i];
-		if (params[k] !== undefined && params[k] !== "") forwardParams[k] = String(params[k]);
+		page = defaultPage;
+		if (!legacyFrom) legacyFrom = tokenLower;
 	}
 	return {
 		pageId: page.id,
-		fullHash: buildHashForPage(page.id, forwardParams),
+		fullHash: buildHashForPage(page.id, out),
 		canonicalHash: "#" + page.hash,
-		params: forwardParams,
+		params: out,
 		legacyTab: legacyIdx,
-		unknown: unknown
+		unknown: unknown,
+		legacyFrom: legacyFrom
 	};
 }
-
 var CURATED_FIELDS = [
 	{ fieldId: "ss_acl_match", pageId: "acl", title: "访问控制匹配方式", label: "匹配方式", legacyTab: 8, aliases: ["匹配方式", "ss_acl_match_N", "MAC匹配", "IP匹配", "ip_mac"], condition: "auto 按地址自动判断；mac 仅 MAC；ip 仅 IPv4/CIDR；ip_mac 同时匹配 IP 与 MAC。适用于 IPv4 ACL，四包均提供；定位只读取当前值，不改动匹配设置。" },
 	{ fieldId: "ss_basic_node_ipv4_only", pageId: "dns-plan", title: "节点域名仅解析IPv4", label: "节点域名仅解析IPv4", legacyTab: 9, aliases: ["ss_basic_node_ipv4_only", "节点仅IPv4", "节点解析限制", "IPv4解析"], crossPageId: "ipv6", condition: "位于 DNS 方案页（原附加功能），IPv6 页提供交叉入口；控制节点域名是否仅查 A 记录，不关闭业务 IPv6。四包均提供，保留 3.6.9 缺键原值。" },
@@ -300,7 +321,6 @@ var CURATED_FIELDS = [
 	{ fieldId: "ss_basic_shunt_hot_reload", pageId: "perf-startup", title: "Xray 热重载", label: "热重载", legacyTab: 9, aliases: ["热重载"], condition: "独立 IPv6 入口时修改规则会完整重启；原提示保留。" },
 	{ fieldId: "ss_basic_lt_cru_opts", pageId: "latency-test", title: "定时测试节点延迟", label: "定时延迟测试", legacyTab: 1, aliases: ["定时测速", "测速网址"], condition: "位于延迟测试设置浮层；点击本页“延迟测试设置”按钮后编辑，定位不自动弹出或保存。" }
 ];
-
 function fullOnlyField(fieldId, pageId, type, legacyTab, label, condition) {
 	var proto = PROTOCOLS[String(type)];
 	return {
@@ -309,7 +329,6 @@ function fullOnlyField(fieldId, pageId, type, legacyTab, label, condition) {
 		condition: condition
 	};
 }
-
 var FULL_ONLY_FIELDS = [
 	fullOnlyField("ss_basic_anytls_server", "node-editor", 9, 0, "服务器", "AnyTLS 参数仅 Full 包展示并可编辑；条件为选择 AnyTLS 协议且未使用 JSON。"),
 	fullOnlyField("ss_basic_anytls_port", "node-editor", 9, 0, "端口", "AnyTLS 端口字段（仅 Full 包展示）。"),
@@ -334,11 +353,9 @@ var FULL_ONLY_FIELDS = [
 	fullOnlyField("ss_basic_tuic_json", "node-editor", 7, 0, "tuic json", "TUIC JSON 配置仅 Full 包提供。"),
 	fullOnlyField("ss_node_table_tuic_json", "node-editor", 7, 1, "弹窗 tuic json", "节点管理弹窗中的 TUIC JSON 字段（仅 Full 包提供）。")
 ];
-
 function normalizeSearchText(s) {
 	return lower(s).replace(/[\s_\-·（）()\[\]【】\/]+/g, "");
 }
-
 function buildStaticHelpCatalog() {
 	var list = [];
 	var seen = {};
@@ -347,7 +364,7 @@ function buildStaticHelpCatalog() {
 		var f = allFields[i];
 		if (seen[f.fieldId]) continue;
 		seen[f.fieldId] = true;
-		var pg = PAGE_BY_ID[f.pageId];
+		var pg = PAGE_BY_ID[f.pageId] || PAGE_BY_ID[resolveRoute("#" + f.pageId).pageId] || PAGES[0];
 		var lt = f.legacyTab !== null && f.legacyTab !== undefined ? LEGACY_BY_INDEX[f.legacyTab] : null;
 		var proto = f.protocolType ? PROTOCOLS[f.protocolType] : null;
 		var aliases = (f.aliases || []).slice();
@@ -380,7 +397,6 @@ function buildStaticHelpCatalog() {
 	return list;
 }
 var STATIC_HELP_CATALOG = buildStaticHelpCatalog();
-
 function searchHelp(query, opts) {
 	opts = opts || {};
 	var edition = opts.edition === "lite" ? "lite" : "full";
@@ -465,7 +481,6 @@ function searchHelp(query, opts) {
 	results.sort(function(a, b) { return (b.score - a.score) || (a._order - b._order); });
 	return results.slice(0, opts.limit || 30);
 }
-
 var PAGE_UI = {
 	"plan-overview": { showApply: false, poll: "status", actions: [
 		{ label: "运行详情", hash: "status", primary: true }, { label: "首次配置", hash: "welcome" },
@@ -624,7 +639,6 @@ for (var pui = 0; pui < PAGES.length; pui++) {
 	PAGES[pui].dataKey = mergedUi.dataKey || null;
 	PAGES[pui].actions = mergedUi.actions || [];
 }
-
 var CONDITION_TOKENS = {
 	ss_on: "SS 协议", ssr_on: "SSR 协议", v2ray_on: "VMess 协议", xray_on: "Xray 协议", trojan_on: "Trojan 协议",
 	hy2_on: "Hysteria2 协议", naive_on: "NaïveProxy 协议（Full 专属）", anytls_on: "AnyTLS 协议（Full 专属）", tuic_on: "TUIC 协议（Full 专属）",
@@ -650,7 +664,6 @@ function describeConditionAttrs(row, getAttr) {
 	}
 	return parts.join("；");
 }
-
 function isPlainHeaderRow(row) {
 	if (!row) return false;
 	var tag = String(row.tagName || "").toUpperCase();
@@ -662,7 +675,6 @@ function isPlainHeaderRow(row) {
 	}
 	return true;
 }
-
 function rowInfo(row, getAttr) {
 	var ids = [];
 	if (row.id) ids.push(row.id);
@@ -685,7 +697,6 @@ function infoPrefix(info, prefix) {
 	for (var i = 0; i < info.ids.length; i++) if (info.ids[i].indexOf(prefix) === 0) return true;
 	return false;
 }
-
 function classifyLegacyRow(tableId, row, getAttr) {
 	var info = rowInfo(row, getAttr);
 	if (isPlainHeaderRow(row)) return null;
@@ -731,9 +742,7 @@ function classifyLegacyRow(tableId, row, getAttr) {
 	}
 	return null;
 }
-
 function getDefaultDocument() { return typeof document !== "undefined" ? document : null; }
-
 function createController(env) {
 	env = env || {};
 	var win = env.window || (typeof window !== "undefined" ? window : {});
@@ -743,7 +752,6 @@ function createController(env) {
 	var setT = env.setTimeout || function(fn, ms) { return win.setTimeout(fn, ms); };
 	var clearT = env.clearTimeout || function(id) { return win.clearTimeout(id); };
 	var getAttr = function(node, name) { return node && node.getAttribute ? node.getAttribute(name) : null; };
-
 	var state = {
 		started: false,
 		currentPageId: null, currentHash: "", currentParams: {}, currentGroupId: null,
@@ -761,16 +769,13 @@ function createController(env) {
 		actionLog: [], referenceNoticeDismissed: false, migrationBannerDismissed: false,
 		lastModeValue: ""
 	};
-
 	function logAction(type, detail) {
 		state.actionLog.push({ type: type, pageId: state.currentPageId, detail: detail || "", writes: 0, time: Date.now() });
 		if (state.actionLog.length > 400) state.actionLog.shift();
 	}
-
 	function dbSs() { return win.db_ss || {}; }
 	function dbFss() { return win.db_fss || {}; }
 	function byId(id) { return doc && doc.getElementById ? doc.getElementById(id) : null; }
-
 	function create(tag, attrs, html) {
 		var node = doc.createElement(tag);
 		if (attrs) {
@@ -783,7 +788,6 @@ function createController(env) {
 		if (html !== undefined) node.innerHTML = html;
 		return node;
 	}
-
 	function setVisible(node, visible) {
 		if (!node) return;
 		node.hidden = !visible;
@@ -791,7 +795,6 @@ function createController(env) {
 		if (visible) node.removeAttribute("hidden");
 		else node.setAttribute("hidden", "hidden");
 	}
-
 	function isVisible(node) {
 		if (!node) return false;
 		if (node.nodeType === 3) node = node.parentNode;
@@ -810,7 +813,6 @@ function createController(env) {
 		}
 		return true;
 	}
-
 	function closestWithin(node, predicate, boundary) {
 		var cur = node;
 		if (cur && cur.nodeType === 3) cur = cur.parentNode;
@@ -821,19 +823,16 @@ function createController(env) {
 		}
 		return null;
 	}
-
 	function closestAttr(node, attrName, boundary) {
 		return closestWithin(node, function(el) {
 			return el.nodeType === 1 && getAttr(el, attrName) !== null;
 		}, boundary);
 	}
-
 	function closestPageEl(node) {
 		return closestWithin(node, function(el) {
 			return el.nodeType === 1 && getAttr(el, "data-fss4-page") !== null;
 		}, null);
 	}
-
 	function focusNode(node, preventScroll) {
 		if (!node || typeof node.focus !== "function") return false;
 		try { node.focus({ preventScroll: preventScroll !== false }); } catch (e) {
@@ -842,7 +841,6 @@ function createController(env) {
 		state.lastFocusedId = node.id || (getAttr(node, "id") || "");
 		return true;
 	}
-
 	function scrollToPos(x, y) {
 		if (typeof win.scrollTo === "function") {
 			try { win.scrollTo(x, y); } catch (e) { try { win.scrollTo({ left: x, top: y }); } catch (e2) {} }
@@ -850,19 +848,16 @@ function createController(env) {
 		if (doc.documentElement) doc.documentElement.scrollTop = y;
 		if (doc.body) doc.body.scrollTop = y;
 	}
-
 	function getScroll() {
 		return {
 			x: typeof win.scrollX === "number" ? win.scrollX : 0,
 			y: typeof win.scrollY === "number" ? win.scrollY : (doc.documentElement ? doc.documentElement.scrollTop || 0 : 0)
 		};
 	}
-
 	function scrollElementIntoView(node) {
 		if (!node || typeof node.scrollIntoView !== "function") return;
 		try { node.scrollIntoView({ block: "center", behavior: "auto" }); } catch (e) { try { node.scrollIntoView(false); } catch (e2) {} }
 	}
-
 	function modeValue() {
 		var el = byId("ss_basic_mode");
 		if (el && el.value !== undefined && el.value !== null && String(el.value) !== "") return String(el.value);
@@ -891,7 +886,6 @@ function createController(env) {
 		var el = byId("fss4-page-" + pageId);
 		return !!(el && isVisible(el));
 	}
-
 	function dnsPlanValue() {
 		var el = byId("ss_basic_dns_plan");
 		if (el && el.value !== undefined && el.value !== null && String(el.value) !== "") return String(el.value);
@@ -919,7 +913,6 @@ function createController(env) {
 		}
 		return { total: ids.length, ids: ids, shuntCompatible: compatible };
 	}
-
 	function safeGlobal(name, args) {
 		if (typeof win[name] === "function") {
 			try { return win[name].apply(win, args || []); } catch (e) {
@@ -928,14 +921,12 @@ function createController(env) {
 		}
 		return undefined;
 	}
-
 	function ajaxImpl() {
 		if (env.ajax) return env.ajax;
 		if (win.$ && typeof win.$.ajax === "function") return function(opts) { return win.$.ajax(opts); };
 		if (win.jQuery && typeof win.jQuery.ajax === "function") return function(opts) { return win.jQuery.ajax(opts); };
 		return null;
 	}
-
 	function clearManagedTimer(key) {
 		if (state.timers[key]) {
 			clearT(state.timers[key]);
@@ -959,13 +950,11 @@ function createController(env) {
 		state.timers = {};
 		state.timerMeta = {};
 	}
-
 	function trackInflight(key, xhr, pageId, gen) {
 		if (!xhr) return;
 		state.inflight[key] = { xhr: xhr, pageId: pageId, gen: gen };
 	}
 	function untrackInflight(key) { delete state.inflight[key]; }
-
 	function abortPageLoads() {
 		for (var k in state.inflight) {
 			if (!Object.prototype.hasOwnProperty.call(state.inflight, k)) continue;
@@ -976,7 +965,6 @@ function createController(env) {
 		}
 		state.inflight = {};
 	}
-
 	function readGet(key, url, dataType, onDone, opts) {
 		opts = opts || {};
 		if (!isDocumentVisible()) return null;
@@ -1004,7 +992,6 @@ function createController(env) {
 		trackInflight(key, xhr, pageId, gen);
 		return xhr;
 	}
-
 	function collectPageFilters(pageId) {
 		var pageEl = byId("fss4-page-" + pageId);
 		var out = {};
@@ -1031,7 +1018,6 @@ function createController(env) {
 		state.pageState[pageId] = entry;
 		logAction("state-captured", pageId + ":scroll=" + entry.scrollY);
 	}
-
 	function primaryNavHtml() {
 		var html = "";
 		for (var i = 0; i < GROUPS.length; i++) {
@@ -1042,7 +1028,6 @@ function createController(env) {
 		}
 		return html;
 	}
-
 	function actionHtml(page, a) {
 		var cls = "fss4-btn" + (a.primary ? " fss4-btn-primary" : "");
 		var idAttr = a.id ? ' id="' + escapeHtml(a.id) + '"' : "";
@@ -1050,7 +1035,6 @@ function createController(env) {
 		if (a.external) return '<a' + idAttr + ' class="' + cls + '" href="' + escapeHtml(a.external) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(a.label) + '</a>';
 		return '<button' + idAttr + ' type="button" class="' + cls + '" data-fss4-action="' + escapeHtml(a.action) + '">' + escapeHtml(a.label) + '</button>';
 	}
-
 	function buildHelpDirectoryHtml() {
 		var html = '<div class="fss4-page-card"><h3>十个旧标签 → 新页面去向</h3><p class="fss4-page-desc">旧链接与旧哈希统一经下表映射；旧字段名可通过上方检索定位到具体控件。</p><div class="fss4-table-wrap"><table class="fss4-data-table"><thead><tr><th>旧标签（旧哈希）</th><th>主去向</th><th>拆分说明与细分链接</th></tr></thead><tbody>';
 		for (var i = 0; i < LEGACY_TABS.length; i++) {
@@ -1074,7 +1058,6 @@ function createController(env) {
 		}
 		return html + '</div>';
 	}
-
 	function pageStaticExtraHtml(page) {
 		if (page.id === "help") {
 			return '<div class="fss4-help-bar"><label for="fss4-help-search" class="fss4-tag">旧名 / 字段检索</label>' +
@@ -1103,7 +1086,6 @@ function createController(env) {
 		}
 		return "";
 	}
-
 	function buildShell() {
 		if (doc.body && doc.body.classList) doc.body.classList.add("fss4-nav-on");
 		var rootEl = byId("fss4-root");
@@ -1133,7 +1115,6 @@ function createController(env) {
 		rootEl.appendChild(create("div", { class: "fss4-subnav", id: "fss4-subnav", role: "navigation", "aria-label": "二级导航" }));
 		var pagesWrap = create("div", { class: "fss4-pages", id: "fss4-pages" });
 		rootEl.appendChild(pagesWrap);
-
 		for (var i = 0; i < PAGES.length; i++) {
 			var pg = PAGES[i];
 			var ui = PAGE_UI[pg.id] || { actions: [] };
@@ -1161,10 +1142,8 @@ function createController(env) {
 		}
 		rootEl.appendChild(create("div", { id: "fss4-apply-dock" }));
 		state.rootEl = rootEl;
-
 		var applyBtn = byId("apply_button");
 		if (applyBtn) byId("fss4-apply-dock").appendChild(applyBtn);
-
 		var modalMask = byId("fss4-modal-mask");
 		if (modalMask && modalMask.parentNode) modalMask.parentNode.removeChild(modalMask);
 		modalMask = create("div", { id: "fss4-modal-mask", class: "fss4-modal-mask", style: "display:none", hidden: "hidden" },
@@ -1179,7 +1158,6 @@ function createController(env) {
 			'</div>');
 		(doc.body || doc.documentElement).appendChild(modalMask);
 	}
-
 	function legacyTableHost(pageId) {
 		var legacySlot = byId("fss4-legacy-" + pageId);
 		if (!legacySlot) return null;
@@ -1191,7 +1169,6 @@ function createController(env) {
 		}
 		return table;
 	}
-
 	function moveBlockToPage(blockId, pageId, prepend) {
 		var node = byId(blockId);
 		var slot = byId("fss4-legacy-" + pageId);
@@ -1200,7 +1177,6 @@ function createController(env) {
 		else slot.appendChild(node);
 		return true;
 	}
-
 	function relocateLegacyContent() {
 		var tableIds = ["table_basic", "table_failover", "table_dns", "table_wblist", "table_shunt", "table_rules", "table_subscribe", "table_addons"];
 		var movedRows = 0, parkedHeaderRows = 0;
@@ -1249,7 +1225,6 @@ function createController(env) {
 		state.relocationStats = { movedRows: movedRows, parkedHeaderRows: parkedHeaderRows };
 		logAction("legacy-relocated", "movedRows=" + movedRows);
 	}
-
 	function buildHelpCatalog() {
 		var catalog = [];
 		var seen = {};
@@ -1303,7 +1278,6 @@ function createController(env) {
 		state.helpCatalog = catalog;
 		return catalog;
 	}
-
 	function renderHelpResults() {
 		var box = byId("fss4-help-results");
 		if (!box) return [];
@@ -1336,7 +1310,6 @@ function createController(env) {
 		box.innerHTML = html;
 		return results;
 	}
-
 	function findHelpItem(key) {
 		var i;
 		for (i = 0; i < state.helpResults.length; i++) if (state.helpResults[i].key === key) return state.helpResults[i];
@@ -1344,7 +1317,6 @@ function createController(env) {
 		for (i = 0; i < all.length; i++) if (all[i].key === key) return all[i];
 		return null;
 	}
-
 	function locateHelpKey(key) {
 		var item = findHelpItem(key);
 		if (!item) return false;
@@ -1366,7 +1338,6 @@ function createController(env) {
 		state.pendingFocus = pf;
 		return navigateHash(item.href, { pendingFocus: pf, force: true });
 	}
-
 	function highlightElement(node) {
 		var scope = byId("fss4-page-" + state.currentPageId);
 		if (scope && scope.querySelectorAll) {
@@ -1376,7 +1347,6 @@ function createController(env) {
 		var target = closestWithin(node, function(el) { return String(el.tagName || "").toUpperCase() === "TR"; }, scope || null) || node;
 		if (target && target.classList) target.classList.add("fss4-field-highlight");
 	}
-
 	function showConditionNotice(text) {
 		var banner = byId("fss4-condition-" + state.currentPageId);
 		if (!banner) return null;
@@ -1384,7 +1354,6 @@ function createController(env) {
 		setVisible(banner, true);
 		return banner;
 	}
-
 	function focusField(fieldId, opts) {
 		opts = opts || {};
 		if (!state.currentPageId) return { focused: "", fallback: false };
@@ -1419,7 +1388,6 @@ function createController(env) {
 		logAction("focus-fallback", fieldId || "");
 		return { focused: bannerEl ? bannerEl.id : "", fallback: true };
 	}
-
 	function renderPendingFocus() {
 		var pf = state.pendingFocus;
 		if (!pf || pf.pageId !== state.currentPageId) return false;
@@ -1435,7 +1403,6 @@ function createController(env) {
 		pf.lastFallback = res.fallback;
 		return !res.fallback || !pf.fieldId;
 	}
-
 	function renderSummary(page) {
 		var slot = byId("fss4-summary-" + page.id);
 		if (!slot) return;
@@ -1666,9 +1633,7 @@ function createController(env) {
 			win.Fss4Stage3.render(slot, page.id, win.fss4Stage3Evidence);
 		}
 	}
-
 	function getAttrSafe(el, name) { return el && el.getAttribute ? (name === "value" ? el.value : el.getAttribute(name)) : ""; }
-
 	function limitationForKey(key) {
 		var k = lower(String(key || ""));
 		if (k === "9" || k.indexOf("anytls") !== -1) return PROTOCOLS["9"].name + " 为 Full 专属协议。当前为 Lite 安装包，仅保留已有数据，不提供参数编辑、运行或分享；定位未修改版本或配置。";
@@ -1676,7 +1641,6 @@ function createController(env) {
 		if (k === "7" || k.indexOf("tuic") !== -1) return "TUIC 为 Full 专属协议。当前为 Lite 安装包，仅保留已有数据；定位未修改版本或配置。";
 		return "该功能或协议为 Full 专属，当前 Lite 安装包不支持编辑或运行；页面未切换版本、未写入配置。";
 	}
-
 	function parseProfilesFallback(raw) {
 		raw = raw || {};
 		var ids = trim(String(raw.ss_subprof_ids || "")).split(",").filter(Boolean);
@@ -1739,7 +1703,6 @@ function createController(env) {
 		}
 		return html + '</tbody></table></div>';
 	}
-
 	function describeCronPlan() {
 		var kind = String(getAttrSafe(byId("ss_reboot_check"), "value") || "0");
 		var names = { "0": "关闭定时重启", "1": "每天", "2": "每周", "3": "每月", "4": "按间隔", "5": "自定义小时" };
@@ -1752,7 +1715,6 @@ function createController(env) {
 		if (kind === "4") return base + "：间隔 " + String(getAttrSafe(byId("ss_basic_inter_hour"), "value") || "1") + " / 自定义间隔值（以原表单显示项为准）";
 		return base + "：每天 " + hm + "（仅预览，未提交计划）";
 	}
-
 	function nodeMatchesFilter(nodeId, textContent, q, kind) {
 		var c = nodeId && win.confs ? win.confs[nodeId] : null;
 		var proto = c && c.type !== undefined ? PROTOCOLS[String(c.type)] : null;
@@ -1772,7 +1734,6 @@ function createController(env) {
 		}
 		return true;
 	}
-
 	function applyNodeFilter() {
 		if (!isPageActive("node-library")) return;
 		var qInput = byId("fss4-node-filter"), kindSel = byId("fss4-node-filter-kind");
@@ -1804,12 +1765,10 @@ function createController(env) {
 		var statusEl = byId("fss4-node-filter-status");
 		if (statusEl) statusEl.textContent = (q || kind !== "all") ? ("筛选命中 " + shown + " / " + total + " 项（仅临时显示）") : "";
 	}
-
 	function statusDelayMs() {
 		var v = String((byId("ss_basic_interval") && byId("ss_basic_interval").value) || dbSs().ss_basic_interval || "2");
 		return { "1": 3000, "2": 7000, "3": 15000, "4": 31000, "5": 63000 }[v] || 7000;
 	}
-
 	function startPageRuntime(page) {
 		clearAllManagedTimers();
 		if (!isDocumentVisible()) return;
@@ -1853,7 +1812,6 @@ function createController(env) {
 			logAction("poll-start", "shunt:" + page.id);
 		}
 	}
-
 	var LEGACY_OVERLAYS = [
 		{ id: "overDiv", closeFn: null },
 		{ id: "add_fancyss_node", closeFn: "cancel_add_node" },
@@ -1865,7 +1823,6 @@ function createController(env) {
 		{ id: "ssc_status_div", closeFn: "close_ssc_status" }
 	];
 	var BUILTIN_EXTERNAL_DIALOG_IDS = ["fss4_ref_gate_modal", "fss4_draft_modal"];
-
 	function isOverDivVisible(el) {
 		return !!(el && isVisible(el) && el.childNodes && el.childNodes.length > 0);
 	}
@@ -1879,7 +1836,6 @@ function createController(env) {
 			if (el.style.display && el.style.display !== "none") el.style.display = "none";
 		}
 	}
-
 	function stopActiveRuntime(opts) {
 		opts = opts || {};
 		state.loadGen++;
@@ -1903,12 +1859,10 @@ function createController(env) {
 			closePageOverlaysForSwitch();
 		}
 	}
-
 	function teardownRuntime() {
 		stopActiveRuntime({ closeOverlays: true });
 		logAction("poll-stop", "all");
 	}
-
 	function closePageOverlaysForSwitch() {
 		state.closingDialogGuard = true;
 		try {
@@ -1928,7 +1882,6 @@ function createController(env) {
 		}
 		state.dialogTriggerStack = [];
 	}
-
 	function applySubAdvancedVisibility() {
 		var toggleBtn = byId("fss4-sub-adv-toggle");
 		if (toggleBtn) {
@@ -1946,7 +1899,6 @@ function createController(env) {
 		}
 		if (state.subAdvExpanded) safeGlobal("update_visibility");
 	}
-
 	function onEnterPage(page) {
 		if (!isDocumentVisible()) return;
 		if (page.dataKey === "acl") {
@@ -2026,7 +1978,6 @@ function createController(env) {
 			for (var i = 0; i < wids.length; i++) if (byId(wids[i])) safeGlobal("autoTextarea", [byId(wids[i]), 0, 400]);
 		}
 	}
-
 	function syncApplyBar(page) {
 		var dock = byId("fss4-apply-dock");
 		var applyBtn = byId("apply_button");
@@ -2038,7 +1989,6 @@ function createController(env) {
 			if (win.Fss4Stage3) failoverSave.value = "预演本页设置";
 		}
 	}
-
 	function updatePrimaryNav() {
 		for (var i = 0; i < GROUPS.length; i++) {
 			var g = GROUPS[i];
@@ -2054,7 +2004,6 @@ function createController(env) {
 			}
 		}
 	}
-
 	function renderSubNav() {
 		var box = byId("fss4-subnav");
 		if (!box || !state.currentGroupId) return;
@@ -2071,7 +2020,6 @@ function createController(env) {
 		}
 		box.innerHTML = html;
 	}
-
 	function renderPageModeTagAndNotice(page) {
 		var tagEl = byId("fss4-mode-tag-" + page.id);
 		var notice = byId("fss4-page-notice-" + page.id);
@@ -2110,7 +2058,6 @@ function createController(env) {
 	function modeTextForNotice(m) {
 		return { "1": "GFW 黑名单（1）", "2": "大陆白名单（2）", "3": "游戏（3）", "5": "全局代理（5）", "7": "xray 分流（7）" }[m] || m;
 	}
-
 	function restoreSavedPageState(pageId) {
 		var saved = state.pageState[pageId];
 		if (!saved) return false;
@@ -2153,7 +2100,6 @@ function createController(env) {
 		logAction("state-restored", pageId + ":scroll=" + (saved.scrollY || 0));
 		return true;
 	}
-
 	function focusFreshPageHeading(page) {
 		var heading = byId("fss4-title-" + page.id);
 		if (heading) focusNode(heading, true);
@@ -2161,13 +2107,11 @@ function createController(env) {
 			try { state.rootEl.scrollIntoView({ block: "start", behavior: "auto" }); } catch (e) { scrollToPos(0, 0); }
 		}
 	}
-
 	function applyResolved(resolved, opts) {
 		opts = opts || {};
 		var page = PAGE_BY_ID[resolved.pageId];
 		if (!page || !state.started) return false;
 		if (opts.pendingFocus) state.pendingFocus = opts.pendingFocus;
-
 		if (state.currentPageId === page.id && state.currentHash === resolved.fullHash) {
 			if (opts.pendingFocus || resolved.params.field || resolved.params.focus) {
 				state.pendingFocus = opts.pendingFocus || { pageId: page.id, fieldId: resolved.params.field || resolved.params.focus || "", condition: "" };
@@ -2176,7 +2120,6 @@ function createController(env) {
 			renderSubNav();
 			return true;
 		}
-
 		if (state.currentPageId === page.id) {
 			state.currentHash = resolved.fullHash;
 			state.currentParams = resolved.params || {};
@@ -2189,7 +2132,6 @@ function createController(env) {
 			}
 			return true;
 		}
-
 		var prevId = state.currentPageId;
 		if (prevId) capturePageState(prevId);
 		teardownRuntime();
@@ -2200,11 +2142,9 @@ function createController(env) {
 		state.currentGroupId = page.group;
 		state.lastGroupPage[page.group] = page.id;
 		state.pendingFocus = opts.pendingFocus || null;
-
 		setVisible(byId("fss4-page-" + page.id), true);
 		if (byId("fss4-condition-" + page.id)) setVisible(byId("fss4-condition-" + page.id), false);
 		if (page.id === "node-editor" && byId("fss4-config-limitation")) setVisible(byId("fss4-config-limitation"), false);
-
 		updatePrimaryNav();
 		renderSubNav();
 		renderPageModeTagAndNotice(page);
@@ -2214,7 +2154,6 @@ function createController(env) {
 		onEnterPage(page);
 		startPageRuntime(page);
 		logAction("enter", page.id + (resolved.legacyTab !== null ? " from legacy " + resolved.legacyTab : ""));
-
 		if (state.pendingFocus) {
 			var okFocus = renderPendingFocus();
 			if (okFocus || !state.pendingFocus.fieldId) state.pendingFocus = null;
@@ -2242,7 +2181,6 @@ function createController(env) {
 		}
 		return true;
 	}
-
 	function renderBreadcrumb() {
 		var el = byId("fss4-breadcrumb");
 		var page = PAGE_BY_ID[state.currentPageId];
@@ -2251,7 +2189,6 @@ function createController(env) {
 		if (state.legacyOriginLabel) extra = "（旧「" + state.legacyOriginLabel + "」入口映射）";
 		el.textContent = GROUP_BY_ID[page.group].title + " / " + page.title + " " + (state.currentHash || ("#" + page.hash)) + extra;
 	}
-
 	function writeBrowserHash(fullHash, replace) {
 		if (!loc) return;
 		if (loc.hash === fullHash) return;
@@ -2264,7 +2201,6 @@ function createController(env) {
 		}
 		loc.hash = fullHash;
 	}
-
 	function computeDefaultPageId() {
 		if (nodeCountInfo().total === 0) return "first-setup";
 		if (isMode7()) return "shunt-rules";
@@ -2272,7 +2208,6 @@ function createController(env) {
 		var pref = (cb && typeof cb.checked === "boolean") ? (cb.checked ? "1" : "0") : String(dbSs().ss_basic_tablet || "0");
 		return pref === "1" ? "node-library" : "plan-overview";
 	}
-
 	function navigateHash(rawHash, opts) {
 		opts = opts || {};
 		if (!state.started) return false;
@@ -2292,7 +2227,6 @@ function createController(env) {
 		}
 		return applyResolved(resolved, opts);
 	}
-
 	function openLegacyTab(index, opts) {
 		var lt = LEGACY_BY_INDEX[String(index)];
 		if (!lt) return navigateHash("#home", opts);
@@ -2303,7 +2237,6 @@ function createController(env) {
 		renderBreadcrumb();
 		return true;
 	}
-
 	function openGroup(groupId) {
 		var g = GROUP_BY_ID[groupId];
 		if (!g) return false;
@@ -2311,7 +2244,6 @@ function createController(env) {
 		state.legacyOriginLabel = "";
 		return navigateHash("#" + PAGE_BY_ID[targetId].hash);
 	}
-
 	function syncTrailFromBrowser(fullHash) {
 		if (state.trailIndex >= 0 && state.trail[state.trailIndex] === fullHash) return {};
 		for (var i = state.trailIndex - 1; i >= 0; i--) {
@@ -2331,7 +2263,6 @@ function createController(env) {
 		state.trailIndex = state.trail.length - 1;
 		return {};
 	}
-
 	function onHashChange() {
 		if (!state.started) return;
 		var raw = loc.hash || "";
@@ -2344,7 +2275,6 @@ function createController(env) {
 		var dir = syncTrailFromBrowser(resolved.fullHash);
 		applyResolved(resolved, { fromHistory: !!(dir.isBack || dir.isForward), isBack: !!dir.isBack, isForward: !!dir.isForward });
 	}
-
 	function goBack() {
 		if (state.modalOpen) { closeUpgradeModal("later"); return false; }
 		if (state.trailIndex > 0) {
@@ -2361,7 +2291,6 @@ function createController(env) {
 		var returnTo = state.currentParams && state.currentParams.return;
 		return navigateHash(returnTo || "#home", { replace: false });
 	}
-
 	function goForward() {
 		if (state.trailIndex + 1 < state.trail.length) {
 			var target = state.trail[state.trailIndex + 1];
@@ -2376,7 +2305,6 @@ function createController(env) {
 		}
 		return false;
 	}
-
 	function syncMode() {
 		state.lastModeValue = modeValue();
 		var page = PAGE_BY_ID[state.currentPageId];
@@ -2390,7 +2318,6 @@ function createController(env) {
 		}
 		logAction("mode-sync", "mode=" + modeValue() + ":page=" + page.id);
 	}
-
 	function onModeSelected(nextMode) {
 		syncMode();
 		if (String(nextMode) === "7") {
@@ -2398,7 +2325,6 @@ function createController(env) {
 			if (!page || page.group !== "shunt") navigateHash("#rules");
 		}
 	}
-
 	function showUpgradeNotice(opts) {
 		opts = opts || {};
 		var mask = byId("fss4-modal-mask");
@@ -2422,7 +2348,6 @@ function createController(env) {
 		logAction("modal-open", "upgrade:auto=" + (!!opts.auto));
 		return true;
 	}
-
 	function closeUpgradeModal(action) {
 		if (!state.modalOpen) return false;
 		var mask = byId("fss4-modal-mask");
@@ -2452,7 +2377,6 @@ function createController(env) {
 		else if (PAGE_BY_ID[state.currentPageId]) focusFreshPageHeading(PAGE_BY_ID[state.currentPageId]);
 		return true;
 	}
-
 	function containsNode(container, node) {
 		if (!container || !node) return false;
 		if (typeof container.contains === "function") return container.contains(node);
@@ -2460,7 +2384,6 @@ function createController(env) {
 		while (cur) { if (cur === container) return true; cur = cur.parentNode; }
 		return false;
 	}
-
 	function getFocusable(container) {
 		if (!container || !container.querySelectorAll) return [];
 		var nodes = container.querySelectorAll("a[href], button, input, select, textarea, [tabindex]");
@@ -2474,15 +2397,12 @@ function createController(env) {
 		}
 		return list;
 	}
-
 	function classHasToken(el, token) {
 		return (" " + String(el && el.className || "") + " ").indexOf(" " + token + " ") !== -1;
 	}
-
 	function isLayerToast(el) {
 		return !!(el && (classHasToken(el, "layui-layer-msg") || classHasToken(el, "layui-layer-tips") || classHasToken(el, "layui-layer-loading")));
 	}
-
 	function activeLayerDialog() {
 		var layers = doc.querySelectorAll(".layui-layer");
 		for (var i = layers.length - 1; i >= 0; i--) {
@@ -2491,7 +2411,6 @@ function createController(env) {
 		}
 		return null;
 	}
-
 	function registerExternalDialog(id, closeFn) {
 		if (!id) return false;
 		var sid = String(id);
@@ -2504,29 +2423,24 @@ function createController(env) {
 		state.externalDialogs.push({ id: sid, closeFn: typeof closeFn === "function" ? closeFn : null });
 		return true;
 	}
-
 	function unregisterExternalDialog(id) {
 		var sid = String(id || "");
 		state.externalDialogs = state.externalDialogs.filter(function(item) { return item.id !== sid; });
 	}
-
 	function findExternalDialogEntry(id) {
 		for (var i = state.externalDialogs.length - 1; i >= 0; i--) {
 			if (state.externalDialogs[i].id === id) return state.externalDialogs[i];
 		}
 		return null;
 	}
-
 	function pushDialogTrigger(el) {
 		state.dialogTriggerStack.push(el || null);
 		if (state.dialogTriggerStack.length > 20) state.dialogTriggerStack.shift();
 	}
-
 	function notifyDialogOpened(triggerEl) {
 		pushDialogTrigger(triggerEl || doc.activeElement || null);
 		focusDialogIfOpened();
 	}
-
 	function activeDialogContainer() {
 		if (state.modalOpen) return byId("fss4-modal-mask");
 		for (var e = state.externalDialogs.length - 1; e >= 0; e--) {
@@ -2550,7 +2464,6 @@ function createController(env) {
 		}
 		return null;
 	}
-
 	function restoreDialogFocus() {
 		while (state.dialogTriggerStack.length) {
 			var candidate = state.dialogTriggerStack.pop();
@@ -2565,7 +2478,6 @@ function createController(env) {
 		if (state.currentPageId) { focusFreshPageHeading(PAGE_BY_ID[state.currentPageId]); return true; }
 		return false;
 	}
-
 	function focusDialogIfOpened() {
 		var dlg = activeDialogContainer();
 		if (!dlg) return false;
@@ -2576,7 +2488,6 @@ function createController(env) {
 		focusNode(dlg, true);
 		return true;
 	}
-
 	function closeDialogContainer(dlg) {
 		if (!dlg) return false;
 		if (state.modalOpen || containsNode(byId("fss4-modal-mask"), dlg)) { closeUpgradeModal("escape"); return true; }
@@ -2637,7 +2548,6 @@ function createController(env) {
 		}
 		return false;
 	}
-
 	function onDocKeyDown(e) {
 		if (!state.started || !e) return;
 		var key = e.key || (e.keyCode === 27 ? "Escape" : (e.keyCode === 9 ? "Tab" : (e.keyCode === 13 ? "Enter" : "")));
@@ -2675,12 +2585,10 @@ function createController(env) {
 			focusNode(focusables[0], true);
 		}
 	}
-
 	function registerWrappedHook(target, prop, wrapped, orig) {
 		state.wrappedHooks.push({ target: target, prop: prop, wrapped: wrapped, orig: orig });
 		target[prop] = wrapped;
 	}
-
 	function uninstallDialogHooks() {
 		for (var i = state.wrappedHooks.length - 1; i >= 0; i--) {
 			var h = state.wrappedHooks[i];
@@ -2694,7 +2602,6 @@ function createController(env) {
 		state.openingDialogDepth = 0;
 		state.closingDialogGuard = false;
 	}
-
 	function installDialogHooks() {
 		if (state.wrappersInstalled) return;
 		state.wrappersInstalled = true;
@@ -2737,7 +2644,6 @@ function createController(env) {
 		for (var j = 0; j < LEGACY_OVERLAYS.length; j++) {
 			if (LEGACY_OVERLAYS[j].closeFn) wrapFn(LEGACY_OVERLAYS[j].closeFn, "close");
 		}
-
 		if (win.layer && typeof win.layer.open === "function" && !win.layer.open.__fss4NavKind) {
 			var origLayerOpen = win.layer.open;
 			var wrappedLayerOpen = function(opts) {
@@ -2765,7 +2671,6 @@ function createController(env) {
 			wrappedLayerOpen.__fss4NavOrig = origLayerOpen;
 			registerWrappedHook(win.layer, "open", wrappedLayerOpen, origLayerOpen);
 		}
-
 		if (win.layer && typeof win.layer.close === "function" && !win.layer.close.__fss4NavKind) {
 			var origLayerClose = win.layer.close;
 			var wrappedLayerClose = function(idx) {
@@ -2784,7 +2689,6 @@ function createController(env) {
 			wrappedLayerClose.__fss4NavOrig = origLayerClose;
 			registerWrappedHook(win.layer, "close", wrappedLayerClose, origLayerClose);
 		}
-
 		if (win.layer && typeof win.layer.closeAll === "function" && !win.layer.closeAll.__fss4NavKind) {
 			var origLayerCloseAll = win.layer.closeAll;
 			var wrappedLayerCloseAll = function(type) {
@@ -2803,7 +2707,6 @@ function createController(env) {
 			registerWrappedHook(win.layer, "closeAll", wrappedLayerCloseAll, origLayerCloseAll);
 		}
 	}
-
 	function openFocusedNodeQr(explicitNodeId) {
 		var noteEl = byId("fss4-node-action-note");
 		function showNote(text) {
@@ -2829,7 +2732,6 @@ function createController(env) {
 		safeGlobal("open_node_card_qrcode", [nodeId]);
 		return true;
 	}
-
 	function openXraySecurityOverlay() {
 		var sel = byId("ssconf_basic_node");
 		var nodeId = sel && sel.value;
@@ -2847,7 +2749,6 @@ function createController(env) {
 		}
 		return true;
 	}
-
 	function runAction(action, sourceEl) {
 		logAction("action", action);
 		switch (action) {
@@ -2931,7 +2832,6 @@ function createController(env) {
 		default: return false;
 		}
 	}
-
 	function onRootClick(e) {
 		var target = e.target || e.srcElement;
 		var helpEl = closestAttr(target, "data-fss4-help-key", state.rootEl);
@@ -2950,7 +2850,6 @@ function createController(env) {
 			navigateHash(h.charAt(0) === "#" ? h : "#" + h);
 		}
 	}
-
 	function onRootInput(e) {
 		var target = e.target;
 		if (!target) return;
@@ -2958,7 +2857,6 @@ function createController(env) {
 		if (id === "fss4-help-search") renderHelpResults();
 		else if (id === "fss4-node-filter") applyNodeFilter();
 	}
-
 	function onRootChange(e) {
 		var target = e.target;
 		if (!target) return;
@@ -2972,14 +2870,12 @@ function createController(env) {
 			renderSummary(PAGE_BY_ID[state.currentPageId]);
 		}
 	}
-
 	function onModalClick(e) {
 		var id = getAttr(e.target, "id") || (e.target && e.target.parentNode ? getAttr(e.target.parentNode, "id") : "");
 		if (id === "fss4-modal-download") closeUpgradeModal("download");
 		else if (id === "fss4-modal-later") closeUpgradeModal("later");
 		else if (id === "fss4-modal-back") closeUpgradeModal("back");
 	}
-
 	function bindEvents() {
 		if (state.eventsBound) return;
 		state.eventsBound = true;
@@ -2994,7 +2890,6 @@ function createController(env) {
 		win.addEventListener("pageshow", onPageShow, false);
 		doc.addEventListener("visibilitychange", onVisibilityChange, false);
 	}
-
 	function unbindEvents() {
 		if (!state.eventsBound) return;
 		state.eventsBound = false;
@@ -3012,7 +2907,6 @@ function createController(env) {
 		win.removeEventListener("pageshow", onPageShow, false);
 		doc.removeEventListener("visibilitychange", onVisibilityChange, false);
 	}
-
 	function onPageHide() {
 		teardownRuntime();
 		state.pausedByPageHide = true;
@@ -3044,7 +2938,6 @@ function createController(env) {
 		if (!isDocumentVisible()) suspendForHidden();
 		else resumeForVisible();
 	}
-
 	function start() {
 		if (state.started) return true;
 		if (!doc || !doc.createElement) return false;
@@ -3054,7 +2947,6 @@ function createController(env) {
 		buildHelpCatalog();
 		installDialogHooks();
 		bindEvents();
-
 		var raw = loc.hash || "";
 		if (!raw && loc.search && /[?&](?:tab|page)=/.test(loc.search)) raw = loc.search.replace(/^\?/, "");
 		var resolved = resolveRoute(raw, { defaultPageId: computeDefaultPageId() });
@@ -3072,7 +2964,6 @@ function createController(env) {
 		logAction("start", editionInfo().packageKey);
 		return true;
 	}
-
 	function stop() {
 		if (!state.started) return;
 		teardownRuntime();
@@ -3085,11 +2976,9 @@ function createController(env) {
 		state.started = false;
 		if (doc.body && doc.body.classList) doc.body.classList.remove("fss4-nav-on");
 	}
-
 	function searchHelpOnCurrent(query) {
 		return searchHelp(query, { edition: editionInfo().edition, catalog: state.helpCatalog || STATIC_HELP_CATALOG });
 	}
-
 	function getDiagnostics() {
 		var visibleIds = [];
 		for (var i = 0; i < PAGES.length; i++) if (isPageVisible(PAGES[i].id)) visibleIds.push(PAGES[i].id);
@@ -3108,7 +2997,6 @@ function createController(env) {
 			legacyOriginLabel: state.legacyOriginLabel || ""
 		};
 	}
-
 	return {
 		isEnabled: function() { return true; },
 		start: start, stop: stop,
@@ -3136,7 +3024,6 @@ function createController(env) {
 		_state: state
 	};
 }
-
 var defaultController = null;
 function getDefaultController() {
 	if (!defaultController && typeof window !== "undefined" && window.document) {
@@ -3144,7 +3031,6 @@ function getDefaultController() {
 	}
 	return defaultController;
 }
-
 return {
 	GROUPS: GROUPS,
 	PAGES: PAGES,
@@ -3155,6 +3041,8 @@ return {
 	protocolCapability: protocolCapability,
 	resolveRoute: resolveRoute,
 	buildHashForPage: buildHashForPage,
+	serializeParams: serializeParams,
+	LEGACY_ROUTE_MAP: LEGACY_ROUTE_MAP,
 	helpLinkIdForKey: helpLinkIdForKey,
 	searchHelp: function(query, opts) {
 		if (opts) return searchHelp(query, opts);

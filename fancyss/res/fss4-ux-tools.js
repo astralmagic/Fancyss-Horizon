@@ -1,198 +1,194 @@
-/* Search, built-in collections, read-only defaults/WebRTC and scoped display preferences. */
+/* UX-G. Global feature/help search modal and secure connection (SSH forward) check. */
 (function () {
     'use strict';
     window.Fss4UX.register(function (u) {
-        var e=u.el, w=u.win, nav=w.Fss4Nav, s=u.state;
-        var searchText='', libraryText='', usedOnly=false, policy='', helpLimit=30;
-        function external(name,href) {
-            return e('a',{class:'ghost',href:href,target:'_blank',rel:'noopener noreferrer'},name+' ↗');
+        var e = u.el, w = u.win, s = u.state, nav = w.Fss4Nav;
+        var repo = 'https://github.com/astralmagic/Fancyss-Horizon';
+        var localUntil = 0, checkGeneration = 0;
+
+        var HELP_ITEMS = [
+            {title:'网络概览', page:'home', keywords:'home overview 首页 概览 网络状态 当前方案'},
+            {title:'使用方式与主模式', page:'home', opener:'openMode', keywords:'ss_basic_mode 使用方式 主模式 分流模式 单节点模式 系统代理 白名单 黑名单 gfw chn 全局'},
+            {title:'选择当前出口节点', page:'rules', opener:'openExit', keywords:'当前节点 选择出口 更换节点 切换节点 ssconf_basic_node 出口节点'},
+            {title:'插件开关与服务启停', page:'home', opener:'openPower', keywords:'ss_basic_enable 插件开关 科学上网开关 启动 停止 启用 停用 服务控制'},
+            {title:'分流规则', page:'rules', keywords:'rules 分流规则 规则列表 路由规则 shunt 代理规则 直连规则'},
+            {title:'内置分流合集', page:'rules', params:{tab:'presets'}, keywords:'presets 内置合集 规则合集 流媒体 应用合集 netflix youtube 国内 国外 分流模板'},
+            {title:'自定义规则与合集', page:'rules', params:{tab:'presets', kind:'custom'}, keywords:'custom 自定义合集 自建规则 域名规则 规则编辑 ss_basic_shunt_rules shunt_rule_action shunt_rule_target'},
+            {title:'规则前置与落地节点', page:'rules', keywords:'前置代理 落地节点 链式代理 中转 dialer target shunt_rule_dialer 前置链'},
+            {title:'分流默认出口设置', page:'rules', keywords:'ss_basic_shunt_unified 未命中出口 默认出口 兜底出口'},
+            {title:'黑白名单', page:'lists', keywords:'lists wan 黑白名单 名单 直连名单 代理名单 ss_wan_white_domain ss_wan_black_domain'},
+            {title:'直连白名单', page:'lists', params:{kind:'white'}, keywords:'white 白名单 直连域名 ss_wan_white_domain 白名单域名'},
+            {title:'代理黑名单', page:'lists', params:{kind:'black'}, keywords:'black 黑名单 代理域名 ss_wan_black_domain 黑名单域名'},
+            {title:'节点库', page:'nodes', keywords:'nodes 节点库 节点列表 服务器节点 节点管理 ssconf_basic_name'},
+            {title:'新增节点', page:'nodes', opener:'openNodeEditor', args:[null], keywords:'newNode 新增节点 添加节点 手动添加 add_ss_node_conf 新建节点'},
+            {title:'导入分享链接', page:'subscriptions', opener:'openImportHub', args:['uri'], keywords:'uri 导入链接 分享链接 订阅链接导入 vmess vless ss:// ssr:// trojan hysteria2 tuic anytls 导入'},
+            {title:'订阅管理与订阅档案', page:'subscriptions', keywords:'subscriptions profiles 订阅管理 订阅地址 订阅档案 ss_subprof 机场订阅'},
+            {title:'订阅默认值', page:'subscriptions', opener:'openSubDefaults', keywords:'defaults subDefaults 订阅默认值 默认订阅设置 ss_basic_online_ua ss_basic_include ss_basic_exclude 关键词过滤'},
+            {title:'节点显示偏好', page:'nodes', opener:'openViewPrefs', keywords:'prefs 显示偏好 节点列表行数 卡片视图 隐藏地址 二维码 拖拽排序 首页偏好 ss_basic_row ss_basic_qrcode ss_basic_dragable ss_basic_tablet ss_basic_noserver ss_basic_node_cards'},
+            {title:'延迟测试与节点测速', page:'speed', keywords:'speed 延迟测试 测速 节点延迟 ping 测速排序'},
+            {title:'定时测速设置', page:'speed', keywords:'定时测速 测速计划 ss_basic_lt_cru_opts ss_basic_lt_cru_time ss_basic_latency_val 延迟测速网址'},
+            {title:'设备访问控制', page:'devices', keywords:'acl 访问控制 设备访问 按设备分流 设备例外 绕过代理 内网设备 ss_acl_default_mode ss_acl_mode'},
+            {title:'访问控制匹配方式', page:'devices', params:{field:'ss_acl_default_mode'}, keywords:'acl_match ss_acl_match 匹配方式 mac地址匹配 ip匹配 ss_acl_ip ss_acl_mac'},
+            {title:'设备代理端口与 UDP 设置', page:'devices', keywords:'ss_acl_port ss_acl_udp ss_acl_quic 端口代理 udp代理 设备udp'},
+            {title:'IPv6 代理开关', page:'network', params:{focus:'ss_basic_proxy_ipv6'}, keywords:'ipv6 开启ipv6代理 ss_basic_proxy_ipv6 IPv6开关 双栈 dual 网络'},
+            {title:'IPv6 代理优先级', page:'network', params:{focus:'ipv6'}, needIpv6:true, keywords:'ipv6 优先级 ss_basic_proxy_ipv6_priority IPv6优先 双栈优先级'},
+            {title:'IPv6 代理出口', page:'network', params:{focus:'ipv6'}, keywords:'ipv6 出口 ss_basic_proxy_ipv6_node ss_basic_proxy_ipv6_outbound IPv6指定出口'},
+            {title:'节点域名仅解析 IPv4', page:'dns', params:{focus:'ss_basic_node_ipv4_only'}, keywords:'ipv4_only ss_basic_node_ipv4_only 节点域名仅解析ipv4 仅ipv4解析 节点解析限制'},
+            {title:'WebRTC 防泄漏', page:'network', params:{focus:'rtc'}, keywords:'webrtc WebRTC 防泄漏 泄露保护 ss_basic_block_webrtc ss_basic_block_webrtc_action ss_basic_block_webrtc_node'},
+            {title:'屏蔽 QUIC', page:'devices', params:{field:'ss_acl_default_quic'}, keywords:'quic 屏蔽quic 阻断quic ss_acl_default_quic ss_basic_block_quic udp443'},
+            {title:'DNS 设置与主方案', page:'dns', keywords:'dns DNS设置 DNS主方案 解析方案 ss_basic_dns_plan 主方案'},
+            {title:'ChinaDNS-NG 设置', page:'dns', params:{engine:'china'}, keywords:'china chinadns ChinaDNS-NG ss_basic_chng 国内dns 上游dns'},
+            {title:'SmartDNS 设置', page:'dns', params:{engine:'smart'}, keywords:'smart smartdns SmartDNS ss_basic_smrt 分组解析 国内组 国外组'},
+            {title:'DNS 转发与上游服务器', page:'dns', keywords:'upstreams dns转发 上游服务器 dnsmasq 转发规则 DNS服务器 自定义dns'},
+            {title:'路径诊断', page:'diag', keywords:'diag 路径诊断 路径检查 分流诊断 出口检查 检查路径 命中规则'},
+            {title:'DNS 测试', page:'diag', params:{tab:'dns'}, keywords:'dig dns 测试 DNS测试 dig查询 域名解析查询 快捷测试 ss_basic_dig_opt_usr'},
+            {title:'日志中心', page:'logs', keywords:'logs 日志 查看日志 日志中心 导出日志 ss_log'},
+            {title:'插件日志', page:'logs', params:{tabName:'plugin'}, keywords:'插件日志 plugin ss_log.txt 运行日志'},
+            {title:'订阅日志', page:'logs', params:{tabName:'subscription'}, keywords:'订阅日志 subscription ss_subscribe_log 订阅更新日志'},
+            {title:'国外检测历史', page:'logs', params:{tabName:'foreign'}, keywords:'国外历史 foreign ssf_status 国外检测 连通性日志'},
+            {title:'国内检测历史', page:'logs', params:{tabName:'domestic'}, keywords:'国内历史 domestic ssc_status 国内检测 连通性日志'},
+            {title:'DNS 日志', page:'logs', params:{tabName:'dig'}, keywords:'dig DNS日志 DIG日志 dns_dig_result 域名查询日志'},
+            {title:'解析日志', page:'logs', params:{tabName:'resolver'}, keywords:'解析日志 resolver dns解析 分流解析 dns_cdn'},
+            {title:'故障与监测设置', page:'protection', keywords:'fail protection 故障转移 故障与监测 故障监控 故障提醒 ss_failover_enable'},
+            {title:'故障提醒条件', page:'protection', params:{focus:'ss_failover_c1'}, keywords:'提醒条件 触发条件 ss_failover_c1 ss_failover_c2 ss_failover_c3 连续检测失败 近期失败 平均延迟'},
+            {title:'故障提醒阈值', page:'protection', params:{focus:'ss_failover_s1'}, keywords:'阈值 ss_failover_s1 ss_failover_s2_1 ss_failover_s2_2 ss_failover_s3_1 ss_failover_s3_2 失败次数 延迟上限'},
+            {title:'备用节点选择', page:'protection', params:{focus:'ss_failover_s4_3'}, keywords:'备用节点 故障备用 fss_node_failover_backup ss_failover_s4_3'},
+            {title:'检测间隔', page:'protection', params:{focus:'ss_basic_interval'}, keywords:'检测间隔 ss_basic_interval 状态检测时间间隔 检测频率 间隔时间'},
+            {title:'历史记录上限', page:'protection', params:{focus:'ss_failover_s5'}, keywords:'ss_failover_s5 历史上限 历史记录上限 日志保留行数'},
+            {title:'国外检测网址', page:'protection', params:{focus:'ss_basic_furl'}, keywords:'国外检测网址 ss_basic_furl 国外检测目标 连通性检测地址'},
+            {title:'国内检测网址', page:'protection', params:{focus:'ss_basic_curl'}, keywords:'国内检测网址 ss_basic_curl 国内检测目标 连通性检测地址'},
+            {title:'切换到备用节点', page:'protection', keywords:'切换到备用节点 主备切换 切换出口 手动故障转移 核对备用'},
+            {title:'任务与恢复', page:'home', opener:'openTasksModal', keywords:'tasks main 任务与恢复 任务记录 操作记录 任务历史 回执 未确认任务'},
+            {title:'版本更新与规则更新', page:'system', params:{tab:'update'}, keywords:'update 版本更新 固件更新 xray核心 规则更新 版本信息 更新管理'},
+            {title:'备份与恢复配置', page:'system', params:{tab:'backup'}, keywords:'backup 备份 恢复 配置备份 恢复配置 ss_file 导出备份'},
+            {title:'定时重启与计划任务', page:'system', params:{tab:'schedule', focus:'cron'}, keywords:'cron 定时重启 定时任务 计划重启 ss_reboot_check 重启计划'},
+            {title:'核心与性能选项', page:'system', params:{tab:'schedule', focus:'core'}, keywords:'core 性能设置 tfo TCP Fast Open ss_basic_tfo 节点热切 热重载 ss_basic_xray_node_hot_switch ss_basic_shunt_hot_reload ss_basic_mcore'},
+            {title:'安全连接（SSH 转发）', page:'home', opener:'openSecureConnection', keywords:'安全连接 ssh 隧道 端口转发 https wss 加密连接 凭据安全'}
+        ];
+
+        function pageTitle(hash) {
+            var p = nav && nav.PAGE_BY_HASH ? nav.PAGE_BY_HASH[hash] : null;
+            return p ? p.title : hash;
         }
-        function searchBox(initial, title, update) {
-            var input=u.input(initial,null,{id:'ux-search-'+u.route(),type:'search','aria-label':title,placeholder:title,
-                oninput:function(){update(input.value);}});
-            return u.row(input,u.btn('清空',function(){ input.value='';update('');input.focus(); },'sm'));
+        function folded(value) { return String(value || '').toLowerCase().replace(/\s+/g, ''); }
+        function external(name, href) {
+            return e('a', {class:'btn link', href:href, target:'_blank', rel:'noopener noreferrer'}, name + ' ↗');
         }
-        function folded(value){return String(value || '').toLowerCase().replace(/\s+/g,'');}
-        function help() {
-            var results=e('div',{class:'stack'}), repo='https://github.com/astralmagic/Fancyss-Horizon';
-            if (u.params().q) searchText=u.params().q;
-            function redraw(){
-                var seen=Object.create(null), matches=[], term=folded(searchText);
-                function add(page,text,field,full) {
-                    if (!page || !text || seen[page.hash+'/'+field]) return;
-                    seen[page.hash+'/'+field]=true;
-                    matches.push(u.row(e('div',{},e('strong',{},text),
-                        e('div',{class:'sub'},page.title,' · ',full?'仅 Full 支持':'Full / Lite')),
-                        u.link(full && u.lite?'查看限制':'前往',page.hash,field?{field:field}:{})));
+
+        // Secure connection (SSH local forward) modal, sharing tunnel.check logic.
+        function requestId(prefix) {
+            var bytes = new Uint32Array(3);
+            w.crypto.getRandomValues(bytes);
+            return prefix + '_' + Array.prototype.join.call(bytes, '_');
+        }
+        function routeClient() {
+            return w.Fss4Transport.createRouterTransport(Object.assign({}, w.FSS4_REAL_DNS_TRANSPORT_OPTS || {}, {wsTimeoutMs:120000}));
+        }
+        function tunnelPage() {
+            var options = w.FSS4_REAL_DNS_TRANSPORT_OPTS || {};
+            return !!(w.location && w.location.origin === 'http://127.0.0.1:18080' && w.isSecureContext === true &&
+                !options.wsFactory && !options.WebSocket && !options.httpPost && !options.wsUrl &&
+                !options.allowCustomOrigin && !options.apiUrl);
+        }
+        function isTunnelReady() {
+            return tunnelPage() && localUntil > Date.now();
+        }
+        function openSecureModal() {
+            var generation = ++checkGeneration, local = tunnelPage();
+            function cancel() { if (generation === checkGeneration) ++checkGeneration; }
+            function test() {
+                if (!tunnelPage() || generation !== checkGeneration || !w.crypto || !w.crypto.getRandomValues ||
+                    !w.Fss4Transport || !w.Fss4Transport.createRouterTransport) return;
+                var c = routeClient(), id = requestId('LT');
+                function result(ok) {
+                    c.close();
+                    if (generation !== checkGeneration) return;
+                    localUntil = ok && tunnelPage() ? Date.now() + 600000 : 0;
+                    u.close(); u.render();
+                    u.toast(localUntil ? '安全连接已核对，10 分钟内可提交凭据。' : '安全连接核对未通过，请检查两条转发和登录状态。');
                 }
-                nav.PAGES.forEach(function(p){
-                    if (!term || folded(p.title).indexOf(term)>=0) add(p,p.title,'',false);
-                });
-                if (term) {
-                    nav.searchHelp(searchText,{edition:u.lite?'lite':'full'}).forEach(function(r){
-                        add(nav.PAGE_BY_ID[r.pageId],r.label || r.title,r.fieldId || '',r.availability==='limited');
-                    });
-                    s.catalog.forEach(function(f){
-                        var page=nav.PAGE_BY_HASH[f.p];
-                        if (folded([f.n,f.old,f.raw,(f.alias || []).join(' '),page.title].join(' ')).indexOf(term)<0) return;
-                        add(page,f.n,/^[a-zA-Z0-9_]+$/.test(f.raw) ? f.raw : '',f.full);
-                    });
-                }
-                results.textContent='';
-                results.appendChild(matches.length ? u.stack(e('small',{'aria-live':'polite'},matches.length+' 个结果'),
-                    u.box(u.stack(matches.slice(0,helpLimit))),matches.length>helpLimit ?
-                        u.btn('显示更多',function(){helpLimit+=30;redraw();},'link'):null) :
-                    u.note('未找到对应功能，请换用旧名称或清空搜索查看目录。'));
+                u.modal('核对安全连接', u.note('正在核对路由器会话…'), [u.cancel()], cancel);
+                return c.tunnelCheck(id).then(function(r) { result(r && r.requestId === id && r.loopback === true && r.writes === 0); },
+                    function() { result(false); });
             }
+            if (local && localUntil > Date.now()) {
+                return u.modal('安全连接', u.note('安全连接已建立。请保持 SSH 连接，使用完毕后关闭终端。'),
+                    [u.cancel(), u.btn('停止提交凭据', function() { localUntil = 0; u.close(); u.render(); })]);
+            }
+            var host = w.location && w.location.hostname, port = w.location && w.location.port;
+            if (local || !/^[0-9a-zA-Z.-]+$/.test(host || '')) host = 'ROUTER';
+            if (local || w.location.protocol !== 'http:' || !/^[1-9][0-9]{0,4}$/.test(port || '')) port = '80';
+            var command = 'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:' + port +
+                ' -L 127.0.0.1:18083:127.0.0.1:803 -p SSH_PORT USER@' + host;
+            var instructions = local ? u.note('请确认两个本机端口均由你启动的同一条 SSH 连接转发至此路由器。') :
+                u.stack(u.note('使用 HTTPS 和 WSS，或在已启用局域网 SSH 的设备上转发两个端口。'),
+                    e('code', {style:'display:block;white-space:pre-wrap;overflow-wrap:anywhere'}, command),
+                    u.note('将 SSH_PORT、USER 和路由器地址替换为实际值，核对管理端口并保持终端打开。'),
+                    e('div', {}, '在本机浏览器打开 http://127.0.0.1:18080/Module_shadowsocks.asp 登录后再试。'));
+            u.modal('安全连接', instructions, [u.cancel(), local ? u.btn('核对连接', test, 'primary') : null]);
+        }
+        if (typeof s.openSecureConnection !== 'function') s.openSecureConnection = openSecureModal;
+
+        s.openHelpSearch = function(queryText) {
+            var searchText = queryText == null ? '' : String(queryText), results = e('div', {class:'stack'});
+            function ipv6Enabled() { return String(u.saved('ss_basic_proxy_ipv6', '0')) === '1'; }
+            function goItem(it) {
+                if (it.needIpv6 && !ipv6Enabled()) {
+                    u.close();
+                    u.go('network', {focus:'ss_basic_proxy_ipv6'});
+                    return;
+                }
+                u.close();
+                if (it.opener && typeof s[it.opener] === 'function') {
+                    s[it.opener].apply(s, it.args || []);
+                    return;
+                }
+                u.go(it.page, it.params || {});
+            }
+            function matches() {
+                var tokens = String(searchText || '').toLowerCase().split(/\s+/).filter(Boolean).map(folded);
+                return HELP_ITEMS.filter(function(it) {
+                    if (!tokens.length) return true;
+                    var hay = folded(it.title + ' ' + it.keywords + ' ' + pageTitle(it.page));
+                    return tokens.every(function(tk) { return hay.indexOf(tk) >= 0; });
+                });
+            }
+            function redraw() {
+                results.textContent = '';
+                var list = matches();
+                var rows = list.map(function(it) {
+                    var right;
+                    if (it.needIpv6 && !ipv6Enabled()) {
+                        right = e('div', {class:'stack', style:{alignItems:'flex-end'}},
+                            e('small', {class:'sub'}, '需先开启 IPv6 代理'),
+                            u.btn('前往开启', function() { goItem(it); }, 'sm ghost'));
+                    } else {
+                        right = u.btn('前往', function() { goItem(it); }, 'sm primary');
+                    }
+                    return u.row(e('div', {}, e('strong', {}, it.title),
+                        e('div', {class:'sub'}, '所在页面：' + pageTitle(it.page))), right);
+                });
+                results.appendChild(list.length ? u.stack(e('small', {'aria-live':'polite'}, list.length + ' 个结果'), u.stack(rows)) :
+                    u.note('未找到相关功能，请尝试其他关键词或英文名称。'));
+            }
+            var input = u.input(searchText, null, {id:'ux-search-help', type:'search',
+                'aria-label':'搜索功能与帮助', placeholder:'搜索功能或设置项',
+                oninput:function() { searchText = input.value; redraw(); }});
             redraw();
-            return u.stack(u.top('使用帮助','',u.link('返回概览','home')),
-                searchBox(searchText,'查找功能',function(v){searchText=v;helpLimit=30;redraw();}),results,
-                u.box(u.stack(e('h3',{},'默认出口'),
-                    e('p',{},'单节点模式使用当前节点。分流模式统一出口后，插件代理请求随未命中出口。'),
-                    u.row(u.link('查看规则','rules'),u.link('版本与规则','update')))),
-                u.tools(external('版本说明',repo+'/releases'),external('更新日志',repo+'/blob/next/4.0/Changelog.txt'),
-                    external('插件帮助',repo),s.openSecureConnection ? u.btn('安全连接',s.openSecureConnection,'ghost') : null,
-                    u.compat('home',null,'进入兼容管理','ghost'),
-                    e('a',{href:'/Module_Softcenter.asp',class:'ghost'},'返回软件中心')));
-        }
-        function library() {
-            var api=w.Fss4ShuntRules, raw=w.SHUNT_PRESET_MANIFEST;
-            if (!api || !Array.isArray(raw) || !raw.length) return u.stack(u.top('内置合集','无法读取内置规则清单'),u.link('核对资源','update'));
-            var built=api.normalizeBuiltInManifest(raw), model=s.pathModel(), entries=built.items;
-            var valid=built.count===raw.length && Object.keys(built.byId).length===built.count && entries.every(function(item){
-                return item.id && item.label && ['proxy','direct','neutral'].indexOf(item.policy)>=0 &&
-                    item.manifestCounts && item.manifestCounts.total>0;
-            });
-            var actions={direct:'建议直连',proxy:'建议代理',neutral:'需要选择动作'};
-            function refs(id){return model.rules.filter(function(r){return r.preset===id;});}
-            var list=e('div',{class:'stack'});
-            function paint(){
-                list.textContent='';
-                var matches=api.searchBuiltInPresets(entries,libraryText).filter(function(item){
-                    return (!policy || item.policy===policy) && (!usedOnly || refs(item.id).length);
-                });
-                list.appendChild(e('small',{'aria-live':'polite'},'显示 '+matches.length+' / '+entries.length+' 组'));
-                if (!matches.length) list.appendChild(u.note('无匹配结果，请清空搜索或调整筛选。'));
-                matches.forEach(function(item){
-                    var count=refs(item.id).length;
-                    var action = count ?
-                        u.btn('定位规则', function(){u.go('rules',{preset:item.id});}, 'sm link',
-                            {id:'ux-library-'+item.id, 'aria-label':'定位规则 '+item.label}) :
-                        u.btn('添加规则',function(){s.addRule(item.id);},'sm ghost',
-                            {id:'ux-library-'+item.id, 'aria-label':'添加规则 '+item.label,disabled:!valid || !s.addRule});
-                    list.appendChild(u.box(u.stack(u.row(e('strong',{},item.label),u.tag(actions[item.policy]),action),
-                        e('div',{class:'sub'},item.description),
-                        u.row(e('small',{},'域名 '+item.manifestCounts.site+' · IP '+item.manifestCounts.ip+' · 引用 '+count),
-                            e('small',{},'随包 · '+(built.version && built.version!=='bundled' ? built.version : u.saved('ss_basic_version_local','当前版本')))))));
-                });
-            }
-            paint();
-            return u.stack(u.top('内置合集','',u.link('定制规则','custom')),
-                !valid ? u.note('清单不完整，请核对资源版本。','warn') : null,
-                searchBox(libraryText,'搜索名称、别名或说明',function(v){libraryText=v;paint();}),
-                u.grid(u.select([['','全部动作'],['proxy','建议代理'],['direct','建议直连'],['neutral','中性合集']],policy,
-                    function(v){policy=v;paint();},{'aria-label':'推荐动作'}),u.toggle('只看已用',usedOnly,function(v){usedOnly=v;paint();})),list);
-        }
-        function defaults() {
-            var profiles=!!String(u.saved('ss_subprof_ids','')).trim(), omit=['ss_online_links'];
-            var schedule=['ss_basic_node_update','ss_basic_node_update_day','ss_basic_node_update_hr'];
-            if (profiles) omit=omit.concat(schedule);
-            var edits=u.items().filter(function(x){return x.page==='defaults' && omit.indexOf(x.key)===-1;});
-            function reset(){
-                edits.forEach(function(x){if (u.get(x.key)===x.value) u.revert(x.key);});
-            }
-            function save(){
-                var patch={}, rows=[], invalid=false, timed=false;
-                edits.forEach(function(x){
-                    if (/^ss_basic_hy2_(up|dl)_speed$/.test(x.key) && !/^(?:[1-9][0-9]{0,5})?$/.test(x.value))
-                        invalid='速率应留空或填写正整数，最多六位。';
-                    if (/^ss_basic_(include|exclude)$/.test(x.key) &&
-                        (x.value.length>300 || /[\x00-\x1f\x7f]|:\/\//.test(x.value))) invalid='关键词限 300 字，不能包含链接或控制符。';
-                    if (schedule.indexOf(x.key)!==-1) timed=true;
-                    patch[x.key]=x.value;
-                    rows.push(u.line(x.label, (x.describe?x.describe(x.base):x.base)+' → '+(x.describe?x.describe(x.value):x.value)));
-                });
-                if (invalid) return u.toast(invalid);
-                if (timed && u.get(schedule[0],u.saved(schedule[0],'0'))==='1') {
-                    schedule.forEach(function(k,i){patch[k]=String(u.get(k,u.saved(k,['1','6','3'][i])));});
-                }
-                return s.nativeAction({action:'subDefaults',title:'保存订阅默认值',label:'确认保存',params:patch,
-                    details:u.stack(rows,patch.ss_basic_sub_ai==='1'?u.note('允许不安全连接会跳过证书校验。','warn'):null,
-                        u.note(timed?'同时核对订阅计划，不立即更新。':'不覆盖已有档案，不立即更新。')),onSuccess:reset});
-            }
-            return u.stack(u.top('订阅默认值','',u.link('订阅档案','profiles')),
-                u.form('defaults',{omit:omit}),
-                u.row(u.btn('撤销修改',function(){reset();u.render();},'ghost',{disabled:!edits.length}),
-                    u.btn('保存订阅默认值',save,'primary',{disabled:!edits.length || !s.nativeAction})));
-        }
-        // Browser overrides are independent of the router defaults and of the business order.
-        function prefs() {
-            var labels = {row:'节点列表显示行数', node_cards:'默认使用卡片视图', noserver:'隐藏服务器地址',
-                qrcode:'允许二维码与分享', tablet:'默认进入节点库首页', dragable:'允许调整节点顺序'};
-            var defaults = {row:'15', node_cards:'1', noserver:'0', qrcode:'1', tablet:'0', dragable:'1'};
-            function values() {
-                var current = {};
-                Object.keys(defaults).forEach(function (name) {
-                    current[name] = u.pref('ss_basic_' + name, defaults[name]);
-                });
-                return current;
-            }
-            var params = values();
-            function display(name, value) {
-                return name === 'row' ? value + ' 行' : value === '1' ? '开' : '关';
-            }
-            var diff = [];
-            Object.keys(defaults).forEach(function (name) {
-                var base = String(u.saved('ss_basic_' + name, defaults[name]));
-                if (base !== params[name]) diff.push(u.line(labels[name], display(name, base) + ' → ' + display(name, params[name])));
-            });
-            function save() {
-                if (!s.nativeAction) return u.toast('当前设备不支持保存显示偏好。');
-                s.nativeAction({action:'preferences', params:params, title:'设为路由器默认值', details:u.stack(diff), label:'确认保存',
-                    onSuccess:function () {
-                        // Keep later edits and any value that has not yet been read back.
-                        var latest = values();
-                        if (Object.keys(params).every(function (name) {
-                            return latest[name] === params[name] && String(u.saved('ss_basic_' + name, defaults[name])) === params[name];
-                        })) u.clearPrefs();
-                    }});
-            }
-            function prefToggle(name) {
-                var key = 'ss_basic_' + name, title = labels[name];
-                var on = params[name] === '1';
-                return u.toggle(title, on, function (checked) {
-                    u.setPref(key, checked ? '1' : '0');
-                }, {id:'ux-'+key, 'data-ux-field':key, 'aria-label':title});
-            }
-            var rowVal = params.row;
-            var rowOpts = [];
-            for (var n = 10; n <= 27; n++) rowOpts.push([String(n), n + ' 行']);
-            return u.stack(u.top('显示与排序',s.prefsTemporary ? '仅当前页面生效' : '当前浏览器立即生效',u.link('回到节点库','nodes')),
-                u.box(u.stack(
-                    u.field('节点列表显示行数', u.select(rowOpts, rowVal, function (v) { u.setPref('ss_basic_row', v); },
-                        {id:'ux-ss_basic_row', 'data-ux-field':'ss_basic_row', 'aria-label':'节点列表显示行数'})),
-                    prefToggle('node_cards'), prefToggle('noserver'), prefToggle('qrcode'),
-                    prefToggle('tablet'), prefToggle('dragable'))),
-                u.tools(u.hasPrefs() ? u.btn('恢复默认偏好', u.clearPrefs, 'ghost') : null,
-                    diff.length && u.hasPrefs() ? u.btn('设为路由器默认值', save, 'primary') : null),
-                s.orderControl ? s.orderControl() : null);
-        }
-        function rtc() {
-            if (s.familyPage) return s.familyPage('rtc');
-            var proxy=String(u.saved('ss_basic_block_webrtc_action','reject'))==='proxy';
-            var target=String(u.saved('ss_basic_block_webrtc_node',''));
-            var enabled=String(u.saved('ss_basic_block_webrtc','0'))==='1';
-            var missing=enabled && proxy && target && !s.nodes(true).some(function(n){return n.id===target && !n.blocked;});
-            return u.stack(u.top('WebRTC','已保存设置',u.compat('rtc',null,'在兼容管理中修改','primary sm')),
-                u.readonlyForm('rtc'),
-                missing ? u.note('固定节点已失效，请前往兼容管理重新选择。','warn') : null,
-                u.box(u.stack(u.line('常用端口','3478–3481、5349、19302–19309'),u.line('放行端口','DNS、DHCP、NTP'))),
-                u.link('返回入口概览','devices'));
-        }
-        u.page('help',help);
-        u.page('library',library);
-        u.page('defaults',defaults);
-        u.page('prefs',prefs);
-        u.page('rtc',rtc);
+            var secure = !!(s.profileTransportSecure && s.profileTransportSecure()) || isTunnelReady();
+            var content = u.stack(
+                u.row(input, u.btn('清空', function() { input.value = ''; searchText = ''; redraw(); input.focus(); }, 'sm ghost')),
+                results,
+                u.box(u.row(e('span', {}, '安全连接：' + (secure ? '已建立' : '未建立')),
+                    u.btn(secure ? '重新检查' : '建立安全连接', function() { openSecureModal(); }, 'sm ghost')))
+            );
+            var actions = [
+                external('插件帮助', repo),
+                external('更新日志', repo + '/blob/next/4.0/Changelog.txt'),
+                e('a', {class:'btn link', href:'/Module_Softcenter.asp'}, '返回软件中心'),
+                u.cancel('关闭')
+            ];
+            u.modal('搜索功能与帮助', content, actions);
+        };
     });
 })();

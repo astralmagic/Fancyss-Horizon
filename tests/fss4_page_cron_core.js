@@ -413,24 +413,27 @@ function runRealFss4NavChecks() {
 	vm.runInContext(bootSrc, ctx, {filename: 'fss4-cron-core-page-script.js'});
 
 	f.ctrl.start();
-	assert.equal(f.ctrl.getDiagnostics().activePageId, 'cron-reboot');
+	assert.equal(f.ctrl.getDiagnostics().activePageId, 'system-maintenance');
 	f.win.Fss4CronCorePage.init({});
 	f.win.fss4_cron_core_sync_from_dbus();
-	assert.equal(f.win.Fss4CronCorePage.isNavHosted(), true);
+	f.win.Fss4CronCorePage.show('#cron');
+	f.win.Fss4CronCorePage.show('#core');
 
-	const cronPage = f.doc.getElementById('fss4-page-cron-reboot');
-	const corePage = f.doc.getElementById('fss4-page-perf-startup');
-	assert.equal(findAll(cronPage, el => el.id === 'fss4-cron-main').length, 1,
-		'#fss4-cron-main mounted inside #fss4-page-cron-reboot');
-	assert.equal(findAll(corePage, el => el.id === 'fss4-core-main').length, 1,
-		'#fss4-core-main mounted inside #fss4-page-perf-startup');
+	assert.equal(f.doc.getElementById('fss4-page-cron-reboot'), null, 'retired classic cron container absent');
+	assert.equal(f.doc.getElementById('fss4-page-perf-startup'), null, 'retired classic perf container absent');
+	const cronRoute = NavMod.resolveRoute('#cron');
+	assert.equal(cronRoute.pageId, 'system-maintenance');
+	assert.equal(cronRoute.canonicalHash, '#system');
+	assert.deepEqual(cronRoute.params, {tab: 'schedule', focus: 'cron'});
+	assert.equal(findAll(f.doc.getElementById('fss4-cron-core-root'), el => el.id === 'fss4-cron-main').length, 1);
+	assert.equal(findAll(f.doc.getElementById('fss4-cron-core-root'), el => el.id === 'fss4-core-main').length, 1);
 
 	/* Exercise real Fss4Nav navigation: #cron -> #core -> #checks -> #main with valid allowedKeys */
 	const visited = [];
 	const origNavHash = f.win.Fss4Nav.navigateHash;
 	f.win.Fss4Nav.navigateHash = function(fullHash) {
 		const res = NavMod.resolveRoute(fullHash);
-		visited.push({fullHash, pageId: res.pageId, params: res.params});
+		visited.push({fullHash, pageId: res.pageId, canonicalHash: res.canonicalHash, params: res.params});
 		return origNavHash ? origNavHash.apply(this, arguments) : f.ctrl.navigateHash(fullHash);
 	};
 
@@ -440,12 +443,12 @@ function runRealFss4NavChecks() {
 	findAll(coreEl, el => typeof el.getAttribute === 'function' && el.getAttribute('data-fss4-cc-nav') === '#checks')[0].click();
 	findAll(cronEl, el => typeof el.getAttribute === 'function' && el.getAttribute('data-fss4-cc-nav') === '#main')[0].click();
 
-	assert.deepEqual(visited.map(v => v.pageId), ['perf-startup', 'check-settings', 'txn-records']);
-	assert.equal(visited[0].params.return, 'cron');
-	assert.equal(visited[1].params.field, 'ss_basic_status_mode');
-	assert.equal(visited[1].params.return, 'core');
-	assert.equal(visited[2].params.return, 'cron');
-	assert.equal(visited[2].params.focus, 'recovery');
+	assert.deepEqual(visited.map(v => v.pageId), ['system-maintenance', 'protection', 'plan-overview']);
+	assert.deepEqual(visited.map(v => v.canonicalHash), ['#system', '#protection', '#home']);
+	assert.equal(visited[0].params.tab, 'schedule');
+	assert.equal(visited[0].params.focus, 'core');
+	assert.equal(visited[1].params.focus, 'ss_basic_status_mode');
+	assert.equal(visited[2].params.open, 'tasks');
 
 	/* Zero DBus mutations during entire navigation & rendering lifecycle */
 	assert.equal(JSON.stringify(f.win.db_ss), dbSsBefore, 'zero db_ss writes');

@@ -1,72 +1,66 @@
 # Fancyss Horizon 4.0 多节点工作台
 
-本文对应 [#262](https://github.com/astralmagic/Fancyss-Horizon/issues/262) 和 #263–#271。实现基线为 `next/4.0` 的 `0adf5a8b338857c43f1f1e4641075b0515dfb7fa`，版本为 4.0.0-dev.37。设计基准为 2026-12-22 的 3.6.10 交互画布 `preview.html`，SHA-256 为 `060622be5c35156a5f83f0deb53d06a2ca7d55aef6193a9228dc7e18486b0117`。本次开发没有更改真实写入白名单、迁移规则、服务脚本或版本号。
+本文原对应 [#262](https://github.com/astralmagic/Fancyss-Horizon/issues/262) 和 #263–#271（dev.37 / 33 页画布基线）。当前代码已完成新一轮界面逻辑重构，以本文「当前运行架构」一节与 `doc/design/fss4-ux-ia-refactor-design.md`（含 §0 落地状态与边界）为准；旧 3.6.10 画布与 33 页目录仅作历史追溯与旧链接映射基线。
 
-## 运行方式与回退
+## 当前运行架构（2027-01 更新）
 
-- 默认打开 `Module_shadowsocks.asp#home`。在 `init` 中保留固件导航，优先装载工作台，按顺序只读获取 ss、fss_data 和 fss_node。中途失败显示重试。ACL 与订阅按独立的读取状态展示，读取失败不能解释为零条。旧表单从当前文档移除，不运行旧编辑器、旧自动保存和旧桥接自动连接。
-- 兼容管理使用独立文档 `Module_shadowsocks.asp?view=classic#目标路由`。用户先查看影响，再明确打开。仅以路由和可选字段定位，不传草稿、登录信息、节点地址或令牌。原页保留未提交修改。兼容页若改写路由器，回原页须重新读取并核实，受控提交仍由后端检查版本。
-- UI 回退演练先取消弹窗，核实已保存版本与运行版本，记录原任务号并查单。无在途写入后，明确放弃本页临时修改或保留原标签页，另开兼容管理查验。返回时重新加载默认入口。切换页面不代表恢复业务配置，不会解除保护。未知任务禁止重发。若需撤回发布，应恢复整个前端资产集合及 ASP 引用，同一批次核对四包。
+- **默认入口与 classic 退役**：打开 `Module_shadowsocks.asp`（包括带 `?view=classic` 的旧地址）都会在 `init` 中由 `Fss4UX.boot` 启动同一个新工作台，移除 `#FormTitle`，只读获取 `/_api/ss`、`/_api/fss_data`、`/_api/fss_node`；不再启动 `get_dbus_data`、旧 ws、旧编辑器、自动保存或 classic `Fss4Nav` 壳。`u.compat` 恒返回 `null`，不再产生任何经典管理链接。若需回退整个界面，必须整批回退前端资产集合与 ASP 引用并核对四包。
+- **13 个规范页与固定二级标签**：一级导航固定 5 组（概览、分流、节点与订阅、设备与网络、工具与维护），二级标签固定为组内全部页面（概览组只有 `home` 一页时隐藏子导航条）：
 
-## 页面责任和状态
+| 一级组 | 规范 hash | 页面 H2 / 导航名 | 实施文件 |
+| --- | --- | --- | --- |
+| 概览 | `home` | 网络概览 | `fss4-ux-paths.js`（含零节点内嵌引导态、运行状态弹窗与整体路径图弹窗） |
+| 分流 | `rules`、`lists` | 分流规则、黑白名单 | `fss4-ux-paths.js`（`rules` 含规则 + 内置/定制合集库双页签）、`fss4-ux-network.js`（`lists`） |
+| 节点与订阅 | `nodes`、`subscriptions`、`speed` | 节点库、订阅与导入、延迟测试 | `fss4-ux-nodes.js`（节点详情/编辑弹窗栈、统一导入弹窗、订阅默认设置弹窗） |
+| 设备与网络 | `devices`、`network`、`dns` | 设备访问控制、IPv6 与防泄漏、DNS 与解析 | `fss4-ux-network.js` |
+| 工具与维护 | `diag`、`logs`、`protection`、`system` | 路径诊断、日志、故障与监测、系统维护 | `fss4-ux-diagnostics.js`（前 3 页）、`fss4-ux-maintenance.js`（`system`） |
 
-| 工作包 | 默认路由及实施位置 | 核心验收 |
-| --- | --- | --- |
-| A #263 | `tests/fss4_ux_browser.js`、`tests/fixtures/fss4_ux_control_index.json` | 两组独立数据、正常和紧凑视口、旧版四项复现、原型摘要和可重跑截图 |
-| B #264 | `fss4-ux.js`、`fss4-ux-tasks.js` | 快照、会话草稿、弹窗和任务回执分开。共用底栏、范围比较、按稳定对象与字段撤回 |
-| C #265 | dns、china、smart，见 `fss4-ux-network.js` | 一个主方案值。非活动参数保留，只有主方案可以在明确授权后保存或加载 |
-| D #266 | devices、acl、wan，见同一网络模块 | ACL 初读、重试、迟到响应、设备与名单的修改及排除范围 |
-| E #267 | home、status、welcome、rules、custom、flow、dual，见 `fss4-ux-paths.js` | 首页只读快照，编辑从草稿开始。取消回来源，加入后回规则页对应行，比较可直接重开对象 |
-| F #268 | nodes、config、profiles、imports、speed，见 `fss4-ux-nodes.js` | 列表和卡片共享过滤、引用和节点身份。查看用途不切流。节点和档案密文不进入通用差异 |
-| G #269 | help、library、defaults、prefs、rtc，见 `fss4-ux-tools.js` 与 `fss4-ux-fields.js`。update、backup、cron、core，见 `fss4-ux-maintenance.js` | 搜索旧字段和别名，40 个内置合集。保留隐藏项，独立核对维护操作及恢复文件 |
-| H #270 | diag、fail、checks、dig、logs、main，见 `fss4-ux-diagnostics.js` | 入口判定先于路径，预测、测量、加载证据和任务回执分开。无证据时明确显示未知 |
-| I #271 | 新工作台浏览器测试与历史兼容导航分开记录 | 四包 × 两种存储。候选 SHA、实机、人工可用性和 #93 发行另行核验 |
+- **旧链接重定向**：33 个旧 hash、33 个旧 `pageId`、`#tab=N` / `#tab/N` / `#tablet_N` / `#show_btnN` 与 `#/p/...`、`#view/...`、`#page=...` 统一在 `Nav.resolveRoute` 映射到 13 个规范页并携带映射后的参数（`tab`、`engine`、`node`、`q`、`focus`、`kind`、`open` 等）。工作台使用 `replaceState` 把浏览器地址规范到目标 hash。全局一次性自动弹窗由核心 `handleAutoOpen` 消费 `params.open`（`runtime`、`help`、`tasks`、`import`、`defaults`、`viewPrefs`、`newNode`、`exit`、`mode`）。
+- **弹窗栈**：`u.modal` 原位替换顶层弹窗内容（用于流程换屏）；`u.pushModal` 在其上方压入新弹窗；`u.close()` 只弹出最上层弹窗并返回下层弹窗 DOM（路径图 → 规则编辑 → 返回路径图、节点详情 → 编辑 → 返回详情均依赖此机制）。路由切换通过 `closeAllModals()` 关闭全部弹窗，不触发各编辑器的 `onCancel` 重开副作用。
+- **页内局部表单草稿与离开守卫**：表单页使用 `u.formState(pageHash, defaultsFn)` + `u.saveBar(fs, opts)`，草稿只在所属页内存在，只有 dirty 时才显示保存条；全局 `drawFooter` 在干净态隐藏（也不再显示 `查看方案`）。离开有未保存更改的规范页时核心弹出一次「放弃未保存的更改？」（`继续编辑` / `放弃并离开`），并保留 `beforeunload` 守卫。旧跨页 `session` 互锁（`canEdit` 拒绝打开其他页弹窗）已移除；DNS 主方案专用流 `u.dnsApplyDraft` 通过 `dnsReview({targetValue})` 显式传值并保存在 `flow.target` 上，不写入全局 `session`，重试/重新预览沿用目标值。
+- **提交与确认语义**：
+  - `u.state.nativeAction` 默认 `confirm:true`：后台自动 `workspace.preview` → 单张确认卡（1 个主按钮，`label` 默认 `确认并应用`）→ 单次 `workspace.confirm` + 自动 `query` 轮询 + HTTP 快照投影哈希核对；从已有弹窗内发起时确认流通过 `u.pushModal` 叠放在编辑器之上，点取消（叠放时默认文案 `返回修改`）或预览失败关闭错误卡后保留底层编辑器及已选值；核对成功才一并关闭编辑器与确认层。支持 `cancelLabel`、`onFailure` 与 `confirm:false` 直存。顶栏仅在有未决/保护任务时显示「任务与恢复」按钮，打开 `openTasksModal`（标题 `任务与恢复`，支持可选 `taskId` 定位高亮）。
+  - `confirm:false` 用于 `reload=no` 直接保存：后台 `preview` 通过后立即 `confirm` 并做快照核对，不弹确认框；成功提示统一为 `已保存`（`reload=no`）或 `已生效`（重启加载）。失败支持 `spec.onFailure(code)` 回调以便多步串行执行及时终止与解锁；断线绝不重发 `confirm`，只按原 `requestId` 查询。
+  - DNS 主方案切换走 `u.dnsApplyDraft(plan)` → 既有 `change.preview/confirm/query` 窄通道（`allowedScopes` 仍严格为 `["dns.plan"]`）；后端 `shunt.*` 通道范围也未扩大。安全底线（原任务查询、写锁、恢复点、Fail-Closed 保护）保持不变。
+- **全局组件**：顶栏状态胶囊（`aria-label="运行状态与服务控制"`）打开运行状态弹窗 `u.state.openRuntimeModal`；`?` 按钮（`aria-label="搜索功能与帮助"`）打开声明式搜索弹窗 `u.state.openHelpSearch`；`u.state.openTasksModal` 打开任务与保护处理弹窗。这三个全局 hook 分别由 paths 和 diagnostics/tools 模块挂载到 `u.state`。
 
-各页注册在同一工作台。公开目录含 233 个原表单、65 个动态项、81 个操作入口。另有 90 个旧入口指向同一对象。自动检查 469 行的归属和定位，只有一部分控件使用目录通用渲染器，动态对象由各页负责。索引通过不能作为逐字段写入、恢复或兼容性签收。
+## 执行边界（未变与变更说明）
 
-### 视觉与交互
-
-- 适配固件面板，最大宽度 760 CSS px。常规正文 14 px，浅色文本、深色背景、薄边框和薄荷色操作。六组一级导航和当前二级标签在内容之前。页头、三段连续摘要、双栈表、诊断和底栏顺序固定。编辑弹窗包含明确标题、分支、取消和确认，键盘可循环焦点与退出。
-- 原画布的 760 × 880 视口包含外层评审工具，产品区宽 732 px。固件模拟页同视口实测 750 px。正常样例须同时显示三条服务行与操作。长名称与 380 px 窄屏重排检查横向溢出，不能当作 200% 真机放大和读屏检查。原型的演练按钮和版本示例不进入产品。
-- 正常数据为香港 01、东京 02、新加坡 03、洛杉矶 04、台北 05。Netflix 的 IPv4 前置为新加坡，落地从东京改为台北，独立 IPv6 保持洛杉矶。首页继续展示已保存快照。另一条规则可独立撤回。若 IPv6 跟随 IPv4，比较中显示联动。新建合集被草稿引用时，先列出依赖，再确认联动撤回。
-- 四项旧问题使用另一组 HND / V8 数据，节点 2 和 8、IPv6 关闭、TV 例外、ChinaDNS-NG。验证 ACL 冷启动与返回、主方案往返、Netflix 2→8、SS-08 过滤后切换视图和取消用途。实际设备数及运行版本由证据决定，未使用画布中的成功状态填充页面。
-
-### 执行边界
-
-- 默认会话只预览。只有显式启用真实 DNS 桥且 probe、锁、版本和范围均通过，才允许围绕 `ss_basic_dns_plan` 的独立确认。加载已保存值不重写业务键，加载时的新草稿保留。故障策略保存、保护状态对账及 DNS 采样使用各自的能力与确认条件。无自动切换。
-- 受控确认只派发一次。确认回执丢失由传输层先以原任务查询，仍未知时只提供原单查询。在途记录只在本会话保留任务号、类别、时间。重新加载后查到终态不能证明现在仍加载该版本，要求重新读取。保存和运行证据分别更新，晚到的回执保留后续修改。
-- 节点、订阅、服务启停、设备与分流改动、非主方案 DNS 参数、测速和维护等没有新增通用执行器。有兼容入口的操作需另行进入，文件校验与业务模拟不表示已导入、安装、切流或恢复。禁止用真实用户凭据作为测试数据。
+- `change.preview/confirm` 真实写范围保持为 `dns.plan → ss_basic_dns_plan`；`shunt.preview/confirm` 保持单条已启用分流规则分支出口热切。两者后端协议范围本轮均未扩大。
+- 工作台的规则增删改（含双栈出口一次提交）、合集、模式/出口、设备、名单、IPv6/WebRTC、节点与订阅导入保存、测速、维护计划等均走 #304 已有的受控 `workspace.*` 及对应维护/测速 RPC（浏览器不能传任意 DBus 键或 shell 命令）。
+- 按现有后端白名单收敛的边界与后续后端扩展项详见 `doc/design/fss4-ux-ia-refactor-design.md` §0（规则编辑不改合集/无 IPv6 `direct` 选项、外部文件上传恢复与一键重置待后端 RPC 落地后再开放按钮、IPv6+WebRTC 同改串行两次 `family` 等）。
+- 旧 `createController` 与旧表单 DOM 仍保留在包内作为未执行的代码，彻底物理移除旧 DOM/脚本并抽取纯模型库属于后续包体清理任务。
 
 ## 复跑与验收记录
 
-在仓库根目录使用工作流 nav-frontend 对应环境。真实事务测试需要 Linux Shell、flock 等依赖。Chrome 和 puppeteer-core 路径按工作流提供。历史导航通过显式兼容入口运行。
+在仓库根目录使用工作流 `build-release.yml` `nav-frontend` 对应环境（Linux Shell、`jq`、`flock`、Chrome、puppeteer-core）。Windows 本机无 `jq`/POSIX 环境的 shell 事务段会跳过或报环境缺失，Windows 结果不替代 Linux CI。
 
 ```sh
 set -eu
 node tests/fss4_nav.js
-for suite in tasks paths network nodes maintenance tools diagnostics
+for suite in tasks paths network nodes maintenance tools diagnostics regression
 do
   node "tests/fss4_ux_$suite.js"
 done
+node tests/fss4_ux_flow_pr3.js
+node tests/fss4_ux_rule_diag_pr4.js
+node tests/fss4_retarget.js
 node tests/proxy_form_save.js
 node tests/node_edit_save.js
 node tests/fss4_nav_browser.js
 node tests/fss4_ux_browser.js
 python3 tests/test_fss4_m4_candidate.py -v
+python3 tests/test_fss4_acceptance_baseline.py -v
 ```
 
-`FSS4_UX_EVIDENCE_DIR` 指定独立截图和 ux-evidence.json 目录。缺省按构建裁剪规则暂存。指定 `FSS4_UX_PACK_DIR` 时从各包解出的 `<key>/shadowsocks/{webs,res}` 读取。key 为 hnd_full、hnd_lite、hnd_v8_full、hnd_v8_lite。每包保存两种存储下的核心操作截图，HND Full 存储 2 额外保留 33 页截图。设备服务及 HTTP 仍为隔离样例。不要拿模拟 HTTP 和本机 Chrome 结果替代真实路由器。
+`FSS4_UX_EVIDENCE_DIR` 指定 `fss4_ux_browser.js` 独立截图与 `ux-evidence.json` 目录；`FSS4_BROWSER_PACKAGES` 可指定逗号分隔的包 key（`hnd_full`、`hnd_lite`、`hnd_v8_full`、`hnd_v8_lite`）做局部复跑。`FSS4_NAV_EVIDENCE_DIR` 指定 `fss4_nav_browser.js` 的证据目录，生成 `browser-evidence.json`（四包各 62 项规范检查、16 条跨页旅程、6 张固定命名 PNG 与资产哈希，供 `fss4_m4_candidate.py` 离线门禁核验）及 `pr1-ux-flow-evidence*.json`（112 项 PR1/PR5 浏览器流程检查）。模拟 HTTP / WS 与本机 Chrome 结果不能替代真实路由器验收。
 
-| 原版场景 | 已有回归 | 还需确认 |
+| 场景 | 已有回归（Windows 本机已跑） | 仍需 Linux CI / 实机确认 |
 | --- | --- | --- |
-| 01 单换出口 | browser、paths 的首页、编辑、比较与逐条撤回 | 装机人工任务 |
-| 02 查看节点再取消 | browser、nodes 的筛选、用途和取消 | 触屏与实际名称 |
-| 03 最后一条规则 | paths 的直连保护、容量及匹配限制 | 设备实际产物 |
-| 04 系统故障 | diagnostics、health 的策略与证据分离 | 实际故障及恢复演练 |
-| 05 订阅节点丢失 | nodes、paths 的引用身份与失效保护 | 真实订阅变更全流程 |
-| 06 首节点 | paths、nodes 的空库、添加和启用前预览 | 真实新装和旧配置升级 |
-| 07 优先级冲突 | paths、diagnostics 的排序与判定 | 两种真实 DNS 和双栈运行结果 |
-| 08 电视入口 | network、browser、diagnostics 的 ACL 与预测 | 电视实测及复测 |
-| 09 应用失败 | tasks 的受控 DNS 断线、查单和后续修改 | 真实失败、保护与恢复点验证。兜底仍只预览 |
-
-本地结果来自 macOS 工作区与复用既有 geodata 的临时构建。开发验收与正式签收分开。进入集成前还需使用同一提交执行 Linux CI，核对所有候选包摘要、正常及受限分支、真实固件外框、键盘触屏和读屏，再由授权人员在目标设备检查运行、回退和脱敏证据。
+| 13 页规范渲染、固定二级标签、标题一致 | `fss4_nav.js`、`fss4_ux_browser.js`（四包 × 双存储真实 Chrome） | Linux CI 同矩阵复跑 |
+| 旧链接重定向与参数保留（33 hash / pageId / 旧格式） | `fss4_nav.js`、`fss4_ux_browser.js`、`fss4_nav_browser.js` | 真实路由器书签验收 |
+| `view=classic` 直接启动新工作台、0 classic 链接/请求 | `fss4_nav.js`、两套浏览器 E2E | Linux CI |
+| 路径图整体弹窗与规则编辑弹窗栈往返 | `fss4_ux_paths.js`、两套浏览器 E2E | 键盘/触屏实机验收 |
+| DNS 一次确认、断线原单查询、仅保存→应用、冲突保留草稿 | `fss4_ux_flow_pr3.js`、`fss4_ux_dns_live.js`、`fss4_ux_tasks.js`（后者本机缺 `jq` 未跑）、`fss4_nav_browser.js` 内 PR1/PR5 112 项 | Linux CI 跑 `fss4_ux_tasks.js` 与 shell 事务段 |
+| 页内草稿互不锁死、离开确认、串行保存失败解锁 | `fss4_ux_network.js`、`fss4_ux_diagnostics.js`、`fss4_ux_maintenance.js` | 实机断网/重启验收 |
+| 四包 `gen_folder` 裁剪与 `sh -n`、M4 离线证据一致性 | `fss4_nav.js`（本机 WSL 跑了 `gen_folder` 四包暂存）、`test_fss4_acceptance_baseline.py`、`test_fss4_m4_candidate.py` | Linux CI 完整 `build.sh` 四包 tar 摘要、R12 rehearsal (`fcntl`) 与 `m4-candidate` 全量门禁 |
