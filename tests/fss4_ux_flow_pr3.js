@@ -625,6 +625,12 @@ test('PR311 review: protected receipt preserves pending+storage, shows protected
     assert.equal(JSON.parse(m.storage.get('fss4.ux.pending.v1')).id, origId, 'protected task must stay persisted in sessionStorage');
     assert.equal(m.u.state.receipts()[0].pending, true, 'protected task remains pending until reconciled');
     assert.ok(m.u.state.guardButton(), '#main guardButton reflects uxDns protected state');
+    assert.equal(m.u.state.maintenanceBlocked(), true, 'maintenanceBlocked reflects uxDns protected state');
+    // Calling nativeAction while uxDns is protected must offer 核对保护状态, not a dead 同步配置 button.
+    m.u.state.nativeAction({action: 'service', title: '服务测试', params: {}});
+    assert.ok(findBtn(m.doc.querySelector('.ux-dialog'), '核对保护状态'),
+        'nativeAction during protected DNS state must direct user to 核对保护状态');
+    findBtn(m.doc.querySelector('.ux-dialog'), '取消').click();
 
     // Revert local draft and check footer still reports protection, not clean "暂无待提交的更改".
     sel.value = '1';

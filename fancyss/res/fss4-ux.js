@@ -1160,7 +1160,10 @@
             }).then(function() {
                 var s = uxDns.session, bridge = uxDns.bridge, uvAfter = uxDns.lastUserView || null;
                 if (origTask && reconcileTaskStillPending(origTask) && lastQuery) {
-                    return Promise.resolve(settleUxOutcome(uxDns.pending, lastQuery, true, null)).then(function(uv) {
+                    var settleP = uxDns.pending.restoredFromStorage ?
+                        settleRestoredDnsQuery(uxDns.pending, lastQuery) :
+                        settleUxOutcome(uxDns.pending, lastQuery, true, null);
+                    return Promise.resolve(settleP).then(function(uv) {
                         uvAfter = uv;
                         var pNow = uxDns.probe || {};
                         return {guardActive: pNow.guardState === 'active' || Boolean(uxDns.pending && uxDns.pending.protected) || Boolean(lastQuery && lastQuery.receipt && (lastQuery.receipt.state === 'protected' || lastQuery.receipt.guardState === 'active')), uv:uvAfter};
@@ -1278,7 +1281,7 @@
             ];
             var actions = [u.cancel()];
             if (uxDns.pending) actions.push(btn('查询原任务', function() { close(); state.queryOriginal(); }, 'primary'));
-            if (dnsEnabledFlag() && !uxDns.busy && (!uxDns.probe || uxDns.probe.guardState !== 'active')) {
+            if (!uxDns.pending && dnsEnabledFlag() && !uxDns.busy && (!uxDns.probe || uxDns.probe.guardState !== 'active')) {
                 actions.push(btn('重新核对', function() {
                     close();
                     resyncAndRepreviewUx('apply', ['ss_basic_dns_plan'], false);
@@ -1323,6 +1326,7 @@
             baseInvalidateTransportFn = state.invalidateTransport;
             baseSyncSavedStateFn = state.syncSavedState;
             state.uxDnsOwnsDns = true;
+            state.openUxProtection = openUxProtectionModal;
             state.uxDnsSavedOnly = function() {
                 return uxSessionSavedOnly() || Boolean(uxDns.lastUserView && uxDns.lastUserView.state === 'saved_only');
             };
