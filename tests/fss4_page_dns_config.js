@@ -261,8 +261,9 @@ function makeAspSandbox({navEnabled = true, hash = '#dns', pkgType = 'full', dbS
 }
 
 /* =========================================================================
- * 4. Real Fss4Nav Hosting across #dns/#china/#smart/#dual/#dig, Shared Unified
- *    Draft, XSS Literal Safety, Focus/Caret/IME Continuity, Zero Secret Leaks
+ * 4. Real Fss4Nav Canonical #dns Hosting + Module Route Mounts for
+ *    #dns/#china/#smart and Legacy #dual Redirect, Shared Unified Draft,
+ *    XSS Literal Safety, Focus/Caret/IME Continuity, Zero Secret Leaks
  * ========================================================================= */
 {
 	const SECRET_PASS = 'DnsPageSecretPass!5544';
@@ -290,14 +291,22 @@ function makeAspSandbox({navEnabled = true, hash = '#dns', pkgType = 'full', dbS
 
 	assert.equal(box.win.Fss4DnsConfigPage.isNavHosted(), true);
 	const pDns = box.doc.getElementById('fss4-page-dns-plan');
-	const pChina = box.doc.getElementById('fss4-page-chinadns');
-	const pSmart = box.doc.getElementById('fss4-page-smartdns');
 	const mDns = box.doc.getElementById('fss4-dns-plan-main');
 	const mChina = box.doc.getElementById('fss4-dns-china-main');
 	const mSmart = box.doc.getElementById('fss4-dns-smart-main');
-	assert.equal(findAll(pDns, el => el === mDns).length, 1);
-	assert.equal(findAll(pChina, el => el === mChina).length, 1);
-	assert.equal(findAll(pSmart, el => el === mSmart).length, 1);
+	/* Canonical Fss4Nav only creates #fss4-page-dns-plan; classic chinadns/smartdns page shells are retired. */
+	assert.ok(pDns, 'canonical #fss4-page-dns-plan container exists');
+	assert.equal(box.doc.getElementById('fss4-page-chinadns'), null, 'retired classic chinadns container absent');
+	assert.equal(box.doc.getElementById('fss4-page-smartdns'), null, 'retired classic smartdns container absent');
+	assert.equal(findAll(pDns, el => el === mDns).length, 1, 'mDns hosted inside canonical #fss4-page-dns-plan');
+	/* Module .show() still renders china/smart routes into their mounts under #fss4-dns-config-root. */
+	box.win.Fss4DnsConfigPage.show('#china');
+	box.win.Fss4DnsConfigPage.show('#smart');
+	const rootWrap = box.doc.getElementById('fss4-dns-config-root');
+	assert.equal(findAll(rootWrap, el => el === mChina).length, 1, 'mChina stays under module root');
+	assert.equal(findAll(rootWrap, el => el === mSmart).length, 1, 'mSmart stays under module root');
+	assert.equal(findByAttr(mChina, 'data-fss4-dns-view', 'china').length, 1, 'china route content rendered');
+	assert.equal(findByAttr(mSmart, 'data-fss4-dns-view', 'smart').length, 1, 'smart route content rendered');
 
 	/* XSS in ss_dnsmasq stays literal textContent/value with zero <img> elements, and zero secret leaks! */
 	assert.equal(findAll(mDns, el => String(el.tagName || '').toLowerCase() === 'img').length, 0);
@@ -318,24 +327,51 @@ function makeAspSandbox({navEnabled = true, hash = '#dns', pkgType = 'full', dbS
 	assert.equal(box.doc.activeElement && box.doc.activeElement.getAttribute('data-fss4-dns-focus-key'), 'ss_dnsmasq');
 	assert.equal(box.doc.activeElement.selectionStart, 12);
 
-	/* Navigate to #smart via REAL Fss4Nav -> shows "设置保留" banner and does NOT switch active plan! */
-	findByAttr(mDns, 'data-fss4-dns-action', 'nav-smart')[0].click();
-	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'smartdns');
-	assert.equal(box.win.Fss4DnsConfigPage.getStore().getActivePlan(), '1', 'viewing #smart MUST NOT switch active plan');
-	assert.equal(findByAttr(mSmart, 'data-fss4-dns-inactive-banner', '1').length, 1);
+	/* Click #smart link via REAL Fss4Nav -> resolves to canonical dns-plan (#dns, engine=smart),
+	 * shows "设置保留" banner on SmartDNS module mount and does NOT switch active plan! */
+	const navSmartBtn = findByAttr(mDns, 'data-fss4-dns-action', 'nav-smart')[0];
+	const smartResolved = box.win.Fss4Nav.resolveRoute(navSmartBtn.getAttribute('data-fss4-dns-target'));
+	assert.equal(smartResolved.pageId, 'dns-plan');
+	assert.equal(smartResolved.canonicalHash, '#dns');
+	assert.equal(smartResolved.params.engine, 'smart');
+	navSmartBtn.click();
+	const diagAfterSmart = box.navCtrl.getDiagnostics();
+	assert.equal(diagAfterSmart.activePageId, 'dns-plan');
+	assert.equal(diagAfterSmart.canonicalHash, '#dns');
+	assert.ok(String(box.win.location.hash).indexOf('engine=smart') !== -1, 'canonical #dns hash carries engine=smart: ' + box.win.location.hash);
+	assert.equal(box.win.Fss4DnsConfigPage.getStore().getActivePlan(), '1', 'viewing #smart route MUST NOT switch active plan');
+	box.win.Fss4DnsConfigPage.show('#smart');
+	assert.equal(findByAttr(mSmart, 'data-fss4-dns-inactive-banner', '1').length, 1, 'SmartDNS inactive banner shown');
 
-	/* Click "选用此方案" on #smart -> switches active plan to SmartDNS ('2') and shows "设置保留" on #china! */
+	/* Click "选用此方案" on SmartDNS mount -> switches active plan to SmartDNS ('2') and shows "设置保留" on ChinaDNS! */
 	findByAttr(mSmart, 'data-fss4-dns-action', 'activate-plan')[0].click();
 	assert.equal(box.win.Fss4DnsConfigPage.getStore().getActivePlan(), '2');
-	findByAttr(mSmart, 'data-fss4-dns-action', 'nav-china')[0].click();
-	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'chinadns');
-	assert.equal(findByAttr(mChina, 'data-fss4-dns-inactive-banner', '1').length, 1);
+	const navChinaBtn = findByAttr(mSmart, 'data-fss4-dns-action', 'nav-china')[0];
+	const chinaResolved = box.win.Fss4Nav.resolveRoute(navChinaBtn.getAttribute('data-fss4-dns-target'));
+	assert.equal(chinaResolved.pageId, 'dns-plan');
+	assert.equal(chinaResolved.canonicalHash, '#dns');
+	assert.equal(chinaResolved.params.engine, 'china');
+	navChinaBtn.click();
+	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'dns-plan');
+	assert.ok(String(box.win.location.hash).indexOf('engine=china') !== -1, 'canonical #dns hash carries engine=china: ' + box.win.location.hash);
+	box.win.Fss4DnsConfigPage.show('#china');
+	assert.equal(findByAttr(mChina, 'data-fss4-dns-inactive-banner', '1').length, 1, 'ChinaDNS inactive banner shown');
 
-	/* Verify link to #dual uses ONLY valid Fss4Nav allowedKeys (source, field) and lands on ipv6 page! */
-	findByAttr(mChina, 'data-fss4-dns-action', 'nav-dual')[0].click();
-	assert.equal(box.navCtrl.getDiagnostics().activePageId, 'ipv6');
+	/* Link to legacy #dual keeps source=dns&field=... and Fss4Nav resolves it to canonical network-family (#network, focus=...) IPv6 page! */
+	const navDualBtn = findByAttr(mChina, 'data-fss4-dns-action', 'nav-dual')[0];
+	const dualTarget = navDualBtn.getAttribute('data-fss4-dns-target');
+	assert.ok(dualTarget.includes('field=ss_basic_node_ipv4_only') && dualTarget.includes('source=dns'), 'module link carries source=dns & field: ' + dualTarget);
+	const dualResolved = box.win.Fss4Nav.resolveRoute(dualTarget);
+	assert.equal(dualResolved.pageId, 'network-family');
+	assert.equal(dualResolved.canonicalHash, '#network');
+	assert.equal(dualResolved.params.focus, 'ss_basic_node_ipv4_only');
+	navDualBtn.click();
+	const diagAfterDual = box.navCtrl.getDiagnostics();
+	assert.equal(diagAfterDual.activePageId, 'network-family');
+	assert.equal(diagAfterDual.canonicalHash, '#network');
+	assert.ok(diagAfterDual.visiblePageIds.indexOf('network-family') !== -1, 'canonical network-family page container visible');
 	const curHash = box.win.location.hash;
-	assert.ok(curHash.includes('field=ss_basic_node_ipv4_only') && curHash.includes('source=dns'), 'valid allowedKeys preserved by Fss4Nav: ' + curHash);
+	assert.ok(curHash.startsWith('#network') && curHash.includes('focus=ss_basic_node_ipv4_only'), 'resolved canonical #network hash with focus param: ' + curHash);
 
 	/* ChinaDNS <option> text includes [IPv4]/[IPv6] AND SmartDNS visibly renders pendingRejectedInput on 17th server! */
 	const chinaOptTexts = findAll(mChina, el => el.tagName === 'OPTION').map(el => el.textContent);

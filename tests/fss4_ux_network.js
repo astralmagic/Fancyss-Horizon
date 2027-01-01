@@ -234,7 +234,7 @@ const tv = {
 {
     const ctx = open('dns');
     const plans = [], tasks = [];
-    ctx.u.dnsApplyDraft = p => plans.push(p);
+    ctx.u.dnsApplyDraft = (p, opts) => { plans.push(p); if (opts && opts.onSaved) opts.onSaved(); };
     ctx.u.evidence = () => ({canWriteDns:true, savedRevision:1, loadedRevision:1, dnsPlan:'1'});
     ctx.u.render();
     ctx.u.state.nativeAction = s => { tasks.push(s); return Promise.resolve(); };

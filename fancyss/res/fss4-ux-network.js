@@ -1121,9 +1121,7 @@
 				var targetPlan = cur.plan;
 				dnsError = '';
 				if (planDirty && !mNeed && !cNeed && !sNeed) {
-					fs.clear();
-					u.render();
-					u.dnsApplyDraft(targetPlan);
+					u.dnsApplyDraft(targetPlan, {onSaved:function () { fs.clear(); dnsError = ''; u.render(); }});
 					return;
 				}
 				var steps = [];

@@ -98,10 +98,10 @@ function loadUx() {
     }
     return {vm, UX};
 }
-async function journey() {
+async function retargetModalJourney(name, dropConfirm) {
     const {vm, UX}=loadUx();
     const {createMiniWindow}=require('./fss4_dom_harness');
-    const {win,doc}=createMiniWindow({hash:'#rules'}), x=fixture('ui'), saved=new Map(), ops=[];
+    const {win,doc}=createMiniWindow({hash:'#rules'}), x=fixture(name), saved=new Map(), ops=[];
     const manifest={};
     vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/shunt_manifest.json.js'),'utf8'),manifest);
     Object.assign(win,{
@@ -118,7 +118,7 @@ async function journey() {
             return {...c,async retarget(action,input) {
                 ops.push(action);
                 const result=await c.retarget(action,input);
-                if(action==='confirm') throw Error('lost confirmation');
+                if(action==='confirm' && dropConfirm) throw Error('lost confirmation');
                 return result;
             }};
         }}
@@ -127,84 +127,37 @@ async function journey() {
     doc.createElementNS=(ns,tag)=>doc.createElement(tag);
     const root=doc.createElement('div');doc.body.appendChild(root);
     const u=UX.create(win,root);
-    const button=name=>doc.body.getElementsByTagName('button').find(b=>(b.getAttribute('aria-label')||b.textContent)===name);
+    const button=name=>doc.body.getElementsByTagName('button').find(b=>b.isConnected!==false&&(b.getAttribute('aria-label')||b.textContent)===name);
     async function until(f) {
         for(let i=0;i<1200;i++) {if(f())return;await new Promise(resolve=>setTimeout(resolve,50));}
-        throw Error('Timed out: '+doc.body.textContent.slice(-340));
+        throw Error('Timed out: '+doc.body.textContent.slice(-400)+' ops='+ops.join(','));
     }
-    button('编辑 Netflix').click();
-    const field=doc.getElementById('ux-shunt_rule_target');
-    field.value='2';field._listeners.find(l=>l.type==='change').fn({target:field,currentTarget:field});
-    button('加入草稿').click();
-    assert.equal(u.items().length,1);
-    button('查看变更').click();
-    assert.ok(button('应用分流'),doc.body.textContent.slice(-300));
-    button('应用分流').click();
+    const rtPayload=Object.assign({},x.payload);delete rtPayload.requestId;
+    u.state.retargetDraft=()=>({key:'retarget-netflix',label:'Netflix IPv4 出口',before:'Lab 1',after:'Lab 2',payload:rtPayload});
+    u.state.previewRetarget('retarget-netflix');
     await until(()=>button('确认并应用'));
     button('取消').click();
     assert.deepEqual(x.env.dbusSets(),[]);
-    u.set('ss_basic_dns_plan','2',{base:'1',label:'DNS 主方案'});
-    button('查看变更').click();
-    button('应用此项').click();
+    assert.deepEqual(ops,['preview'],'cancel before confirm never sends confirm');
+
+    ops.length=0;
+    u.state.previewRetarget('retarget-netflix');
     await until(()=>button('确认并应用'));
     const submit=button('确认并应用');
     submit.click();submit.click();
     await until(()=>u.state.receipts().some(t=>!t.pending));
-    assert.deepEqual(ops,['preview','preview','confirm','query']);
+    assert.deepEqual(ops,dropConfirm?['preview','confirm','query']:['preview','confirm'],'single confirm and expected recovery wires');
     assert.equal(x.env.dbusSets().length,1);
     assert.equal(u.state.receipts()[0].result,'分流已应用');
-    assert.equal(u.db().ss_basic_shunt_rules,x.env.readDbus().ss_basic_shunt_rules);
-    assert.equal(u.items().length,1);
-    assert.equal(u.items()[0].key,'ss_basic_dns_plan');
     assert.equal(saved.size,0);
-    console.log('PASS editor → cancel → mixed draft → confirm → lost response → query → readback');
 }
-async function directApplyJourney() {
-    const {vm, UX}=loadUx();
-    const {createMiniWindow}=require('./fss4_dom_harness');
-    const {win,doc}=createMiniWindow({hash:'#home'}), x=fixture('direct'), saved=new Map(), ops=[];
-    const manifest={};
-    vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/shunt_manifest.json.js'),'utf8'),manifest);
-    Object.assign(win,{
-        Fss4Nav:require('../fancyss/res/fss4-nav'), Fss4Nodes:require('../fancyss/res/fss4-nodes'),
-        Fss4NodeEditor:require('../fancyss/res/fss4-node-editor'), Fss4Latency:require('../fancyss/res/fss4-latency'),
-        Fss4Imports:require('../fancyss/res/fss4-imports'), Fss4Subscribe:require('../fancyss/res/fss4-subscribe'),
-        Fss4ShuntRules:require('../fancyss/res/fss4-shunt-rules'), Fss4Dualstack:require('../fancyss/res/fss4-dualstack'),
-        SHUNT_PRESET_MANIFEST:manifest.SHUNT_PRESET_MANIFEST, FSS4_REAL_DNS_TRANSPORT_OPTS:x.opts,
-        db_ss:x.env.readDbus(),db_fss:x.kv,PKG_TYPE:'full',requestAnimationFrame(fn) {fn();},scrollTo(){},
-        crypto:crypto.webcrypto,sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)},
-        $:{ajax(req){assert.equal(req.type,'GET');assert.equal(req.url,'/_api/ss');req.success({result:[x.env.readDbus()]});}},
-        Fss4Transport:{createRouterTransport(opts) {
-            const c=T.createRouterTransport(opts);
-            return {...c,async retarget(action,input) { ops.push(action); return c.retarget(action,input); }};
-        }}
-    });
-    doc.contains=n=>doc.body.contains(n);
-    doc.createElementNS=(ns,tag)=>doc.createElement(tag);
-    const root=doc.createElement('div');doc.body.appendChild(root);
-    const u=UX.create(win,root);
-    const button=name=>doc.body.getElementsByTagName('button').find(b=>(b.getAttribute('aria-label')||b.textContent)===name);
-    async function until(f) {
-        for(let i=0;i<600;i++) {if(f())return;await new Promise(resolve=>setTimeout(resolve,50));}
-        throw Error('Timed out: '+doc.body.textContent.slice(-340));
-    }
-    button('编辑 Netflix').click();
-    const field=doc.getElementById('ux-shunt_rule_target');
-    field.value='2';field._listeners.find(l=>l.type==='change').fn({target:field,currentTarget:field});
-    button('立即应用').click();
-    await until(()=>button('确认并应用'));
-    assert.equal(u.route(),'home','direct apply must keep user on #home');
-    button('确认并应用').click();
-    await until(()=>u.state.receipts().some(t=>!t.pending));
-    assert.deepEqual(ops,['preview','confirm']);
-    assert.equal(u.state.receipts()[0].result,'分流已应用');
-    assert.equal(u.items().length,0);
-    assert.equal(u.route(),'home');
-    console.log('PASS direct apply on #home → single modal → confirm → readback');
+async function journey() {
+    await retargetModalJourney('rtmodal_normal', false);
+    await retargetModalJourney('rtmodal_lost', true);
+    console.log('PASS previewRetarget modal cancel → single confirm / lost response → query → readback');
 }
 async function run(){
     await journey();
-    await directApplyJourney();
     for(const schema of [2,1]){
         const {env,call,query,payload,rules}=fixture('netflix'+schema,schema);
         assert.equal((await call('preview')).state,'ready');

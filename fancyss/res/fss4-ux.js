@@ -840,13 +840,13 @@
 
             var actions = [u.cancel()];
             if (flow.op === 'apply' && flow.keys.length > 0 && ev.canLoadDns && (uxSessionSavedOnly() || (uxDns.lastUserView && uxDns.lastUserView.state === 'saved_only'))) {
-                actions.push(btn('应用已保存版本', function() { startUxPreview('apply', []); }, 'ghost'));
+                actions.push(btn('应用已保存版本', function() { startUxPreview('apply', [], flow.target, flow.onSaved); }, 'ghost'));
             }
             if (flow.op === 'save') {
-                if (ev.canWriteDns) actions.push(btn('返回保存并生效', function() { startUxPreview('apply', ['ss_basic_dns_plan'], flow.target); }, 'ghost'));
+                if (ev.canWriteDns) actions.push(btn('返回保存并生效', function() { startUxPreview('apply', ['ss_basic_dns_plan'], flow.target, flow.onSaved); }, 'ghost'));
                 actions.push(btn('确认仅保存', function() { confirmUxFlow(flow); }, 'primary'));
             } else {
-                if (ev.canWriteDns) actions.push(saveOnlyMenuNode('仅保存（不应用到运行）', function() { startUxPreview('save', ['ss_basic_dns_plan'], flow.target); }, true));
+                if (ev.canWriteDns) actions.push(saveOnlyMenuNode('仅保存（不应用到运行）', function() { startUxPreview('save', ['ss_basic_dns_plan'], flow.target, flow.onSaved); }, true));
                 actions.push(btn('确认并生效', function() { confirmUxFlow(flow); }, 'primary', {disabled: !ev.canLoadDns}));
             }
             var techExtra = [];
@@ -860,8 +860,10 @@
             bodyNodes.push(techDetailsNode(userStatusTechLines(uv, techExtra)));
             renderFlowModal(flow, flow.op === 'save' ? '仅保存主方案' : '保存并生效', bodyNodes, actions, function() { cancelUxFlow(flow); });
         }
-        function startUxPreview(op, keys, targetValue) {
+        function startUxPreview(op, keys, targetValue, onSaved) {
             var flow = {token:++uxFlowToken, op:op === 'save' ? 'save' : 'apply', keys:Array.isArray(keys) ? keys.slice() : ['ss_basic_dns_plan'], closed:false, submitting:false, running:false};
+            if (typeof onSaved === 'function') flow.onSaved = onSaved;
+            else if (uxDns.flow && uxDns.flow.onSaved) flow.onSaved = uxDns.flow.onSaved;
             uxDns.flow = flow;
             flow.target = targetValue !== undefined && targetValue !== null ? String(targetValue) : dnsCurrentValue();
             uxDns.lastPlanTarget = flow.target;
@@ -960,6 +962,9 @@
                             session.set('ss_basic_dns_plan', String(newer), {base:value, label:'DNS 主方案', page:'dns', describe:dnsPlanLabel, scope:'dns.plan'});
                         }
                         if (uxDns.session.revert) uxDns.session.revert('ss_basic_dns_plan');
+                        var savedCb = (flow && flow.onSaved) || (uxDns.flow && uxDns.flow.onSaved);
+                        if (typeof savedCb === 'function') { try { savedCb(); } catch (ignoreSavedCb) {} }
+                        if (flow) flow.onSaved = null;
                         var uv = (r.view && r.view.userView) || uxUserStatus({receipt:r.receipt});
                         uxDns.lastUserView = uv;
                         uxDns.blocked = false;
@@ -1513,10 +1518,10 @@
                     return;
                 }
                 if (!ev.canWriteDns) { showUxDnsReadonlyModal(ev); return; }
-                if (opts.keys && opts.keys.length === 0) return startUxPreview('apply', [], v);
-                if (opts.op === 'save') return startUxPreview('save', ['ss_basic_dns_plan'], v);
+                if (opts.keys && opts.keys.length === 0) return startUxPreview('apply', [], v, opts.onSaved);
+                if (opts.op === 'save') return startUxPreview('save', ['ss_basic_dns_plan'], v, opts.onSaved);
                 if (!dirty) { showUxDnsOverview(ev, v, stored); return; }
-                return startUxPreview('apply', ['ss_basic_dns_plan'], hasTv ? v : undefined);
+                return startUxPreview('apply', ['ss_basic_dns_plan'], hasTv ? v : undefined, opts.onSaved);
             };
         }
         var uxFlowToken = 0;
@@ -1532,8 +1537,9 @@
         };
         plugins.forEach(function(fn){fn(u);});
         installUxUnifiedFlow();
-        u.dnsApplyDraft = function(planValue) {
-            return u.dnsReview({op:'apply', targetValue:String(planValue)});
+        u.dnsApplyDraft = function(planValue, opts) {
+            opts = opts || {};
+            return u.dnsReview({op:'apply', targetValue:String(planValue), onSaved:opts.onSaved});
         };
         bar = el('div',{class:'ux-bar row'});
         primary = el('nav',{class:'ux-nav','aria-label':'一级导航'});
