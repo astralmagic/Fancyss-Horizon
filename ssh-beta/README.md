@@ -1,10 +1,12 @@
-# Fancyss Horizon 4.0.0-dev.42 · HND Full SSH Beta
+# Fancyss Horizon 4.0.0-dev.43 · HND Full SSH Beta
 
-仅供已安装 dev.39、dev.40 或 dev.41 的 HND Full 备用设备测试。请先导出配置，保留旧包和本地管理通道。安装可能短暂中断网络。硬件、回滚和稳定性仍待实测。
+仅供已安装 dev.39、dev.40、dev.41 或 dev.42 的 HND Full 备用设备测试。请先导出配置，保留旧包和本地管理通道。安装可能短暂中断网络。硬件、回滚和稳定性仍待实测。
+
+本版包含 #311 的一次确认、断线后查询原任务和规则诊断往返。已安装 dev.42 的设备请使用本页对应的 dev.43 脚本和安装包，旧脚本无法升级到本版。已是 dev.43 时请勿重复安装。
 
 ## 预检
 
-从 [dev.42 预发布页](https://github.com/astralmagic/Fancyss-Horizon/releases/tag/beta-4.0.0-dev.42-hnd-full-m4) 下载 `upgrade-hnd-full.sh`，核对页面列出的 SHA-256。将脚本放在路由器的私有临时目录，SSH 进入该目录后执行以下命令。
+从 [dev.43 预发布页](https://github.com/astralmagic/Fancyss-Horizon/releases/tag/beta-4.0.0-dev.43-hnd-full-m4) 下载 `upgrade-hnd-full.sh`，核对页面列出的 SHA-256。将脚本放在路由器的私有临时目录，SSH 进入该目录后执行以下命令。
 
 ```sh
 /bin/sh ./upgrade-hnd-full.sh status
@@ -22,7 +24,7 @@
 /bin/sh ./upgrade-hnd-full.sh status
 ```
 
-确认三个版本均为 4.0.0-dev.42、原启停值不变，且有新任务号和 `returned verified` 回执。另行核验管理页、DNS、实际出口、节点和备用引用、双栈路径与窄屏显示。
+确认三个版本均为 4.0.0-dev.43、原启停值不变，且有新任务号和 `returned verified` 回执。另行核验管理页、DNS、实际出口、节点和备用引用、双栈路径与窄屏显示。
 
 安装开始后如有异常，请先查 `status`，保留现场和任务号，勿重复安装或删除锁。未完成核验时脚本保留交接标记。文件和登记核验不能代替实际运行验证。
 
