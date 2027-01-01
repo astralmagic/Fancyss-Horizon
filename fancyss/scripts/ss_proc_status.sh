@@ -167,6 +167,9 @@ GET_TYPE_DIST_NAME(){
 	9)
 		echo "anytls"
 		;;
+	10)
+		echo "l3"
+		;;
 	*)
 		echo "未知"
 		;;
@@ -184,7 +187,7 @@ GET_CURRENT_NODE_TYPE_ID(){
 }
 
 GET_NODES_TYPE(){
-	if [ -x "/koolshare/bin/node-tool" ];then
+	if [ -x "/koolshare/bin/node-tool" ] && ! { type fss_any_l3_tunnel_nodes >/dev/null 2>&1 && fss_any_l3_tunnel_nodes; };then
 		local node_tool_dist=""
 		node_tool_dist="$(/koolshare/bin/node-tool stat --format summary 2>/dev/null | sed -n '1p')"
 		if [ -n "${node_tool_dist}" ];then
@@ -738,7 +741,7 @@ if [ "${current_type}" == "1" ]; then
 		else
 			echo "ssr-redir	未运行🔴		透明代理"
 		fi
-	elif [ "${current_type}" == "0" -o "${current_type}" == "3" -o "${current_type}" == "4" -o "${current_type}" == "5" -o "${current_type}" == "8" ]; then
+	elif [ "${current_type}" == "0" -o "${current_type}" == "3" -o "${current_type}" == "4" -o "${current_type}" == "5" -o "${current_type}" == "8" -o "${current_type}" == "10" ]; then
 		# xray
 		local XRAY_PID=$(pidof xray)
 		local XRAY_RSS=$(GET_VM_RSS_MULTI ${XRAY_PID})

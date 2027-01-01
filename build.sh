@@ -641,9 +641,10 @@ gen_folder(){
 		# modify words
 		# trojan 用xray运行，所以trojan多核心功能删除
 		sed -i 's/ss\/ssr\/trojan/ss\/ssr/g' ./shadowsocks/webs/Module_shadowsocks.asp
-		sed -i 's/的科学上网工具。/九种协议的科学上网工具。/g' ./shadowsocks/webs/Module_shadowsocks.asp
-		sed -i 's/九种协议/六种协议/g' ./shadowsocks/webs/Module_shadowsocks.asp
+		sed -i 's/的科学上网工具。/十种协议的科学上网工具。/g' ./shadowsocks/webs/Module_shadowsocks.asp
+		sed -i 's/十种协议/七种协议/g' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i 's/科学上网工具/科学上网、游戏加速工具/g' ./shadowsocks/webs/Module_shadowsocks.asp
+		sed -i 's/<td width="20%" align="center" id="/<td width="14.285%" align="center" id="/g' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i 's/11\.111/16.667/g' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i 's/\s\&\&\s\!\snaive_on//g' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i 's/shadowsocks_2/shadowsocks_lite_2/g' ./shadowsocks/res/ss-menu.js

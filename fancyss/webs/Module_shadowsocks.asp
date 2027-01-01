@@ -324,6 +324,14 @@ body.node-card-drag-active .node-card:not(.is-card-dragging):hover{transform:non
 .node-card-type.proto-tuic{background:rgba(234,88,12,0.18);border-color:rgba(234,88,12,0.24);color:#ffdfcf;}
 .node-card-type.proto-hy2{background:rgba(168,85,247,0.18);border-color:rgba(168,85,247,0.24);color:#f1dcff;}
 .node-card-type.proto-anytls{background:rgba(234,179,8,0.18);border-color:rgba(234,179,8,0.26);color:#fef3c7;}
+.node-card-type.proto-l3{background:rgba(14,165,233,0.2);border-color:rgba(56,189,248,0.34);color:#bae6fd;}
+.l3-stack-badge{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;vertical-align:middle;}
+.l3-stack-badge.is-dual{background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.4);color:#a7f3d0;}
+.l3-stack-badge.is-v4{background:rgba(245,158,11,0.2);border:1px solid rgba(251,191,36,0.45);color:#fde68a;}
+.l3-stack-badge.is-bad{background:rgba(239,68,68,0.2);border:1px solid rgba(248,113,113,0.45);color:#fecaca;}
+.l3-chain-hint{margin-top:4px;padding:6px 9px;border-radius:6px;font-size:12px;line-height:1.45;background:rgba(14,165,233,0.12);border:1px solid rgba(56,189,248,0.28);color:#e0f2fe;}
+.l3-chain-hint.is-warn{background:rgba(245,158,11,0.16);border-color:rgba(251,191,36,0.4);color:#fef3c7;}
+.l3-chain-hint.is-err{background:rgba(239,68,68,0.18);border-color:rgba(248,113,113,0.45);color:#fecaca;}
 .node-chain-badge{display:inline-flex;align-items:center;max-width:110px;padding:1px 6px;margin-left:4px;border-radius:999px;background:rgba(6,182,212,0.18);border:1px solid rgba(34,211,238,0.34);color:#a5f3fc;font-size:10px;line-height:1.3;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;}
 .node-chain-badge.is-broken{background:rgba(239,68,68,0.22);border-color:rgba(248,113,113,0.45);color:#fecaca;}
 .node-card-latency{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:42px;max-width:58px;margin-left:0px;padding:3.5px 5px;border-radius:999px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.06);font-size:11px;line-height:1;}
@@ -824,6 +832,15 @@ var option_fingerprint = ["chrome", "firefox", "safari", "ios", "android", "edge
 var option_naive_prot = ["https", "quic"];						//fancyss-full
 var option_hy2_obfs = [["0", "停用"], ["1", "salamander"]];
 var option_hy2_cg = ["reno", "bbr", "brutal", "force-brutal"];
+var option_l3_proto = [["wireguard", "WireGuard (UDP + FinalMask)"], ["masque", "MASQUE (RFC 9484 CONNECT-IP · H3/H2)"]];
+var option_l3_ds = ["ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4", "AsIs"];
+var option_wg_fm_mode = [["0", "停用"], ["salamander", "Salamander (UDP 混淆)"], ["noise", "UDP Noise (抗特征探测)"], ["custom", "自定义 FinalMask JSON"]];
+var option_wg_nkt = [["1", "开启（纯用户态 gVisor，推荐；链式强制开启）"], ["0", "关闭（尝试内核 TUN，直连专用）"]];
+var option_masque_mode = [["standard", "标准 RFC 9484 (Basic 认证 / 无认证)"], ["warp", "Cloudflare WARP MASQUE (ECDSA P-256)"]];
+var option_masque_alpn = [["h3", "h3 (QUIC / UDP，零 TCP-over-TCP，需前置支持 UDP)"], ["h2", "h2 (HTTP/2 over TCP+TLS，支持纯 TCP 前置，无 D3 告警)"]];
+var option_masque_ip_stack = [["dual", "双栈 (IPv4 + IPv6)"], ["v4only", "仅 IPv4 (D4 禁止用于 IPv6 出口)"], ["v6only", "仅 IPv6"]];
+var ph_l3_finalmask = '{&quot;udp&quot;:[{&quot;type&quot;:&quot;salamander&quot;,&quot;settings&quot;:{&quot;password&quot;:&quot;secret&quot;}}]}';
+var ph_l3_quick_import = '支持粘贴 WireGuard .conf / wg:// / masque:// 或 Cloudflare WARP JSON，点击右侧“解析填入”自动填充字段';
 var stop_scroll = 0;
 var close_latency_flag = 0;
 var stopFlag = 1;
@@ -964,7 +981,7 @@ var smartdnsDnsCatalogMap = {chn: {}, gfw: {}};
 var smartdnsDnsOptionsReady = false;
 var smartdnsIpv6ServiceEnabled = ('<% nvram_get("ipv6_service"); %>' != "disabled");
 var NODE_BOOL_FIELDS = ["v2ray_use_json", "v2ray_mux_enable", "v2ray_network_security_ai", "v2ray_network_security_alpn_h2", "v2ray_network_security_alpn_http", "xray_use_json", "xray_network_security_ai", "xray_network_security_alpn_h2", "xray_network_security_alpn_h3", "xray_network_security_alpn_http", "xray_show", "trojan_ai", "trojan_tfo", "hy2_ai", "hy2_tfo", "anytls_ai"];
-var NODE_B64_FIELDS = ["password", "naive_pass", "v2ray_json", "xray_json", "tuic_json"];
+var NODE_B64_FIELDS = ["password", "naive_pass", "v2ray_json", "xray_json", "tuic_json", "l3_finalmask_json", "wg_secret_key", "wg_preshared_key", "wg_fm_pass", "masque_pass", "masque_warp_privkey"];
 var NODE_RUNTIME_FIELDS = ["latency", "ping"];
 var NODE_EMPTY_DEFAULT_FIELDS_BY_TYPE = {
 	"0": {"mode": "2", "ss_obfs": "0"},
@@ -975,7 +992,8 @@ var NODE_EMPTY_DEFAULT_FIELDS_BY_TYPE = {
 	"6": {"mode": "2", "naive_prot": "https"},
 	"7": {"mode": "2"},
 	"8": {"mode": "2", "hy2_obfs": "0"},
-	"9": {"mode": "2", "anytls_ai": "0"}
+	"9": {"mode": "2", "anytls_ai": "0"},
+	"10": {"mode": "2", "l3_proto": "wireguard", "l3_domain_strategy": "ForceIP", "wg_mtu": "1280", "wg_keepalive": "25", "wg_no_kernel_tun": "1", "wg_fm_mode": "0", "masque_mode": "standard", "masque_alpn": "h3", "masque_fingerprint": "chrome", "masque_ip_stack": "dual"}
 };
 var NODE_STORAGE_COMMON_FIELDS = ["group", "name", "mode", "type"];
 var NODE_STORAGE_FIELDS_BY_TYPE = {
@@ -987,11 +1005,12 @@ var NODE_STORAGE_FIELDS_BY_TYPE = {
 	"6": ["naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass"],
 	"7": ["tuic_json"],
 	"8": ["hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg"],
-	"9": ["anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai"]
+	"9": ["anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai"],
+	"10": ["server", "port", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "l3_finalmask_json", "wg_secret_key", "wg_public_key", "wg_preshared_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "wg_fm_pass", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_pass", "masque_warp_privkey", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack"]
 };
 var ALLOW_INSECURE_NOTICE = "⚠️ 当前内置 Xray-core 已移除 allowInsecure（勾选不再跳过证书校验）；自签证书节点必须填写下方 pinnedPeerCertSha256（及可选 verifyPeerCertByName），或为服务端更换有效证书。";
-var NODE_COMMON_FIELDS = ["group", "name", "port", "method", "password", "mode", "ss_obfs", "ss_obfs_host", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "xray_uuid", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "xray_show", "xray_json", "tuic_json", "xray_use_json", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai"];
-var NODE_FIELD_REWRITE_LIST = ["name", "server", "mode", "port", "password", "method", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "ss_obfs", "ss_obfs_host", "latency", "group", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_ai", "v2ray_network_security_alpn_h2", "v2ray_network_security_alpn_http", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "v2ray_mux_enable", "xray_uuid", "xray_alterid", "xray_prot", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_ai", "xray_network_security_alpn_h2", "xray_network_security_alpn_h3", "xray_network_security_alpn_http", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "xray_show", "xray_json", "tuic_json", "xray_use_json", "type", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai"];
+var NODE_COMMON_FIELDS = ["group", "name", "port", "method", "password", "mode", "ss_obfs", "ss_obfs_host", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "xray_uuid", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "xray_show", "xray_json", "tuic_json", "xray_use_json", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "l3_finalmask_json", "wg_secret_key", "wg_public_key", "wg_preshared_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "wg_fm_pass", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_pass", "masque_warp_privkey", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack"];
+var NODE_FIELD_REWRITE_LIST = ["name", "server", "mode", "port", "password", "method", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "ss_obfs", "ss_obfs_host", "latency", "group", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_ai", "v2ray_network_security_alpn_h2", "v2ray_network_security_alpn_http", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "v2ray_mux_enable", "xray_uuid", "xray_alterid", "xray_prot", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_ai", "xray_network_security_alpn_h2", "xray_network_security_alpn_h3", "xray_network_security_alpn_http", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "xray_show", "xray_json", "tuic_json", "xray_use_json", "type", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "l3_finalmask_json", "wg_secret_key", "wg_public_key", "wg_preshared_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "wg_fm_pass", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_pass", "masque_warp_privkey", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack"];
 function refresh_ws_enable(){
 	ws_enable = 1;
 }
@@ -1860,6 +1879,21 @@ function build_node_derived_info(obj) {
 				if (target.settings && target.settings.vnext && isArray(target.settings.vnext)) {
 					serverAddr = target.settings.vnext[0].address || serverAddr;
 				}
+				if (target.settings && target.settings.peers && isArray(target.settings.peers) && target.settings.peers[0] && target.settings.peers[0].endpoint) {
+					var ep = String(target.settings.peers[0].endpoint || "").trim();
+					if (ep.charAt(0) == "[") {
+						var closeIdx = ep.indexOf("]");
+						if (closeIdx > 1) {
+							serverAddr = ep.substring(1, closeIdx);
+						}
+					} else if (/^[^:]+:[0-9]+$/.test(ep)) {
+						serverAddr = ep.replace(/:[0-9]+$/, "");
+					} else if (ep) {
+						serverAddr = ep;
+					}
+				} else if (target.settings && typeof target.settings.address == "string" && target.settings.address) {
+					serverAddr = target.settings.address;
+				}
 				serverProt = target.protocol || serverProt;
 			}
 			if ("outbound" in json) {
@@ -2124,6 +2158,7 @@ function is_shunt_supported_node(nodeId) {
 	case "4":
 	case "5":
 	case "8":
+	case "10":
 		return true;
 	default:
 		return false;
@@ -2475,6 +2510,9 @@ function get_shunt_target_node_label(nodeId) {
 	case "9":	//fancyss-full
 		typeText = "AnyTLS";	//fancyss-full
 		break;	//fancyss-full
+	case "10":
+		typeText = (typeof get_l3_node_badge_text == "function") ? get_l3_node_badge_text(node) : "L3";
+		break;
 	default:
 		typeText = "节点";
 	}
@@ -2776,12 +2814,28 @@ function render_shunt_rule_editor_preview(sourceValue, targetId, remarkValue, cu
 	html += '<div class="shunt-editor-preview-label">节点信息</div>';
 	html += '<div class="shunt-editor-preview-value">' + htmlEscape(targetLabel) + '</div>';
 	if (!is_shunt_direct_target(normalizedTargetId) && !is_shunt_reject_target(normalizedTargetId) && normalizedTargetId) {
-		html += '<div class="shunt-chip-list">' + render_shunt_latency_chip(normalizedTargetId, "") + '</div>';
+		var l3Chips = "";
+		if (typeof is_node_id_l3_tunnel == "function" && is_node_id_l3_tunnel(normalizedTargetId)) {
+			var tConf = (typeof confs != "undefined" && confs[normalizedTargetId]) ? confs[normalizedTargetId] : null;
+			var badgeTxt = (typeof get_l3_node_badge_text == "function") ? get_l3_node_badge_text(tConf) : "L3";
+			var v6Ok = (typeof is_l3_node_id_v6_ready == "function") ? is_l3_node_id_v6_ready(normalizedTargetId) : true;
+			l3Chips += render_shunt_metric_chip("L3 载体", badgeTxt, "custom");
+			l3Chips += render_shunt_metric_chip("隧道栈", v6Ok ? "双栈 (v4+v6)" : "仅 IPv4 (D4)", v6Ok ? "muted" : "custom");
+		}
+		html += '<div class="shunt-chip-list">' + render_shunt_latency_chip(normalizedTargetId, "") + l3Chips + '</div>';
 	}
 	html += '</div>';
 	html += '<div class="shunt-editor-preview-section">';
 	html += '<div class="shunt-editor-preview-label">命中后行为</div>';
 	html += '<div class="shunt-editor-preview-note">' + htmlEscape(behaviorNote) + '</div>';
+	if (normalizedTargetId && !is_shunt_direct_target(normalizedTargetId) && !is_shunt_reject_target(normalizedTargetId) && typeof is_node_id_l3_tunnel == "function" && is_node_id_l3_tunnel(normalizedTargetId)) {
+		var v6ReadyPrev = (typeof is_l3_node_id_v6_ready == "function") ? is_l3_node_id_v6_ready(normalizedTargetId) : true;
+		var l3Note = "IP 层隧道出站：目标 TCP/TLS 握手均由远端对端发起，消除本地伪造 SYN-ACK 导致的 RTT 剪刀差。";
+		if (!v6ReadyPrev) {
+			l3Note += " ⚠️ 该 L3 节点未配 IPv6 地址，开启 IPv6 代理时请将本规则 IPv6 设为 reject 或改选双栈节点。";
+		}
+		html += '<div class="shunt-editor-preview-note" style="margin-top:6px;">' + htmlEscape(l3Note) + '</div>';
+	}
 	html += '</div>';
 	return html;
 }
@@ -3071,7 +3125,7 @@ function render_shunt_dialer_select_options(targetNodeId, selectedDialerId, sele
 		if (targetId && itemId == targetId) {
 			continue;
 		}
-		if (!is_node_id_chain_supported(itemId)) {
+		if (typeof is_node_id_can_be_dialer_proxy == "function" ? !is_node_id_can_be_dialer_proxy(itemId) : !is_node_id_chain_supported(itemId)) {
 			continue;
 		}
 		if (itemId == selectedValue) {
@@ -3143,7 +3197,7 @@ function get_shunt_branch_dialer_display(targetNodeId, dialerId, dialerIdentity)
 			broken: false,
 			label: "前置代理",
 			text: dialerName,
-			warning: ""
+			warning: (chk.warnings && chk.warnings.length) ? chk.warnings.join("；") : ""
 		};
 	}
 	var nodeMeta = (typeof get_node_dialer_raw_meta == "function") ? get_node_dialer_raw_meta(targetId) : { dialer: "", unresolved: false };
@@ -4313,10 +4367,20 @@ function save_shunt_rule_editor_state(editing, originalRulesState, layerIndex) {
 	nextRule.ipv6_node_identity = "";
 	nextRule.ipv6_dialer_node_id = "";
 	nextRule.ipv6_dialer_node_identity = "";
+	var _hasE = (typeof E == "function");
+	var _dbss = (typeof db_ss != "undefined" && db_ss) ? db_ss : {};
+	var ipv6EnabledInForm = (_hasE && E("ss_basic_proxy_ipv6") && E("ss_basic_proxy_ipv6").checked) || String(_dbss["ss_basic_proxy_ipv6"] || "") == "1";
+	var g6OutboundInForm = (_hasE && E("ss_basic_proxy_ipv6_outbound")) ? String(E("ss_basic_proxy_ipv6_outbound").value || "follow") : String(_dbss["ss_basic_proxy_ipv6_outbound"] || "follow");
+	var g6PriorityInForm = (_hasE && E("ss_basic_proxy_ipv6_priority")) ? String(E("ss_basic_proxy_ipv6_priority").value || "override") : String(_dbss["ss_basic_proxy_ipv6_priority"] || "override");
+	var g6OverridesInherit = (g6OutboundInForm != "follow" && g6PriorityInForm == "override");
 	if (nextRule.ipv6_mode == "node") {
 		nextRule.ipv6_node_id = resolve_node_id($("#shunt_rule_ipv6_node").val() || "", true);
 		if (!nextRule.ipv6_node_id || !is_shunt_supported_node(nextRule.ipv6_node_id)) {
 			alert("请选择一个可用于 xray 分流的 IPv6 出站节点。");
+			return false;
+		}
+		if (typeof is_l3_node_id_v6_ready == "function" && !is_l3_node_id_v6_ready(nextRule.ipv6_node_id)) {
+			alert("阻断（L3_NO_V6_LOCAL_ADDR）：所选 IPv6 出口节点 #" + nextRule.ipv6_node_id + " 为纯 IPv4 L3 隧道，未配置 IPv6 隧道地址！请补配 IPv6 地址、更换双栈节点，或将本规则 IPv6 设为 reject。");
 			return false;
 		}
 		nextRule.ipv6_node_identity = get_node_identity(nextRule.ipv6_node_id);
@@ -4334,6 +4398,11 @@ function save_shunt_rule_editor_state(editing, originalRulesState, layerIndex) {
 			}
 			nextRule.ipv6_dialer_node_id = resolve_node_id(rawIpv6DialerVal, true);
 			nextRule.ipv6_dialer_node_identity = get_node_identity(nextRule.ipv6_dialer_node_id) || "";
+		}
+	} else if ((nextRule.ipv6_mode == "inherit" || !nextRule.ipv6_mode) && ipv6EnabledInForm && !g6OverridesInherit && selectedAction == "proxy" && nextRule.target_node_id) {
+		if (typeof is_l3_node_id_v6_ready == "function" && !is_l3_node_id_v6_ready(nextRule.target_node_id)) {
+			alert("阻断（L3_NO_V6_LOCAL_ADDR）：当前已开启 IPv6 代理，该规则继承 IPv4 出口的 L3 节点 #" + nextRule.target_node_id + " 未配置 IPv6 隧道地址！请为该节点补配 IPv6 地址，或将本规则 IPv6 策略改为 reject（过滤 AAAA 回退 IPv4 L3）。");
+			return false;
 		}
 	}
 	if (!shuntPresetMap[selectedSource]) {
@@ -4643,6 +4712,8 @@ function get_node_type_title_tag(c) {
 			return "hy2";
 		case "9":	//fancyss-full
 			return "AnyTLS";	//fancyss-full
+		case "10":
+			return (typeof get_l3_node_badge_text == "function") ? get_l3_node_badge_text(c) : "L3";
 		default:
 			return "";
 	}
@@ -6269,7 +6340,7 @@ function render_subscription_manager_body() {
 	html += '</div>';
 	if (subscribeManagerActiveTab == "uri") {
 		html += '<div class="submgr-toolbar"><div class="submgr-toolbar-note">用于快速解析单条或多条分享链接，沿用现有 URI 导入逻辑，不进入订阅 profile。</div></div>';
-		html += '<div class="submgr-uri-box"><textarea id="submgr_uri_input" placeholder="填入 ss://、ssr://、vmess://、vless://、trojan://、hy2://、hysteria2://、tuic://、naive+https://、naive+quic://、anytls:// 等链接，支持多行。"></textarea></div>';
+		html += '<div class="submgr-uri-box"><textarea id="submgr_uri_input" placeholder="填入 ss://、ssr://、vmess://、vless://、trojan://、hy2://、hysteria2://、tuic://、naive+https://、naive+quic://、wg://、masque://、anytls:// 等链接，支持多行。"></textarea></div>';
 	} else if (subscribeManagerActiveTab == "yaml") {
 		html += '<div class="submgr-toolbar"><div class="submgr-toolbar-note">上传本地 Clash/Mihomo YAML 配置文件或 URI 列表（上限 4MB），自动解析其中的代理节点并导入。</div></div>';
 		html += '<div class="submgr-uri-box" style="padding:20px;text-align:center;">';
@@ -7421,7 +7492,7 @@ function get_dbus_data(cb) {
 }
 function conf2obj(obj) {
 	//console.log(obj);
-	var _base64 = ["ss_basic_password", "ss_dnsmasq", "ss_wan_white_ip", "ss_wan_white_domain", "ss_wan_black_ip", "ss_wan_black_domain", "ss_online_links", "ss_basic_custom"];
+	var _base64 = ["ss_basic_password", "ss_dnsmasq", "ss_wan_white_ip", "ss_wan_white_domain", "ss_wan_black_ip", "ss_wan_black_domain", "ss_online_links", "ss_basic_custom", "ss_basic_wg_secret_key", "ss_basic_wg_preshared_key", "ss_basic_wg_fm_pass", "ss_basic_masque_pass", "ss_basic_masque_warp_privkey"];
 	for (var field in obj) {
 		var el = E(field);
 		// do not fill
@@ -7438,8 +7509,10 @@ function conf2obj(obj) {
 			continue;								//fancyss-full
 		}											//fancyss-full
 		// base64_decode then format json then fill
-		if (field == "ss_basic_v2ray_json" || field == "ss_basic_xray_json") {
-			el.value = do_js_beautify(Base64.decode(obj[field]));
+		if (field == "ss_basic_v2ray_json" || field == "ss_basic_xray_json" || field == "ss_basic_l3_finalmask_json") {
+			if (el) {
+				el.value = obj[field] ? do_js_beautify(Base64.decode(obj[field])) : "";
+			}
 			continue;
 		}
 		if (field == "ss_basic_tuic_json") {						//fancyss-full
@@ -7499,13 +7572,19 @@ function ssconf_node2obj(node_sel) {
 	var forceShuntMode = (E("ss_basic_mode") && String(E("ss_basic_mode").value || "") == "7") || String(db_ss["ss_basic_mode"] || "") == "7";
 	var schema2 = get_node_storage_schema() == 2;
 	var conf = confs[node_sel] || {};
+	var nodeType = schema2 ? String(conf["type"] || "") : String(db_ss["ssconf_basic_type_" + node_sel] || conf["type"] || "");
 	for (var i = 0; i < NODE_FIELD_REWRITE_LIST.length; i++) {
 		var field = NODE_FIELD_REWRITE_LIST[i];
 		if (is_node_runtime_field(field)) {
 			continue;
 		}
 		var value = schema2 ? conf[field] : db_ss["ssconf_basic_" + field + "_" + node_sel];
-		obj_node["ss_basic_" + field] = value || (is_node_bool_field(field) ? "0" : "");
+		if (is_node_bool_field(field)) {
+			obj_node["ss_basic_" + field] = (typeof value != "undefined" && value !== null && value !== "") ? String(value) : "0";
+		} else {
+			var rawStr = (typeof value != "undefined" && value !== null) ? String(value) : "";
+			obj_node["ss_basic_" + field] = (typeof normalize_node_empty_default == "function") ? normalize_node_empty_default(nodeType, field, rawStr) : rawStr;
+		}
 	}
 	if (forceShuntMode) {
 		obj_node["ss_basic_mode"] = "7";
@@ -7634,6 +7713,13 @@ function refresh_options() {
 			}));																											//fancyss-full
 		}																													//fancyss-full
 		//fancyss_anytls_2
+		else if(c.type == "10"){
+			var l3OptTag = (typeof get_l3_node_badge_text == "function") ? get_l3_node_badge_text(c) : "L3";
+			option0.append($("<option>", {
+				value: field,
+				text: "【" + l3OptTag + "】" + group_tag + c.name
+			}));
+		}
 	}
 	option0.val(get_saved_current_node_id() || get_first_node_id());
 	option3.val(get_failover_node_id() || get_first_node_id());
@@ -7986,6 +8072,14 @@ function save() {
 	if (ipv6NodeId != (db_ss["ss_basic_proxy_ipv6_node"] || "") || !db_ss["ss_basic_proxy_ipv6_node_identity"]) {
 		dbus["ss_basic_proxy_ipv6_node_identity"] = get_node_identity(ipv6NodeId) || "";
 	}
+	var saveIpv6Enabled = dbus["ss_basic_proxy_ipv6"] == "1" && dbus["ss_basic_enable"] != "0";
+	var saveIpv6Outbound = String(dbus["ss_basic_proxy_ipv6_outbound"] || "follow");
+	var saveIpv6Priority = String(dbus["ss_basic_proxy_ipv6_priority"] || "override");
+	var saveIpv6OverridesInherit = (saveIpv6Outbound != "follow" && saveIpv6Priority == "override");
+	if (saveIpv6Enabled && saveIpv6Outbound == "node" && ipv6NodeId && typeof is_l3_node_id_v6_ready == "function" && !is_l3_node_id_v6_ready(ipv6NodeId)) {
+		alert("阻断（L3_NO_V6_LOCAL_ADDR）：全局 IPv6 出口节点 #" + ipv6NodeId + " 为纯 IPv4 L3 隧道，未配置 IPv6 隧道地址！请补配 IPv6 地址、更换双栈节点，或将全局 IPv6 策略改为 reject。");
+		return false;
+	}
 	dbus["ss_basic_shunt_default_node"] = "";
 	dbus["ss_basic_shunt_default_node_identity"] = "";
 	dbus["ss_basic_shunt_default_dialer_node"] = "";
@@ -8006,12 +8100,25 @@ function save() {
 						alert("分流规则【" + (rObj.remark || rObj.preset || rObj.id) + "】IPv6：" + r6Chk.reason);
 						return false;
 					}
+					if (saveIpv6Enabled && typeof is_l3_node_id_v6_ready == "function" && !is_l3_node_id_v6_ready(rObj.ipv6_node_id)) {
+						alert("阻断（L3_NO_V6_LOCAL_ADDR）：分流规则【" + (rObj.remark || rObj.preset || rObj.id) + "】指定的 IPv6 节点 #" + rObj.ipv6_node_id + " 为纯 IPv4 L3 隧道，请补配 IPv6 地址、更换双栈节点，或将该规则 IPv6 设为 reject。");
+						return false;
+					}
+				} else if (saveIpv6Enabled && !saveIpv6OverridesInherit && (!rObj.ipv6_mode || rObj.ipv6_mode == "inherit") && rObj.target_node_id && !is_shunt_direct_target(rObj.target_node_id) && !is_shunt_reject_target(rObj.target_node_id)) {
+					if (typeof is_l3_node_id_v6_ready == "function" && !is_l3_node_id_v6_ready(rObj.target_node_id)) {
+						alert("阻断（L3_NO_V6_LOCAL_ADDR）：分流规则【" + (rObj.remark || rObj.preset || rObj.id) + "】继承 IPv4 出口的 L3 节点 #" + rObj.target_node_id + " 未配置 IPv6 隧道地址！请补配 IPv6 地址，或将该规则 IPv6 设为 reject。");
+						return false;
+					}
 				}
 			}
 		}
 		if (is_shunt_direct_target(shuntDefaultNodeId)) {
 			dbus["ss_basic_shunt_default_node"] = SHUNT_DIRECT_TARGET;
 		} else if (shuntDefaultNodeId) {
+			if (saveIpv6Enabled && saveIpv6Outbound == "follow" && typeof is_l3_node_id_v6_ready == "function" && !is_l3_node_id_v6_ready(shuntDefaultNodeId)) {
+				alert("阻断（L3_NO_V6_LOCAL_ADDR）：分流兜底节点 #" + shuntDefaultNodeId + " 为纯 IPv4 L3 隧道，在 IPv6 跟随主策略时无法转发 IPv6！请补配 IPv6 地址，或将全局 IPv6 策略设为 reject/双栈节点。");
+				return false;
+			}
 			var fbDialerId = (typeof shuntFallbackDialerId != "undefined") ? String(shuntFallbackDialerId || "") : "";
 			var fbDialerIdentity = (typeof shuntFallbackDialerIdentity != "undefined") ? String(shuntFallbackDialerIdentity || "") : "";
 			if (typeof validate_shunt_branch_dialer == "function") {
@@ -8335,11 +8442,55 @@ function save() {
 			dbus["ssconf_basic_anytls_ai_" + node_sel] = E("ss_basic_anytls_ai").checked ? '1' : '';
 		}
 		// fancyss_anytls_2
+		var mainLiveL3Conf = null;
+		if (node_type == "10") {
+			if (dbus["ss_basic_enable"] != "0" && typeof validate_l3_form_fields == "function") {
+				var mainL3Chk = validate_l3_form_fields("ss_basic");
+				if (!mainL3Chk.ok) {
+					alert(mainL3Chk.reason);
+					return false;
+				}
+			}
+			var params_l3_plain = ["mode", "server", "port", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "wg_public_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack"];
+			var params_l3_b64 = ["wg_secret_key", "wg_preshared_key", "wg_fm_pass", "masque_pass", "masque_warp_privkey"];
+			mainLiveL3Conf = { "type": "10" };
+			for (var i = 0; i < params_l3_plain.length; i++) {
+				var l3Val = E("ss_basic_" + params_l3_plain[i]) ? $.trim(E("ss_basic_" + params_l3_plain[i]).value) : "";
+				if (params_l3_plain[i] == "masque_warp_pubkey" && l3Val && typeof l3_normalize_p256_b64 == "function") {
+					var mainPubNorm = l3_normalize_p256_b64(l3Val);
+					if (mainPubNorm) l3Val = mainPubNorm;
+				}
+				dbus["ssconf_basic_" + params_l3_plain[i] + "_" + node_sel] = l3Val;
+				mainLiveL3Conf[params_l3_plain[i]] = l3Val;
+			}
+			for (var i = 0; i < params_l3_b64.length; i++) {
+				var l3SecVal = E("ss_basic_" + params_l3_b64[i]) ? $.trim(E("ss_basic_" + params_l3_b64[i]).value) : "";
+				if (params_l3_b64[i] == "masque_warp_privkey" && l3SecVal && typeof l3_normalize_p256_b64 == "function") {
+					var mainPrivNorm = l3_normalize_p256_b64(l3SecVal);
+					if (mainPrivNorm) l3SecVal = mainPrivNorm;
+				}
+				dbus["ssconf_basic_" + params_l3_b64[i] + "_" + node_sel] = l3SecVal ? Base64.encode(l3SecVal) : "";
+			}
+			var mainFmRaw = E("ss_basic_l3_finalmask_json") ? $.trim(E("ss_basic_l3_finalmask_json").value) : "";
+			var mainFmPacked = mainFmRaw;
+			if (mainFmRaw) { try { mainFmPacked = pack_js(mainFmRaw); } catch (e) { mainFmPacked = mainFmRaw; } }
+			dbus["ssconf_basic_l3_finalmask_json_" + node_sel] = mainFmPacked ? Base64.encode(mainFmPacked) : "";
+			mainLiveL3Conf["l3_finalmask_json"] = mainFmRaw;
+		}
+		if (saveIpv6Enabled && !(E("ss_basic_mode") && E("ss_basic_mode").value == "7") && saveIpv6Outbound == "follow") {
+			var curV6Ok = mainLiveL3Conf
+				? (typeof is_l3_conf_v6_ready == "function" ? is_l3_conf_v6_ready(mainLiveL3Conf) : true)
+				: (typeof is_l3_node_id_v6_ready == "function" ? is_l3_node_id_v6_ready(node_sel) : true);
+			if (!curV6Ok) {
+				alert("阻断（L3_NO_V6_LOCAL_ADDR）：当前主节点 #" + node_sel + " 为纯 IPv4 L3 隧道，未配置 IPv6 隧道地址，无法在 IPv6 代理跟随模式下转发 IPv6！请补配 IPv6 地址，或将全局 IPv6 策略改为 reject/双栈节点。");
+				return false;
+			}
+		}
 		if (E("ss_basic_dialer_proxy")) {
 			var mainDialerVal = String(E("ss_basic_dialer_proxy").value || "");
 			var mainSsObfs = (node_type == "0" && E("ss_basic_ss_obfs")) ? String(E("ss_basic_ss_obfs").value || "") : "";
 			if (typeof validate_chain_dialer_selection == "function") {
-				var mainChainChk = validate_chain_dialer_selection(node_sel, mainDialerVal, node_type, mainSsObfs);
+				var mainChainChk = validate_chain_dialer_selection(node_sel, mainDialerVal, node_type, mainSsObfs, mainLiveL3Conf);
 				if (!mainChainChk.ok) {
 					alert(mainChainChk.reason);
 					return false;
@@ -9805,6 +9956,16 @@ function getNodeCtx() {
 	ctx.tuic_on = (save_flag == "tuic");		//fancyss-full
 	ctx.anytls_on = (save_flag == "anytls");		//fancyss-full
 	ctx.hy2_on = (save_flag == "hysteria2");
+	ctx.l3_on = (save_flag == "l3");
+	var nt_l3_proto = getFieldValue("ss_node_table_l3_proto", "wireguard") || "wireguard";
+	var nt_wg_fm = getFieldValue("ss_node_table_wg_fm_mode", "0") || "0";
+	var nt_mq_mode = getFieldValue("ss_node_table_masque_mode", "standard") || "standard";
+	ctx.l3_wg_on = ctx.l3_on && nt_l3_proto == "wireguard";
+	ctx.l3_mq_on = ctx.l3_on && nt_l3_proto == "masque";
+	ctx.l3_mq_std_on = ctx.l3_mq_on && nt_mq_mode != "warp";
+	ctx.l3_mq_warp_on = ctx.l3_mq_on && nt_mq_mode == "warp";
+	ctx.l3_wg_fm_pass_on = ctx.l3_wg_on && nt_wg_fm == "salamander";
+	ctx.l3_wg_fm_custom_on = ctx.l3_wg_on && nt_wg_fm == "custom";
 
 	ctx.v_json_on = ctx.v2ray_on && getFieldChecked("ss_node_table_v2ray_use_json");
 	ctx.v_json_off = ctx.v2ray_on && !getFieldChecked("ss_node_table_v2ray_use_json");
@@ -9848,9 +10009,9 @@ function getNodeCtx() {
 	ctx.ss_obfs_allowed = ctx.ss_on && getFieldValue("ss_node_table_mode") != "3";
 	ctx.ss_obfs_host_on = ctx.ss_obfs_allowed && getFieldValue("ss_node_table_ss_obfs") != "0";
 
-	ctx.basic_server_on = ctx.ss_on || ctx.ssr_on || (ctx.v2ray_on && ctx.v_json_off) || (ctx.xray_on && ctx.x_json_off) || ctx.trojan_on;
+	ctx.basic_server_on = ctx.ss_on || ctx.ssr_on || (ctx.v2ray_on && ctx.v_json_off) || (ctx.xray_on && ctx.x_json_off) || ctx.trojan_on || ctx.l3_on;
 	ctx.basic_pass_on = ctx.ss_on || ctx.ssr_on;
-	ctx.chain_proxy_on = (ctx.ss_on && getFieldValue("ss_node_table_ss_obfs") != "tls") || ctx.v2ray_on || ctx.xray_on || ctx.trojan_on || ctx.hy2_on || (getFieldValue("ss_node_table_dialer_proxy") != "");
+	ctx.chain_proxy_on = (ctx.ss_on && getFieldValue("ss_node_table_ss_obfs") != "tls") || ctx.v2ray_on || ctx.xray_on || ctx.trojan_on || ctx.hy2_on || ctx.l3_on || (getFieldValue("ss_node_table_dialer_proxy") != "");
 	return ctx;
 }
 function applyNodeVisibility() {
@@ -9873,6 +10034,9 @@ function applyNodeVisibility() {
 			xPathRow.find('th').html('* 路径 (path)');
 		}
 	}
+	if (ctx.l3_on && typeof update_l3_dynamic_ui == "function") {
+		update_l3_dynamic_ui("ss_node_table");
+	}
 }
 function verifyFields(r) {
 	var node_sel = E("ssconf_basic_node").value;
@@ -9885,6 +10049,7 @@ function verifyFields(r) {
 	var tuic_on = false;	//fancyss-full
 	var anytls_on = false;	//fancyss-full
 	var hy2_on = false;
+	var l3_on = false;
 	var node_type = get_node_type(node_sel) || "0";
 	if (node_type == "0") {
 		// ss
@@ -9997,6 +10162,18 @@ function verifyFields(r) {
 			var hy2_on = false;
 		}
 		//fancyss_anytls_2
+		else if (node_type == "10") {
+			l3_on = true;
+		}
+	var b_l3_proto = getFieldValue("ss_basic_l3_proto", "wireguard") || "wireguard";
+	var b_wg_fm = getFieldValue("ss_basic_wg_fm_mode", "0") || "0";
+	var b_mq_mode = getFieldValue("ss_basic_masque_mode", "standard") || "standard";
+	var l3_wg_on = l3_on && b_l3_proto == "wireguard";
+	var l3_mq_on = l3_on && b_l3_proto == "masque";
+	var l3_mq_std_on = l3_mq_on && b_mq_mode != "warp";
+	var l3_mq_warp_on = l3_mq_on && b_mq_mode == "warp";
+	var l3_wg_fm_pass_on = l3_wg_on && b_wg_fm == "salamander";
+	var l3_wg_fm_custom_on = l3_wg_on && b_wg_fm == "custom";
 	var v_json_on = E("ss_basic_v2ray_use_json").checked == true;
 	var v_json_off = E("ss_basic_v2ray_use_json").checked == false;
 	var v_http_on = E("ss_basic_v2ray_network").value == "tcp" && E("ss_basic_v2ray_headtype_tcp").value == "http";
@@ -10033,7 +10210,14 @@ function verifyFields(r) {
 			tuic_on: tuic_on,    //fancyss-full
 			anytls_on: anytls_on, //fancyss-full
 			hy2_on: hy2_on,
-		basic_server_on: ss_on || ssr_on || (v2ray_on && v_json_off) || (xray_on && x_json_off) || trojan_on,
+		l3_on: l3_on,
+		l3_wg_on: l3_wg_on,
+		l3_mq_on: l3_mq_on,
+		l3_mq_std_on: l3_mq_std_on,
+		l3_mq_warp_on: l3_mq_warp_on,
+		l3_wg_fm_pass_on: l3_wg_fm_pass_on,
+		l3_wg_fm_custom_on: l3_wg_fm_custom_on,
+		basic_server_on: ss_on || ssr_on || (v2ray_on && v_json_off) || (xray_on && x_json_off) || trojan_on || l3_on,
 		basic_pass_on: ss_on || ssr_on,
 		ss_obfs_host_on: ss_on && E("ss_basic_ss_obfs").value != "0",
 		v_json_on: v_json_on,
@@ -10066,9 +10250,12 @@ function verifyFields(r) {
 		hy2_obfs_on: hy2_on && E("ss_basic_hy2_obfs").value != "0",
 		hy2_ai_off: hy2_ai_off,
 		hy2_ai_on: hy2_ai_on,
-		chain_proxy_on: (ss_on && getFieldValue("ss_basic_ss_obfs") != "tls") || v2ray_on || xray_on || trojan_on || hy2_on || (getFieldValue("ss_basic_dialer_proxy") != "")
+		chain_proxy_on: (ss_on && getFieldValue("ss_basic_ss_obfs") != "tls") || v2ray_on || xray_on || trojan_on || hy2_on || l3_on || (getFieldValue("ss_basic_dialer_proxy") != "")
 	};
 	applyVisibility("#table_basic", ctx);
+	if (l3_on && typeof update_l3_dynamic_ui == "function") {
+		update_l3_dynamic_ui("ss_basic");
+	}
 	if(v_grpc_on){
 		$("#ss_basic_v2ray_network_path_tr > th > a").html("* serviceName");
 	}else{
@@ -10407,12 +10594,252 @@ function refresh_webrtc_node_options(preferredValue) {
 	sel.value = currentVal;
 }
 
+function extract_l3_endpoint_host(ep) {
+	var s = String(ep || "").trim();
+	if (!s) return "";
+	if (s.charAt(0) == "[") {
+		var m6 = s.match(/^\[([^\]]+)\](?::\d+)?$/);
+		return m6 ? m6[1] : s;
+	}
+	var m4 = s.match(/^([^:]+):\d+$/);
+	return m4 ? m4[1] : s;
+}
+function get_l3_custom_json_obj(raw) {
+	if (!raw) return null;
+	var t = String(raw["type"] || "");
+	var jsonStr = "";
+	if (t == "3" && String(raw["v2ray_use_json"] || "") == "1") {
+		jsonStr = raw["v2ray_json"] || "";
+	} else if (t == "4" && String(raw["xray_use_json"] || "") == "1") {
+		jsonStr = raw["xray_json"] || "";
+	} else {
+		return null;
+	}
+	if (!jsonStr) return null;
+	try {
+		var text = String(jsonStr).trim();
+		if (text.charAt(0) != "{" && typeof Base64 != "undefined") {
+			text = Base64.decode(text);
+		}
+		return JSON.parse(text);
+	} catch (e) {
+		return null;
+	}
+}
+function get_l3_custom_primary_outbound(raw) {
+	var obj = get_l3_custom_json_obj(raw);
+	if (!obj) return null;
+	if (obj.outbound && typeof obj.outbound == "object" && !Array.isArray(obj.outbound)) {
+		return obj.outbound;
+	}
+	if (Array.isArray(obj.outbounds) && obj.outbounds.length > 0) {
+		return obj.outbounds[0];
+	}
+	return null;
+}
+function is_node_conf_l3_tunnel(conf) {
+	if (!conf) return false;
+	var t = String(conf["type"] || "");
+	if (t == "10") return true;
+	var ob = get_l3_custom_primary_outbound(conf);
+	if (ob && ob.protocol) {
+		var p = String(ob.protocol).toLowerCase();
+		if (p == "wireguard" || p == "masque") return true;
+	}
+	return false;
+}
+function is_node_id_l3_tunnel(nodeId) {
+	var id = String(nodeId || "");
+	if (!id) return false;
+	var raw = (typeof get_fss_raw_node == "function") ? get_fss_raw_node(id) : null;
+	if (!raw && typeof confs != "undefined") raw = confs[id] || null;
+	return is_node_conf_l3_tunnel(raw);
+}
+function get_l3_node_badge_text(c) {
+	if (!c) return "WG·L3";
+	var l3p = String(c["l3_proto"] || "wireguard").toLowerCase();
+	if (l3p == "masque") {
+		var alpn = String(c["masque_alpn"] || "h3").toLowerCase() == "h2" ? "H2" : "H3";
+		var isWarp = String(c["masque_mode"] || "standard").toLowerCase() == "warp";
+		return isWarp ? ("MQ·" + alpn + "·W") : ("MQ·" + alpn);
+	}
+	var fm = String(c["wg_fm_mode"] || "0").toLowerCase();
+	return (fm && fm != "0") ? "WG·FM" : "WG·L3";
+}
+function l3_is_valid_ipv4(raw, allowCidr) {
+	var s = String(raw || "").trim();
+	if (!s) return false;
+	var ip = s;
+	if (s.indexOf("/") !== -1) {
+		if (!allowCidr) return false;
+		var p = s.split("/");
+		if (p.length !== 2 || !/^[0-9]{1,2}$/.test(p[1])) return false;
+		var prefix = parseInt(p[1], 10);
+		if (prefix < 0 || prefix > 32) return false;
+		ip = p[0];
+	}
+	var oct = ip.split(".");
+	if (oct.length !== 4) return false;
+	for (var i = 0; i < 4; i++) {
+		if (!/^[0-9]{1,3}$/.test(oct[i])) return false;
+		if (oct[i].length > 1 && oct[i].charAt(0) == "0") return false;
+		var n = parseInt(oct[i], 10);
+		if (n < 0 || n > 255) return false;
+	}
+	return true;
+}
+function l3_is_valid_ipv6(raw, allowCidr) {
+	var s = String(raw || "").trim();
+	if (!s || s.indexOf(":") === -1) return false;
+	var ip = s;
+	if (s.indexOf("/") !== -1) {
+		if (!allowCidr) return false;
+		var p = s.split("/");
+		if (p.length !== 2 || !/^[0-9]{1,3}$/.test(p[1])) return false;
+		var prefix = parseInt(p[1], 10);
+		if (prefix < 0 || prefix > 128) return false;
+		ip = p[0];
+	}
+	if (ip.indexOf(":::") !== -1) return false;
+	var dbl = ip.split("::");
+	if (dbl.length > 2) return false;
+	var checkSide = function(side, allowV4Tail) {
+		if (!side) return 0;
+		var segs = side.split(":");
+		var cnt = 0;
+		for (var i = 0; i < segs.length; i++) {
+			if (allowV4Tail && i === segs.length - 1 && segs[i].indexOf(".") !== -1) {
+				if (!l3_is_valid_ipv4(segs[i], false)) return -1;
+				cnt += 2;
+			} else if (/^[0-9A-Fa-f]{1,4}$/.test(segs[i])) {
+				cnt += 1;
+			} else {
+				return -1;
+			}
+		}
+		return cnt;
+	};
+	if (dbl.length === 2) {
+		var left = checkSide(dbl[0], false);
+		var right = checkSide(dbl[1], true);
+		return left >= 0 && right >= 0 && (left + right) < 8;
+	}
+	return checkSide(ip, true) === 8;
+}
+function l3_addr_list_has_v4(raw) {
+	var items = String(raw || "").split(/[,;\s]+/);
+	for (var i = 0; i < items.length; i++) {
+		if (l3_is_valid_ipv4(items[i], true)) return true;
+	}
+	return false;
+}
+function l3_addr_list_has_v6(raw) {
+	var items = String(raw || "").split(/[,;\s]+/);
+	for (var i = 0; i < items.length; i++) {
+		if (l3_is_valid_ipv6(items[i], true)) return true;
+	}
+	return false;
+}
+function is_l3_conf_v6_ready(conf) {
+	if (!conf || !is_node_conf_l3_tunnel(conf)) return true;
+	if (String(conf["type"] || "") == "10") {
+		var l3p = String(conf["l3_proto"] || "wireguard").toLowerCase();
+		if (l3p == "masque") {
+			if (String(conf["masque_mode"] || "standard").toLowerCase() == "warp") {
+				return l3_addr_list_has_v6(conf["masque_local_addr"] || "");
+			}
+			return String(conf["masque_ip_stack"] || "dual").toLowerCase() != "v4only";
+		}
+		return l3_addr_list_has_v6(conf["wg_local_addr"] || "");
+	}
+	var ob = get_l3_custom_primary_outbound(conf);
+	if (!ob) return true;
+	var p = String(ob.protocol || "").toLowerCase();
+	if (p == "wireguard") {
+		var addrs = (ob.settings && Array.isArray(ob.settings.address)) ? ob.settings.address.join(",") : "";
+		return l3_addr_list_has_v6(addrs);
+	}
+	if (p == "masque") {
+		var warp = ob.streamSettings && ob.streamSettings.masqueSettings && ob.streamSettings.masqueSettings.warp;
+		if (warp && typeof warp == "object") {
+			return l3_addr_list_has_v6(Array.isArray(warp.address) ? warp.address.join(",") : "");
+		}
+	}
+	return true;
+}
+function is_l3_node_id_v6_ready(nodeId) {
+	var id = String(nodeId || "");
+	if (!id) return true;
+	var raw = (typeof get_fss_raw_node == "function") ? get_fss_raw_node(id) : null;
+	if (!raw && typeof confs != "undefined") raw = confs[id] || null;
+	return is_l3_conf_v6_ready(raw);
+}
+function is_l3_conf_requires_udp_front(conf) {
+	if (!conf || !is_node_conf_l3_tunnel(conf)) return false;
+	if (String(conf["type"] || "") == "10") {
+		var l3p = String(conf["l3_proto"] || "wireguard").toLowerCase();
+		if (l3p == "masque") {
+			return String(conf["masque_alpn"] || "h3").toLowerCase() != "h2";
+		}
+		return true;
+	}
+	var ob = get_l3_custom_primary_outbound(conf);
+	if (!ob) return false;
+	var p = String(ob.protocol || "").toLowerCase();
+	if (p == "wireguard") return true;
+	if (p == "masque") {
+		var alpn = ob.streamSettings && ob.streamSettings.tlsSettings && ob.streamSettings.tlsSettings.alpn;
+		if (Array.isArray(alpn) && alpn.length > 0 && String(alpn[0]).toLowerCase() == "h2") return false;
+		return true;
+	}
+	return false;
+}
+function get_front_hop_udp_grade(nodeId) {
+	var id = String(nodeId || "");
+	var raw = (typeof get_fss_raw_node == "function") ? get_fss_raw_node(id) : null;
+	if (!raw && typeof confs != "undefined") raw = confs[id] || null;
+	if (!raw) return "none";
+	var t = String(raw["type"] || "");
+	if (t == "0") return String(raw["ss_obfs"] || "0") == "tls" ? "none" : "ss_native";
+	if (t == "5" || t == "8") return "full";
+	if (t == "3" || t == "4") {
+		var ob = get_l3_custom_primary_outbound(raw);
+		if (ob && ob.protocol) {
+			var p = String(ob.protocol).toLowerCase();
+			if (p == "http" || p == "blackhole" || p == "freedom") return "none";
+			if (p == "shadowsocks") return "ss_native";
+			return "full";
+		}
+		return "full";
+	}
+	return "none";
+}
+function is_front_hop_mux_enabled(nodeId) {
+	var id = String(nodeId || "");
+	var raw = (typeof get_fss_raw_node == "function") ? get_fss_raw_node(id) : null;
+	if (!raw && typeof confs != "undefined") raw = confs[id] || null;
+	if (!raw) return false;
+	if (String(raw["type"] || "") == "3" && String(raw["v2ray_mux_enable"] || "") == "1") return true;
+	var ob = get_l3_custom_primary_outbound(raw);
+	return !!(ob && ob.mux && ob.mux.enabled === true);
+}
 function is_node_type_chain_supported(nodeType, ssObfs) {
 	var t = String(nodeType || "");
 	if (t == "0") {
 		return String(ssObfs || "") != "tls";
 	}
-	return t == "3" || t == "4" || t == "5" || t == "8";
+	return t == "3" || t == "4" || t == "5" || t == "8" || t == "10";
+}
+function is_node_id_can_be_dialer_proxy(nodeId) {
+	var id = String(nodeId || "");
+	if (!id || typeof confs == "undefined" || !confs[id]) {
+		return false;
+	}
+	var c = confs[id];
+	if (String(c["type"] || "") == "10" || is_node_id_l3_tunnel(id)) {
+		return false;
+	}
+	return is_node_type_chain_supported(c["type"], c["ss_obfs"]);
 }
 function is_node_id_chain_supported(nodeId) {
 	var id = String(nodeId || "");
@@ -10421,6 +10848,422 @@ function is_node_id_chain_supported(nodeId) {
 	}
 	var c = confs[id];
 	return is_node_type_chain_supported(c["type"], c["ss_obfs"]);
+}
+function l3_normalize_p256_b64(raw) {
+	var s = String(raw || "").trim();
+	if (!s) return "";
+	s = s.replace(/-----BEGIN [^-]+-----/g, "").replace(/-----END [^-]+-----/g, "").replace(/\s+/g, "");
+	if (!/^[A-Za-z0-9+/=_-]+$/.test(s) || s.length < 40) return "";
+	try {
+		var std = s.replace(/-/g, "+").replace(/_/g, "/");
+		while (std.length % 4 !== 0) std += "=";
+		var bin = (typeof atob == "function") ? atob(std) : ((typeof window != "undefined" && window.atob) ? window.atob(std) : Base64.decode(std));
+		var hex = "";
+		for (var i = 0; i < bin.length; i++) {
+			var h = (bin.charCodeAt(i) & 0xff).toString(16);
+			hex += (h.length < 2 ? "0" + h : h);
+		}
+		if (hex.indexOf("06082a8648ce3d030107") === -1) return "";
+		return std;
+	} catch (e) {
+		return "";
+	}
+}
+function l3_validate_p256_b64_or_pem(raw) {
+	return !!l3_normalize_p256_b64(raw);
+}
+function validate_l3_form_fields(prefix) {
+	var g = function(f) { var el = E(prefix + "_" + f); return el ? $.trim(el.value) : ""; };
+	var server = g("server");
+	var port = g("port");
+	var proto = (g("l3_proto") || "wireguard").toLowerCase();
+	if (!server) return { ok: false, reason: "L3 隧道对端服务器地址不能为空！" };
+	if (!/^[0-9]+$/.test(port) || parseInt(port, 10) < 1 || parseInt(port, 10) > 65535) {
+		return { ok: false, reason: "L3 隧道对端端口必须是 1-65535 整数！" };
+	}
+	var rdns = g("l3_remote_dns");
+	if (rdns) {
+		var dnsParts = rdns.split(/[,;\s]+/);
+		for (var d = 0; d < dnsParts.length; d++) {
+			if (!dnsParts[d]) continue;
+			if (!l3_is_valid_ipv4(dnsParts[d], false) && !l3_is_valid_ipv6(dnsParts[d], false)) {
+				return { ok: false, reason: "远端 DNS 仅支持纯 IPv4/IPv6 地址（不可含 /CIDR，如 1.1.1.1），发现非法项：" + dnsParts[d] };
+			}
+		}
+	}
+	var fmMode = (g("wg_fm_mode") || "0").toLowerCase();
+	var fmActive = (proto == "masque") || (proto == "wireguard" && fmMode == "custom");
+	var fmRaw = g("l3_finalmask_json");
+	if (fmActive && fmRaw) {
+		try {
+			var fmObj = JSON.parse(fmRaw);
+			if (!fmObj || typeof fmObj != "object" || Array.isArray(fmObj)) {
+				return { ok: false, reason: "FinalMask 配置必须是标准 JSON 对象！" };
+			}
+			if (Array.isArray(fmObj.udp)) {
+				for (var u = 0; u < fmObj.udp.length; u++) {
+					if (fmObj.udp[u] && fmObj.udp[u].type == "udphop" && u !== fmObj.udp.length - 1) {
+						return { ok: false, reason: "FinalMask 规则校验失败：udphop 必须位于 finalmask.udp 数组最后一项！" };
+					}
+				}
+			}
+		} catch (e) {
+			return { ok: false, reason: "自定义 FinalMask JSON 格式无效，请检查语法！" };
+		}
+	}
+	if (proto == "wireguard") {
+		var wgKeyRe = /^([0-9A-Fa-f]{64}|[A-Za-z0-9+/_-]{43}=?)$/;
+		var sec = g("wg_secret_key"), pub = g("wg_public_key"), psk = g("wg_preshared_key");
+		if (!wgKeyRe.test(sec)) return { ok: false, reason: "WireGuard 本地私钥格式错误（需 44 位 Base64 或 64 位 Hex）！" };
+		if (!wgKeyRe.test(pub)) return { ok: false, reason: "WireGuard 对端公钥格式错误（需 44 位 Base64 或 64 位 Hex）！" };
+		if (psk && !wgKeyRe.test(psk)) return { ok: false, reason: "WireGuard 预共享密钥 (PSK) 格式错误！" };
+		var localAddr = g("wg_local_addr");
+		var addrs = localAddr ? localAddr.split(/[,;\s]+/).filter(Boolean) : [];
+		if (addrs.length < 1 || addrs.length > 4) {
+			return { ok: false, reason: "WireGuard 本地隧道地址必填 1-4 个合法 IPv4/IPv6（如 172.16.0.2/32, 2606:4700:110::2/128）！" };
+		}
+		for (var a = 0; a < addrs.length; a++) {
+			if (!l3_is_valid_ipv4(addrs[a], true) && !l3_is_valid_ipv6(addrs[a], true)) {
+				return { ok: false, reason: "WireGuard 本地隧道地址包含非法 IP/CIDR：" + addrs[a] };
+			}
+		}
+		var mtu = g("wg_mtu") || "1280";
+		if (!/^[0-9]+$/.test(mtu) || parseInt(mtu, 10) < 1280 || parseInt(mtu, 10) > 1500) {
+			return { ok: false, reason: "WireGuard MTU 必须在 1280-1500 之间（链式建议 1280）！" };
+		}
+		var ka = g("wg_keepalive") || "25";
+		if (!/^[0-9]+$/.test(ka) || parseInt(ka, 10) < 0 || parseInt(ka, 10) > 65535) {
+			return { ok: false, reason: "WireGuard KeepAlive 必须在 0-65535 秒之间！" };
+		}
+		var res = g("wg_reserved");
+		if (res) {
+			var resClean = res.replace(/\s+/g, "");
+			if (resClean.indexOf(",") !== -1) {
+				var rp = resClean.split(",");
+				if (rp.length !== 3 || rp.some(function(x) { return !/^[0-9]+$/.test(x) || parseInt(x, 10) > 255; })) {
+					return { ok: false, reason: "WireGuard Reserved 必须为 3 个 0-255 整数（如 12,34,56）、6 位 Hex 或 3B Base64！" };
+				}
+			} else if (!/^(0x)?[0-9A-Fa-f]{6}$/.test(resClean)) {
+				try {
+					var resStd = resClean.replace(/-/g, "+").replace(/_/g, "/");
+					while (resStd.length % 4 !== 0) resStd += "=";
+					var dec = (typeof atob == "function") ? atob(resStd) : ((typeof window != "undefined" && window.atob) ? window.atob(resStd) : Base64.decode(resStd));
+					if (dec.length !== 3) return { ok: false, reason: "WireGuard Reserved Base64 解码后长度必须为 3 字节！" };
+				} catch (e) {
+					return { ok: false, reason: "WireGuard Reserved 格式无效！" };
+				}
+			}
+		}
+		if (fmMode == "salamander" && !g("wg_fm_pass")) {
+			return { ok: false, reason: "启用 Salamander 伪装时，混淆密码不能为空！" };
+		}
+		if (fmMode == "custom" && !fmRaw) {
+			return { ok: false, reason: "选择自定义 FinalMask JSON 模式时，JSON 配置不能为空！" };
+		}
+		return { ok: true, reason: "" };
+	}
+	if (proto == "masque") {
+		var mqMode = (g("masque_mode") || "standard").toLowerCase();
+		var mqPath = g("masque_path");
+		if (mqPath && mqPath.charAt(0) != "/") {
+			return { ok: false, reason: "MASQUE 请求路径 (path) 必须以 / 开头！" };
+		}
+		if (mqMode == "warp") {
+			if (!l3_validate_p256_b64_or_pem(g("masque_warp_privkey"))) {
+				return { ok: false, reason: "WARP 私钥必须为合法 ECDSA P-256（PKCS#8/SEC1 PEM 或 Base64，拒绝 P-384/Ed25519）！" };
+			}
+			if (!l3_validate_p256_b64_or_pem(g("masque_warp_pubkey"))) {
+				return { ok: false, reason: "WARP 公钥必须为合法 ECDSA P-256 SPKI（PEM 或 Base64）！" };
+			}
+			var wRaw = g("masque_local_addr");
+			var wAddrs = wRaw ? wRaw.split(/[,;\s]+/).filter(Boolean) : [];
+			var v4c = 0, v6c = 0;
+			for (var w = 0; w < wAddrs.length; w++) {
+				if (l3_is_valid_ipv4(wAddrs[w], true)) v4c++;
+				else if (l3_is_valid_ipv6(wAddrs[w], true)) v6c++;
+				else return { ok: false, reason: "WARP 本地地址包含非法项：" + wAddrs[w] };
+			}
+			if (wAddrs.length < 1 || v4c > 1 || v6c > 1) {
+				return { ok: false, reason: "WARP 本地地址至少填写 1 个，且最多 1 个 IPv4 + 1 个 IPv6！" };
+			}
+		} else {
+			if (g("masque_user").indexOf(":") !== -1) {
+				return { ok: false, reason: "MASQUE 标准模式用户名严禁包含冒号 (:)！" };
+			}
+		}
+		return { ok: true, reason: "" };
+	}
+	return { ok: false, reason: "未知 L3 隧道载体：" + proto };
+}
+function l3_uri_decode_once(s) {
+	try { return decodeURIComponent(String(s || "")); } catch (e) { return String(s || ""); }
+}
+function l3_split_endpoint_host_port(rawEndpoint) {
+	var ep = String(rawEndpoint || "").trim();
+	var host = ep, port = "";
+	if (!ep) return { host: "", port: "" };
+	if (ep.charAt(0) == "[") {
+		var cb = ep.indexOf("]");
+		if (cb > 1) {
+			host = ep.substring(1, cb);
+			if (ep.charAt(cb + 1) == ":") port = ep.substring(cb + 2);
+		}
+		return { host: host, port: port };
+	}
+	var firstColon = ep.indexOf(":");
+	var lastColon = ep.lastIndexOf(":");
+	if (firstColon !== -1 && firstColon === lastColon) {
+		var maybePort = ep.substring(lastColon + 1);
+		if (/^[0-9]+$/.test(maybePort)) {
+			host = ep.substring(0, lastColon);
+			port = maybePort;
+		}
+	}
+	return { host: host, port: port };
+}
+function parse_l3_quick_import_text(rawText) {
+	var text = String(rawText || "").trim();
+	if (!text) return { ok: false, reason: "请先粘贴 WireGuard .conf / wg:// / masque:// 或 WARP JSON 文本。" };
+	var out = {};
+	// 1. URI: wg:// / wireguard:// / masque://
+	var uriMatch = text.match(/^(wg|wireguard|masque):\/\/(.+)$/i);
+	if (uriMatch) {
+		var scheme = uriMatch[1].toLowerCase();
+		var body = uriMatch[2].trim();
+		var hashIdx = body.indexOf("#");
+		var remark = "";
+		if (hashIdx !== -1) {
+			remark = l3_uri_decode_once(body.substring(hashIdx + 1));
+			body = body.substring(0, hashIdx);
+		}
+		var qIdx = body.indexOf("?");
+		var queryStr = "";
+		var authority = body;
+		if (qIdx !== -1) {
+			queryStr = body.substring(qIdx + 1);
+			authority = body.substring(0, qIdx);
+		}
+		authority = authority.replace(/\/+$/, "");
+		var auth = "", hostport = authority;
+		var atIdx = authority.lastIndexOf("@");
+		if (atIdx !== -1) {
+			auth = authority.substring(0, atIdx);
+			hostport = authority.substring(atIdx + 1);
+		}
+		var hp = l3_split_endpoint_host_port(hostport);
+		var host = hp.host, port = hp.port;
+		var q = {};
+		if (queryStr) {
+			var pairs = queryStr.split("&");
+			for (var i = 0; i < pairs.length; i++) {
+				var eq = pairs[i].indexOf("=");
+				if (eq > 0) {
+					q[pairs[i].substring(0, eq).toLowerCase()] = l3_uri_decode_once(pairs[i].substring(eq + 1));
+				}
+			}
+		}
+		if (remark) out.name = remark;
+		out.server = host;
+		if (scheme == "masque") {
+			out.l3_proto = "masque";
+			out.port = port || "443";
+			var isWarp = (q.mode == "warp" || auth.toLowerCase() == "warp" || !!q.privkey || !!q.privatekey);
+			out.masque_mode = isWarp ? "warp" : "standard";
+			out.masque_alpn = (q.alpn == "h2") ? "h2" : "h3";
+			if (q.sni) out.masque_sni = q.sni;
+			if (q.fp || q.fingerprint) out.masque_fingerprint = q.fp || q.fingerprint;
+			if (q.pcs) out.masque_pcs = q.pcs;
+			if (q.vcn) out.masque_vcn = q.vcn;
+			if (q.host) out.masque_host = q.host;
+			if (q.path) out.masque_path = q.path;
+			if (q.ds) out.l3_domain_strategy = q.ds;
+			if (q.dns) out.l3_remote_dns = q.dns;
+			if (isWarp) {
+				var rawUriPriv = q.privkey || q.privatekey || "";
+				var rawUriPub = q.pubkey || q.publickey || "";
+				out.masque_warp_privkey = l3_normalize_p256_b64(rawUriPriv) || rawUriPriv;
+				out.masque_warp_pubkey = l3_normalize_p256_b64(rawUriPub) || rawUriPub;
+				out.masque_local_addr = q.address || "";
+			} else {
+				if (auth) {
+					var colon = auth.indexOf(":");
+					if (colon !== -1) {
+						out.masque_user = l3_uri_decode_once(auth.substring(0, colon));
+						out.masque_pass = l3_uri_decode_once(auth.substring(colon + 1));
+					} else {
+						out.masque_user = l3_uri_decode_once(auth);
+					}
+				}
+				if (q.user) out.masque_user = q.user;
+				if (q.pass) out.masque_pass = q.pass;
+				if (q.stack || q.ip_stack || q.ipstack) out.masque_ip_stack = q.stack || q.ip_stack || q.ipstack;
+			}
+		} else {
+			out.l3_proto = "wireguard";
+			out.port = port || "51820";
+			out.wg_secret_key = l3_uri_decode_once(auth) || q.secretkey || q.privatekey || "";
+			out.wg_public_key = q.publickey || "";
+			if (q.psk || q.presharedkey) out.wg_preshared_key = q.psk || q.presharedkey;
+			out.wg_local_addr = q.address || q.localaddress || "";
+			if (q.reserved) out.wg_reserved = q.reserved;
+			if (q.mtu) out.wg_mtu = q.mtu;
+			if (q.keepalive) out.wg_keepalive = q.keepalive;
+			if (q.ds || q.domainstrategy) out.l3_domain_strategy = q.ds || q.domainstrategy;
+			if (q.dns || q.remotedns) out.l3_remote_dns = q.dns || q.remotedns;
+			if (q.fm || q.fm_mode || q.fmmode) out.wg_fm_mode = q.fm || q.fm_mode || q.fmmode;
+			if (q.fmpass || q.fm_pass) out.wg_fm_pass = q.fmpass || q.fm_pass;
+		}
+		return { ok: true, fields: out };
+	}
+	// 2. JSON (Cloudflare WARP / usque / Xray masque outbound)
+	if (text.charAt(0) == "{") {
+		try {
+			var j = JSON.parse(text);
+			var priv = j.private_key || j.privateKey || (j.warp && j.warp.privateKey) || "";
+			var pub = j.endpoint_pub_key || j.endpoint_public_key || j.public_key || j.publicKey || (j.peer && j.peer.public_key) || (j.warp && j.warp.publicKey) || "";
+			var addrList = [];
+			if (Array.isArray(j.address)) addrList = j.address;
+			else if (j.ipv4 || j.ipv6) { if (j.ipv4) addrList.push(j.ipv4); if (j.ipv6) addrList.push(j.ipv6); }
+			else if (j.warp && Array.isArray(j.warp.address)) addrList = j.warp.address;
+			else if (j.interface && j.interface.addresses) {
+				if (j.interface.addresses.v4) addrList.push(j.interface.addresses.v4);
+				if (j.interface.addresses.v6) addrList.push(j.interface.addresses.v6);
+			}
+			var privNorm = l3_normalize_p256_b64(priv);
+			if (privNorm && pub) {
+				var pubNorm = l3_normalize_p256_b64(pub) || String(pub).trim();
+				out.l3_proto = "masque";
+				out.masque_mode = "warp";
+				out.masque_alpn = "h3";
+				var epRaw = j.endpoint_v4 || j.endpoint || j.endpoint_v6 || "162.159.198.1";
+				if (typeof epRaw != "string") epRaw = "162.159.198.1";
+				var epHp = l3_split_endpoint_host_port(epRaw);
+				out.server = epHp.host || "162.159.198.1";
+				out.port = epHp.port || String(j.port || "443");
+				out.masque_sni = j.sni || "consumer-masque.cloudflareclient.com";
+				out.masque_warp_privkey = privNorm;
+				out.masque_warp_pubkey = pubNorm;
+				if (addrList.length) out.masque_local_addr = addrList.join(",");
+				return { ok: true, fields: out };
+			}
+			return { ok: false, reason: "JSON 中未检测到有效的 WARP ECDSA P-256 密钥对。" };
+		} catch (e) {
+			return { ok: false, reason: "JSON 解析失败：" + e.message };
+		}
+	}
+	// 3. WireGuard .conf INI
+	if (/\[Interface\]/i.test(text) || /PrivateKey\s*=/i.test(text)) {
+		out.l3_proto = "wireguard";
+		var lines = text.replace(/\r/g, "").split("\n");
+		for (var ln = 0; ln < lines.length; ln++) {
+			var line = lines[ln].replace(/#.*$/, "").trim();
+			if (!line || line.charAt(0) == "[") continue;
+			var eqIdx = line.indexOf("=");
+			if (eqIdx <= 0) continue;
+			var k = line.substring(0, eqIdx).trim().toLowerCase();
+			var v = line.substring(eqIdx + 1).trim();
+			if (k == "privatekey") out.wg_secret_key = v;
+			else if (k == "publickey") out.wg_public_key = v;
+			else if (k == "presharedkey") out.wg_preshared_key = v;
+			else if (k == "address") out.wg_local_addr = out.wg_local_addr ? (out.wg_local_addr + "," + v) : v;
+			else if (k == "mtu") out.wg_mtu = v;
+			else if (k == "persistentkeepalive") out.wg_keepalive = v;
+			else if (k == "dns") out.l3_remote_dns = out.l3_remote_dns ? (out.l3_remote_dns + "," + v) : v;
+			else if (k == "reserved") out.wg_reserved = v;
+			else if (k == "endpoint") {
+				var iniHp = l3_split_endpoint_host_port(v);
+				out.server = iniHp.host;
+				if (iniHp.port) out.port = iniHp.port;
+			}
+		}
+		if (!out.port) out.port = "51820";
+		if (!out.wg_secret_key || !out.wg_public_key) {
+			return { ok: false, reason: "WireGuard .conf 缺少 PrivateKey 或 PublicKey。" };
+		}
+		return { ok: true, fields: out };
+	}
+	return { ok: false, reason: "未能识别格式（支持 WireGuard .conf、wg://、masque:// 或 WARP JSON）。" };
+}
+function apply_l3_quick_import(prefix) {
+	var srcEl = E(prefix + "_l3_quick_import");
+	if (!srcEl) return false;
+	var parsed = parse_l3_quick_import_text(srcEl.value);
+	if (!parsed.ok) {
+		alert(parsed.reason);
+		return false;
+	}
+	var f = parsed.fields || {};
+	for (var k in f) {
+		if (!Object.prototype.hasOwnProperty.call(f, k)) continue;
+		var target = E(prefix + "_" + k);
+		if (target) target.value = f[k];
+	}
+	srcEl.value = "";
+	if (prefix == "ss_node_table") {
+		applyNodeVisibility();
+	} else {
+		verifyFields();
+	}
+	return false;
+}
+function update_l3_dynamic_ui(prefix) {
+	var proto = (getFieldValue(prefix + "_l3_proto", "wireguard") || "wireguard").toLowerCase();
+	var mqMode = (getFieldValue(prefix + "_masque_mode", "standard") || "standard").toLowerCase();
+	var mqAlpn = (getFieldValue(prefix + "_masque_alpn", "h3") || "h3").toLowerCase();
+	var wgAddrEl = E(prefix + "_wg_local_addr");
+	var wgBadge = E(prefix + "_wg_stack_badge");
+	if (wgBadge && wgAddrEl) {
+		var has4 = l3_addr_list_has_v4(wgAddrEl.value);
+		var has6 = l3_addr_list_has_v6(wgAddrEl.value);
+		if (has4 && has6) { wgBadge.className = "l3-stack-badge is-dual"; wgBadge.textContent = "IPv4+IPv6 双栈"; }
+		else if (has4) { wgBadge.className = "l3-stack-badge is-v4"; wgBadge.textContent = "仅 IPv4 (D4)"; }
+		else if (has6) { wgBadge.className = "l3-stack-badge is-dual"; wgBadge.textContent = "仅 IPv6"; }
+		else { wgBadge.className = "l3-stack-badge is-bad"; wgBadge.textContent = "未填写有效地址"; }
+	}
+	var mqAddrEl = E(prefix + "_masque_local_addr");
+	var mqBadge = E(prefix + "_mq_stack_badge");
+	if (mqBadge && mqAddrEl) {
+		var m4 = l3_addr_list_has_v4(mqAddrEl.value);
+		var m6 = l3_addr_list_has_v6(mqAddrEl.value);
+		if (m4 && m6) { mqBadge.className = "l3-stack-badge is-dual"; mqBadge.textContent = "IPv4+IPv6 双栈"; }
+		else if (m4) { mqBadge.className = "l3-stack-badge is-v4"; mqBadge.textContent = "仅 IPv4 (D4)"; }
+		else if (m6) { mqBadge.className = "l3-stack-badge is-dual"; mqBadge.textContent = "仅 IPv6"; }
+		else { mqBadge.className = "l3-stack-badge is-bad"; mqBadge.textContent = "未填写有效地址"; }
+	}
+	var hintEl = E(prefix + "_l3_chain_hint");
+	if (hintEl) {
+		var dpVal = getFieldValue(prefix + "_dialer_proxy", "");
+		var liveConf = {
+			"type": "10",
+			"l3_proto": proto,
+			"wg_mtu": getFieldValue(prefix + "_wg_mtu", "1280"),
+			"wg_fm_mode": getFieldValue(prefix + "_wg_fm_mode", "0"),
+			"l3_finalmask_json": getFieldValue(prefix + "_l3_finalmask_json", ""),
+			"masque_mode": mqMode,
+			"masque_alpn": mqAlpn
+		};
+		if (!dpVal) {
+			hintEl.className = "l3-chain-hint";
+			hintEl.textContent = proto == "masque"
+				? ("直连 MASQUE (" + mqAlpn.toUpperCase() + ") 出站：可作为落地穿透前置链（不可被其他节点选为前置跳）。")
+				: "直连 WireGuard L3 出站：目标 TCP/TLS 握手由远端发起，消除 RTT 剪刀差（不可被其他节点选为前置跳）。";
+		} else {
+			var selfId = (prefix == "ss_node_table") ? String(edit_id || "") : String(getFieldValue("ssconf_basic_node", ""));
+			var chk = validate_chain_dialer_selection(selfId, dpVal, "10", "", liveConf);
+			if (!chk.ok) {
+				hintEl.className = "l3-chain-hint is-err";
+				hintEl.textContent = "⛔ " + chk.reason;
+			} else if (chk.warnings && chk.warnings.length > 0) {
+				hintEl.className = "l3-chain-hint is-warn";
+				hintEl.textContent = "⚠️ 放行提示：" + chk.warnings.join("；");
+			} else {
+				hintEl.className = "l3-chain-hint";
+				hintEl.textContent = proto == "masque" && mqAlpn == "h2"
+					? "✅ 链式 MASQUE (H2/TCP) 已就绪：经前置 TCP+TLS 隧道承载 CONNECT-IP（兼容纯 TCP 前置，无 D3 告警）。"
+					: "✅ 链式 L3 隧道已就绪：已强制用户态 gVisor (noKernelTun: true) 穿透前置链路，零内核路由污染。";
+			}
+		}
+	}
 }
 function get_node_dialer_raw_meta(nodeId) {
 	var id = String(nodeId || "");
@@ -10466,24 +11309,33 @@ function node_has_custom_multi_outbounds(nodeId) {
 		return false;
 	}
 }
-function validate_chain_dialer_selection(selfNodeId, dialerNodeId, selfType, selfObfs) {
+function validate_chain_dialer_selection(selfNodeId, dialerNodeId, selfType, selfObfs, selfConfOverride) {
 	var selfId = String(selfNodeId || "");
 	var nextId = String(dialerNodeId || "");
+	var warnings = [];
 	if (nextId === "__unresolved__") {
-		return { ok: false, reason: "当前节点的前置代理已失效！请重新选择有效的前置代理，或改为【不使用（直连）】后再保存。" };
+		return { ok: false, reason: "当前节点的前置代理已失效！请重新选择有效的前置代理，或改为【不使用（直连）】后再保存。", warnings: warnings };
 	}
 	if (!nextId) {
-		return { ok: true, reason: "" };
+		return { ok: true, reason: "", warnings: warnings };
 	}
 	if (!is_node_type_chain_supported(selfType, selfObfs)) {
-		return { ok: false, reason: "当前节点协议不支持链式代理（仅支持 SS 无 TLS-obfs / VMess / VLESS / Trojan / Hysteria2）。" };
+		return { ok: false, reason: "当前节点协议不支持链式代理（仅支持 SS 无 TLS-obfs / VMess / VLESS / Trojan / Hysteria2 / L3 隧道）。", warnings: warnings };
 	}
 	if (selfId && nextId === selfId) {
-		return { ok: false, reason: "前置代理不能指向节点自身（会产生环路）。" };
+		return { ok: false, reason: "前置代理不能指向节点自身（会产生环路）。", warnings: warnings };
 	}
-	if (!is_node_id_chain_supported(nextId)) {
-		return { ok: false, reason: "所选前置代理节点 #" + nextId + " 不存在或不是 Xray 原生支持协议。" };
+	var _isL3Id = function(nid) { return (typeof is_node_id_l3_tunnel == "function") ? is_node_id_l3_tunnel(nid) : false; };
+	var _canBeDialer = function(nid) { return (typeof is_node_id_can_be_dialer_proxy == "function") ? is_node_id_can_be_dialer_proxy(nid) : is_node_id_chain_supported(nid); };
+	if (_isL3Id(nextId)) {
+		return { ok: false, reason: "禁止（L3_FRONT_DISALLOWED）：节点 #" + nextId + " 为 L3 隧道出站，仅支持作最终落地，不可作为链式前置跳！", warnings: warnings };
 	}
+	if (!_canBeDialer(nextId)) {
+		return { ok: false, reason: "所选前置代理节点 #" + nextId + " 不存在或不是 Xray 原生支持的前置协议。", warnings: warnings };
+	}
+	var selfConf = selfConfOverride || (selfId && typeof confs != "undefined" ? confs[selfId] : null) || { "type": String(selfType || "") };
+	var selfIsL3 = (typeof is_node_conf_l3_tunnel == "function") ? is_node_conf_l3_tunnel(selfConf) : false;
+	var reqUdp = (typeof is_l3_conf_requires_udp_front == "function") ? is_l3_conf_requires_udp_front(selfConf) : false;
 	var visited = {};
 	if (selfId) {
 		visited[selfId] = true;
@@ -10493,27 +11345,63 @@ function validate_chain_dialer_selection(selfNodeId, dialerNodeId, selfType, sel
 	while (cur) {
 		if (visited[cur]) {
 			var cycName = (typeof confs != "undefined" && confs[cur] && confs[cur]["name"]) ? ("（" + confs[cur]["name"] + "）") : "";
-			return { ok: false, reason: "检测到链式代理环路：节点 #" + cur + cycName + " 被重复引用，已拒绝保存。" };
+			return { ok: false, reason: "检测到链式代理环路：节点 #" + cur + cycName + " 被重复引用，已拒绝保存。", warnings: warnings };
 		}
 		depth++;
 		if (depth > 8) {
-			return { ok: false, reason: "链式代理跳数超过上限（最多 8 跳），请精简链式层级。" };
+			return { ok: false, reason: "链式代理跳数超过上限（最多 8 跳），请精简链式层级。", warnings: warnings };
 		}
 		visited[cur] = true;
+		if (_isL3Id(cur)) {
+			return { ok: false, reason: "禁止（L3_FRONT_DISALLOWED）：前置链中的节点 #" + cur + " 为 L3 隧道出站，不可作为链式前置跳！", warnings: warnings };
+		}
+		var hopName = (typeof confs != "undefined" && confs[cur] && confs[cur]["name"]) ? ("「" + confs[cur]["name"] + "」") : ("#" + cur);
+		if (reqUdp && typeof get_front_hop_udp_grade == "function") {
+			var grade = get_front_hop_udp_grade(cur);
+			if (grade == "none") {
+				return { ok: false, reason: "前置跳 " + hopName + " 不支持 UDP 转发，无法承载 WireGuard / MASQUE(H3)；请更换支持 UDP 的前置，或改用 MASQUE(H2/TCP)！", warnings: warnings };
+			}
+			if (grade == "ss_native") {
+				warnings.push("前置跳 " + hopName + " 为 Shadowsocks 原生 UDP（无 UoT），请确认服务端及链路放行 UDP；若受限可改用 MASQUE(H2) 或 VLESS 前置");
+			}
+		}
+		if (selfIsL3 && typeof is_front_hop_mux_enabled == "function" && is_front_hop_mux_enabled(cur)) {
+			warnings.push("前置跳 " + hopName + " 开启了 Mux，叠加 L3 隧道易造成队头阻塞，建议关闭该前置节点 Mux");
+		}
 		var meta = get_node_dialer_raw_meta(cur);
 		if (meta.unresolved) {
-			return { ok: false, reason: "所选前置代理链路中的节点 #" + cur + " 其前置代理已失效，请先修复该节点。" };
+			return { ok: false, reason: "所选前置代理链路中的节点 #" + cur + " 其前置代理已失效，请先修复该节点。", warnings: warnings };
 		}
 		if (meta.dialer) {
-			if (!is_node_id_chain_supported(meta.dialer)) {
-				return { ok: false, reason: "所选前置代理链路中的前置节点 #" + meta.dialer + " 不存在或协议不支持。" };
+			if (_isL3Id(meta.dialer)) {
+				return { ok: false, reason: "禁止（L3_FRONT_DISALLOWED）：前置链中的节点 #" + meta.dialer + " 为 L3 隧道出站，不可作为链式前置跳！", warnings: warnings };
+			}
+			if (!_canBeDialer(meta.dialer)) {
+				return { ok: false, reason: "所选前置代理链路中的前置节点 #" + meta.dialer + " 不存在或协议不支持。", warnings: warnings };
 			}
 			cur = meta.dialer;
 		} else {
 			break;
 		}
 	}
-	return { ok: true, reason: "" };
+	if (selfIsL3 && String(selfConf["type"] || "") == "10") {
+		var l3Proto = String(selfConf["l3_proto"] || "wireguard");
+		if (l3Proto == "wireguard") {
+			var wgMtu = parseInt(String(selfConf["wg_mtu"] || "1280"), 10);
+			if (!isNaN(wgMtu) && wgMtu > 1280) {
+				warnings.push("WireGuard 绑定前置代理且 MTU=" + wgMtu + " > 1280，链式多层封装建议将 MTU 设为 1280");
+			}
+			var wgFm = String(selfConf["wg_fm_mode"] || "0");
+			if (wgFm == "salamander" || wgFm == "noise") {
+				warnings.push("已绑定前置代理，外层伪装由前置承载，链式模式下直连预设 FinalMask (" + wgFm + ") 将自动跳过");
+			} else if (wgFm == "custom" && String(selfConf["l3_finalmask_json"] || "").trim()) {
+				warnings.push("已绑定前置代理且配置了自定义 FinalMask JSON（链式模式下将保留自定义 FinalMask，请确认与前置兼容）");
+			}
+		} else if (l3Proto == "masque" && String(selfConf["l3_finalmask_json"] || "").trim()) {
+			warnings.push("已绑定前置代理且配置了自定义 FinalMask JSON（链式模式下将保留自定义 FinalMask，请确认与前置兼容）");
+		}
+	}
+	return { ok: true, reason: "", warnings: warnings };
 }
 function refresh_dialer_proxy_select(selectId, excludeNodeId, preferredValue, unresolvedName) {
 	var sel = E(selectId);
@@ -10539,6 +11427,9 @@ function refresh_dialer_proxy_select(selectId, excludeNodeId, preferredValue, un
 	for (var i = 0; i < nodes.length; i++) {
 		var item = nodes[i];
 		if (excludeId && String(item.id) === excludeId) {
+			continue;
+		}
+		if (typeof is_node_id_can_be_dialer_proxy == "function" ? !is_node_id_can_be_dialer_proxy(item.id) : !is_node_id_chain_supported(item.id)) {
 			continue;
 		}
 		if (String(item.id) === currentVal) {
@@ -10604,7 +11495,12 @@ function get_node_chain_badge_info(nodeId) {
 				break;
 			}
 			visited[cur] = true;
-			if (!is_node_id_chain_supported(cur)) {
+			if (typeof is_node_id_l3_tunnel == "function" && is_node_id_l3_tunnel(cur)) {
+				broken = true;
+				brokenReason = "前置节点 #" + cur + " 为 L3 隧道，不可作为链式前置跳";
+				break;
+			}
+			if (typeof is_node_id_can_be_dialer_proxy == "function" ? !is_node_id_can_be_dialer_proxy(cur) : !is_node_id_chain_supported(cur)) {
 				broken = true;
 				brokenReason = "前置节点 #" + cur + " 不存在或协议不支持";
 				break;
@@ -10690,6 +11586,7 @@ function tabclickhandler(_type) {
 	E('tuicTitle').className = "vpnClientTitle_td_unclick";		//fancyss-full
 	E('anytlsTitle').className = "vpnClientTitle_td_unclick";	//fancyss-full
 	E('hy2Title').className = "vpnClientTitle_td_unclick";
+	if (E('l3Title')) E('l3Title').className = "vpnClientTitle_td_unclick";
 	if (_type == 0) {
 		save_flag = "shadowsocks";
 		E('ssTitle').className = "vpnClientTitle_td_click";
@@ -10717,6 +11614,9 @@ function tabclickhandler(_type) {
 	} else if (_type == 9) {									//fancyss-full
 		save_flag = "anytls";									//fancyss-full
 		E('anytlsTitle').className = "vpnClientTitle_td_click";	//fancyss-full
+	} else if (_type == 10) {
+		save_flag = "l3";
+		if (E('l3Title')) E('l3Title').className = "vpnClientTitle_td_click";
 	} else {
 		save_flag = "shadowsocks";
 		E('ssTitle').className = "vpnClientTitle_td_click";
@@ -10885,12 +11785,48 @@ function add_ss_node_conf(flag) {
 			ns[p + "_type_" + node_id] = "9";
 		}
 		//fancyss_anytls_2
+		var addLiveL3Conf = null;
+		if (flag == 'l3') {
+			if (typeof validate_l3_form_fields == "function") {
+				var addL3Chk = validate_l3_form_fields("ss_node_table");
+				if (!addL3Chk.ok) {
+					alert(addL3Chk.reason);
+					return false;
+				}
+			}
+			var params10_plain = ["mode", "name", "server", "port", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "wg_public_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack"];
+			var params10_b64 = ["wg_secret_key", "wg_preshared_key", "wg_fm_pass", "masque_pass", "masque_warp_privkey"];
+			addLiveL3Conf = { "type": "10" };
+			for (var i = 0; i < params10_plain.length; i++) {
+				var v10 = E("ss_node_table_" + params10_plain[i]) ? $.trim(E("ss_node_table_" + params10_plain[i]).value) : "";
+				if (params10_plain[i] == "masque_warp_pubkey" && v10 && typeof l3_normalize_p256_b64 == "function") {
+					var addPubNorm = l3_normalize_p256_b64(v10);
+					if (addPubNorm) v10 = addPubNorm;
+				}
+				ns[p + "_" + params10_plain[i] + "_" + node_id] = v10;
+				addLiveL3Conf[params10_plain[i]] = v10;
+			}
+			for (var i = 0; i < params10_b64.length; i++) {
+				var s10 = E("ss_node_table_" + params10_b64[i]) ? $.trim(E("ss_node_table_" + params10_b64[i]).value) : "";
+				if (params10_b64[i] == "masque_warp_privkey" && s10 && typeof l3_normalize_p256_b64 == "function") {
+					var addPrivNorm = l3_normalize_p256_b64(s10);
+					if (addPrivNorm) s10 = addPrivNorm;
+				}
+				ns[p + "_" + params10_b64[i] + "_" + node_id] = s10 ? Base64.encode(s10) : "";
+			}
+			var addFmRaw = E("ss_node_table_l3_finalmask_json") ? $.trim(E("ss_node_table_l3_finalmask_json").value) : "";
+			var addFmPacked = addFmRaw;
+			if (addFmRaw) { try { addFmPacked = pack_js(addFmRaw); } catch (e) { addFmPacked = addFmRaw; } }
+			ns[p + "_l3_finalmask_json_" + node_id] = addFmPacked ? Base64.encode(addFmPacked) : "";
+			addLiveL3Conf["l3_finalmask_json"] = addFmRaw;
+			ns[p + "_type_" + node_id] = "10";
+		}
 	if (E("ss_node_table_dialer_proxy")) {
 		var addDialerVal = String(E("ss_node_table_dialer_proxy").value || "");
 		var addTypeVal = ns[p + "_type_" + node_id] || "";
 		var addSsObfs = (addTypeVal == "0") ? String(ns[p + "_ss_obfs_" + node_id] || "") : "";
 		if (addDialerVal) {
-			var addChainChk = validate_chain_dialer_selection(node_id, addDialerVal, addTypeVal, addSsObfs);
+			var addChainChk = validate_chain_dialer_selection(node_id, addDialerVal, addTypeVal, addSsObfs, addLiveL3Conf);
 			if (!addChainChk.ok) {
 				alert(addChainChk.reason);
 				return false;
@@ -10961,6 +11897,35 @@ function add_ss_node_conf(flag) {
 				E("ss_node_table_naive_user").value = "";		//fancyss-full
 				E("ss_node_table_naive_pass").value = "";		//fancyss-full
 				E("ss_node_table_tuic_json").value = "";		//fancyss-full
+				if (E("ss_node_table_l3_quick_import")) E("ss_node_table_l3_quick_import").value = "";
+				if (E("ss_node_table_l3_proto")) E("ss_node_table_l3_proto").value = "wireguard";
+				if (E("ss_node_table_l3_domain_strategy")) E("ss_node_table_l3_domain_strategy").value = "ForceIP";
+				if (E("ss_node_table_l3_remote_dns")) E("ss_node_table_l3_remote_dns").value = "";
+				if (E("ss_node_table_l3_finalmask_json")) E("ss_node_table_l3_finalmask_json").value = "";
+				if (E("ss_node_table_wg_secret_key")) E("ss_node_table_wg_secret_key").value = "";
+				if (E("ss_node_table_wg_public_key")) E("ss_node_table_wg_public_key").value = "";
+				if (E("ss_node_table_wg_preshared_key")) E("ss_node_table_wg_preshared_key").value = "";
+				if (E("ss_node_table_wg_local_addr")) E("ss_node_table_wg_local_addr").value = "";
+				if (E("ss_node_table_wg_reserved")) E("ss_node_table_wg_reserved").value = "";
+				if (E("ss_node_table_wg_mtu")) E("ss_node_table_wg_mtu").value = "1280";
+				if (E("ss_node_table_wg_keepalive")) E("ss_node_table_wg_keepalive").value = "25";
+				if (E("ss_node_table_wg_no_kernel_tun")) E("ss_node_table_wg_no_kernel_tun").value = "1";
+				if (E("ss_node_table_wg_fm_mode")) E("ss_node_table_wg_fm_mode").value = "0";
+				if (E("ss_node_table_wg_fm_pass")) E("ss_node_table_wg_fm_pass").value = "";
+				if (E("ss_node_table_masque_mode")) E("ss_node_table_masque_mode").value = "standard";
+				if (E("ss_node_table_masque_alpn")) E("ss_node_table_masque_alpn").value = "h3";
+				if (E("ss_node_table_masque_sni")) E("ss_node_table_masque_sni").value = "";
+				if (E("ss_node_table_masque_fingerprint")) E("ss_node_table_masque_fingerprint").value = "chrome";
+				if (E("ss_node_table_masque_pcs")) E("ss_node_table_masque_pcs").value = "";
+				if (E("ss_node_table_masque_vcn")) E("ss_node_table_masque_vcn").value = "";
+				if (E("ss_node_table_masque_host")) E("ss_node_table_masque_host").value = "";
+				if (E("ss_node_table_masque_path")) E("ss_node_table_masque_path").value = "";
+				if (E("ss_node_table_masque_user")) E("ss_node_table_masque_user").value = "";
+				if (E("ss_node_table_masque_pass")) E("ss_node_table_masque_pass").value = "";
+				if (E("ss_node_table_masque_warp_privkey")) E("ss_node_table_masque_warp_privkey").value = "";
+				if (E("ss_node_table_masque_warp_pubkey")) E("ss_node_table_masque_warp_pubkey").value = "";
+				if (E("ss_node_table_masque_local_addr")) E("ss_node_table_masque_local_addr").value = "";
+				if (E("ss_node_table_masque_ip_stack")) E("ss_node_table_masque_ip_stack").value = "dual";
 				cancel_add_node();
 			}
 		}
@@ -10994,7 +11959,7 @@ function remove_conf_table(o) {
 	//console.log("删除第", id, "个节点！！！")
 	var dbus_tmp = {};
 	var perf = "ssconf_basic_"
-	var temp = ["name", "server", "mode", "port", "password", "method", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "ss_obfs", "ss_obfs_host", "latency", "group", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_ai", "v2ray_network_security_alpn_h2", "v2ray_network_security_alpn_http", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "v2ray_mux_enable", "xray_uuid", "xray_alterid", "xray_prot", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_ai", "xray_network_security_alpn_h2", "xray_network_security_alpn_h3", "xray_network_security_alpn_http", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "xray_show", "xray_json", "tuic_json", "xray_use_json", "type", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai"];
+	var temp = ["name", "server", "mode", "port", "password", "method", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "ss_obfs", "ss_obfs_host", "latency", "group", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_ai", "v2ray_network_security_alpn_h2", "v2ray_network_security_alpn_http", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "v2ray_mux_enable", "xray_uuid", "xray_alterid", "xray_prot", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_ai", "xray_network_security_alpn_h2", "xray_network_security_alpn_h3", "xray_network_security_alpn_http", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "xray_show", "xray_json", "tuic_json", "xray_use_json", "type", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "l3_finalmask_json", "wg_secret_key", "wg_public_key", "wg_preshared_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "wg_fm_pass", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_pass", "masque_warp_privkey", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack"];
 	var new_nodes = ss_nodes.concat()
 	new_nodes.splice(new_nodes.indexOf(id), 1);
 	//first: mark all node from ss_nodes data as empty
@@ -11394,9 +12359,9 @@ function edit_conf_table(o) {
 		alert("提醒：这个节点正在运行！\n如果更改了其中的参数，需要重新点击【保存&应用】才能生效！")
 	}
 	var c = confs[id];
-	var params1_base64 = ["password", "naive_pass"];
+	var params1_base64 = ["password", "naive_pass", "wg_secret_key", "wg_preshared_key", "wg_fm_pass", "masque_pass", "masque_warp_privkey"];
 	var params1_check = ["v2ray_use_json", "v2ray_mux_enable", "v2ray_network_security_ai", "v2ray_network_security_alpn_h2", "v2ray_network_security_alpn_http", "xray_use_json", "xray_network_security_ai", "xray_network_security_alpn_h2", "xray_network_security_alpn_h3", "xray_network_security_alpn_http", "trojan_ai", "xray_show", "hy2_ai", "hy2_tfo", "anytls_ai"];
-	var params1_input = ["name", "server", "mode", "port", "method", "ss_obfs", "ss_obfs_host", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_sni", "v2ray_mux_concurrency", "xray_uuid", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "hy2_server", "hy2_port", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni"];
+	var params1_input = ["name", "server", "mode", "port", "method", "ss_obfs", "ss_obfs_host", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_sni", "v2ray_mux_concurrency", "xray_uuid", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "hy2_server", "hy2_port", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "wg_public_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack"];
 	if(c["v2ray_json"]){
 		E("ss_node_table_v2ray_json").value = do_js_beautify(Base64.decode(c["v2ray_json"]));
 	}
@@ -11406,9 +12371,13 @@ function edit_conf_table(o) {
 	if(c["tuic_json"]){																				//fancyss-full
 		E("ss_node_table_tuic_json").value = do_js_beautify(Base64.decode(c["tuic_json"]));			//fancyss-full
 	}																								//fancyss-full
+	if(E("ss_node_table_l3_finalmask_json")){
+		E("ss_node_table_l3_finalmask_json").value = c["l3_finalmask_json"] ? do_js_beautify(Base64.decode(c["l3_finalmask_json"])) : "";
+	}
 	for (var i = 0; i < params1_base64.length; i++) {
-		if(c[params1_base64[i]]){
-			E("ss_node_table_" + params1_base64[i]).value = Base64.decode(c[params1_base64[i]]);
+		var b64El = E("ss_node_table_" + params1_base64[i]);
+		if (b64El) {
+			b64El.value = c[params1_base64[i]] ? Base64.decode(c[params1_base64[i]]) : "";
 		}
 	}
 	for (var i = 0; i < params1_check.length; i++) {
@@ -11430,6 +12399,7 @@ function edit_conf_table(o) {
 	E("add_node").style.display = "none";
 	E("edit_node").style.display = "";
 	E("continue_add").style.display = "none";
+	if (E("l3Title")) E("l3Title").style.display = "none";
 	if (c["type"] == "0"){
 		E("ssTitle").style.display = "";
 		E("ssrTitle").style.display = "none";
@@ -11545,6 +12515,22 @@ function edit_conf_table(o) {
 			tabclickhandler(9);
 		}
 		//fancyss_anytls_2
+		else if(c["type"] == "10"){
+			E("ssTitle").style.display = "none";
+			E("ssrTitle").style.display = "none";
+			E("vmessTitle").style.display = "none";
+			E("vlessTitle").style.display = "none";
+			E("trojanTitle").style.display = "none";
+			if (E("naiveTitle")) E("naiveTitle").style.display = "none";
+			if (E("tuicTitle")) E("tuicTitle").style.display = "none";
+			E("hy2Title").style.display = "none";
+			if (E("anytlsTitle")) E("anytlsTitle").style.display = "none";
+			if (E("l3Title")) {
+				E("l3Title").style.display = "";
+				$("#l3Title").html("编辑L3隧道节点");
+			}
+			tabclickhandler(10);
+		}
 	show_add_node_panel();
 	$("#cancel_Btn").css("margin-left", "10px");
 	$('#add_fancyss_node_title').html("修改节点");
@@ -11711,11 +12697,47 @@ function edit_ss_node_conf(flag) {
 			ns[p + "_type_" + edit_id] = "9";
 		}
 		//fancyss_anytls_2
+		var editLiveL3Conf = null;
+		if (flag == 'l3') {
+			if (typeof validate_l3_form_fields == "function") {
+				var editL3Chk = validate_l3_form_fields("ss_node_table");
+				if (!editL3Chk.ok) {
+					alert(editL3Chk.reason);
+					return false;
+				}
+			}
+			var params10e_plain = ["mode", "name", "server", "port", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "wg_public_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack"];
+			var params10e_b64 = ["wg_secret_key", "wg_preshared_key", "wg_fm_pass", "masque_pass", "masque_warp_privkey"];
+			editLiveL3Conf = { "type": "10" };
+			for (var i = 0; i < params10e_plain.length; i++) {
+				var ev10 = E("ss_node_table_" + params10e_plain[i]) ? $.trim(E("ss_node_table_" + params10e_plain[i]).value) : "";
+				if (params10e_plain[i] == "masque_warp_pubkey" && ev10 && typeof l3_normalize_p256_b64 == "function") {
+					var evPubNorm = l3_normalize_p256_b64(ev10);
+					if (evPubNorm) ev10 = evPubNorm;
+				}
+				ns[p + "_" + params10e_plain[i] + "_" + edit_id] = ev10;
+				editLiveL3Conf[params10e_plain[i]] = ev10;
+			}
+			for (var i = 0; i < params10e_b64.length; i++) {
+				var es10 = E("ss_node_table_" + params10e_b64[i]) ? $.trim(E("ss_node_table_" + params10e_b64[i]).value) : "";
+				if (params10e_b64[i] == "masque_warp_privkey" && es10 && typeof l3_normalize_p256_b64 == "function") {
+					var esPrivNorm = l3_normalize_p256_b64(es10);
+					if (esPrivNorm) es10 = esPrivNorm;
+				}
+				ns[p + "_" + params10e_b64[i] + "_" + edit_id] = es10 ? Base64.encode(es10) : "";
+			}
+			var editFmRaw = E("ss_node_table_l3_finalmask_json") ? $.trim(E("ss_node_table_l3_finalmask_json").value) : "";
+			var editFmPacked = editFmRaw;
+			if (editFmRaw) { try { editFmPacked = pack_js(editFmRaw); } catch (e) { editFmPacked = editFmRaw; } }
+			ns[p + "_l3_finalmask_json_" + edit_id] = editFmPacked ? Base64.encode(editFmPacked) : "";
+			editLiveL3Conf["l3_finalmask_json"] = editFmRaw;
+			ns[p + "_type_" + edit_id] = "10";
+		}
 	if (E("ss_node_table_dialer_proxy")) {
 		var editDialerVal = String(E("ss_node_table_dialer_proxy").value || "");
 		var editTypeVal = ns[p + "_type_" + edit_id] || "";
 		var editSsObfs = (editTypeVal == "0") ? String(ns[p + "_ss_obfs_" + edit_id] || "") : "";
-		var editChainChk = validate_chain_dialer_selection(edit_id, editDialerVal, editTypeVal, editSsObfs);
+		var editChainChk = validate_chain_dialer_selection(edit_id, editDialerVal, editTypeVal, editSsObfs, editLiveL3Conf);
 		if (!editChainChk.ok) {
 			alert(editChainChk.reason);
 			return false;
@@ -11886,7 +12908,7 @@ function generate_node_info() {
 			obj["type"] = db_ss["ssconf_basic_type_" + idx];
 		}
 		//这些值统一处理
-		var params = ["group", "name", "port", "method", "password", "mode", "ss_obfs", "ss_obfs_host", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "xray_uuid", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "xray_show", "xray_json", "tuic_json", "xray_use_json", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai", "_dialer_proxy", "_dialer_proxy_name", "_dialer_proxy_identity", "_dialer_proxy_unresolved", "_clash_dialer_proxy_raw"];
+		var params = ["group", "name", "port", "method", "password", "mode", "ss_obfs", "ss_obfs_host", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "xray_uuid", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx", "xray_show", "xray_json", "tuic_json", "xray_use_json", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "l3_finalmask_json", "wg_secret_key", "wg_public_key", "wg_preshared_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "wg_fm_pass", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_pass", "masque_warp_privkey", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack", "_dialer_proxy", "_dialer_proxy_name", "_dialer_proxy_identity", "_dialer_proxy_unresolved", "_clash_dialer_proxy_raw"];
 		for (var i = 0; i < params.length; i++) {
 			var ofield = p + "_" + params[i] + "_" + idx;
 			if (typeof db_ss[ofield] == "undefined") {
@@ -11990,6 +13012,16 @@ function generate_node_info() {
 					server_prot = json.outbounds.protocol;
 				}
 			}
+			if (!server_addr && typeof extract_l3_endpoint_host == "function") {
+				var l3vOut = (json.outbounds && isArray(json.outbounds) ? json.outbounds[0] : (json.outbounds || (json.outbound && isArray(json.outbound) ? json.outbound[0] : json.outbound)));
+				if (l3vOut && l3vOut.settings) {
+					if (l3vOut.protocol == "wireguard" && isArray(l3vOut.settings.peers) && l3vOut.settings.peers[0] && l3vOut.settings.peers[0].endpoint) {
+						server_addr = extract_l3_endpoint_host(l3vOut.settings.peers[0].endpoint);
+					} else if (l3vOut.protocol == "masque" && l3vOut.settings.address) {
+						server_addr = String(l3vOut.settings.address);
+					}
+				}
+			}
 			obj["server"] = server_addr;
 			obj["protoc"] = server_prot;
 		}
@@ -12055,6 +13087,16 @@ function generate_node_info() {
 						}
 					}
 					server_prot = json.outbounds.protocol;
+				}
+			}
+			if (!server_addr && typeof extract_l3_endpoint_host == "function") {
+				var l3xOut = (json.outbounds && isArray(json.outbounds) ? json.outbounds[0] : (json.outbounds || (json.outbound && isArray(json.outbound) ? json.outbound[0] : json.outbound)));
+				if (l3xOut && l3xOut.settings) {
+					if (l3xOut.protocol == "wireguard" && isArray(l3xOut.settings.peers) && l3xOut.settings.peers[0] && l3xOut.settings.peers[0].endpoint) {
+						server_addr = extract_l3_endpoint_host(l3xOut.settings.peers[0].endpoint);
+					} else if (l3xOut.protocol == "masque" && l3xOut.settings.address) {
+						server_addr = String(l3xOut.settings.address);
+					}
 				}
 			}
 			if(server_prot == "shadowsocks"){
@@ -12277,6 +13319,8 @@ function get_node_display_type_label(c) {
 			return "hy2";
 		case "9":	//fancyss-full
 			return "AnyTLS";	//fancyss-full
+		case "10":
+			return (typeof get_l3_node_badge_text == "function") ? get_l3_node_badge_text(c) : "WG·L3";
 		default:
 			return "unknown";
 	}
@@ -12919,6 +13963,7 @@ function get_node_card_protocol_class(c) {
 	if (label == "tuic") return "proto-tuic";
 	if (label == "hy2" || label == "hysteria2") return "proto-hy2";
 	if (label == "anytls") return "proto-anytls";	//fancyss-full
+	if ((c && String(c["type"] || "") == "10") || label.indexOf("wg·") === 0 || label.indexOf("mq·") === 0) return "proto-l3";
 	return "";
 }
 function select_node_card(nodeId) {
@@ -13487,7 +14532,7 @@ function save_new_order(){
 	}
 	var dbus_tmp = {};
 	var perf = "ssconf_basic_"
-	var temp = ["name", "server", "mode", "port", "password", "method", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "ss_obfs", "ss_obfs_host", "latency", "group", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_ai", "v2ray_network_security_alpn_h2", "v2ray_network_security_alpn_http", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "v2ray_mux_enable", "xray_uuid", "xray_alterid", "xray_prot", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_ai", "xray_network_security_alpn_h2", "xray_network_security_alpn_h3", "xray_network_security_alpn_http", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx","xray_show", "xray_json", "tuic_json", "xray_use_json", "type", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai"];
+	var temp = ["name", "server", "mode", "port", "password", "method", "rss_protocol", "rss_protocol_param", "rss_obfs", "rss_obfs_param", "ss_obfs", "ss_obfs_host", "latency", "group", "v2ray_uuid", "v2ray_alterid", "v2ray_security", "v2ray_network", "v2ray_headtype_tcp", "v2ray_headtype_kcp", "v2ray_kcp_seed", "v2ray_headtype_quic", "v2ray_grpc_mode", "v2ray_grpc_authority", "v2ray_network_path", "v2ray_network_host", "v2ray_network_security", "v2ray_network_security_ai", "v2ray_network_security_alpn_h2", "v2ray_network_security_alpn_http", "v2ray_network_security_sni", "v2ray_mux_concurrency", "v2ray_json", "v2ray_use_json", "v2ray_mux_enable", "xray_uuid", "xray_alterid", "xray_prot", "xray_encryption", "xray_flow", "xray_network", "xray_headtype_tcp", "xray_headtype_kcp", "xray_kcp_seed", "xray_headtype_quic", "xray_grpc_mode", "xray_grpc_authority", "xray_xhttp_mode", "xray_network_path", "xray_network_host", "xray_network_security", "xray_network_security_ai", "xray_network_security_alpn_h2", "xray_network_security_alpn_h3", "xray_network_security_alpn_http", "xray_network_security_sni", "xray_pcs", "xray_vcn", "xray_fingerprint", "xray_publickey", "xray_shortid", "xray_spiderx","xray_show", "xray_json", "tuic_json", "xray_use_json", "type", "trojan_ai", "trojan_uuid", "trojan_sni", "trojan_pcs", "trojan_vcn", "trojan_tfo", "naive_prot", "naive_server", "naive_port", "naive_user", "naive_pass", "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg", "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai", "l3_proto", "l3_domain_strategy", "l3_remote_dns", "l3_finalmask_json", "wg_secret_key", "wg_public_key", "wg_preshared_key", "wg_local_addr", "wg_reserved", "wg_mtu", "wg_keepalive", "wg_no_kernel_tun", "wg_fm_mode", "wg_fm_pass", "masque_mode", "masque_alpn", "masque_sni", "masque_fingerprint", "masque_pcs", "masque_vcn", "masque_host", "masque_path", "masque_user", "masque_pass", "masque_warp_privkey", "masque_warp_pubkey", "masque_local_addr", "masque_ip_stack"];
 	//first: mark all node from ss_nodes data as empty
 	for (var i = 0; i < tr.length; i++) {
 		var rowid = tr[i].getAttribute("id").split("_")[1];
@@ -14154,6 +15199,9 @@ function makeQRcode(node){
 	else if(c["type"] == "9"){																			//fancyss-full
 		var code = build_anytls_standard_link(c);														//fancyss-full
 	}																									//fancyss-full
+	else if(c["type"] == "10"){
+		var code = build_l3_standard_link(c);
+	}
 	else{
 		var code = 4;
 	}
@@ -14161,6 +15209,59 @@ function makeQRcode(node){
 	$("#qrcode_show").css("top", "240px");
 
 	showQRcode(code);
+}
+function build_l3_standard_link(c) {
+	if (!c || !c["server"] || !c["port"]) return 4;
+	var host = String(c["server"]);
+	var hostFmt = (host.indexOf(":") !== -1 && host.charAt(0) != "[") ? ("[" + host + "]") : host;
+	var port = String(c["port"]);
+	var remark = c["name"] ? ("#" + encodeURIComponent(String(c["name"]))) : "";
+	var proto = String(c["l3_proto"] || "wireguard").toLowerCase();
+	var q = [];
+	var addQ = function(k, v) { if (v !== "" && typeof v != "undefined" && v !== null) q.push(k + "=" + encodeURIComponent(String(v))); };
+	if (proto == "masque") {
+		var mode = String(c["masque_mode"] || "standard").toLowerCase();
+		var auth = "";
+		if (mode == "warp") {
+			auth = "warp@";
+			addQ("mode", "warp");
+			var wPriv = c["masque_warp_privkey"] ? Base64.decode(c["masque_warp_privkey"]) : "";
+			addQ("privkey", wPriv);
+			addQ("pubkey", c["masque_warp_pubkey"] || "");
+			addQ("address", c["masque_local_addr"] || "");
+		} else {
+			var u = String(c["masque_user"] || "");
+			var pw = c["masque_pass"] ? Base64.decode(c["masque_pass"]) : "";
+			if (u || pw) auth = encodeURIComponent(u) + (pw ? (":" + encodeURIComponent(pw)) : "") + "@";
+			if (c["masque_ip_stack"] && c["masque_ip_stack"] != "dual") addQ("stack", c["masque_ip_stack"]);
+		}
+		addQ("alpn", c["masque_alpn"] || "h3");
+		addQ("sni", c["masque_sni"] || "");
+		addQ("fp", c["masque_fingerprint"] || "");
+		addQ("pcs", c["masque_pcs"] || "");
+		addQ("vcn", c["masque_vcn"] || "");
+		addQ("host", c["masque_host"] || "");
+		addQ("path", c["masque_path"] || "");
+		addQ("ds", c["l3_domain_strategy"] || "");
+		addQ("dns", c["l3_remote_dns"] || "");
+		return "masque://" + auth + hostFmt + ":" + port + (q.length ? ("?" + q.join("&")) : "") + remark;
+	}
+	var sec = c["wg_secret_key"] ? Base64.decode(c["wg_secret_key"]) : "";
+	var psk = c["wg_preshared_key"] ? Base64.decode(c["wg_preshared_key"]) : "";
+	var fmPass = c["wg_fm_pass"] ? Base64.decode(c["wg_fm_pass"]) : "";
+	addQ("publickey", c["wg_public_key"] || "");
+	addQ("psk", psk);
+	addQ("address", c["wg_local_addr"] || "");
+	addQ("reserved", c["wg_reserved"] || "");
+	addQ("mtu", c["wg_mtu"] || "1280");
+	addQ("keepalive", c["wg_keepalive"] || "25");
+	addQ("ds", c["l3_domain_strategy"] || "");
+	addQ("dns", c["l3_remote_dns"] || "");
+	if (c["wg_fm_mode"] && c["wg_fm_mode"] != "0") {
+		addQ("fm", c["wg_fm_mode"]);
+		addQ("fmpass", fmPass);
+	}
+	return "wg://" + encodeURIComponent(sec) + "@" + hostFmt + ":" + port + (q.length ? ("?" + q.join("&")) : "") + remark;
 }
 function qrcode_uri_copyable(data) {
 	return typeof data == "string" && data.indexOf("://") > 0;
@@ -17741,6 +18842,25 @@ function quick_switch_node(nodeId, fromCardDblClick) {
 		show_shunt_node_block_layer(nodeId);
 		return false;
 	}
+	var qsIpv6On = String(db_ss["ss_basic_proxy_ipv6"] || "0") == "1";
+	var qsIpv6Out = String(db_ss["ss_basic_proxy_ipv6_outbound"] || "follow");
+	if (qsIpv6On && qsIpv6Out == "follow" && typeof is_l3_node_id_v6_ready == "function" && !is_l3_node_id_v6_ready(nodeId)) {
+		if (mode != "7" || !is_shunt_direct_target(db_ss.ss_basic_shunt_default_node)) {
+			alert("阻断（L3_NO_V6_LOCAL_ADDR）：节点 #" + nodeId + " 为纯 IPv4 L3 隧道，未配置 IPv6 隧道地址，在 IPv6 代理跟随模式下无法切换！请补配 IPv6 地址，或将全局 IPv6 策略改为 reject/双栈节点。");
+			return false;
+		}
+	}
+	if (mode != "7" && typeof get_node_dialer_raw_meta == "function" && typeof validate_chain_dialer_selection == "function") {
+		var qsMeta = get_node_dialer_raw_meta(nodeId);
+		var qsDialer = qsMeta.unresolved ? "__unresolved__" : qsMeta.dialer;
+		if (qsDialer) {
+			var qsChainChk = validate_chain_dialer_selection(nodeId, qsDialer, confs[nodeId]["type"], confs[nodeId]["ss_obfs"]);
+			if (!qsChainChk.ok) {
+				alert(qsChainChk.reason);
+				return false;
+			}
+		}
+	}
 	var running = is_saved_service_running();
 	if (running && String(get_saved_current_node_id()) == nodeId) {
 		render_hot_switch_toast("info", "当前已在使用节点 " + get_node_display_name(nodeId), {
@@ -18378,6 +19498,7 @@ function reset_node_form() {
 	$("#tuicTitle").html("tuic节点");
 	$("#hy2Title").html("hysteria2节点");
 	$("#anytlsTitle").html("AnyTLS节点");		//fancyss-full
+	if (E("l3Title")) $("#l3Title").html("L3隧道节点");
 	E("ssTitle").style.display = "";
 	E("ssrTitle").style.display = "";
 	E("vmessTitle").style.display = "";
@@ -18387,6 +19508,7 @@ function reset_node_form() {
 	E("tuicTitle").style.display = "";			//fancyss-full
 	E("hy2Title").style.display = "";
 	E("anytlsTitle").style.display = "";			//fancyss-full
+	if (E("l3Title")) E("l3Title").style.display = "";
 	E("add_node").style.display = "";
 	E("edit_node").style.display = "none";
 	E("continue_add").style.display = "";
@@ -19403,6 +20525,7 @@ function toggleKeyMask(o, show){
 														、<a href="https://github.com/EAimTY/tuic" target="_blank"><em><u>tuic</u></em></a>    				<!--fancyss-full-->
 														、<a href="https://github.com/apernet/hysteria" target="_blank"><em><u>Hysteria2</u></em></a>
 														、<a href="https://github.com/anytls/anytls-go" target="_blank"><em><u>AnyTLS</u></em></a>				<!--fancyss-full-->
+														、<em>L3隧道(WG/MASQUE)</em>
 														的科学上网工具。
 														<a href="https://t.me/joinchat/AAAAAEC7pgV9vPdPcJ4dJw" target="_blank"><em>Telegram交流群</em></a>
 													</li>
@@ -19558,15 +20681,18 @@ function toggleKeyMask(o, show){
 															<div>
 																<table width="100%" border="0" align="left" cellpadding="0" cellspacing="0" class="vpnClientTitle">
 																	<tr>
-																	<td width="11.111%" align="center" id="ssTitle" onclick="tabclickhandler(0);">SS节点</td>
-																	<td width="11.111%" align="center" id="ssrTitle" onclick="tabclickhandler(1);">SSR节点</td>
-																	<td width="11.111%" align="center" id="vmessTitle" onclick="tabclickhandler(3);">Vmess节点</td>
-																	<td width="11.111%" align="center" id="vlessTitle" onclick="tabclickhandler(4);">Vless节点</td>
-																	<td width="11.111%" align="center" id="trojanTitle" onclick="tabclickhandler(5);">Trojan节点</td>
-																	<td width="11.111%" align="center" id="naiveTitle" onclick="tabclickhandler(6);">Naïve节点</td>		<!--fancyss-full-->
-																	<td width="11.111%" align="center" id="tuicTitle" onclick="tabclickhandler(7);">tuic节点</td>		<!--fancyss-full-->
-																	<td width="11.111%" align="center" id="hy2Title" onclick="tabclickhandler(8);">hysteria2节点</td>
-																	<td width="11.111%" align="center" id="anytlsTitle" onclick="tabclickhandler(9);">AnyTLS节点</td>		<!--fancyss-full-->
+																	<td width="20%" align="center" id="ssTitle" onclick="tabclickhandler(0);">SS节点</td>
+																	<td width="20%" align="center" id="ssrTitle" onclick="tabclickhandler(1);">SSR节点</td>
+																	<td width="20%" align="center" id="vmessTitle" onclick="tabclickhandler(3);">Vmess节点</td>
+																	<td width="20%" align="center" id="vlessTitle" onclick="tabclickhandler(4);">Vless节点</td>
+																	<td width="20%" align="center" id="trojanTitle" onclick="tabclickhandler(5);">Trojan节点</td>
+																	</tr><!--fancyss-full-->
+																	<tr><!--fancyss-full-->
+																	<td width="20%" align="center" id="naiveTitle" onclick="tabclickhandler(6);">Naïve节点</td>		<!--fancyss-full-->
+																	<td width="20%" align="center" id="tuicTitle" onclick="tabclickhandler(7);">tuic节点</td>		<!--fancyss-full-->
+																	<td width="20%" align="center" id="hy2Title" onclick="tabclickhandler(8);">hysteria2节点</td>
+																	<td width="20%" align="center" id="anytlsTitle" onclick="tabclickhandler(9);">AnyTLS节点</td>		<!--fancyss-full-->
+																	<td width="20%" align="center" id="l3Title" onclick="tabclickhandler(10);">L3隧道节点</td>
 																	</tr>
 																</table>
 															</div>
@@ -19687,8 +20813,41 @@ function toggleKeyMask(o, show){
 																		{ title: 'pinnedPeerCertSha256', data:{show:'hy2_on'}, id:'ss_node_table_hy2_pcs', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px', ph:'没有请留空'},
 																		{ title: 'verifyPeerCertByName', data:{show:'hy2_on'}, id:'ss_node_table_hy2_vcn', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px', ph:'没有请留空'},
 																		{ title: 'congestion', data:{show:'hy2_on'}, id:'ss_node_table_hy2_cg', type:'select', class:'hy2_elem', func:'v', options:option_hy2_cg, maxlen:'300', style:'width:412px', value: "brutal"},
+																		// l3 tunnel (type=10: WireGuard + FinalMask / MASQUE RFC 9484)
+																		{ title: '快速导入 (.conf / URI / WARP)', data:{show:'l3_on'}, id:'ss_node_table_l3_quick_import', type:'textarea', rows:'3', ph:ph_l3_quick_import, style:'width:320px', suffix:' <a type="button" class="ss_btn" style="cursor:pointer;vertical-align:top;" onclick="return apply_l3_quick_import(\'ss_node_table\');">解析填入</a>'},
+																		{ title: 'L3 隧道载体', data:{show:'l3_on'}, id:'ss_node_table_l3_proto', type:'select', func:'v', options:option_l3_proto, style:'width:412px', value: "wireguard"},
+																		// l3 - wireguard
+																		{ title: '本地私钥 (secretKey)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_secret_key', type:'password', maxlen:'128', style:'width:400px', ph:'44 位 Base64 或 64 位 Hex', peekaboo:'1'},
+																		{ title: '对端公钥 (publicKey)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_public_key', type:'text', maxlen:'128', style:'width:400px', ph:'44 位 Base64 或 64 位 Hex'},
+																		{ title: '预共享密钥 (PSK，可选)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_preshared_key', type:'password', maxlen:'128', style:'width:400px', ph:'没有请留空', peekaboo:'1'},
+																		{ title: '本地隧道地址 (address)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_local_addr', type:'text', maxlen:'256', style:'width:280px', func:'oninput="update_l3_dynamic_ui(\'ss_node_table\');"', ph:'172.16.0.2/32,2606:4700:110::2/128', suffix:'<span id="ss_node_table_wg_stack_badge" class="l3-stack-badge"></span>'},
+																		{ title: 'Reserved (WARP 3B，可选)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_reserved', type:'text', maxlen:'64', style:'width:400px', ph:'如 12,34,56 或 010203 或 AQID'},
+																		{ title: 'MTU (1280-1500)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_mtu', type:'text', maxlen:'8', style:'width:400px', func:'oninput="update_l3_dynamic_ui(\'ss_node_table\');"', value: "1280"},
+																		{ title: 'KeepAlive (秒，0 关闭)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_keepalive', type:'text', maxlen:'8', style:'width:400px', value: "25"},
+																		{ title: '用户态 TUN (noKernelTun)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_no_kernel_tun', type:'select', options:option_wg_nkt, style:'width:412px', value: "1"},
+																		{ title: '直连 UDP 伪装 (FinalMask)', data:{show:'l3_wg_on'}, id:'ss_node_table_wg_fm_mode', type:'select', func:'v', options:option_wg_fm_mode, style:'width:412px', value: "0"},
+																		{ title: '* Salamander 混淆密码', data:{show:'l3_wg_fm_pass_on'}, id:'ss_node_table_wg_fm_pass', type:'password', maxlen:'256', style:'width:400px', ph:'与服务端一致的混淆密码', peekaboo:'1'},
+																		// l3 - masque
+																		{ title: 'MASQUE 模式', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_mode', type:'select', func:'v', options:option_masque_mode, style:'width:412px', value: "standard"},
+																		{ title: '传输 ALPN (H3 / H2)', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_alpn', type:'select', func:'v', options:option_masque_alpn, style:'width:412px', value: "h3"},
+																		{ title: 'TLS SNI (serverName)', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_sni', type:'text', maxlen:'256', style:'width:400px', ph:'域名节点可留空自动填充'},
+																		{ title: 'uTLS 指纹 (fingerprint)', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_fingerprint', type:'select', options:option_fingerprint, style:'width:412px', value: "chrome"},
+																		{ title: 'pinnedPeerCertSha256', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_pcs', type:'text', maxlen:'256', style:'width:400px', ph:'自签证书钉扎指纹，没有请留空'},
+																		{ title: 'verifyPeerCertByName', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_vcn', type:'text', maxlen:'256', style:'width:400px', ph:'没有请留空'},
+																		{ title: 'HTTP Host (可选)', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_host', type:'text', maxlen:'256', style:'width:400px', ph:'没有请留空'},
+																		{ title: 'HTTP Path (必须 / 开头)', data:{show:'l3_mq_on'}, id:'ss_node_table_masque_path', type:'text', maxlen:'256', style:'width:400px', ph:'标准默认 /.well-known/masque/ip/*/*/，WARP 默认 /'},
+																		{ title: 'Basic 用户名 (不可含 :)', data:{show:'l3_mq_std_on'}, id:'ss_node_table_masque_user', type:'text', maxlen:'128', style:'width:400px', ph:'无认证可留空'},
+																		{ title: 'Basic 密码', data:{show:'l3_mq_std_on'}, id:'ss_node_table_masque_pass', type:'password', maxlen:'256', style:'width:400px', ph:'无认证可留空', peekaboo:'1'},
+																		{ title: '服务端隧道协议栈', data:{show:'l3_mq_std_on'}, id:'ss_node_table_masque_ip_stack', type:'select', options:option_masque_ip_stack, style:'width:412px', value: "dual"},
+																		{ title: 'WARP 私钥 (ECDSA P-256)', data:{show:'l3_mq_warp_on'}, id:'ss_node_table_masque_warp_privkey', type:'password', maxlen:'1024', style:'width:400px', ph:'PKCS#8 或 SEC1 P-256 PEM/Base64', peekaboo:'1'},
+																		{ title: 'WARP 公钥 (SPKI P-256)', data:{show:'l3_mq_warp_on'}, id:'ss_node_table_masque_warp_pubkey', type:'text', maxlen:'1024', style:'width:400px', ph:'SPKI P-256 PEM/Base64'},
+																		{ title: 'WARP 本地地址 (最多1v4+1v6)', data:{show:'l3_mq_warp_on'}, id:'ss_node_table_masque_local_addr', type:'text', maxlen:'256', style:'width:280px', func:'oninput="update_l3_dynamic_ui(\'ss_node_table\');"', ph:'172.16.0.2,2606:4700:110::2', suffix:'<span id="ss_node_table_mq_stack_badge" class="l3-stack-badge"></span>'},
+																		// l3 - common advanced
+																		{ title: '域名解析策略 (domainStrategy)', data:{show:'l3_on'}, id:'ss_node_table_l3_domain_strategy', type:'select', options:option_l3_ds, style:'width:412px', value: "ForceIP"},
+																		{ title: '远端隧道 DNS (纯 IP，可选)', data:{show:'l3_on'}, id:'ss_node_table_l3_remote_dns', type:'text', maxlen:'256', style:'width:400px', ph:'如 1.1.1.1,2606:4700:4700::1111'},
+																		{ title: '自定义 FinalMask JSON (可选)', data:{show:'l3_on', showAny:'l3_wg_fm_custom_on l3_mq_on'}, id:'ss_node_table_l3_finalmask_json', type:'textarea', rows:'4', ph:ph_l3_finalmask, style:'width:400px'},
 																		// chain proxy
-																		{ title: '前置代理（链式代理）', data:{show:'chain_proxy_on'}, id:'ss_node_table_dialer_proxy', type:'select', hint:'158', style:'width:412px', options:[["", "不使用（直连）"]], value: ""},
+																		{ title: '前置代理（链式代理）', data:{show:'chain_proxy_on'}, id:'ss_node_table_dialer_proxy', type:'select', func:'v', hint:'158', style:'width:412px', options:[["", "不使用（直连）"]], value: "", suffix:'<div id="ss_node_table_l3_chain_hint" class="l3-chain-hint" data-show="l3_on"></div>'},
 																	]);
 																</script>
 																</table>
@@ -19813,8 +20972,41 @@ function toggleKeyMask(o, show){
 															{ title: 'pinnedPeerCertSha256', id:'ss_basic_hy2_pcs', data:{show:'hy2_on'}, type:'text', style:'width:440px', ph:'没有请留空'},
 															{ title: 'verifyPeerCertByName', id:'ss_basic_hy2_vcn', data:{show:'hy2_on'}, type:'text', ph:'没有请留空'},
 															{ title: 'congestion', id:'ss_basic_hy2_cg', data:{show:'hy2_on'}, type:'select', func:'v', options:option_hy2_cg, maxlen:'300', value: "brutal"},
+															// l3 tunnel (type=10: WireGuard + FinalMask / MASQUE RFC 9484)
+															{ title: '快速导入 (.conf / URI / WARP)', id:'ss_basic_l3_quick_import', data:{show:'l3_on'}, type:'textarea', rows:'3', ph:ph_l3_quick_import, style:'width:320px', suffix:' <a type="button" class="ss_btn" style="cursor:pointer;vertical-align:top;" onclick="return apply_l3_quick_import(\'ss_basic\');">解析填入</a>'},
+															{ title: 'L3 隧道载体', id:'ss_basic_l3_proto', data:{show:'l3_on'}, type:'select', func:'v', options:option_l3_proto, value: "wireguard"},
+															// l3 - wireguard
+															{ title: '本地私钥 (secretKey)', id:'ss_basic_wg_secret_key', data:{show:'l3_wg_on'}, type:'password', maxlen:'128', style:'width:320px;', ph:'44 位 Base64 或 64 位 Hex', peekaboo:'1'},
+															{ title: '对端公钥 (publicKey)', id:'ss_basic_wg_public_key', data:{show:'l3_wg_on'}, type:'text', maxlen:'128', style:'width:320px;', ph:'44 位 Base64 或 64 位 Hex'},
+															{ title: '预共享密钥 (PSK，可选)', id:'ss_basic_wg_preshared_key', data:{show:'l3_wg_on'}, type:'password', maxlen:'128', style:'width:320px;', ph:'没有请留空', peekaboo:'1'},
+															{ title: '本地隧道地址 (address)', id:'ss_basic_wg_local_addr', data:{show:'l3_wg_on'}, type:'text', maxlen:'256', style:'width:280px;', func:'oninput="update_l3_dynamic_ui(\'ss_basic\');"', ph:'172.16.0.2/32,2606:4700:110::2/128', suffix:'<span id="ss_basic_wg_stack_badge" class="l3-stack-badge"></span>'},
+															{ title: 'Reserved (WARP 3B，可选)', id:'ss_basic_wg_reserved', data:{show:'l3_wg_on'}, type:'text', maxlen:'64', ph:'如 12,34,56 或 010203 或 AQID'},
+															{ title: 'MTU (1280-1500)', id:'ss_basic_wg_mtu', data:{show:'l3_wg_on'}, type:'text', maxlen:'8', func:'oninput="update_l3_dynamic_ui(\'ss_basic\');"', value: "1280"},
+															{ title: 'KeepAlive (秒，0 关闭)', id:'ss_basic_wg_keepalive', data:{show:'l3_wg_on'}, type:'text', maxlen:'8', value: "25"},
+															{ title: '用户态 TUN (noKernelTun)', id:'ss_basic_wg_no_kernel_tun', data:{show:'l3_wg_on'}, type:'select', options:option_wg_nkt, value: "1"},
+															{ title: '直连 UDP 伪装 (FinalMask)', id:'ss_basic_wg_fm_mode', data:{show:'l3_wg_on'}, type:'select', func:'v', options:option_wg_fm_mode, value: "0"},
+															{ title: '* Salamander 混淆密码', id:'ss_basic_wg_fm_pass', data:{show:'l3_wg_fm_pass_on'}, type:'password', maxlen:'256', style:'width:320px;', ph:'与服务端一致的混淆密码', peekaboo:'1'},
+															// l3 - masque
+															{ title: 'MASQUE 模式', id:'ss_basic_masque_mode', data:{show:'l3_mq_on'}, type:'select', func:'v', options:option_masque_mode, value: "standard"},
+															{ title: '传输 ALPN (H3 / H2)', id:'ss_basic_masque_alpn', data:{show:'l3_mq_on'}, type:'select', func:'v', options:option_masque_alpn, value: "h3"},
+															{ title: 'TLS SNI (serverName)', id:'ss_basic_masque_sni', data:{show:'l3_mq_on'}, type:'text', maxlen:'256', ph:'域名节点可留空自动填充'},
+															{ title: 'uTLS 指纹 (fingerprint)', id:'ss_basic_masque_fingerprint', data:{show:'l3_mq_on'}, type:'select', options:option_fingerprint, value: "chrome"},
+															{ title: 'pinnedPeerCertSha256', id:'ss_basic_masque_pcs', data:{show:'l3_mq_on'}, type:'text', style:'width:440px', maxlen:'256', ph:'自签证书钉扎指纹，没有请留空'},
+															{ title: 'verifyPeerCertByName', id:'ss_basic_masque_vcn', data:{show:'l3_mq_on'}, type:'text', maxlen:'256', ph:'没有请留空'},
+															{ title: 'HTTP Host (可选)', id:'ss_basic_masque_host', data:{show:'l3_mq_on'}, type:'text', maxlen:'256', ph:'没有请留空'},
+															{ title: 'HTTP Path (必须 / 开头)', id:'ss_basic_masque_path', data:{show:'l3_mq_on'}, type:'text', maxlen:'256', ph:'标准默认 /.well-known/masque/ip/*/*/，WARP 默认 /'},
+															{ title: 'Basic 用户名 (不可含 :)', id:'ss_basic_masque_user', data:{show:'l3_mq_std_on'}, type:'text', maxlen:'128', ph:'无认证可留空'},
+															{ title: 'Basic 密码', id:'ss_basic_masque_pass', data:{show:'l3_mq_std_on'}, type:'password', maxlen:'256', style:'width:320px;', ph:'无认证可留空', peekaboo:'1'},
+															{ title: '服务端隧道协议栈', id:'ss_basic_masque_ip_stack', data:{show:'l3_mq_std_on'}, type:'select', options:option_masque_ip_stack, value: "dual"},
+															{ title: 'WARP 私钥 (ECDSA P-256)', id:'ss_basic_masque_warp_privkey', data:{show:'l3_mq_warp_on'}, type:'password', maxlen:'1024', style:'width:320px;', ph:'PKCS#8 或 SEC1 P-256 PEM/Base64', peekaboo:'1'},
+															{ title: 'WARP 公钥 (SPKI P-256)', id:'ss_basic_masque_warp_pubkey', data:{show:'l3_mq_warp_on'}, type:'text', maxlen:'1024', style:'width:320px;', ph:'SPKI P-256 PEM/Base64'},
+															{ title: 'WARP 本地地址 (最多1v4+1v6)', id:'ss_basic_masque_local_addr', data:{show:'l3_mq_warp_on'}, type:'text', maxlen:'256', style:'width:280px;', func:'oninput="update_l3_dynamic_ui(\'ss_basic\');"', ph:'172.16.0.2,2606:4700:110::2', suffix:'<span id="ss_basic_mq_stack_badge" class="l3-stack-badge"></span>'},
+															// l3 - common advanced
+															{ title: '域名解析策略 (domainStrategy)', id:'ss_basic_l3_domain_strategy', data:{show:'l3_on'}, type:'select', options:option_l3_ds, value: "ForceIP"},
+															{ title: '远端隧道 DNS (纯 IP，可选)', id:'ss_basic_l3_remote_dns', data:{show:'l3_on'}, type:'text', maxlen:'256', ph:'如 1.1.1.1,2606:4700:4700::1111'},
+															{ title: '自定义 FinalMask JSON (可选)', id:'ss_basic_l3_finalmask_json', data:{show:'l3_on', showAny:'l3_wg_fm_custom_on l3_mq_on'}, type:'textarea', rows:'4', ph:ph_l3_finalmask},
 															// chain proxy
-															{ title: '前置代理（链式代理）', id:'ss_basic_dialer_proxy', data:{show:'chain_proxy_on'}, type:'select', hint:'158', style:'width:auto;min-width:164px;max-width:450px;', options:[["", "不使用（直连）"]], value: ""},
+															{ title: '前置代理（链式代理）', id:'ss_basic_dialer_proxy', data:{show:'chain_proxy_on'}, type:'select', func:'v', hint:'158', style:'width:auto;min-width:164px;max-width:450px;', options:[["", "不使用（直连）"]], value: "", suffix:'<div id="ss_basic_l3_chain_hint" class="l3-chain-hint" data-show="l3_on"></div>'},
 														]);
 													</script>
 												</table>

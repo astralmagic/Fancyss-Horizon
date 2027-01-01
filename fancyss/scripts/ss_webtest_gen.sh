@@ -1320,3 +1320,96 @@ wt_gen_anytls_outbound() {
 	EOF
 	chmod +x "${start_file}" "${stop_file}"
 }
+
+wt_gen_l3_outbound() {
+	local nu="$1"
+	local mark="$2"
+	local out_file=""
+	local l3_server="" l3_server_addr="" l3_port="" l3_proto="" l3_domain_strategy="" l3_remote_dns="" l3_finalmask_json=""
+	local wg_secret_key="" wg_public_key="" wg_preshared_key="" wg_local_addr="" wg_reserved="" wg_mtu="" wg_keepalive="" wg_no_kernel_tun="" wg_fm_mode="" wg_fm_pass=""
+	local masque_mode="" masque_alpn="" masque_sni="" masque_fingerprint="" masque_pcs="" masque_vcn="" masque_host="" masque_path="" masque_user="" masque_pass="" masque_warp_privkey="" masque_warp_pubkey="" masque_local_addr="" masque_ip_stack=""
+	local has_dialer="0"
+	local out_json=""
+
+	l3_server=$(wt_node_get_plain server "${nu}")
+	l3_port=$(wt_node_get_plain port "${nu}")
+	l3_proto=$(wt_node_get_plain l3_proto "${nu}")
+	l3_domain_strategy=$(wt_node_get_plain l3_domain_strategy "${nu}")
+	l3_remote_dns=$(wt_node_get_plain l3_remote_dns "${nu}")
+	l3_finalmask_json=$(wt_node_get_plain l3_finalmask_json "${nu}")
+	wg_secret_key=$(wt_node_get_plain wg_secret_key "${nu}")
+	wg_public_key=$(wt_node_get_plain wg_public_key "${nu}")
+	wg_preshared_key=$(wt_node_get_plain wg_preshared_key "${nu}")
+	wg_local_addr=$(wt_node_get_plain wg_local_addr "${nu}")
+	wg_reserved=$(wt_node_get_plain wg_reserved "${nu}")
+	wg_mtu=$(wt_node_get_plain wg_mtu "${nu}")
+	wg_keepalive=$(wt_node_get_plain wg_keepalive "${nu}")
+	wg_no_kernel_tun=$(wt_node_get_plain wg_no_kernel_tun "${nu}")
+	wg_fm_mode=$(wt_node_get_plain wg_fm_mode "${nu}")
+	wg_fm_pass=$(wt_node_get_plain wg_fm_pass "${nu}")
+	masque_mode=$(wt_node_get_plain masque_mode "${nu}")
+	masque_alpn=$(wt_node_get_plain masque_alpn "${nu}")
+	masque_sni=$(wt_node_get_plain masque_sni "${nu}")
+	masque_fingerprint=$(wt_node_get_plain masque_fingerprint "${nu}")
+	masque_pcs=$(wt_node_get_plain masque_pcs "${nu}")
+	masque_vcn=$(wt_node_get_plain masque_vcn "${nu}")
+	masque_host=$(wt_node_get_plain masque_host "${nu}")
+	masque_path=$(wt_node_get_plain masque_path "${nu}")
+	masque_user=$(wt_node_get_plain masque_user "${nu}")
+	masque_pass=$(wt_node_get_plain masque_pass "${nu}")
+	masque_warp_privkey=$(wt_node_get_plain masque_warp_privkey "${nu}")
+	masque_warp_pubkey=$(wt_node_get_plain masque_warp_pubkey "${nu}")
+	masque_local_addr=$(wt_node_get_plain masque_local_addr "${nu}")
+	masque_ip_stack=$(wt_node_get_plain masque_ip_stack "${nu}")
+
+	[ -n "${l3_server}" ] || return 1
+	l3_server_addr=$(wt_get_server_addr "${l3_server}")
+	[ -n "${l3_server_addr}" ] || l3_server_addr="${l3_server}"
+
+	if type fss_node_get_dialer_proxy_meta >/dev/null 2>&1 && fss_node_get_dialer_proxy_meta "${nu}" >/dev/null 2>&1; then
+		[ -n "${FSS_NODE_DIALER_PROXY}" ] && has_dialer="1"
+	fi
+
+	out_json="$(
+		L3_TAG="proxy${nu}" \
+		L3_PROTO="${l3_proto:-wireguard}" \
+		L3_SERVER="${l3_server_addr}" \
+		L3_ORIG_SERVER="${l3_server}" \
+		L3_PORT="${l3_port}" \
+		L3_DOMAIN_STRATEGY="${l3_domain_strategy:-ForceIP}" \
+		L3_REMOTE_DNS="${l3_remote_dns}" \
+		L3_FINALMASK_JSON="${l3_finalmask_json}" \
+		L3_FORCE_NO_KERNEL_TUN="1" \
+		L3_HAS_DIALER="${has_dialer}" \
+		WG_SECRET_KEY="${wg_secret_key}" \
+		WG_PUBLIC_KEY="${wg_public_key}" \
+		WG_PRESHARED_KEY="${wg_preshared_key}" \
+		WG_LOCAL_ADDR="${wg_local_addr}" \
+		WG_RESERVED="${wg_reserved}" \
+		WG_MTU="${wg_mtu:-1280}" \
+		WG_KEEPALIVE="${wg_keepalive:-25}" \
+		WG_NO_KERNEL_TUN="${wg_no_kernel_tun:-1}" \
+		WG_FM_MODE="${wg_fm_mode:-0}" \
+		WG_FM_PASS="${wg_fm_pass}" \
+		MASQUE_MODE="${masque_mode:-standard}" \
+		MASQUE_ALPN="${masque_alpn:-h3}" \
+		MASQUE_SNI="${masque_sni}" \
+		MASQUE_FINGERPRINT="${masque_fingerprint:-chrome}" \
+		MASQUE_PCS="${masque_pcs}" \
+		MASQUE_VCN="${masque_vcn}" \
+		MASQUE_HOST="${masque_host}" \
+		MASQUE_PATH="${masque_path}" \
+		MASQUE_USER="${masque_user}" \
+		MASQUE_PASS="${masque_pass}" \
+		MASQUE_WARP_PRIVKEY="${masque_warp_privkey}" \
+		MASQUE_WARP_PUBKEY="${masque_warp_pubkey}" \
+		MASQUE_LOCAL_ADDR="${masque_local_addr}" \
+		MASQUE_IP_STACK="${masque_ip_stack:-dual}" \
+		fss_build_l3_outbound_json
+	)" || return 1
+
+	out_file=$(wt_get_out_file_path "${nu}" "${mark}")
+	printf '%s\n' "${out_json}" > "${out_file}" || return 1
+	wt_apply_chain_dialer_to_outbound "${nu}" "${out_file}" || return 1
+}
+

@@ -207,6 +207,15 @@ fss_base_apply_node_derived_env() {
 	elif [ "${ss_basic_type}" == "9" ];then
 		ss_basic_password="${ss_basic_anytls_pass}"
 		ss_basic_server=${ss_basic_anytls_server}
+	elif [ "${ss_basic_type}" == "10" ];then
+		if [ "$(fss_detect_storage_schema 2>/dev/null)" != "2" ]; then
+			[ -n "${ss_basic_wg_secret_key}" ] && ss_basic_wg_secret_key=$(printf '%s' "${ss_basic_wg_secret_key}" | base64_decode)
+			[ -n "${ss_basic_wg_preshared_key}" ] && ss_basic_wg_preshared_key=$(printf '%s' "${ss_basic_wg_preshared_key}" | base64_decode)
+			[ -n "${ss_basic_wg_fm_pass}" ] && ss_basic_wg_fm_pass=$(printf '%s' "${ss_basic_wg_fm_pass}" | base64_decode)
+			[ -n "${ss_basic_masque_pass}" ] && ss_basic_masque_pass=$(printf '%s' "${ss_basic_masque_pass}" | base64_decode)
+			[ -n "${ss_basic_masque_warp_privkey}" ] && ss_basic_masque_warp_privkey=$(printf '%s' "${ss_basic_masque_warp_privkey}" | base64_decode)
+			[ -n "${ss_basic_l3_finalmask_json}" ] && ss_basic_l3_finalmask_json=$(fss_l3_decode_finalmask_json "${ss_basic_l3_finalmask_json}")
+		fi
 	else
 		if [ "$(fss_detect_storage_schema 2>/dev/null)" = "2" ]; then
 			:
@@ -242,7 +251,7 @@ fss_base_load_current_node_env() {
 		cur_node=$(fss_get_current_node_id)
 	fi
 	base_1="name type mode server port method password ss_obfs ss_obfs_host rss_protocol rss_protocol_param rss_obfs rss_obfs_param v2ray_uuid v2ray_alterid v2ray_security v2ray_network v2ray_headtype_tcp v2ray_headtype_kcp v2ray_headtype_quic v2ray_grpc_mode v2ray_grpc_authority v2ray_network_path v2ray_network_host v2ray_kcp_seed v2ray_network_security v2ray_network_security_ai v2ray_network_security_sni v2ray_mux_concurrency v2ray_json xray_uuid xray_encryption xray_flow xray_network xray_headtype_tcp xray_headtype_kcp xray_headtype_quic xray_grpc_mode xray_grpc_authority xray_xhttp_mode xray_network_path xray_network_host xray_kcp_seed xray_network_security xray_network_security_ai xray_network_security_sni xray_pcs xray_vcn xray_svn xray_fingerprint xray_show xray_publickey xray_shortid xray_spiderx xray_prot xray_alterid xray_json tuic_json"
-	base_2="v2ray_use_json v2ray_mux_enable v2ray_network_security_alpn_h2 v2ray_network_security_alpn_http xray_use_json xray_network_security_alpn_h2 xray_network_security_alpn_h3 xray_network_security_alpn_http trojan_ai trojan_uuid trojan_sni trojan_pcs trojan_vcn trojan_tfo trojan_plugin trojan_obfs trojan_obfshost trojan_obfsuri naive_prot naive_server naive_port naive_user naive_pass hy2_server hy2_port hy2_hop_interval hy2_pass hy2_up hy2_dl hy2_obfs hy2_obfs_pass hy2_sni hy2_pcs hy2_vcn hy2_svn hy2_ai hy2_tfo hy2_cg anytls_server anytls_port anytls_pass anytls_sni anytls_ai"
+	base_2="v2ray_use_json v2ray_mux_enable v2ray_network_security_alpn_h2 v2ray_network_security_alpn_http xray_use_json xray_network_security_alpn_h2 xray_network_security_alpn_h3 xray_network_security_alpn_http trojan_ai trojan_uuid trojan_sni trojan_pcs trojan_vcn trojan_tfo trojan_plugin trojan_obfs trojan_obfshost trojan_obfsuri naive_prot naive_server naive_port naive_user naive_pass hy2_server hy2_port hy2_hop_interval hy2_pass hy2_up hy2_dl hy2_obfs hy2_obfs_pass hy2_sni hy2_pcs hy2_vcn hy2_svn hy2_ai hy2_tfo hy2_cg anytls_server anytls_port anytls_pass anytls_sni anytls_ai l3_proto l3_domain_strategy l3_remote_dns l3_finalmask_json wg_secret_key wg_public_key wg_preshared_key wg_local_addr wg_reserved wg_mtu wg_keepalive wg_no_kernel_tun wg_fm_mode wg_fm_pass masque_mode masque_alpn masque_sni masque_fingerprint masque_pcs masque_vcn masque_host masque_path masque_user masque_pass masque_warp_privkey masque_warp_pubkey masque_local_addr masque_ip_stack"
 	[ -z "${FSS_FAILOVER_TARGET_NODE:-}" ] || [ "${cur_node}" = "${FSS_FAILOVER_TARGET_NODE}" ] || return 1
 	if [ -n "${FSS_FAILOVER_TARGET_NODE:-}" ] || { [ -n "${FSS_NODE_CURRENT_ID:-}" ] && [ "${FSS_NODE_CURRENT_ID}" != "${cur_node}" ]; }; then
 		local field=""
