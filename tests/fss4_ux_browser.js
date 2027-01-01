@@ -256,6 +256,129 @@ async function run() {
                     row.baseline=['dns-return','acl-deeplink','rule-2-to-8','single-filter'];
                     await p.setViewport({width:1280,height:900});await go('home');await shoot('wide');
                     assert.ok(await p.$eval('.ux-panel',e=>e.offsetWidth<=760));
+
+                    // #310 PR5: rule source -> #diag (explicit draft switch) -> original rule round trip via public controls.
+                    await p.setViewport({width:760,height:880});
+                    await go('dns');
+                    await p.select('#ux-ss_basic_dns_plan','2');
+                    assert.match(await count(),/^1 项/);
+                    await go('rules');
+                    const ruleCardText = await read();
+                    assert.match(ruleCardText,/内置合集/);
+                    assert.match(ruleCardText,/代表/);
+                    assert.doesNotMatch(ruleCardText,/命中\s*0\s*次|0\s*次命中/);
+                    await p.evaluate(()=>{
+                        const row=[...document.querySelectorAll('.uxp-routes .route:not(.head)')].find(r=>r.textContent.includes('Netflix'));
+                        const sm=row && row.querySelector('details.uxp-source summary');
+                        if (sm && !sm.parentElement.open) sm.click();
+                    });
+                    const ruleDetailText = await p.evaluate(()=>{
+                        const row=[...document.querySelectorAll('.uxp-routes .route:not(.head)')].find(r=>r.textContent.includes('Netflix'));
+                        return row ? row.innerText : '';
+                    });
+                    assert.match(ruleDetailText,/未观测/);
+                    assert.match(ruleDetailText,/引用来源/);
+                    assert.doesNotMatch(ruleDetailText,/命中\s*0\s*次|0\s*次命中/);
+                    await p.evaluate(()=>window.scrollTo(0,120));
+                    await new Promise(r=>setTimeout(r,80));
+                    const ruleScrollBefore = await p.evaluate(()=>window.scrollY);
+                    await button('测试路径 Netflix');
+                    await p.waitForSelector('.ux-body[data-page="diag"]');
+                    const diagMeta = await p.evaluate(()=>({
+                        q:(document.getElementById('ux-diag-target')||{}).value||'',
+                        hash:location.hash,
+                        over:document.documentElement.scrollWidth-document.documentElement.clientWidth,
+                    }));
+                    assert.ok(diagMeta.q.length>0,prefix+' rule diag target populated');
+                    assert.ok(diagMeta.hash.indexOf('q=')>=0 && diagMeta.hash.indexOf('source=rules')>=0,prefix+' rule diag hash context');
+                    assert.doesNotMatch(diagMeta.hash,/token|password|secret/i);
+                    assert.ok(diagMeta.over<=2,prefix+' rule diag horizontal overflow '+diagMeta.over);
+                    const proxyDev = await p.$eval('#ux-diag-device',sel=>{
+                        const opts=[...sel.options].filter(o=>o.value && o.textContent.indexOf('其余设备')<0 && !o.disabled);
+                        return opts.length ? opts[0].value : '';
+                    });
+                    assert.ok(proxyDev,prefix+' has non-default ACL device option for proxy entry');
+                    await p.select('#ux-diag-device',proxyDev);
+                    await button('检查路径');
+                    const diagBaseText = await p.$eval('#ux-diag-result',e=>e.innerText);
+                    for (const word of ['入口','有效匹配','DNS','前置','落地','证据时间','未观测','默认基线预测']) {
+                        assert.ok(diagBaseText.includes(word),prefix+' diag result missing '+word+': '+diagBaseText);
+                    }
+                    assert.equal(await p.$eval('#ux-diag-result',e=>e.getAttribute('data-draft')),'0','draft present but diag defaults to baseline');
+                    assert.doesNotMatch(diagBaseText,/命中\s*0\s*次/);
+                    await button('查看草稿预测');
+                    assert.equal(await p.$eval('#ux-diag-result',e=>e.getAttribute('data-draft')),'1');
+                    assert.match(await p.$eval('#ux-diag-result',e=>e.innerText),/草稿预测/);
+                    await button('查看默认预测');
+                    assert.equal(await p.$eval('#ux-diag-result',e=>e.getAttribute('data-draft')),'0');
+                    await button('返回原规则');
+                    await p.waitForSelector('.ux-body[data-page="rules"]');
+                    await p.waitForFunction(()=>document.activeElement && document.activeElement.id==='ux-path-netflix',{timeout:4000});
+                    const backScroll = await p.evaluate(()=>window.scrollY);
+                    assert.ok(Math.abs(backScroll-ruleScrollBefore)<=24,prefix+' round trip scroll '+backScroll+' vs '+ruleScrollBefore);
+                    await button('放弃草稿','.ux-footer');
+                    assert.match(await count(),/暂无待提交的更改/);
+                    row.ruleRoundTrip = {target:diagMeta.q,restoredScroll:backScroll,focusId:'ux-path-netflix',draftDefaultIsBaseline:true};
+
+                    // #310 PR5: keyboard open/Tab/Escape focus return, last-control reachability above sticky footer, 200% zoom reflow.
+                    await go('home');
+                    await p.evaluate(()=>{
+                        const b=[...document.querySelectorAll('.ux-body button')].find(x=>(x.getAttribute('aria-label')||'')==='编辑 Netflix' && x.getClientRects().length);
+                        b.focus();
+                    });
+                    await p.keyboard.press('Enter');
+                    await p.waitForSelector('.ux-dialog');
+                    assert.ok(await p.evaluate(()=>document.activeElement && !!document.activeElement.closest('.ux-dialog')),'focus inside dialog after Enter');
+                    await p.keyboard.press('Tab');
+                    assert.ok(await p.evaluate(()=>document.activeElement && !!document.activeElement.closest('.ux-dialog')),'Tab stays inside dialog');
+                    await p.keyboard.press('Escape');
+                    await p.waitForFunction(()=>document.querySelectorAll('.ux-dialog').length===0,{timeout:3000});
+                    assert.ok(await p.evaluate(()=>document.activeElement && document.activeElement.id==='ux-path-netflix'),
+                        'Escape returns focus to opener rule control, got '+(await p.evaluate(()=>document.activeElement && (document.activeElement.id+' '+document.activeElement.textContent))));
+
+                    await go('dns');
+                    row.bottomBarReachable = await p.evaluate(()=>{
+                        const controls=[...document.querySelectorAll('.ux-body button, .ux-body select, .ux-body input, .ux-body a[href]')]
+                            .filter(el=>!el.disabled && el.getClientRects().length);
+                        const last=controls[controls.length-1];
+                        if (!last) return {ok:false,reason:'no body controls'};
+                        last.scrollIntoView({block:'center'});
+                        const r=last.getBoundingClientRect(), fr=document.querySelector('.ux-footer').getBoundingClientRect();
+                        const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                        return {ok:r.top>=0 && r.bottom<=innerHeight && !!hit && !hit.closest('.ux-footer') &&
+                            (hit===last || last.contains(hit) || (hit.closest && hit.closest('label')===last.closest('label'))),
+                            rectBottom:r.bottom,footerTop:fr.top,innerH:innerHeight};
+                    });
+                    assert.ok(row.bottomBarReachable.ok,prefix+' last body control reachable above footer: '+JSON.stringify(row.bottomBarReachable));
+
+                    await p.setViewport({width:640,height:450,deviceScaleFactor:2});
+                    row.zoom200 = [];
+                    for (const zhash of ['home','rules','dns']) {
+                        await go(zhash);
+                        const zm = await p.evaluate(()=>{
+                            const content=document.querySelector('.ux-body');
+                            const vw=document.documentElement.clientWidth;
+                            const offenders=[...document.querySelectorAll('.ux4 *')].filter(el=>{
+                                if (!el.getClientRects().length || getComputedStyle(el).visibility==='hidden') return false;
+                                const r=el.getBoundingClientRect();
+                                return r.width>0 && (r.right>vw+2 || r.left<-2);
+                            }).length;
+                            return {
+                                page:content.dataset.page,
+                                over:content.scrollWidth-content.clientWidth,
+                                offenders,
+                                footerInside:(()=>{const r=document.querySelector('.ux-footer').getBoundingClientRect();return r.left>=-1 && r.right<=innerWidth+1;})(),
+                                footerActionInside:[...document.querySelectorAll('.ux-footer button')].some(b=>{
+                                    const r=b.getBoundingClientRect();return b.getClientRects().length>0 && r.left>=-1 && r.right<=innerWidth+1;
+                                }),
+                            };
+                        });
+                        assert.ok(zm.over<=2 && zm.offenders===0 && zm.footerInside && zm.footerActionInside,prefix+' 200% zoom reflow failed: '+JSON.stringify(zm));
+                        row.zoom200.push(zm);
+                    }
+                    await p.setViewport({width:1280,height:900,deviceScaleFactor:1});
+                    await go('home');
+                    assertReadOnly(state.requests);
                     await p.setViewport({width:380,height:700});
                     // Start without the SS-08 filter and exercise the IPv6 rule list.
                     state.ipv6=true;

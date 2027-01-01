@@ -460,6 +460,50 @@ for (const schema of [1,2]) {
     assert.equal(sent.length,0);
     check();
 }
+// #310 PR4 · rule cards and editor show source context; test-path carries context without writes.
+{
+    const {u,doc,go,click,check}=setup();
+    go('rules');
+    const text=doc.body.textContent;
+    assert.match(text,/域名 36|域名36/);
+    assert.match(text,/IP 122/);
+    assert.match(text,/netflix\.com/);
+    assert.match(text,/前置/);
+    assert.match(text,/未观测/);
+    assert.doesNotMatch(text,/命中\s*0\s*次|0\s*次命中/);
+    const tv=u.items().length;
+    u.close();
+    const btnTest=doc.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='测试路径 Netflix');
+    assert.ok(btnTest,'rule row exposes 测试路径');
+    btnTest.click();
+    assert.equal(u.route(),'diag');
+    assert.equal(u.params().q,'netflix.com');
+    assert.equal(u.params().source,'rules');
+    assert.equal(u.items().length,tv);
+    check();
+}
+{
+    const preset=S.serializeCustomPreset({id:'custom_src',label:'来源样例',description:'自定义合集说明',domains:'domain:sample.example\nfull:full.sample.example'});
+    const {doc,go,click,check}=setup({rules:[{id:'r1',preset:'custom_src',target_node_id:'1'}],
+        overrides:{ss_basic_shunt_custom_presets:encoded([preset])}});
+    go('rules');
+    assert.match(doc.body.textContent,/来源样例/);
+    assert.match(doc.body.textContent,/sample\.example/);
+    click('编辑 来源样例');
+    const firstModal=doc.querySelector('.ux-dialog');
+    assert.ok(firstModal);
+    firstModal.getElementsByTagName('button').find(b=>b.textContent==='编辑规则').click();
+    const modal=doc.querySelector('.ux-dialog');
+    assert.ok(modal);
+    assert.match(modal.textContent,/内置|定制/);
+    assert.match(modal.textContent,/自定义合集说明/);
+    assert.match(modal.textContent,/sample\.example/);
+    assert.match(modal.textContent,/引用来源/);
+    assert.match(modal.textContent,/IPv4 前置/);
+    assert.ok(modal.getElementsByTagName('select').some(n=>n.id==='ux-shunt_rule_action'),'original action editor field preserved');
+    click('取消');
+    check();
+}
 async function manualFailover() {
     const {u,win,doc,click}=setup({hash:'#fail',overrides:{ss_basic_shunt_unified:'1',
         ss_basic_shunt_default_node_identity:'i1',ss_basic_proxy_ipv6:'0'}});

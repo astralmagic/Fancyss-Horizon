@@ -576,5 +576,219 @@ class Fss4DraftsTxnShellTests(unittest.TestCase):
                 self.assertEqual(blk["data"]["retry"], "reconcile")
 
 
+    # Issue #310 PR1 fixture + public view-model contract (shell protocol GREEN + userView contract RED until PR2).
+    PR1_FIXTURE_PATH = ROOT / "tests/fixtures/fss4_ux_flow_pr1.json"
+    PR1_HELPER_JS = ROOT / "tests/fixtures/fss4_ux_flow_pr1_helpers.js"
+    TXN_JS = ROOT / "fancyss/res/fss4-txn.js"
+
+    def _node_json(self, script: str, payload: dict, timeout: int = 60):
+        node_bin = shutil.which("node") or ""
+        self.assertTrue(node_bin, "node executable is required for view-model contract checks")
+        proc = subprocess.run([node_bin, "-e", script], input=json.dumps(payload), text=True,
+                              capture_output=True, timeout=timeout)
+        self.assertEqual(proc.returncode, 0, f"node helper failed rc={proc.returncode} stderr={proc.stderr} stdout={proc.stdout}")
+        return json.loads(proc.stdout)
+
+    def _collect_pr1_shell_envelopes(self) -> list[dict]:
+        cached = getattr(type(self), "_pr1_envelopes_cache", None)
+        if cached is not None:
+            return cached
+
+        collected: list[dict] = []
+        # A. Explicit save-only -> saved_only 13/12, then pure apply changes=[] -> loaded 13/13 (1 sandbox).
+        sc = self.make_sc("pr1_fixture_save_apply", 2)
+        ps = sc.preview(TXN.preview_req(op="save"), shell="sh")["data"]
+        cs = sc.confirm(TXN.confirm_req(ps, "U_PR1_PY_SAVE"), shell="sh")
+        self.assert_ok_receipt(cs, "saved_only", 13, 12)
+        st = sc.read_store()
+        pa = sc.preview(TXN.preview_req(op="apply", baseRevision=13, epoch=st["epoch"], changes=[]), shell="sh")["data"]
+        self.assertEqual(pa["changes"], [], "pure apply after save-only previews changes=[]")
+        ca = sc.confirm(TXN.confirm_req(pa, "U_PR1_PY_APPLY"), shell="sh")
+        self.assert_ok_receipt(ca, "loaded", 13, 13)
+        collected.append({"caseId": "real-shell-loaded", "envelope": ca, "fixtureCaseId": "receipt-loaded-success"})
+        collected.append({"caseId": "real-shell-saved-only", "envelope": cs, "fixtureCaseId": "receipt-saved-only"})
+
+        # B. Version conflict on original plan: CONFLICT error, writes=0, store unchanged, zero extra executor runs.
+        sc_c = self.make_sc("pr1_fixture_conflict", 2)
+        p1 = sc_c.preview(TXN.preview_req(op="save", inputHandle="IH_PR1_BG1"), shell="sh")["data"]
+        p2 = sc_c.preview(TXN.preview_req(op="save", inputHandle="IH_PR1_BG2"), shell="sh")["data"]
+        self.assert_ok_receipt(sc_c.confirm(TXN.confirm_req(p1, "U_PR1_PY_BG1"), shell="sh"), "saved_only", 13, 12)
+        store_after_bg = sc_c.store.read_bytes()
+        runs_after_bg = sc_c.executor_runs()
+        cc = sc_c.confirm(TXN.confirm_req(p2, "U_PR1_PY_CONF"), shell="sh")
+        self.assertEqual(cc["kind"], "error", cc)
+        self.assertEqual(cc["data"]["code"], "CONFLICT", cc)
+        self.assertEqual(cc["data"]["writes"], 0, cc)
+        self.assertEqual(sc_c.store.read_bytes(), store_after_bg, "CONFLICT must never overwrite newer store")
+        self.assertEqual(sc_c.executor_runs(), runs_after_bg)
+        collected.append({"caseId": "real-shell-conflict", "envelope": cc, "fixtureCaseId": "fault-conflict"})
+
+        # C. Protected (udp_fail) and unknown (dns_runtime_lost) real shell receipts.
+        sc_p = self.make_sc("pr1_fixture_protected", 2)
+        pp = sc_p.preview(TXN.preview_req(op="apply"), shell="sh")["data"]
+        cp = sc_p.confirm(TXN.confirm_req(pp, "U_PR1_PY_PROT"), shell="sh", extra_env={"FSS4_FAULT": "udp_fail"})
+        self.assertEqual(cp["data"]["state"], "protected", cp)
+        self.assertEqual(cp["data"]["guardState"], "active", cp)
+        self.assertIsNone(cp["data"]["loadedRevision"], cp)
+        collected.append({"caseId": "real-shell-protected", "envelope": cp, "fixtureCaseId": "receipt-protected"})
+
+        sc_u = self.make_sc("pr1_fixture_unknown", 2)
+        pu = sc_u.preview(TXN.preview_req(op="apply"), shell="sh")["data"]
+        cu = sc_u.confirm(TXN.confirm_req(pu, "U_PR1_PY_UNK"), shell="sh", extra_env={"FSS4_FAULT": "dns_runtime_lost"})
+        self.assertEqual(cu["data"]["state"], "unknown", cu)
+        self.assertIsNone(cu["data"]["loadedRevision"], cu)
+        collected.append({"caseId": "real-shell-unknown", "envelope": cu, "fixtureCaseId": "receipt-unknown"})
+
+        type(self)._pr1_envelopes_cache = collected
+        return collected
+
+    def test_08_pr1_fixture_protocol_and_real_shell_alignment(self) -> None:
+        if os.environ.get("FSS4_UX_FLOW_BASELINE_ONLY") == "1":
+            return
+        fixture = json.loads(self.PR1_FIXTURE_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(fixture["states"]["tableOrder"],
+                         ["clean", "editing", "saved_only", "executing", "success", "rolled_back", "unknown", "protected"])
+        self.assertTrue(fixture["receiptUserCases"] and fixture["faultUserCases"] and fixture["contextUserCases"])
+
+        validate_out = self._node_json(r"""
+let input = '';
+process.stdin.on('data', d => input += d).on('end', () => {
+  const T = require(JSON.parse(input).modulePath);
+  const f = JSON.parse(input).fixture;
+  const bad = [];
+  for (const c of f.receiptUserCases) if (!T.validateReceipt(c.receipt, null)) bad.push(c.id);
+  for (const c of f.faultUserCases) if (!T.faultViewModel(c.envelope)) bad.push(c.id);
+  const hist = f.contextUserCases.find(c => c.id === 'ctx-historical-receipt-not-current-proof');
+  if (hist && !T.validateReceipt(hist.input.receipt, null)) bad.push(hist.id);
+  process.stdout.write(JSON.stringify({bad}));
+});
+""", {"modulePath": posix(self.TXN_JS), "fixture": fixture})
+        self.assertEqual(validate_out["bad"], [], "all frozen fixture receipts/faults must pass strict #107 protocol validation")
+
+        # Real shell envelopes must pass strict response envelope validation on the Node adapter model.
+        envs = self._collect_pr1_shell_envelopes()
+        shell_check = self._node_json(r"""
+let input = '';
+process.stdin.on('data', d => input += d).on('end', () => {
+  const p = JSON.parse(input);
+  const T = require(p.modulePath);
+  const bad = [];
+  for (const item of p.envs) {
+    if (!T.validateResponseEnvelope(item.envelope, item.envelope.method, item.envelope.data.requestId)) bad.push(item.caseId);
+  }
+  process.stdout.write(JSON.stringify({bad}));
+});
+""", {"modulePath": posix(self.TXN_JS), "envs": envs})
+        self.assertEqual(shell_check["bad"], [], "collected real shell envelopes must validate strictly")
+        print("PR1_PY_BASELINE_OK test_08 fixture protocol and real shell alignment passed")
+
+    def test_09_pr1_user_view_contract_red(self) -> None:
+        if os.environ.get("FSS4_UX_FLOW_BASELINE_ONLY") == "1":
+            return
+        fixture = json.loads(self.PR1_FIXTURE_PATH.read_text(encoding="utf-8"))
+        envs = self._collect_pr1_shell_envelopes()
+        result = self._node_json(r"""
+let input = '';
+process.stdin.on('data', d => input += d).on('end', () => {
+  const p = JSON.parse(input);
+  const T = require(p.modulePath);
+  const Hm = require(p.helperPath);
+  const f = p.fixture;
+  const results = [];
+  function run(id, fn) {
+    try { fn(); results.push({id, ok: true, error: '', assertion: true}); }
+    catch (e) {
+      results.push({id, ok: false, error: String((e && e.message) || e).split('\n')[0].slice(0, 300),
+                    assertion: !!(e && e.name === 'AssertionError')});
+    }
+  }
+  for (const c of f.receiptUserCases) {
+    run('fixture:' + c.id, () => {
+      const vm = T.receiptViewModel(c.receipt);
+      Hm.assertUserView(vm && vm.userView, c.expect, f, {receipt: c.receipt});
+    });
+  }
+  for (const c of f.faultUserCases) {
+    run('fixture:' + c.id, () => {
+      const vm = T.faultViewModel(c.envelope);
+      Hm.assertUserView(vm && vm.userView, c.expect, f, {faultData: c.envelope.data});
+    });
+  }
+  for (const c of f.contextUserCases) {
+    run('fixture:' + c.id, () => {
+      if (typeof T.userStatusViewModel !== 'function') throw new (require('node:assert/strict').AssertionError)({message: 'Fss4Txn.userStatusViewModel(input) public builder missing'});
+      Hm.assertUserView(T.userStatusViewModel(c.input), c.expect, f);
+    });
+  }
+  for (const item of p.envs) {
+    run(item.caseId, () => {
+      const fc = f.receiptUserCases.find(c => c.id === item.fixtureCaseId) || f.faultUserCases.find(c => c.id === item.fixtureCaseId);
+      const vm = T.receiptViewModel(item.envelope);
+      const opts = item.envelope.kind === 'response' ? {receipt: item.envelope.data} : {faultData: item.envelope.data};
+      Hm.assertUserView(vm && vm.userView, fc.expect, f, opts);
+    });
+  }
+  process.stdout.write(JSON.stringify({results}));
+});
+""", {"modulePath": posix(self.TXN_JS), "helperPath": posix(self.PR1_HELPER_JS), "fixture": fixture, "envs": envs})
+        rows = result["results"]
+        non_assertion = [r for r in rows if not r["ok"] and not r["assertion"]]
+        failed = [r for r in rows if not r["ok"]]
+        passed_ids = [r["id"] for r in rows if r["ok"]]
+        print(f"PYTHON_PR1_VIEW_SUMMARY total={len(rows)} pass={len(passed_ids)} red={len(failed)} nonAssertion={len(non_assertion)}")
+        for r in failed:
+            tag = "RED" if r["assertion"] else "UNEXPECTED_NON_ASSERT"
+            print(f"[PY-PR1-{tag}] {r['id']} :: {r['error']}")
+        if failed:
+            lines = "\n".join(f"- [{ 'expected-RED' if r['assertion'] else 'UNEXPECTED' }] {r['id']}: {r['error']}" for r in failed)
+            self.fail(f"PR1 user-view contract not yet implemented ({len(failed)}/{len(rows)} RED; expected until PR2):\n{lines}")
+
+    def test_10_pr2_review_evidence_and_apply_gating(self) -> None:
+        fixture = json.loads(self.PR1_FIXTURE_PATH.read_text(encoding="utf-8"))
+        envs = self._collect_pr1_shell_envelopes()
+        result = self._node_json(r"""
+let input = '';
+process.stdin.on('data', d => input += d).on('end', () => {
+  const assert = require('node:assert/strict');
+  const p = JSON.parse(input);
+  const T = require(p.modulePath);
+  const Hm = require(p.helperPath);
+  const f = p.fixture;
+  const full = {dns: 'verified', udp: 'verified', tcp: 'verified', query: 'verified'};
+  for (const item of p.envs) {
+    const vm = T.receiptViewModel(item.envelope);
+    if (item.caseId === 'real-shell-loaded') {
+      Hm.assertUserView(vm.userView, f.receiptUserCases[0].expect, f, {receipt: item.envelope.data});
+    }
+  }
+  const baseLoaded = JSON.parse(JSON.stringify(p.envs.find(e => e.caseId === 'real-shell-loaded').envelope.data));
+  for (const comps of [{dns: 'verified'}, {dns: 'verified', udp: 'verified'}, Object.assign({}, full, {query: 'pending'})]) {
+    const r = Object.assign({}, baseLoaded, {components: comps});
+    if (!T.validateReceipt(r, null)) continue;
+    const vm = T.receiptViewModel(r);
+    assert.deepEqual(T.userStatusViewModel({receipt: r}), vm.userView);
+    assert.equal(vm.userView.state, 'clean');
+    assert.equal(vm.userView.message, f.copy.cleanUnverified);
+    assert.equal(Hm.countLoadSavedActions(vm.userView, f), 0);
+  }
+  for (const pair of [[12, 12], [13, null]]) {
+    const r = {
+      requestId: 'U_PY_OR_GATE', state: 'old_running', savedRevision: pair[0], loadedRevision: pair[1],
+      bootId: 'B1', wanEpoch: 4, runEpoch: 7, components: {dns: 'pending'},
+      guardState: 'unchanged', rollback: 'not_required', nextAction: 'apply', failure: null,
+    };
+    const uv = T.userStatusViewModel({receipt: r});
+    assert.equal(Hm.countLoadSavedActions(uv, f), 0, 'old_running untrusted diff must hide apply_saved');
+    assert.notEqual(uv.primaryAction.id, 'apply_saved');
+  }
+  const cleanEqNoEv = T.userStatusViewModel({draftCount: 0, hasTask: false, savedRevision: 12, loadedRevision: 12, runtimeEvidenceVerified: false, savedLoadedDiffTrusted: false});
+  assert.equal(cleanEqNoEv.state, 'clean');
+  assert.equal(cleanEqNoEv.message, f.copy.cleanUnverified);
+  process.stdout.write(JSON.stringify({ok: true}));
+});
+""", {"modulePath": posix(self.TXN_JS), "helperPath": posix(self.PR1_HELPER_JS), "fixture": fixture, "envs": envs})
+        self.assertEqual(result, {"ok": True})
+
+
 if __name__ == "__main__":
     unittest.main()

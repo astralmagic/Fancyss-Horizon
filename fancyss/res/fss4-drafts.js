@@ -688,7 +688,8 @@
 			autoRetry: false,
 			manualActions: queryId ? ['query'] : [],
 			queryEntry: {visible: Boolean(queryId), method: 'change.query', requestId: queryId, label: inFlight ? '查询正在执行的任务' : '按原任务号查单'},
-			applyEntry: {visible: false, action: 'apply', manual: true, requiresPreview: true}
+			applyEntry: {visible: false, action: 'apply', manual: true, requiresPreview: true},
+			userView: (Txn && typeof Txn.userStatusViewModel === 'function') ? Txn.userStatusViewModel({fault: d}) : undefined
 		};
 	}
 
@@ -1813,6 +1814,74 @@
 			};
 		}
 
+		function sessionRuntimeEvidenceVerified() {
+			if (lastReceipt && lastReceipt.state === 'loaded' && lastProof && lastProof.ok === true) return true;
+			if (!readRuntimeEvidence || state.loadedRevision === null || state.loadedRevision === undefined) return false;
+			if (state.savedRevision !== state.loadedRevision) return false;
+			var ev = null;
+			try { ev = readRuntimeEvidence(); } catch (e) { ev = null; }
+			if (!isObj(ev) || ev.verified !== true) return false;
+			if (ev.udp !== 'verified' || ev.tcp !== 'verified' || ev.query !== 'verified') return false;
+			if (nstr(ev.loadedRevision) !== nstr(state.loadedRevision) || nstr(ev.savedRevision) !== nstr(state.savedRevision)) return false;
+			if (ev.dnsPlan !== undefined && nstr(ev.dnsPlan) !== loadedDnsValue()) return false;
+			if (ev.bootId !== undefined && state.epoch.bootId && ev.bootId !== state.epoch.bootId) return false;
+			if (ev.wanEpoch !== undefined && state.epoch.wanEpoch !== undefined && nstr(ev.wanEpoch) !== nstr(state.epoch.wanEpoch)) return false;
+			return true;
+		}
+
+		function sessionReceiptUserView(r) {
+			if (!r) return null;
+			if (r.state === 'loaded') return Txn.userStatusViewModel({receipt: r, loadedVerified: Boolean(lastProof && lastProof.ok)});
+			return Txn.userStatusViewModel({receipt: r});
+		}
+
+		function getSessionUserStatusView() {
+			if (!Txn || typeof Txn.userStatusViewModel !== 'function') return null;
+			var dm = getDiffModel(state);
+			var ph = effectivePhase();
+			var techBase = {
+				draftCount: dm.count,
+				hasTask: Boolean(requestId),
+				requestId: requestId || null,
+				planId: plan ? plan.planId : null,
+				baseRevision: state.baseRevision,
+				savedRevision: state.savedRevision,
+				loadedRevision: state.loadedRevision,
+				runtimeEvidenceVerified: sessionRuntimeEvidenceVerified(),
+				epoch: state.epoch
+			};
+			if (ph === 'unknown') {
+				if (lastReceipt) return sessionReceiptUserView(lastReceipt);
+				if (lastFault) return Txn.userStatusViewModel({fault: lastFault});
+				return Txn.userStatusViewModel({fault: {code: 'RECONCILE_REQUIRED', path: 'phase', retry: 'query', writes: null, requestId: requestId || null}});
+			}
+			if (ph === 'protected') {
+				if (lastReceipt) return sessionReceiptUserView(lastReceipt);
+				return Txn.userStatusViewModel({fault: {code: 'GUARD_ACTIVE', path: 'guard', retry: 'reconcile', writes: null, requestId: requestId || null}});
+			}
+			if (ph === 'conflict' && lastFault) {
+				return Txn.userStatusViewModel({fault: lastFault});
+			}
+			if (dm.count > 0 && (ph === 'drafting' || ph === 'previewing' || ph === 'preview_ready' || ph === 'idle')) {
+				var actInfo = computeExpectedActions(dm, 'apply', false);
+				var draftInput = deepClone(techBase);
+				draftInput.expectedAction = actInfo.expectedAction;
+				draftInput.effects = (plan && Array.isArray(plan.effects)) ? plan.effects.slice() : [];
+				return Txn.userStatusViewModel(draftInput);
+			}
+			if (lastFault && ph === 'failed') {
+				return Txn.userStatusViewModel({fault: lastFault});
+			}
+			if (lastReceipt && ph === 'failed') {
+				return sessionReceiptUserView(lastReceipt);
+			}
+			if (lastReceipt && (ph === 'settled' || ph === 'querying' || ph === 'confirming' ||
+				(ph === 'drafting' && lastReceipt.state === 'old_running'))) {
+				return sessionReceiptUserView(lastReceipt);
+			}
+			return Txn.userStatusViewModel(techBase);
+		}
+
 		function buildConfirmViewModel(op, writeOnlyMeta) {
 			var dm = getDiffModel(state);
 			var effectiveOp = op || (plan ? plan.op : 'save');
@@ -1889,7 +1958,8 @@
 				comparisonDraft: comparisonDraft ? deepClone(comparisonDraft) : null,
 				draftKept: lastReceiptView ? lastReceiptView.draftKept : true,
 				transport: transport,
-				requestId: requestId
+				requestId: requestId,
+				userView: getSessionUserStatusView()
 			};
 		}
 
@@ -2247,12 +2317,138 @@
 			return promise.then(function(r) { inFlightConfirm = null; return r; }, function(e) { inFlightConfirm = null; throw e; });
 		}
 
+		function pollBudget(popts, op) {
+			popts = popts || {};
+			var intervalMs = (typeof popts.pollIntervalMs === 'number' && isFinite(popts.pollIntervalMs) && popts.pollIntervalMs >= 0) ? popts.pollIntervalMs : 150;
+			var maxPolls = (typeof popts.maxPolls === 'number' && isFinite(popts.maxPolls) && popts.maxPolls > 0) ? Math.floor(popts.maxPolls) : 40;
+			var timeoutMs = (typeof popts.maxDurationMs === 'number' && isFinite(popts.maxDurationMs) && popts.maxDurationMs > 0) ? popts.maxDurationMs
+				: ((typeof popts.timeoutMs === 'number' && isFinite(popts.timeoutMs) && popts.timeoutMs > 0) ? popts.timeoutMs : 30000);
+			return {
+				intervalMs: Math.min(intervalMs, timeoutMs),
+				maxPolls: Math.min(maxPolls, 10000),
+				deadline: (typeof popts.deadlineMs === 'number' && isFinite(popts.deadlineMs)) ? popts.deadlineMs : (Date.now() + timeoutMs),
+				sleepFn: typeof popts.sleep === 'function' ? popts.sleep : (typeof opts.sleep === 'function' ? opts.sleep : null),
+				expectedState: popts.expectedState === 'saved_only' ? 'saved_only' : (popts.expectedState === 'loaded' ? 'loaded' : (op === 'save' ? 'saved_only' : 'loaded'))
+			};
+		}
+
+		function pollSleep(b, ms) {
+			if (ms <= 0) return Promise.resolve();
+			if (b.sleepFn) {
+				try { return Promise.resolve(b.sleepFn(ms)); } catch (e) { return Promise.resolve(); }
+			}
+			return new Promise(function(resolve) { setTimeout(resolve, ms); });
+		}
+
+		function isTransientPollFault(q) {
+			if (!q) return false;
+			if (q.kind === 'fault' && !q.receipt) {
+				var fc = nstr(q.code || '');
+				return fc !== 'SCOPE_DENIED' && fc !== 'FORBIDDEN' && fc !== 'UNKNOWN_RECONCILE_REQUIRED';
+			}
+			if (q.receipt && q.receipt.state === 'unknown') {
+				var c = nstr(q.code || '');
+				return TIMEOUT_FAULT_CODES.indexOf(c) !== -1 || c === 'ORIGINAL_TASK_UNCONFIRMED_AFTER_TRANSPORT_LOSS' || c === 'QUERY_READBACK_UNAVAILABLE';
+			}
+			return false;
+		}
+
+		function buildPollOutput(q, rid, op, expectedState, confirmState, extra) {
+			var out = (q && q.receipt) ? q : makeUnknownResult(rid, (q && q.code) || 'QUERY_READBACK_UNAVAILABLE', null, taskBindings[rid], 'change.query');
+			out.requestId = rid;
+			if (out.planId === undefined) out.planId = taskBindings[rid] ? taskBindings[rid].planId : (plan ? plan.planId : null);
+			var st = out.receipt && out.receipt.state;
+			var stateOk = st === expectedState && (expectedState !== 'loaded' || (out.loadedVerified === true && out.view && out.view.loadedVerified === true));
+			out.ok = stateOk;
+			out.expectedState = expectedState;
+			out.confirmState = confirmState || null;
+			out.queryState = (q && q.state) || st || null;
+			out.confirmView = buildConfirmViewModel(op);
+			if (extra) for (var k in extra) if (own(extra, k)) out[k] = extra[k];
+			lastResult = out;
+			return out;
+		}
+
+		// Bounded read-only polling of an already dispatched (or possibly dispatched) task.
+		// Never sends change.confirm; stops on terminal/verified states or explicit failure/unknown and never fakes loaded.
+		function pollOriginal(rid, popts) {
+			popts = popts || {};
+			rid = nstr(rid || requestId || '');
+			var op = popts.op === 'save' ? 'save' : (popts.op === 'apply' ? 'apply' : (plan && plan.op === 'save' ? 'save' : 'apply'));
+			var b = pollBudget(popts, op);
+			var expectedState = popts.expectedState || b.expectedState;
+			var queryFn = typeof popts.queryFn === 'function' ? popts.queryFn : function(id) { return queryOriginal({requestId: id}); };
+			var confirmState = popts.confirmState || null;
+			if (!rid) return Promise.resolve({ok: false, code: 'RECEIPT_UNAVAILABLE', loadedVerified: false, loadedRevision: null, draftKept: true, confirmView: buildConfirmViewModel(op)});
+			var lastQ = null;
+			var polls = 0;
+			function isCancelled() {
+				return typeof popts.isCancelled === 'function' ? Boolean(popts.isCancelled()) : Boolean(popts.cancelToken && popts.cancelToken.cancelled);
+			}
+			function finish(extra) {
+				var out = buildPollOutput(lastQ, rid, op, expectedState, confirmState, extra);
+				out.pollCount = polls;
+				return out;
+			}
+			function notify(out) {
+				if (typeof popts.onUpdate === 'function') {
+					try { popts.onUpdate(out); } catch (eNotify) {}
+				}
+			}
+			function step() {
+				if (isCancelled()) return Promise.resolve(finish({pollCancelled: true}));
+				if (polls >= b.maxPolls || (polls > 0 && Date.now() >= b.deadline)) return Promise.resolve(finish({pollTimedOut: true}));
+				polls += 1;
+				var qp;
+				try { qp = Promise.resolve(queryFn(rid)); } catch (eQuery) { qp = Promise.resolve({ok: false, kind: 'fault', code: 'TRANSPORT_UNAVAILABLE'}); }
+				return qp.then(function(q) {
+					lastQ = q;
+					var st = q && q.receipt ? q.receipt.state : null;
+					var done = false;
+					if (st === 'loaded') done = true;
+					else if (st === 'saved_only' || st === 'old_running' || st === 'failed' || st === 'protected') done = true;
+					else if (st === 'unknown' && !isTransientPollFault(q)) done = true;
+					if (!done && isCancelled()) return finish({pollCancelled: true});
+					notify(buildPollOutput(lastQ, rid, op, expectedState, confirmState, null));
+					if (done) {
+						var out = finish(null);
+						recordHistory({type: 'poll_done', op: op, ok: out.ok, state: st, pollCount: polls});
+						return out;
+					}
+					if (polls >= b.maxPolls || Date.now() >= b.deadline) return finish({pollTimedOut: true});
+					var waitMs = Math.min(b.intervalMs, Math.max(0, b.deadline - Date.now()));
+					return pollSleep(b, waitMs).then(step);
+				});
+			}
+			return step();
+		}
+
 		function runTransaction(op, topts) {
 			topts = topts || {};
-			return preview(op, topts).then(function(pv) {
+			var effectiveOp = op === 'save' ? 'save' : 'apply';
+			var pvPromise;
+			if (topts.reusePreview === true) {
+				var ridMatches = !topts.requestId || requestId === topts.requestId;
+				if (plan && plan.op === effectiveOp && ridMatches && isPlanCurrent()) {
+					pvPromise = Promise.resolve({ok: true, plan: deepClone(plan), requestId: requestId, op: effectiveOp, confirmView: buildConfirmViewModel(effectiveOp), writes: 0, reusedPreview: true});
+				} else {
+					var staleCv = buildConfirmViewModel(effectiveOp);
+					pvPromise = Promise.resolve({
+						ok: false, code: 'REPLAN', retry: 'preview', writes: 0, draftKept: true, loadedVerified: false,
+						loadedRevision: state.loadedRevision, phase: effectivePhase(), confirmView: staleCv, view: staleCv,
+						fault: {code: 'REPLAN', path: 'plan', retry: 'preview', writes: 0},
+						message: '草稿、勾选项或基线已在预览后变化，请重新预览后再确认'
+					});
+				}
+			} else {
+				pvPromise = preview(effectiveOp, topts);
+			}
+			return pvPromise.then(function(pv) {
 				if (!pv || !pv.ok) return pv;
 				var taskRid = pv.requestId;
-				return confirm({confirmed: true, requestId: taskRid, autoQuery: topts.autoQuery}).then(function(cf) {
+				var deadline = Date.now() + ((typeof topts.maxDurationMs === 'number' && topts.maxDurationMs > 0) ? topts.maxDurationMs
+					: ((typeof topts.timeoutMs === 'number' && topts.timeoutMs > 0) ? topts.timeoutMs : 30000));
+				return confirm({confirmed: true, requestId: taskRid, autoQuery: false}).then(function(cf) {
 					var rid = taskRid || requestId;
 					if (cf && cf.kind === 'fault') {
 						var cfCode = nstr(cf.code || '');
@@ -2261,26 +2457,18 @@
 							return cf;
 						}
 					}
-					if (rid && (cf && (cf.receipt || cf.kind === 'fault' || cf.state))) {
-						return queryOriginal({requestId: rid}).then(function(q) {
-							var finalReceipt = q && q.receipt ? q.receipt : (cf && cf.receipt ? cf.receipt : null);
-							var expectedState = op === 'save' ? 'saved_only' : 'loaded';
-							var out;
-							if (q && q.receipt) out = q;
-							else out = makeUnknownResult(rid, (q && q.code) || 'QUERY_READBACK_UNAVAILABLE', cf && cf.receipt ? cf.receipt : null, taskBindings[rid], 'change.query');
-							var stateOk = Boolean(out.receipt && out.receipt.state === expectedState) &&
-								(expectedState !== 'loaded' || (out.loadedVerified === true && out.view && out.view.loadedVerified === true));
-							out.ok = stateOk;
-							out.expectedState = expectedState;
-							out.confirmState = cf && (cf.state || (cf.receipt && cf.receipt.state)) || null;
-							out.queryState = q && q.state ? q.state : null;
-							out.confirmView = buildConfirmViewModel(op);
-							lastResult = out;
-							recordHistory({type: 'transaction_done', op: op, ok: out.ok, state: finalReceipt ? finalReceipt.state : null, savedRevision: out.savedRevision, loadedRevision: out.loadedRevision});
-							return out;
-						});
-					}
-					return cf;
+					if (!rid || (cf && cf.channelAvailable === false && !cf.receipt)) return cf;
+					if (!cf || (!cf.receipt && cf.kind !== 'fault' && !cf.state)) return cf;
+					var pollOpts = Object.assign({}, topts, {
+						op: effectiveOp,
+						expectedState: effectiveOp === 'save' ? 'saved_only' : 'loaded',
+						confirmState: cf && (cf.state || (cf.receipt && cf.receipt.state)) || null,
+						deadlineMs: deadline
+					});
+					return pollOriginal(rid, pollOpts).then(function(out) {
+						recordHistory({type: 'transaction_done', op: effectiveOp, ok: out.ok, state: out.receipt ? out.receipt.state : null, savedRevision: out.savedRevision, loadedRevision: out.loadedRevision});
+						return out;
+					});
 				});
 			});
 		}
@@ -2419,10 +2607,13 @@
 				}).sort(function(a, b) { return a.seq - b.seq; });
 			},
 			getDiffModel: function() { return getDiffModel(state); },
+			getUserStatusView: function() { return getSessionUserStatusView(); },
 			getBottomBarModel: function() {
 				var dm = getDiffModel(state);
 				var hasSavedNotLoaded = savedDnsValue() !== loadedDnsValue();
-				var writeReady = (dm.writeItems.length > 0 || hasSavedNotLoaded) && phase !== 'unknown';
+				var uv = getSessionUserStatusView();
+				var applySavedVisible = Boolean(uv && uv.state === 'saved_only' && uv.primaryAction && uv.primaryAction.id === 'apply_saved');
+				var writeReady = (dm.writeItems.length > 0 || applySavedVisible) && phase !== 'unknown';
 				var ch = probeChannel();
 				var itemSummaries = dm.items.map(function(r) {
 					return {id: r.id, field: r.field, label: r.label, valueLabel: r.valueLabel, openWriteScope: r.openWriteScope, selected: r.selected};
@@ -2441,13 +2632,14 @@
 					phase: effectivePhase(), activePage: state.activePage, activePageLabel: pageLabel(state.activePage),
 					buttons: {
 						viewPlan: {visible: true, enabled: true, label: '查看方案'},
-						previewApply: {visible: true, enabled: writeReady, label: '预览并应用'},
+						previewApply: {visible: true, enabled: writeReady, label: '保存并生效'},
 						discard: {visible: true, enabled: dm.count > 0, requiresConfirm: true, label: '放弃草稿'},
-						saveDns: {visible: true, enabled: dm.writeItems.length > 0 && phase !== 'unknown', label: '仅保存 DNS'},
-						applySaved: {visible: hasSavedNotLoaded, enabled: hasSavedNotLoaded && phase !== 'unknown', label: '应用已保存 DNS'}
+						saveDns: {visible: true, enabled: dm.writeItems.length > 0 && phase !== 'unknown', label: '仅保存（不应用到运行）'},
+						applySaved: {visible: applySavedVisible, enabled: applySavedVisible && phase !== 'unknown', label: '应用已保存版本'}
 					},
 					items: itemSummaries,
-					singleItemRevertSupported: true
+					singleItemRevertSupported: true,
+					userView: uv
 				};
 			},
 			beginEditor: beginEditor,
@@ -2667,6 +2859,7 @@
 			confirm: confirm,
 			queryOriginal: queryOriginal,
 			query: queryOriginal,
+			pollOriginal: pollOriginal,
 			runTransaction: runTransaction,
 			gateRoleConfirmation: gateRoleConfirmation,
 			createRecoveryComparisonDraft: function(recoveryKv, copts) {

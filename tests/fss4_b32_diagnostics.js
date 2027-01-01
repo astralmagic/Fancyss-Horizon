@@ -109,3 +109,44 @@ assert.deepEqual(M.aggregate([{...row,epoch},{...row,epoch:{...epoch,runEpoch:42
     {...row,tag:'old'}],epoch),{targets:1,upload:0,download:5});
 assert.equal(M.aggregate([row,{...row,up:3}]).upload,null);
 console.log('PASS #91 loaded evidence and sample isolation');
+
+// #310 PR4 · DIG / log / executor failure taxonomy and read-only recovery entries.
+for (const [code,label] of [['query_failed','查询失败'],['execution_failed','执行失败'],['receipt_unavailable','回执不可用'],['unverifiable_response','响应不可验证']]) {
+    for (const area of ['dig','logs','diag']) {
+        const f=M.channelFailure(code,area);
+        assert.equal(f.label,label);
+        assert.equal(f.code,code);
+        assert.equal(f.writes,0);
+        assert.equal(f.allowLoadDns,false);
+        assert.ok(f.retryLabel && f.repairRoute && f.repairLabel);
+        assert.doesNotMatch(f.repairLabel,/加载|应用\s*DNS/);
+    }
+}
+const df=[
+    [{supported:false},'receipt_unavailable'],
+    [{supported:true,rejected:true},'execution_failed'],
+    [{supported:true,rawReceived:false},'receipt_unavailable'],
+    [{supported:true,rawReceived:true,validSample:false},'unverifiable_response'],
+    [{supported:true,rawReceived:true,validSample:true,expired:true},'unverifiable_response'],
+    [{supported:true,rawReceived:true,validSample:true,stale:true},'unverifiable_response'],
+    [{supported:true,rawReceived:true,validSample:true,result:'timeout'},'query_failed'],
+    [{supported:true,rawReceived:true,validSample:true,result:'refused'},'query_failed'],
+    [{supported:true,rawReceived:true,validSample:true,result:'failed'},'query_failed']
+];
+for(const [input,code] of df) assert.equal(M.digFailure(input).code,code,JSON.stringify(input));
+assert.equal(M.digFailure({supported:true,rawReceived:true,validSample:true,result:'ok'}),null);
+assert.equal(M.digFailure({supported:true,rawReceived:true,validSample:true,result:'nxdomain'}),null);
+assert.match(M.digFailure(df[4][0]).reason,/采样已过期/);
+const lf=[
+    [{noFetch:true},'receipt_unavailable'],
+    [{threw:true},'query_failed'],
+    [{rejected:true},'execution_failed'],
+    [{httpBad:true,status:403},'receipt_unavailable'],
+    [{contentFailed:true},'unverifiable_response']
+];
+for(const [input,code] of lf) assert.equal(M.logFailure(input).code,code,JSON.stringify(input));
+assert.equal(M.logFailure({}).code,'receipt_unavailable');
+assert.equal(M.logFailure({}).label,'回执不可用');
+assert.equal(M.logFailure().code,'receipt_unavailable');
+assert.doesNotMatch(M.logFailure({httpBad:true,status:403}).reason,/SECRET/);
+console.log('PASS #310 PR4 failure taxonomy');

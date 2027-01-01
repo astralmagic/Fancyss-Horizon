@@ -8693,6 +8693,8 @@ function fss4_draft_reset_session(opts) {
 	ui.modalVisible = false;
 	ui.modalMode = "view";
 	ui.lastActionMessage = "";
+	ui.txnRuns = {};
+	ui.runningTxnKey = null;
 	ui.initialControls = null;
 	return fss4_draft_get_session(Object.assign({}, opts || {}, {recreate: true}));
 }
@@ -8720,12 +8722,12 @@ function fss4_draft_focus_control(controlId) {
 function fss4_draft_render_bar_html() {
 	var s = fss4_draft_get_session();
 	var b = s.getBottomBarModel();
+	var uv = b.userView || {state: "", message: b.label, primaryAction: {id: "view_plan", label: "查看方案"}};
 	var dis = function(on) { return on ? "" : " disabled=\"disabled\""; };
-	var html = '<div class="fss4-draft-bar-inner" data-draft-count="' + b.count + '" data-readonly="' + (b.readOnly ? "1" : "0") + '" data-unknown-locked="' + (b.unknownLocked ? "1" : "0") + '" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">';
-	html += '<div style="flex:1;min-width:220px;"><b>' + fss4_html_escape_safe(b.label) + '</b> <span style="margin-left:8px;">' + fss4_html_escape_safe(b.versionsText) + '</span>';
+	var html = '<div class="fss4-draft-bar-inner" data-draft-count="' + b.count + '" data-readonly="' + (b.readOnly ? "1" : "0") + '" data-unknown-locked="' + (b.unknownLocked ? "1" : "0") + '" data-user-state="' + fss4_html_escape_safe(uv.state) + '" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">';
+	html += '<div style="flex:1;min-width:220px;"><b>' + fss4_html_escape_safe(uv.message) + '</b>';
 	html += ' <span style="margin-left:8px;color:#cbd5e1;">页面：' + fss4_html_escape_safe(b.activePageLabel) + '</span>';
 	html += '<div class="fss4-draft-ro-status" style="color:#cbd5e1;font-size:11px;">' + fss4_html_escape_safe(b.readOnlyStatusText) + '</div>';
-	if (b.readOnlyNote && !b.readOnly) html += '<div style="color:#fcd34d;font-size:11px;">' + fss4_html_escape_safe(b.readOnlyNote) + '</div>';
 	if (b.channelNotice) html += '<div class="fss4-draft-channel-notice" data-code="TRANSPORT_UNAVAILABLE" style="color:#fca5a5;font-size:11px;">' + fss4_html_escape_safe(b.channelNotice) + '</div>';
 	if (b.items.length) {
 		html += '<div style="margin-top:4px;color:#e2e8f0;">';
@@ -8737,10 +8739,31 @@ function fss4_draft_render_bar_html() {
 	}
 	html += '</div><div style="white-space:nowrap;">';
 	html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_view_plan();return false;">查看方案</button> ';
-	html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_open_apply_preview({op:\'apply\'});return false;"' + dis(b.buttons.previewApply.enabled) + '>预览并应用</button> ';
-	html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_open_apply_preview({op:\'save\'});return false;"' + dis(b.buttons.saveDns.enabled) + '>预览仅保存 DNS</button> ';
+	if (uv.primaryAction.id === "save_and_apply") {
+		html += '<button type="button" class="btn btn-sm btn-primary" onclick="fss4_draft_open_apply_preview({op:\'apply\'});return false;"' + dis(b.buttons.previewApply.enabled) + '>保存并生效</button> ';
+	} else if (uv.primaryAction.id === "apply_saved") {
+		html += '<button type="button" class="btn btn-sm btn-primary" onclick="fss4_draft_open_apply_preview({op:\'apply\',keys:[]});return false;"' + dis(b.buttons.applySaved.enabled) + '>应用已保存版本</button> ';
+	} else if (uv.primaryAction.id === "query_original") {
+		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_query_original();return false;">查询原任务</button> ';
+	} else if (uv.primaryAction.id === "view_progress") {
+		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_view_progress();return false;">' + fss4_html_escape_safe(uv.primaryAction.label || "查看进度") + '</button> ';
+	} else if (uv.primaryAction.id === "repreview") {
+		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_repreview_current();return false;">' + fss4_html_escape_safe(uv.primaryAction.label || "重新预览") + '</button> ';
+	} else if (uv.primaryAction.id === "view_result") {
+		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_view_result();return false;">' + fss4_html_escape_safe(uv.primaryAction.label || "查看结果") + '</button> ';
+	} else if (uv.primaryAction.id === "reconcile") {
+		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_manual_reconcile();return false;">' + fss4_html_escape_safe(uv.primaryAction.label || "人工对账") + '</button> ';
+	} else if (uv.primaryAction.id === "view_protection") {
+		html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_view_plan();return false;">查看保护与恢复入口</button> ';
+	}
+	html += '<details class="fss4-draft-more-actions" style="display:inline-block;vertical-align:middle;"><summary style="display:inline-block;cursor:pointer;">更多操作</summary><div style="margin-top:4px;"><button type="button" class="btn btn-sm" onclick="fss4_draft_open_apply_preview({op:\'save\'});return false;"' + dis(b.buttons.saveDns.enabled) + '>仅保存（不应用到运行）</button></div></details> ';
 	html += '<button type="button" class="btn btn-sm" onclick="fss4_draft_discard_all();return false;"' + dis(b.buttons.discard.enabled) + '>放弃草稿</button>';
-	html += '</div></div>';
+	html += '</div>';
+	html += '<details class="fss4-draft-tech-details" style="flex-basis:100%;color:#cbd5e1;font-size:11px;"><summary>技术详情</summary>';
+	html += '<div>' + fss4_html_escape_safe(b.label) + '</div>';
+	html += '<div>' + fss4_html_escape_safe(b.versionsText) + ' · phase=' + fss4_html_escape_safe(b.phase) + '</div>';
+	if (b.readOnlyNote) html += '<div>' + fss4_html_escape_safe(b.readOnlyNote) + '</div>';
+	html += '</details></div>';
 	return html;
 }
 function fss4_draft_paint_bar() {
@@ -8797,18 +8820,23 @@ function fss4_draft_render_modal_html() {
 	var s = fss4_draft_get_session();
 	var ui = fss4_draft_ui_store();
 	var cv = s.getConfirmViewModel(null);
+	var uv = cv.userView || (s.getUserStatusView ? s.getUserStatusView() : null) || {
+		state: "", title: "变更方案", message: "请核对变更内容", draftKept: true,
+		primaryAction: {id: "view_plan", label: "查看方案"}
+	};
+	var b = s.getBottomBarModel();
 	var html = '<div class="fss4-draft-modal-box" style="text-align:left;">';
 	html += '<div style="font-size:15px;font-weight:bold;margin-bottom:8px;">统一变更确认窗（跨页草稿与 DNS 定向提交）</div>';
-	html += '<div style="margin-bottom:6px;">' + fss4_html_escape_safe(cv.versionsText) + ' · 阶段：<b>' + fss4_html_escape_safe(s.getPhase()) + '</b> · 传输：' + fss4_html_escape_safe(cv.transport) + (cv.requestId ? ' · 任务号：' + fss4_html_escape_safe(cv.requestId) : '') + '</div>';
+	html += '<div class="fss4-draft-userview-summary" data-user-state="' + fss4_html_escape_safe(uv.state) + '" style="margin-bottom:6px;"><b>' + fss4_html_escape_safe(uv.title || uv.message) + '</b> · ' + fss4_html_escape_safe(uv.message) + '</div>';
 	if (cv.expectedActionLabel) {
-		html += '<div style="margin-bottom:6px;">总体预计动作：<b>' + fss4_html_escape_safe(cv.expectedActionLabel) + '</b>' + (cv.requiresFullRestartConfirm ? ' <span style="color:#b91c1c;">[包含完整重启项，需单独确认]</span>' : '') + '</div>';
+		html += '<div style="margin-bottom:6px;">预计动作：<b>' + fss4_html_escape_safe(cv.expectedActionLabel) + '</b>' + (cv.requiresFullRestartConfirm || (uv.riskConfirmation && uv.riskConfirmation.required) ? ' <span style="color:#b91c1c;">（当前代理连接会短暂中断）</span>' : '') + '</div>';
 	}
-	if (ui.lastActionMessage) {
-		html += '<div style="padding:6px 8px;margin:6px 0;background:#fef3c7;color:#92400e;">' + fss4_html_escape_safe(ui.lastActionMessage) + '</div>';
+	if (uv.riskConfirmation && uv.riskConfirmation.required && uv.riskConfirmation.impact) {
+		html += '<div style="color:#b91c1c;margin-bottom:6px;">' + fss4_html_escape_safe(uv.riskConfirmation.impact) + '</div>';
 	}
 	var chp = s.probeChannel ? s.probeChannel() : {ok: false, message: "TRANSPORT_UNAVAILABLE"};
 	if (!chp.ok) {
-		html += '<div class="fss4-draft-channel-notice" data-code="TRANSPORT_UNAVAILABLE" style="padding:6px 8px;margin:6px 0;background:#fee2e2;color:#991b1b;">' + fss4_html_escape_safe(chp.message) + '</div>';
+		html += '<div class="fss4-draft-channel-notice" data-code="TRANSPORT_UNAVAILABLE" style="padding:6px 8px;margin:6px 0;background:#fee2e2;color:#991b1b;">通道暂不可用，本次未写入任何配置。</div>';
 	}
 	if (cv.conflictDiffs && cv.conflictDiffs.length) {
 		html += '<div style="font-weight:bold;margin-top:8px;color:#b91c1c;">版本/内容冲突逐项差异（草稿已保留）</div>';
@@ -8820,12 +8848,12 @@ function fss4_draft_render_modal_html() {
 		html += '</table>';
 	}
 	if (cv.planId) {
-		html += '<div style="font-weight:bold;margin-top:8px;">统一计划写集（scope: dns.plan，planId ' + fss4_html_escape_safe(cv.planId) + '）</div>';
+		html += '<div style="font-weight:bold;margin-top:8px;">本次变更内容</div>';
 		var pc = cv.planChanges || [];
-		if (!pc.length) html += '<div>changes 为空（应用已保存版本，不重写业务键、不虚增保存版）</div>';
-		else html += '<div>ss_basic_dns_plan: ' + fss4_html_escape_safe(pc[0].before) + ' → ' + fss4_html_escape_safe(pc[0].after) + '</div>';
-		html += '<div>预计动作：' + fss4_html_escape_safe(cv.effectLabels.join("、") || "无 reload（仅保存）") + '</div>';
-		html += '<div>保持不变：' + fss4_html_escape_safe(cv.untouched.join("、")) + '</div>';
+		if (!pc.length) html += '<div>应用已保存的配置版本，不重复修改配置值。</div>';
+		else html += '<div>DNS 方案：' + fss4_html_escape_safe(pc[0].before) + ' → ' + fss4_html_escape_safe(pc[0].after) + '</div>';
+		html += '<div>预计动作：' + fss4_html_escape_safe(cv.effectLabels.join("、") || "不应用到运行") + '</div>';
+		html += '<div>' + fss4_html_escape_safe(cv.untouchedText || "其他配置保持不变") + '</div>';
 	}
 	if (cv.comparisonDraft) {
 		html += '<div style="font-weight:bold;margin-top:8px;">恢复点比较草稿（新草稿，未写入，共 ' + cv.comparisonDraft.count + ' 项）</div>';
@@ -8833,44 +8861,113 @@ function fss4_draft_render_modal_html() {
 	}
 	var diff = s.getDiffModel();
 	var allRows = cv.allRows && cv.allRows.length ? cv.allRows : diff.items;
-	html += '<div style="font-weight:bold;margin-top:8px;">跨页会话草稿（共 ' + diff.count + ' 项；未开放或未选中的草稿不进入写集）</div>';
+	html += '<div style="font-weight:bold;margin-top:8px;">本次会话变更项（共 ' + diff.count + ' 项；未选中的项保持原样）</div>';
 	html += fss4_draft_render_rows_html(allRows, true);
 
 	if (cv.receiptView) {
 		var rv = cv.receiptView;
+		var ruv = rv.userView || null;
 		html += '<div style="margin-top:10px;padding:8px;border:1px solid #cbd5e1;background:#f8fafc;" class="fss4-draft-receipt-box" data-state="' + fss4_html_escape_safe(rv.state) + '" data-loaded-verified="' + (rv.loadedVerified ? "1" : "0") + '">';
-		html += '<div><b>回执：' + fss4_html_escape_safe(rv.title) + '</b> · 状态标识 ' + fss4_html_escape_safe(rv.state) + '</div>';
-		html += '<div>' + fss4_html_escape_safe(rv.versionsText || ('保存版 ' + s.getVersions().savedRevision + ' / 已加载版 ' + s.getVersions().loadedRevision)) + '</div>';
-		if (rv.actualActionLabel || cv.actualActionLabel) html += '<div>实际动作：' + fss4_html_escape_safe(rv.actualActionLabel || cv.actualActionLabel) + '</div>';
-		if (rv.degradationReason || cv.degradationReason) html += '<div>降级/原因：' + fss4_html_escape_safe(rv.degradationReason || cv.degradationReason) + '</div>';
-		if (rv.timestamp || cv.timestamp) html += '<div>时间：' + fss4_html_escape_safe(rv.timestamp || cv.timestamp) + '</div>';
-		html += '<div>已加载验证：' + (rv.loadedVerified ? '是（已回读运行版与组件证据）' : '否（accepted/日志结束/未验证阶段均不算已加载）') + '</div>';
-		if (rv.protection) html += '<div>保护状态：' + fss4_html_escape_safe(rv.protection.label) + '（guardState=' + fss4_html_escape_safe(rv.guardState) + '）</div>';
-		if (rv.compensation) html += '<div>回退/补偿：' + fss4_html_escape_safe(rv.compensation.label) + '（rollback=' + fss4_html_escape_safe(rv.rollback) + '）</div>';
-		if (rv.componentList && rv.componentList.length) {
+		html += '<div><b>' + fss4_html_escape_safe(ruv ? ruv.title : "变更结果") + '</b> · ' + fss4_html_escape_safe(ruv ? ruv.message : (rv.loadedVerified ? "已生效，运行配置已回读" : "结果待确认")) + '</div>';
+		html += '</div>';
+	}
+	var dis = function(on) { return on ? "" : " disabled=\"disabled\""; };
+	var hasPlan = Boolean(cv.planId);
+	var unknownLocked = s.getPhase() == "unknown";
+	var isPreviewCard = Boolean(!unknownLocked && hasPlan && s.getPhase() == "preview_ready");
+	var runActive = Boolean(ui.runningTxnKey);
+	var renderedActs = {save_only: true, discard: true};
+	var pushAction = function(id, label, cls, onclickExpr, extraAttrs) {
+		if (renderedActs[id]) return;
+		renderedActs[id] = true;
+		html += '<button type="button" class="' + cls + '" onclick="' + onclickExpr + ';return false;"' + (extraAttrs || "") + '>' + fss4_html_escape_safe(label) + '</button> ';
+	};
+	html += '<div style="margin-top:10px;text-align:right;">';
+	html += '<details class="fss4-draft-secondary-menu" style="display:inline-block;text-align:left;margin-right:6px;"><summary style="cursor:pointer;">次操作</summary><div style="margin-top:4px;"><button type="button" class="btn" onclick="fss4_draft_open_apply_preview({op:\'save\'});return false;"' + dis(!unknownLocked && b.buttons.saveDns.enabled) + '>仅保存（不应用到运行）</button></div></details>';
+	html += '<button type="button" class="btn btn-primary" onclick="fss4_draft_confirm_current();return false;"' + dis(isPreviewCard) + '>确认并生效</button> ';
+	if (isPreviewCard) renderedActs.save_and_apply = true;
+	var pa = uv.primaryAction || {id: "", label: ""};
+	var paId = pa.id || "";
+	switch (paId) {
+	case "save_and_apply":
+		pushAction("save_and_apply", pa.label || "保存并生效", "btn btn-primary", "fss4_draft_open_apply_preview({op:'apply'})", dis(!unknownLocked && b.buttons.previewApply.enabled));
+		break;
+	case "apply_saved":
+		pushAction("apply_saved", pa.label || "应用已保存版本", "btn", "fss4_draft_open_apply_preview({op:'apply',keys:[]})", dis(!unknownLocked && b.buttons.applySaved.enabled));
+		break;
+	case "query_original":
+		pushAction("query_original", pa.label || "查询原任务", "btn", "fss4_draft_query_original()");
+		break;
+	case "view_progress":
+		pushAction("view_progress", pa.label || "查看进度", "btn btn-primary", "fss4_draft_view_progress()");
+		break;
+	case "repreview":
+		pushAction("repreview", pa.label || "重新预览", "btn btn-primary", "fss4_draft_repreview_current()");
+		break;
+	case "view_result":
+		pushAction("view_result", pa.label || "查看结果", "btn btn-primary", "fss4_draft_view_result()");
+		break;
+	case "view_plan":
+		pushAction("view_plan", pa.label || "查看方案", isPreviewCard ? "btn" : "btn btn-primary", "fss4_draft_view_plan()");
+		break;
+	case "view_protection":
+		pushAction("view_protection", pa.label || "查看保护与恢复入口", "btn btn-primary", "fss4_draft_view_plan()");
+		break;
+	default:
+		break;
+	}
+	if (uv.state === "executing" && !runActive) {
+		pushAction("repreview", "重新预览", "btn", "fss4_draft_repreview_current()");
+	}
+	var secList = Array.isArray(uv.secondaryActions) ? uv.secondaryActions : [];
+	for (var si = 0; si < secList.length; si++) {
+		var sa = secList[si] || {};
+		if (sa.id === "view_plan") pushAction("view_plan", sa.label || "查看方案", "btn", "fss4_draft_view_plan()");
+		else if (sa.id === "view_result") pushAction("view_result", sa.label || "查看结果", "btn", "fss4_draft_view_result()");
+		else if (sa.id === "view_diff") pushAction("view_diff", sa.label || "查看差异", "btn", "fss4_draft_view_plan()");
+		else if (sa.id === "reconcile") pushAction("reconcile", sa.label || "人工对账", "btn", "fss4_draft_manual_reconcile()");
+		else if (sa.id === "repreview") pushAction("repreview", sa.label || "重新预览", "btn", "fss4_draft_repreview_current()");
+		else if (sa.id === "repair") pushAction("repair", sa.label || "修复", "btn", "fss4_draft_view_plan()");
+	}
+	html += '<button type="button" class="btn" onclick="fss4_draft_discard_all();return false;"' + dis(diff.count > 0) + '>放弃草稿</button> ';
+	html += '<button type="button" class="btn" onclick="fss4_draft_close_modal();return false;">关闭</button>';
+	html += '</div>';
+
+	html += '<details class="fss4-draft-tech-details" style="margin-top:8px;font-size:12px;color:#475569;"><summary>技术详情</summary>';
+	if (ui.lastActionMessage) html += '<div>' + fss4_html_escape_safe(ui.lastActionMessage) + '</div>';
+	html += '<div>' + fss4_html_escape_safe(cv.versionsText || ("保存版 " + s.getVersions().savedRevision + " / 已加载版 " + s.getVersions().loadedRevision)) + '</div>';
+	html += '<div>阶段：' + fss4_html_escape_safe(s.getPhase()) + ' · 传输：' + fss4_html_escape_safe(cv.transport) + (cv.requestId ? ' · requestId：' + fss4_html_escape_safe(cv.requestId) : '') + '</div>';
+	var ep = s.getEpoch ? s.getEpoch() : {};
+	html += '<div>epoch：bootId=' + fss4_html_escape_safe(ep.bootId || (cv.receiptView && cv.receiptView.bootId) || '') + ' wanEpoch=' + fss4_html_escape_safe(String(ep.wanEpoch !== undefined ? ep.wanEpoch : "")) + ' runEpoch=' + fss4_html_escape_safe(String(ep.runEpoch !== undefined ? ep.runEpoch : "")) + '</div>';
+	if (cv.planId) {
+		html += '<div>统一计划写集（scope: dns.plan，planId ' + fss4_html_escape_safe(cv.planId) + '） · untouched=' + fss4_html_escape_safe(cv.untouched.join("、")) + '</div>';
+	}
+	if (cv.receiptView) {
+		var trv = cv.receiptView;
+		html += '<div>回执：' + fss4_html_escape_safe(trv.title) + ' · 状态标识 ' + fss4_html_escape_safe(trv.state) + ' · 任务号：' + fss4_html_escape_safe(trv.requestId || "") + '</div>';
+		if (trv.versionsText) html += '<div>' + fss4_html_escape_safe(trv.versionsText) + '</div>';
+		if (trv.actualActionLabel || cv.actualActionLabel) html += '<div>实际动作：' + fss4_html_escape_safe(trv.actualActionLabel || cv.actualActionLabel) + '</div>';
+		if (trv.degradationReason || cv.degradationReason) html += '<div>降级/原因：' + fss4_html_escape_safe(trv.degradationReason || cv.degradationReason) + '</div>';
+		if (trv.timestamp || cv.timestamp) html += '<div>时间：' + fss4_html_escape_safe(trv.timestamp || cv.timestamp) + '</div>';
+		html += '<div>已加载验证：' + (trv.loadedVerified ? '是（已回读运行版与组件证据）' : '否（accepted/日志结束/未验证阶段均不算已加载）') + '</div>';
+		if (trv.protection) html += '<div>保护状态：' + fss4_html_escape_safe(trv.protection.label) + '（guardState=' + fss4_html_escape_safe(trv.guardState) + '）</div>';
+		if (trv.compensation) html += '<div>回退/补偿：' + fss4_html_escape_safe(trv.compensation.label) + '（rollback=' + fss4_html_escape_safe(trv.rollback) + '）</div>';
+		if (trv.componentList && trv.componentList.length) {
 			var cl = [];
-			for (var j = 0; j < rv.componentList.length; j++) cl.push(rv.componentList[j].name + '=' + rv.componentList[j].status);
+			for (var j = 0; j < trv.componentList.length; j++) cl.push(trv.componentList[j].name + '=' + trv.componentList[j].status);
 			html += '<div>组件回读：' + fss4_html_escape_safe(cl.join("、")) + '</div>';
 		}
 		if (cv.runtimeEvidence && cv.runtimeEvidence.allVerified) {
 			var evSrcLabel = (cv.runtimeEvidence.diskEvidence && cv.runtimeEvidence.diskEvidence.source === "real_dns_executor") ? "真实 DNS 执行器回读证据" : "DNS 模拟执行器回读证据";
 			html += '<div>' + evSrcLabel + '：UDP verified / TCP verified / 实际查询 verified</div>';
 		}
-		if (rv.failure) html += '<div style="color:#b91c1c;">失败/降级原因：' + fss4_html_escape_safe(rv.failure.code) + '（' + fss4_html_escape_safe(rv.failure.path) + '）</div>';
-		html += '<div>下一步：' + fss4_html_escape_safe(rv.nextAction) + ' · 草稿保留：' + (rv.draftKept ? '是' : '否') + '</div>';
-		html += '</div>';
+		if (trv.failure) html += '<div style="color:#b91c1c;">失败/降级原因：' + fss4_html_escape_safe(trv.failure.code) + '（' + fss4_html_escape_safe(trv.failure.path) + '）</div>';
+		html += '<div>下一步：' + fss4_html_escape_safe(trv.nextAction) + ' · 草稿保留：' + (trv.draftKept ? '是' : '否') + '</div>';
 	}
-	var dis = function(on) { return on ? "" : " disabled=\"disabled\""; };
-	var hasPlan = Boolean(cv.planId);
-	var unknownLocked = s.getPhase() == "unknown";
-	html += '<div style="margin-top:10px;text-align:right;">';
-	html += '<button type="button" class="btn" onclick="fss4_draft_open_apply_preview({op:\'save\'});return false;"' + dis(!unknownLocked && diff.writeItems.length > 0) + '>预览仅保存 DNS</button> ';
-	html += '<button type="button" class="btn btn-primary" onclick="fss4_draft_confirm_current();return false;"' + dis(!unknownLocked && hasPlan && s.getPhase() == "preview_ready") + '>确认应用预览计划</button> ';
-	html += '<button type="button" class="btn" onclick="fss4_draft_open_apply_preview({op:\'apply\',keys:[]});return false;"' + dis(!unknownLocked && s.getSavedKv().ss_basic_dns_plan !== (s.getLoadedKv().ss_basic_dns_plan || "1")) + '>预览应用已保存 DNS</button> ';
-	html += '<button type="button" class="btn" onclick="fss4_draft_query_original();return false;">按原任务号查单</button> ';
-	html += '<button type="button" class="btn" onclick="fss4_draft_discard_all();return false;"' + dis(diff.count > 0) + '>放弃草稿</button> ';
-	html += '<button type="button" class="btn" onclick="fss4_draft_close_modal();return false;">关闭</button>';
-	html += '</div></div>';
+	if (cv.fault && cv.fault.code) {
+		html += '<div>原始错误：code=' + fss4_html_escape_safe(cv.fault.code) + ' path=' + fss4_html_escape_safe(cv.fault.path) + ' retry=' + fss4_html_escape_safe(cv.fault.retry) + '</div>';
+	}
+	html += '</details></div>';
 	return html;
 }
 function fss4_draft_paint_modal() {
@@ -8892,6 +8989,99 @@ function fss4_draft_view_plan() {
 	fss4_draft_paint_modal();
 	fss4_draft_paint_bar();
 	return {ok: true, writes: 0, businessWrites: 0, model: s.getDiffModel(), confirmView: s.getConfirmViewModel(null)};
+}
+function fss4_draft_view_progress() {
+	var s = fss4_draft_get_session();
+	var ui = fss4_draft_ui_store();
+	ui.modalVisible = true;
+	ui.modalMode = "progress";
+	fss4_draft_paint_modal();
+	fss4_draft_paint_bar();
+	return {ok: true, writes: 0, businessWrites: 0, phase: s.getPhase(), userView: s.getUserStatusView ? s.getUserStatusView() : null, model: s.getConfirmViewModel(null)};
+}
+function fss4_draft_view_result() {
+	var s = fss4_draft_get_session();
+	var ui = fss4_draft_ui_store();
+	ui.modalVisible = true;
+	ui.modalMode = "receipt";
+	fss4_draft_paint_modal();
+	fss4_draft_paint_bar();
+	return {ok: true, writes: 0, businessWrites: 0, receipt: s.getLastReceipt ? s.getLastReceipt() : null, userView: s.getUserStatusView ? s.getUserStatusView() : null};
+}
+function fss4_draft_repreview_current(opts) {
+	opts = opts || {};
+	var s = fss4_draft_get_session();
+	var cv = s.getConfirmViewModel(null);
+	var o = Object.assign({}, opts);
+	if (!o.op) o.op = (cv && cv.planOp) || (cv && cv.op === "save" ? "save" : "apply");
+	if (cv && cv.pureApplyOfSaved && o.keys === undefined) o.keys = [];
+	delete o.requestId;
+	return fss4_draft_open_apply_preview(o);
+}
+function fss4_draft_make_rec_id() {
+	var hex = "";
+	try {
+		var r = fss4_draft_root();
+		if (r.crypto && typeof r.crypto.getRandomValues == "function") {
+			var buf = new Uint32Array(3);
+			r.crypto.getRandomValues(buf);
+			for (var i = 0; i < 3; i++) hex += ("00000000" + buf[i].toString(16)).slice(-8);
+		}
+	} catch (e) {}
+	if (!hex) hex = Date.now().toString(16) + Math.floor(Math.random() * 0xffffffffff).toString(16);
+	return "REC_" + hex;
+}
+function fss4_draft_manual_reconcile(opts) {
+	opts = opts || {};
+	var ui = fss4_draft_ui_store();
+	if (ui.reconcileInFlight) return ui.reconcileInFlight;
+	var s = fss4_draft_get_session();
+	var origRid = (s.getRequestId && s.getRequestId()) || null;
+	ui.modalVisible = true;
+	ui.modalMode = "receipt";
+	ui.lastActionMessage = "正在按原任务号只读核对任务状态…";
+	fss4_draft_paint_modal();
+	fss4_draft_paint_bar();
+	var qP;
+	try { qP = origRid && typeof s.queryOriginal === "function" ? Promise.resolve(s.queryOriginal({requestId: origRid})) : Promise.resolve({ok: false}); }
+	catch (eQ) { qP = Promise.resolve({ok: false}); }
+	ui.reconcileInFlight = qP.then(function(q) {
+		if (s.getPhase && s.getPhase() !== "unknown") {
+			return {ok: true, reconciled: false, phase: s.getPhase(), query: q, message: "原任务查询已给出明确状态。"};
+		}
+		var rt = ui.realDnsTransport;
+		if (!rt || typeof rt.reconcileGuard !== "function") {
+			return {ok: false, code: "UNKNOWN_RECONCILE_REQUIRED", reconciled: false, phase: s.getPhase ? s.getPhase() : "unknown",
+				requestId: origRid, draftKept: true, message: "原任务结果仍未知，已保留原任务号与锁定状态；可继续只读查询核对。"};
+		}
+		var recId = fss4_draft_make_rec_id();
+		return Promise.resolve(rt.reconcileGuard({requestId: recId})).then(function(rr) {
+			var coversOrigTask = Boolean(origRid && Array.isArray(rr && rr.clearedTasks) && rr.clearedTasks.indexOf(origRid) !== -1);
+			if (!rr || rr.ok !== true || rr.reconciled !== true || rr.guardState !== "unchanged" || rr.requestId !== recId || !coversOrigTask) {
+				return {ok: false, code: (rr && rr.code) || "RECONCILE_INCOMPLETE", reconciled: false, phase: s.getPhase ? s.getPhase() : "unknown",
+					requestId: origRid, draftKept: true, message: "change.reconcile 未完整成功，原任务与锁定状态保持不变。"};
+			}
+			s.reconcile({confirmed: true});
+			return {ok: true, reconciled: true, phase: s.getPhase(), requestId: origRid, reconcileReceipt: rr};
+		}, function() {
+			return {ok: false, code: "TRANSPORT_UNAVAILABLE", reconciled: false, phase: s.getPhase ? s.getPhase() : "unknown", requestId: origRid, draftKept: true};
+		});
+	}, function() {
+		return {ok: false, code: "TRANSPORT_UNAVAILABLE", reconciled: false, phase: s.getPhase ? s.getPhase() : "unknown", requestId: origRid, draftKept: true};
+	}).then(function(out) {
+		ui.reconcileInFlight = null;
+		ui.modalVisible = true;
+		ui.lastActionMessage = out.message || (out.ok ? "对账完成。" : "对账未完成，原任务与锁定状态保留。");
+		fss4_draft_paint_modal();
+		fss4_draft_paint_bar();
+		return out;
+	}, function(err) {
+		ui.reconcileInFlight = null;
+		fss4_draft_paint_modal();
+		fss4_draft_paint_bar();
+		throw err;
+	});
+	return ui.reconcileInFlight;
 }
 function fss4_draft_close_modal() {
 	var ui = fss4_draft_ui_store();
@@ -8930,6 +9120,7 @@ function fss4_draft_discard_all(opts) {
 	var s = fss4_draft_get_session();
 	var r = s.discardAll({confirmed: confirmed});
 	if (r.ok) {
+		fss4_draft_ui_store().txnRuns = {};
 		for (var i = 0; i < r.resets.length; i++) fss4_draft_set_control_value(r.resets[i].controlId || r.resets[i].field, r.resets[i].value);
 		fss4_draft_ui_store().lastActionMessage = "已放弃全部会话草稿。";
 	} else {
@@ -9106,6 +9297,7 @@ function fss4_draft_open_apply_preview(opts) {
 	ui.modalVisible = true;
 	ui.modalMode = "preview";
 	ui.lastActionMessage = "";
+	ui.txnRuns = {};
 	return s.preview(opts.op || "apply", opts).then(function(r) {
 		if (!r.ok) ui.lastActionMessage = r.message || ("预览未生成可写计划：" + (r.code || ""));
 		fss4_draft_paint_modal();
@@ -9115,6 +9307,7 @@ function fss4_draft_open_apply_preview(opts) {
 }
 function fss4_draft_save_dns_only(opts) {
 	var ui = fss4_draft_ui_store();
+	ui.txnRuns = {};
 	ui.modalVisible = true;
 	ui.modalMode = "receipt";
 	ui.lastActionMessage = "正在执行统一 change.preview → change.confirm → change.query（仅保存 DNS）…";
@@ -9129,6 +9322,7 @@ function fss4_draft_save_dns_only(opts) {
 }
 function fss4_draft_apply_saved_dns(opts) {
 	var ui = fss4_draft_ui_store();
+	ui.txnRuns = {};
 	ui.modalVisible = true;
 	ui.modalMode = "receipt";
 	ui.lastActionMessage = "正在应用已保存 DNS（纯加载计划，不重写业务键）…";
@@ -9146,26 +9340,58 @@ function fss4_draft_confirm_current(opts) {
 	opts = opts || {};
 	var ui = fss4_draft_ui_store();
 	var s = fss4_draft_get_session();
-	var cOpts = Object.assign({}, opts, {confirmed: true});
-	return s.confirm(cOpts).then(function(cf) {
-		if (cf.kind === "fault" && ["CONFLICT", "SCOPE_DENIED", "EXPIRED", "REPLAN", "PLAN_USED", "ID_REUSED", "BUSY", "INPUT_CHANGED", "UNKNOWN_RECONCILE_REQUIRED"].indexOf(cf.code) !== -1) return cf;
-		if (!s.getRequestId()) return cf;
-		return s.queryOriginal({requestId: s.getRequestId()}).then(function(q) {
-			// Never fall back to cf's loaded state when post-confirm readback fails/times out (#82 AC 5/8).
-			if (q && q.receipt) {
-				if (cf.receipt && cf.receipt.state === "loaded" && q.receipt.state !== "loaded") q.ok = false;
-				return q;
-			}
-			return {
-				ok: false, kind: "fault", code: (q && q.code) || "READBACK_TIMEOUT",
-				state: "unknown", loadedVerified: false, loadedRevision: null,
-				requestId: s.getRequestId(), draftKept: true,
-				receipt: {requestId: s.getRequestId(), state: "unknown", savedRevision: s.getVersions().savedRevision, loadedRevision: null, nextAction: "reconcile", failure: {code: (q && q.code) || "READBACK_TIMEOUT", path: "query"}}
-			};
-		});
-	}).then(function(r) {
+	var planBefore = s.getPlan ? s.getPlan() : null;
+	var op = (planBefore && planBefore.op === "save") ? "save" : "apply";
+	var rid = opts.requestId || (s.getRequestId ? s.getRequestId() : null);
+	if (!ui.txnRuns) ui.txnRuns = {};
+	var key = rid || (planBefore && planBefore.planId) || "current";
+	var entry = ui.txnRuns[key];
+	if (!entry) {
+		var rec = {settled: false, promise: null};
+		ui.txnRuns[key] = rec;
+		ui.runningTxnKey = key;
 		ui.modalVisible = true;
-		ui.lastActionMessage = r.ok ? "确认与查单回读完成。" : "确认未达预期状态，草稿已保留，请查看回执或查原任务。";
+		ui.modalMode = "receipt";
+		ui.lastActionMessage = "正在确认并自动核对原任务…";
+		fss4_draft_paint_modal();
+		fss4_draft_paint_bar();
+		var tOpts = {
+			reusePreview: true,
+			pollIntervalMs: opts.pollIntervalMs !== undefined ? opts.pollIntervalMs : 150,
+			onUpdate: function(out) {
+				if (out && out.receipt && /^(accepted|saved|loading)$/.test(out.receipt.state)) {
+					ui.modalVisible = true;
+					fss4_draft_paint_modal();
+					fss4_draft_paint_bar();
+				}
+			}
+		};
+		if (rid) tOpts.requestId = rid;
+		if (opts.maxPolls !== undefined) tOpts.maxPolls = opts.maxPolls;
+		if (opts.maxDurationMs !== undefined) tOpts.maxDurationMs = opts.maxDurationMs;
+		if (opts.timeoutMs !== undefined) tOpts.timeoutMs = opts.timeoutMs;
+		if (opts.keys !== undefined) tOpts.keys = opts.keys;
+		rec.promise = Promise.resolve(s.runTransaction(op, tOpts)).then(function(r) {
+			rec.settled = true;
+			if (ui.runningTxnKey === key) ui.runningTxnKey = null;
+			var trustedOk = Boolean(r && r.ok === true && r.pollTimedOut !== true && r.pollCancelled !== true &&
+				r.kind !== "fault" && !r.fault && r.receipt &&
+				((r.receipt.state === "loaded" && r.loadedVerified === true) || r.receipt.state === "saved_only"));
+			if (!trustedOk) delete ui.txnRuns[key];
+			return r;
+		}, function(err) {
+			rec.settled = true;
+			if (ui.runningTxnKey === key) ui.runningTxnKey = null;
+			delete ui.txnRuns[key];
+			throw err;
+		});
+		entry = rec;
+	}
+	return entry.promise.then(function(r) {
+		ui.modalVisible = true;
+		ui.modalMode = "receipt";
+		var ruv = (r && r.view && r.view.userView) || (r && r.confirmView && r.confirmView.userView) || null;
+		ui.lastActionMessage = r && r.ok ? (ruv && ruv.message ? ruv.message : "确认与自动查单回读完成。") : (ruv && ruv.message ? ruv.message + "，草稿已保留。" : "确认未达预期状态，草稿已保留。");
 		fss4_draft_paint_modal();
 		fss4_draft_paint_bar();
 		return r;

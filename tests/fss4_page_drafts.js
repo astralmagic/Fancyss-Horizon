@@ -680,11 +680,37 @@ async function runAll() {
         ctx.fss4_draft_note_setting('ss_basic_dns_plan', '2');
         await ctx.fss4_draft_open_apply_preview({op: 'apply', requestId: 'U_TO_1'});
         const s = ctx.fss4_draft_get_session();
-        s.queryOriginal = async () => ({ok: false, kind: 'fault', code: 'READBACK_TIMEOUT'});
-        const res = await ctx.fss4_draft_confirm_current({requestId: 'U_TO_1'});
+        let directConfirmCalls = 0, directPollCalls = 0;
+        const runCalls = [];
+        s.confirm = async () => { directConfirmCalls++; throw new Error('ASP must delegate confirm to runTransaction'); };
+        s.pollOriginal = async () => { directPollCalls++; throw new Error('ASP must delegate polling to runTransaction'); };
+        const unknownReceipt = {
+            requestId: 'U_TO_1', state: 'unknown', savedRevision: 12, loadedRevision: null,
+            bootId: 'B1', wanEpoch: 4, runEpoch: 7, components: {dns: 'unknown'},
+            guardState: 'unknown', rollback: 'unavailable', nextAction: 'reconcile',
+            failure: {code: 'READBACK_TIMEOUT', path: 'readback'},
+        };
+        s.runTransaction = async (op, ropts) => {
+            runCalls.push({op, ropts});
+            return {ok: false, state: 'unknown', code: 'READBACK_TIMEOUT', loadedVerified: false, requestId: 'U_TO_1',
+                receipt: unknownReceipt, view: {userView: {state: 'unknown', title: '结果待确认', message: '暂时无法确认结果，配置已保留'}}};
+        };
+        const res = await ctx.fss4_draft_confirm_current({requestId: 'U_TO_1', pollIntervalMs: 1});
+        assert.equal(runCalls.length, 1, 'fss4_draft_confirm_current delegates once to session.runTransaction');
+        assert.equal(runCalls[0].op, 'apply');
+        assert.equal(runCalls[0].ropts.reusePreview, true, 'confirm reuses the reviewed server preview');
+        assert.equal(runCalls[0].ropts.requestId, 'U_TO_1', 'runTransaction receives original requestId');
+        assert.equal(typeof runCalls[0].ropts.onUpdate, 'function', 'runTransaction receives progress onUpdate callback');
+        assert.equal(directConfirmCalls, 0, 'ASP does not run its own confirm');
+        assert.equal(directPollCalls, 0, 'ASP does not run its own pollOriginal loop');
         assert.equal(res.ok, false, 'readback timeout must never report ok=true');
         assert.equal(res.loadedVerified, false, 'readback timeout must never report loadedVerified=true');
         assert.equal(res.receipt.state, 'unknown');
+        const modalHtml = hTo.fields.fss4_draft_modal.innerHTML;
+        assert.ok(modalHtml.includes('>确认并生效</button>') || !modalHtml.includes('确认应用预览计划'), 'confirm button label aligned to 确认并生效');
+        const saveDetails = modalHtml.match(/<details[^>]*class="[^"]*fss4-draft-secondary-menu[^"]*"[^>]*>[\s\S]*?<\/details>/);
+        assert.ok(saveDetails && saveDetails[0].includes('仅保存（不应用到运行）') && !/\sopen(\s|=|>)/.test(saveDetails[0].slice(0, saveDetails[0].indexOf('>') + 1)),
+            'ASP modal save-only lives inside a default-collapsed details menu');
     }
 
     {
@@ -707,10 +733,449 @@ async function runAll() {
         assert.equal(filledId, '2', 'select_default_node(1) calls fill_main_panel_node to restore mainPanelNodeId');
     }
 
+    // 7. Issue #310 PR3 final spec: userView action coverage, bounded recovery and txnRuns cache discipline.
+    const pr3RunOnclick = (ctx, b) => {
+        assert.ok(b && b.onclick, 'rendered button must expose onclick');
+        let expr = b.onclick.replace(/;\s*return false;?\s*$/, '');
+        expr = expr.replace(/;\s*return false;?\s*$/, '');
+        return Promise.resolve(vm.runInContext('(function(){ return (' + expr + '); })()', ctx));
+    };
+
+    // A. Permanent accepted runTransaction exhaustion -> executing userView with view_progress + repreview recovery.
+    {
+        const hAcc = makePageHarness(2, 'pr3_view_perm_accepted');
+        const ctx = hAcc.ctx;
+        const origSend = hAcc.ctx.FSS4_UNIFIED_SESSION_OPTS.send;
+        let simConfirmCount = 0, simQueryCount = 0;
+        const mkAcc = (rid) => {
+            const st = hAcc.readStore();
+            return {requestId: rid, state: 'accepted', savedRevision: st.savedRevision, loadedRevision: st.loadedRevision,
+                bootId: st.epoch.bootId || 'B1', wanEpoch: st.epoch.wanEpoch || 4, runEpoch: st.epoch.runEpoch || 7,
+                components: {dns: 'pending'}, guardState: 'unchanged', rollback: 'not_required', nextAction: 'query', failure: null};
+        };
+        const customSend = (raw, meta) => {
+            const m = JSON.parse(raw);
+            if (m.method === 'change.preview') return origSend(raw, meta);
+            if (m.method === 'change.confirm') {
+                simConfirmCount++;
+                return JSON.stringify({v: 1, method: 'change.confirm', kind: 'response', data: mkAcc(m.data.requestId)});
+            }
+            if (m.method === 'change.query') {
+                simQueryCount++;
+                return JSON.stringify({v: 1, method: 'change.query', kind: 'response', data: mkAcc(m.data.requestId)});
+            }
+            throw new Error('unexpected method ' + m.method);
+        };
+        ctx.fss4_draft_reset_session({send: customSend});
+        ctx.fss4_draft_note_setting('ss_basic_dns_plan', '2', {page: '#dns'});
+        const pvA = await ctx.fss4_draft_open_apply_preview({op: 'apply', requestId: 'U_PAGE_PERM_ACC'});
+        assert.equal(pvA.ok, true, JSON.stringify(pvA));
+        const [rA1, rA2] = await Promise.all([
+            ctx.fss4_draft_confirm_current({requestId: 'U_PAGE_PERM_ACC', pollIntervalMs: 2, maxPolls: 4, maxDurationMs: 3000}),
+            ctx.fss4_draft_confirm_current({requestId: 'U_PAGE_PERM_ACC', pollIntervalMs: 2, maxPolls: 4, maxDurationMs: 3000}),
+        ]);
+        assert.equal(simConfirmCount, 1, 'concurrent double click dispatched change.confirm once');
+        assert.equal(simQueryCount, 4, 'in-flight double click shared one bounded poll loop');
+        assert.equal(rA1.ok, false);
+        assert.equal(rA1.pollTimedOut, true);
+        assert.equal(rA1.receipt.state, 'accepted');
+        assert.equal(rA1.loadedVerified, false);
+        assert.equal(rA2.receipt.state, 'accepted');
+        const sAcc = ctx.fss4_draft_get_session();
+        assert.equal(sAcc.getPhase(), 'querying');
+        assert.equal(sAcc.getUserStatusView().state, 'executing');
+        assert.equal(sAcc.getUserStatusView().primaryAction.id, 'view_progress');
+
+        const modalHtmlA = hAcc.fields.fss4_draft_modal.innerHTML;
+        const btnsA = pr1ListHtmlButtons(modalHtmlA);
+        const vpBtns = btnsA.filter(b => !b.disabled && b.text === '查看进度');
+        const rpBtns = btnsA.filter(b => !b.disabled && b.text === '重新预览');
+        assert.equal(vpBtns.length, 1, 'budget-exhausted executing modal must offer one 查看进度 button');
+        assert.ok(rpBtns.length >= 1, 'budget-exhausted executing modal must offer 重新预览 recovery button');
+        const cfBtnsA = btnsA.filter(b => b.text === '确认并生效');
+        assert.ok(cfBtnsA.length && cfBtnsA.every(b => b.disabled), 'stale confirm button stays disabled outside preview_ready');
+        assert.equal(btnsA.filter(b => !b.disabled && /查单|查询原任务/.test(b.text)).length, 0, 'executing view exposes no manual query button');
+        assert.ok(!modalHtmlA.includes('已生效，运行配置已回读'), 'accepted never fakes loaded');
+        const barHtmlA = ctx.fss4_draft_render_bar_html();
+        assert.ok(pr1ListHtmlButtons(barHtmlA).some(b => !b.disabled && b.text === '查看进度'), 'bottom bar maps view_progress action too');
+
+        const vpRes = await pr3RunOnclick(ctx, vpBtns[0]);
+        assert.ok(vpRes && vpRes.ok === true, 'view_progress button executes ASP view_progress public function');
+        assert.equal(simConfirmCount, 1, 'viewing progress never re-sends confirm');
+        assert.equal(simQueryCount, 4, 'viewing progress is read-only over local view (0 extra queries)');
+
+        const rpRes = await pr3RunOnclick(ctx, rpBtns[0]);
+        assert.ok(rpRes && typeof rpRes === 'object');
+        assert.equal(simConfirmCount, 1, 'repreview after budget exhaustion never auto re-confirms');
+        assert.equal(sAcc.getPhase(), 'preview_ready', 're-preview opens a fresh preview card from querying state');
+        const afterRpBtns = pr1ListHtmlButtons(hAcc.fields.fss4_draft_modal.innerHTML).filter(b => !b.disabled && b.text === '确认并生效');
+        assert.equal(afterRpBtns.length, 1, 'fresh preview card restores one enabled 确认并生效 button');
+    }
+
+    // B. ui.txnRuns cache: in-flight dedup + trusted success idempotency ONLY; failures/timedOut/cancelled evicted without confirm replay.
+    {
+        const hCache = makePageHarness(2, 'pr3_txnruns_cache_rules');
+        const ctxC = hCache.ctx;
+        const sC = ctxC.fss4_draft_get_session();
+        let runCalls = 0, directConfirmCalls = 0;
+        sC.confirm = async () => { directConfirmCalls++; throw new Error('ASP must never call session.confirm directly'); };
+        const queue = [];
+        sC.runTransaction = (op, ro) => { runCalls++; const item = queue.shift(); return item(); };
+        let releaseInFlight;
+        const inflightP = new Promise(resolve => { releaseInFlight = resolve; });
+        const loadedRes = {
+            ok: true, loadedVerified: true, expectedState: 'loaded', requestId: 'U_CACHE_INFLIGHT',
+            receipt: {requestId: 'U_CACHE_INFLIGHT', state: 'loaded', savedRevision: 13, loadedRevision: 13},
+            view: {userView: {state: 'success', title: '已生效', message: '已生效，运行配置已回读'}},
+        };
+        queue.push(() => inflightP);
+        const pA = ctxC.fss4_draft_confirm_current({requestId: 'U_CACHE_INFLIGHT'});
+        const pB = ctxC.fss4_draft_confirm_current({requestId: 'U_CACHE_INFLIGHT'});
+        assert.equal(runCalls, 1, 'in-flight double click deduplicated to one runTransaction call');
+        releaseInFlight(loadedRes);
+        const [okA, okB] = await Promise.all([pA, pB]);
+        assert.equal(okA.receipt.state, 'loaded');
+        assert.equal(okB.receipt.state, 'loaded');
+        await ctxC.fss4_draft_confirm_current({requestId: 'U_CACHE_INFLIGHT'});
+        assert.equal(runCalls, 1, 'trusted loaded terminal cached for same-requestId idempotency');
+
+        const failureCases = [
+            ['U_CACHE_REPLAN', () => ({ok: false, code: 'REPLAN', draftKept: true})],
+            ['U_CACHE_CONFLICT', () => ({ok: false, code: 'CONFLICT', kind: 'fault', fault: {code: 'CONFLICT', path: 'baseRevision', retry: 'preview', writes: 0}, draftKept: true})],
+            ['U_CACHE_NOPLAN', () => ({ok: false, code: 'NO_PLAN', draftKept: true})],
+            ['U_CACHE_PTIMEOUT', () => ({ok: false, pollTimedOut: true, loadedVerified: false, requestId: 'U_CACHE_PTIMEOUT', receipt: {requestId: 'U_CACHE_PTIMEOUT', state: 'accepted'}})],
+            ['U_CACHE_PCANCEL', () => ({ok: false, pollCancelled: true, loadedVerified: false, requestId: 'U_CACHE_PCANCEL', receipt: {requestId: 'U_CACHE_PCANCEL', state: 'accepted'}})],
+            ['U_CACHE_FAILED', () => ({ok: false, loadedVerified: false, state: 'failed', requestId: 'U_CACHE_FAILED', receipt: {requestId: 'U_CACHE_FAILED', state: 'failed'}})],
+            ['U_CACHE_FAULT', () => ({ok: false, kind: 'fault', code: 'BUSY', fault: {code: 'BUSY'}})],
+        ];
+        for (const [k, maker] of failureCases) {
+            queue.push(maker, maker);
+            const n0 = runCalls;
+            await ctxC.fss4_draft_confirm_current({requestId: k});
+            await ctxC.fss4_draft_confirm_current({requestId: k});
+            assert.equal(runCalls - n0, 2, `non-success result for ${k} must be evicted from txnRuns cache`);
+        }
+        assert.equal(directConfirmCalls, 0, 'cache eviction never re-dispatches session.confirm');
+    }
+
+    // C. Success view_result/view_plan and unknown query_original + reconcile buttons via real ASP controls.
+    {
+        const hOk2 = makePageHarness(2, 'pr3_success_view_actions');
+        const ctx = hOk2.ctx;
+        ctx.fss4_draft_note_setting('ss_basic_dns_plan', '2');
+        await ctx.fss4_draft_open_apply_preview({op: 'apply'});
+        const done = await ctx.fss4_draft_confirm_current();
+        assert.equal(done.receipt.state, 'loaded');
+        const sOk = ctx.fss4_draft_get_session();
+        const htmlOk = hOk2.fields.fss4_draft_modal.innerHTML;
+        const btnsOk = pr1ListHtmlButtons(htmlOk);
+        const viewResBtn = btnsOk.find(b => !b.disabled && b.text === '查看结果' && b.onclick.includes('fss4_draft_view_result'));
+        const viewPlanBtn = btnsOk.find(b => !b.disabled && b.text === '查看方案' && b.onclick.includes('fss4_draft_view_plan'));
+        assert.ok(viewResBtn, 'success userView primary view_result renders 查看结果 button');
+        assert.ok(viewPlanBtn, 'success userView view_plan secondary renders 查看方案 button');
+        assert.equal(btnsOk.filter(b => !b.disabled && /查单|查询原任务/.test(b.text)).length, 0, 'normal success has 0 manual query buttons');
+        const qStatsBefore = sOk.getStats().requests['change.query'];
+        const cfStatsBefore = sOk.getStats().requests['change.confirm'];
+        const vrOut = await pr3RunOnclick(ctx, viewResBtn);
+        assert.ok(vrOut && vrOut.ok === true);
+        const vpOut = await pr3RunOnclick(ctx, viewPlanBtn);
+        assert.ok(vpOut && vpOut.ok === true);
+        assert.equal(sOk.getStats().requests['change.query'], qStatsBefore, 'view_result/view_plan issue 0 extra change.query');
+        assert.equal(sOk.getStats().requests['change.confirm'], cfStatsBefore, 'view_result/view_plan issue 0 extra change.confirm');
+    }
+
+    {
+        const hUnk2 = makePageHarness(2, 'pr3_unknown_reconcile_button');
+        const ctxU = hUnk2.ctx;
+        hUnk2.bridgeState.fault = 'dns_runtime_lost';
+        ctxU.fss4_draft_note_setting('ss_basic_dns_plan', '2');
+        await ctxU.fss4_draft_open_apply_preview({op: 'apply'});
+        const rU = await ctxU.fss4_draft_confirm_current({pollIntervalMs: 1, maxPolls: 3});
+        assert.equal(rU.receipt.state, 'unknown');
+        const sU = ctxU.fss4_draft_get_session();
+        assert.equal(sU.getPhase(), 'unknown');
+        const origRidU = sU.getRequestId();
+        let localReconcileCalls = 0;
+        const origReconcileFn = sU.reconcile.bind(sU);
+        sU.reconcile = (o) => { localReconcileCalls++; return origReconcileFn(o); };
+        const btnsU = pr1ListHtmlButtons(hUnk2.fields.fss4_draft_modal.innerHTML);
+        const qOrigBtn = btnsU.find(b => !b.disabled && b.text === '查询原任务' && b.onclick.includes('fss4_draft_query_original'));
+        const recBtn = btnsU.find(b => !b.disabled && b.text === '人工对账' && b.onclick.includes('fss4_draft_manual_reconcile'));
+        assert.ok(qOrigBtn, 'unknown userView keeps 查询原任务 button');
+        assert.ok(recBtn, 'unknown userView must expose 人工对账 action button');
+        const recFailRes = await pr3RunOnclick(ctxU, recBtn);
+        assert.ok(recFailRes && recFailRes.ok === false, 'unresolved reconcile reports non-ok honestly');
+        assert.equal(sU.getPhase(), 'unknown', 'unresolved manual reconcile must NOT release unknown lock');
+        assert.equal(localReconcileCalls, 0, 's.reconcile local wipe never called on unresolved task');
+        assert.equal(sU.getRequestId(), origRidU, 'original requestId preserved');
+
+        ctxU.fss4_draft_ui_store().realDnsTransport = {
+            reconcileGuard: () => Promise.resolve({ok: false, code: 'TRANSPORT_UNAVAILABLE', reconciled: false, guardState: 'active'}),
+        };
+        const rrFail = await ctxU.fss4_draft_manual_reconcile();
+        assert.equal(rrFail.ok, false);
+        assert.equal(sU.getPhase(), 'unknown');
+        assert.equal(localReconcileCalls, 0);
+
+        const recNegatives = [
+            ['empty clearedTasks', (ro) => ({ok: true, requestId: ro.requestId, reconciled: true, guardState: 'unchanged', clearedTasks: [], writes: 0})],
+            ['missing clearedTasks', (ro) => ({ok: true, requestId: ro.requestId, reconciled: true, guardState: 'unchanged', writes: 0})],
+            ['clearedTasks without original', (ro) => ({ok: true, requestId: ro.requestId, reconciled: true, guardState: 'unchanged', clearedTasks: ['U_OTHER_TASK'], writes: 0})],
+            ['mismatched requestId', (ro) => ({ok: true, requestId: 'U_WRONG_REC_REQUEST', reconciled: true, guardState: 'unchanged', clearedTasks: [origRidU], writes: 0})],
+        ];
+        for (const [label, makeRr] of recNegatives) {
+            let seenRecArg = null;
+            ctxU.fss4_draft_ui_store().realDnsTransport = {
+                reconcileGuard: (ro) => { seenRecArg = ro.requestId; return Promise.resolve(makeRr(ro)); },
+            };
+            const rNeg = await ctxU.fss4_draft_manual_reconcile();
+            assert.ok(rNeg && rNeg.ok === false, `change.reconcile ${label} must fail`);
+            assert.ok(seenRecArg && seenRecArg.indexOf('REC_') === 0 && seenRecArg !== origRidU,
+                `${label} reconcile must use fresh REC request id, got ${seenRecArg}`);
+            assert.equal(sU.getPhase(), 'unknown', `${label} must preserve unknown lock`);
+            assert.equal(localReconcileCalls, 0, `${label} must NOT call s.reconcile local unlock`);
+            assert.equal(sU.getRequestId(), origRidU, `${label} must preserve original requestId`);
+            assert.equal(sU.getDraftCount(), 1, `${label} must preserve draft`);
+        }
+
+        let posRecRequestId = null;
+        ctxU.fss4_draft_ui_store().realDnsTransport = {
+            reconcileGuard: (ro) => {
+                posRecRequestId = ro.requestId;
+                return Promise.resolve({ok: true, requestId: ro.requestId, reconciled: true, guardState: 'unchanged', clearedTasks: [origRidU], writes: 0});
+            },
+        };
+        const rrOk = await ctxU.fss4_draft_manual_reconcile();
+        assert.ok(posRecRequestId && posRecRequestId.indexOf('REC_') === 0 && posRecRequestId !== origRidU, 'positive reconcile uses fresh REC id');
+        assert.equal(rrOk.ok, true, 'complete change.reconcile success resolves reconcile');
+        assert.equal(localReconcileCalls, 1, 'local session lock unlocked only after complete server reconcile success');
+        assert.notEqual(sU.getPhase(), 'unknown');
+    }
+
     console.log('fss4_page_drafts.js: all assertions passed' + (USE_BB ? ' (busybox bridge)' : '') + (USE_APPLETS ? ' (applets)' : ''));
 }
 
-runAll().catch(e => {
-    console.error(e && e.stack ? e.stack : e);
+// Issue #310 PR1 page-level ASP contract block. Existing runAll() above is untouched.
+// Env switches: FSS4_UX_FLOW_PR1_ONLY=1 runs only PR1 cases; FSS4_UX_FLOW_BASELINE_ONLY=1 runs only pre-existing checks.
+function pr1ListHtmlButtons(html) {
+    const out = [];
+    for (const m of String(html || '').matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {
+        const attrs = m[1];
+        const onclick = (/onclick\s*=\s*"([^"]*)"/.exec(attrs) || /onclick\s*=\s*'([^']*)'/.exec(attrs) || [])[1] || '';
+        const cls = (/class\s*=\s*"([^"]*)"/.exec(attrs) || [])[1] || '';
+        out.push({
+            tag: 'button', attrs, cls, onclick,
+            text: m[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(),
+            disabled: /\bdisabled\b/.test(attrs),
+        });
+    }
+    for (const m of String(html || '').matchAll(/<input\b[^>]*>/g)) {
+        const tag = m[0];
+        if (!/type\s*=\s*["']?button/i.test(tag)) continue;
+        const onclick = (/onclick\s*=\s*"([^"]*)"/.exec(tag) || [])[1] || '';
+        const cls = (/class\s*=\s*"([^"]*)"/.exec(tag) || [])[1] || '';
+        out.push({tag: 'input', attrs: tag, cls, onclick, text: (/value\s*=\s*"([^"]*)"/.exec(tag) || [])[1] || '', disabled: /\bdisabled\b/.test(tag)});
+    }
+    return out;
+}
+
+function pr1DetailsBlocks(html) {
+    return String(html || '').match(/<details\b[^>]*>[\s\S]*?<\/details>/g) || [];
+}
+
+function pr1MainVisibleText(html) {
+    return String(html || '')
+        .replace(/<details\b[^>]*>[\s\S]*?<\/details>/g, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+async function pr1RunRealAspNormalFlow(schema, caseName) {
+    const h = makePageHarness(schema, caseName);
+    const ctx = h.ctx;
+    ctx.fss4_draft_boot();
+    const s = ctx.fss4_draft_get_session();
+    let manualQueryEntries = 0;
+    const origManualQueryFn = ctx.fss4_draft_query_original;
+    if (typeof origManualQueryFn === 'function') {
+        ctx.fss4_draft_query_original = function(...args) { manualQueryEntries += 1; return origManualQueryFn.apply(this, args); };
+    }
+
+    const paints = [];
+    let lastPaint = null;
+    const origPaint = ctx.fss4_draft_paint_modal;
+    assert.equal(typeof origPaint, 'function', 'public ASP fss4_draft_paint_modal exists');
+    ctx.fss4_draft_paint_modal = function(...args) {
+        const r = origPaint.apply(this, args);
+        const html = h.fields.fss4_draft_modal.innerHTML;
+        if (html && html !== lastPaint) { lastPaint = html; paints.push(html); }
+        return r;
+    };
+
+    h.fields.ss_basic_dns_plan.value = '2';
+    h.dispatchControlChange('ss_basic_dns_plan');
+    assert.equal(s.getDraftCount(), 1, 'real control change creates one DNS draft');
+    const barHtmlEditing = h.fields.fss4_draft_bar.innerHTML;
+
+    const btn = h.makeRealSaveButton();
+    const pv = await btn.click();
+    assert.ok(pv && pv.ok === true, 'real 保存&应用 button opens unified preview plan: ' + JSON.stringify(pv && {code: pv.code, message: pv.message}));
+    const previewHtml = h.fields.fss4_draft_modal.innerHTML;
+    assert.ok(previewHtml, 'preview modal rendered');
+
+    const confirmBtns = pr1ListHtmlButtons(previewHtml).filter(b =>
+        !b.disabled && /确认应用预览计划|保存并生效|确认并生效|确认生效/.test(b.text) && b.onclick);
+    assert.equal(confirmBtns.length, 1, 'preview card must offer exactly one enabled confirm button');
+    const onclickExpr = confirmBtns[0].onclick.replace(/;\s*return false;?\s*$/, '').replace(/;\s*return false;?\s*$/, '');
+    const cfResult = await vm.runInContext('(function(){ return (' + onclickExpr + '); })()', ctx);
+    assert.ok(cfResult && cfResult.receipt, 'confirm flow returned a receipt: ' + JSON.stringify(cfResult && {code: cfResult.code}));
+    assert.equal(cfResult.receipt.state, 'loaded', JSON.stringify(cfResult.receipt));
+    assert.equal(cfResult.loadedVerified, true);
+    assert.equal(h.executor().runs, 1);
+    assertOnlyDnsKvDiff(h);
+    h.spiesClean();
+    assert.equal(h.stats().pushCount, 0);
+
+    const terminalHtml = h.fields.fss4_draft_modal.innerHTML;
+    const terminalBarHtml = h.fields.fss4_draft_bar.innerHTML;
+    return {schema, h, s, paints, previewHtml, terminalHtml, barHtmlEditing, terminalBarHtml, confirmBtns,
+        previewPlanId: pv.plan.planId, manualQueryEntries};
+}
+
+async function runPr1UxFlowContract() {
+    const H = require('./fixtures/fss4_ux_flow_pr1_helpers.js');
+    const fixture = H.loadFixture();
+    const C = fixture.copy, A = fixture.actions;
+    const artifacts = {};
+    const cases = [];
+
+    for (const schema of [1, 2]) {
+        const tag = `s${schema}`;
+        cases.push({
+            id: `pr1-${tag}-green-normal-flow-protocol-and-safety`,
+            fn: async () => {
+                artifacts[schema] = await pr1RunRealAspNormalFlow(schema, `pr1_normal_${schema}`);
+                const art = artifacts[schema];
+                assert.equal(art.manualQueryEntries, 0, 'normal flow required 0 manual query entries');
+                assert.equal(art.h.txnCalls.filter(c => c.method === 'change.confirm').length, 1, 'one change.confirm execution');
+                const confirmCardPaints = art.paints.filter(html =>
+                    pr1ListHtmlButtons(html).some(b => !b.disabled && /确认应用|保存并生效/.test(b.text)));
+                assert.ok(confirmCardPaints.length <= 1, `normal classic flow confirmation card count must be <= 1, got ${confirmCardPaints.length}`);
+                assert.equal(pr1ListHtmlButtons(art.previewHtml).filter(b => !b.disabled && b.cls.includes('btn-primary')).length, 1,
+                    'same scope single primary button on confirmation card');
+            },
+        });
+
+        cases.push({
+            id: `pr1-${tag}-terminal-zero-manual-query-buttons`,
+            fn: () => {
+                const art = artifacts[schema];
+                assert.ok(art, 'normal flow artifact missing (protocol safety case must run first)');
+                const buttons = pr1ListHtmlButtons(art.terminalHtml).concat(pr1ListHtmlButtons(art.terminalBarHtml));
+                const manualQueryBtns = buttons.filter(b => !b.disabled && /查单|查询原任务/.test(b.text + ' ' + b.onclick));
+                assert.equal(manualQueryBtns.length, 0,
+                    'normal terminal must expose 0 manual query buttons, found: ' + JSON.stringify(manualQueryBtns.map(b => b.text)));
+            },
+        });
+
+        cases.push({
+            id: `pr1-${tag}-preview-technical-fields-in-collapsed-details`,
+            fn: () => {
+                const art = artifacts[schema];
+                assert.ok(art, 'normal flow artifact missing');
+                const planId = art.previewPlanId;
+                assert.ok(planId, 'preview planId captured from preview result');
+                const mainText = pr1MainVisibleText(art.previewHtml);
+                assert.ok(!mainText.includes(planId), `preview main area must not show raw planId ${planId}: ${mainText.slice(0, 300)}`);
+                assert.ok(!mainText.includes('保存版') && !mainText.includes('已加载版') && !mainText.includes('requestId') && !mainText.includes('scope:'),
+                    'preview main area must not show version-pair/scope protocol labels');
+                const details = pr1DetailsBlocks(art.previewHtml);
+                assert.ok(details.length > 0 && details.some(d => d.includes(planId)),
+                    'technical details <details> block must exist and contain planId for expandable inspection');
+                for (const d of details) {
+                    const openTag = d.slice(0, d.indexOf('>') + 1);
+                    assert.ok(!/\sopen(\s|=|>)/.test(openTag), 'technical details <details> must be collapsed by default');
+                }
+            },
+        });
+
+        cases.push({
+            id: `pr1-${tag}-terminal-technical-fields-in-details-only`,
+            fn: () => {
+                const art = artifacts[schema];
+                assert.ok(art, 'normal flow artifact missing');
+                const r = art.s.getLastReceipt();
+                assert.ok(r && r.requestId, 'terminal receipt present');
+                const mainText = pr1MainVisibleText(art.terminalHtml);
+                for (const tok of ['保存版', '已加载版', r.requestId, 'guardState', 'rollback', 'nextAction']) {
+                    assert.ok(!mainText.includes(tok), `terminal main area must not show '${tok}': ${mainText.slice(0, 300)}`);
+                }
+                const details = pr1DetailsBlocks(art.terminalHtml);
+                assert.ok(details.some(d => d.includes(r.requestId) || d.includes('保存版')),
+                    'terminal technical details <details> must retain requestId/version readback');
+            },
+        });
+
+        cases.push({
+            id: `pr1-${tag}-session-userView-terminal-success-and-single-view`,
+            fn: () => {
+                const art = artifacts[schema];
+                assert.ok(art, 'normal flow artifact missing');
+                const s = art.s;
+                assert.equal(typeof s.getUserStatusView, 'function', 'public session.getUserStatusView() required');
+                const uv = s.getUserStatusView();
+                H.assertUserView(uv, {
+                    state: 'success', message: C.success, primaryAction: A.viewResult,
+                    forbidActionIds: fixture.actionIds.manualQuery, loadSavedCount: 0, manualQueryRequired: false, autoQuery: false,
+                }, fixture, {receipt: s.getLastReceipt()});
+                const barUv = s.getBottomBarModel().userView;
+                const cvUv = s.getConfirmViewModel(null).userView;
+                assert.ok(barUv && cvUv, 'bottomBar and confirmView must expose .userView');
+                for (const key of ['state', 'message', 'primaryAction']) {
+                    assert.deepEqual(barUv[key], uv[key], `bottomBar userView mismatch on ${key}`);
+                    assert.deepEqual(cvUv[key], uv[key], `confirmView userView mismatch on ${key}`);
+                }
+            },
+        });
+    }
+
+    // Editing bottom bar contract via real ASP session before submission (pure session, zero shell calls).
+    cases.push({
+        id: 'pr1-editing-bottombar-userView-and-save-only-label',
+        fn: () => {
+            const h = makePageHarness(2, 'pr1_editing_bar', {noChannel: true});
+            h.ctx.fss4_draft_boot();
+            h.ctx.fss4_draft_note_setting('ss_basic_dns_plan', '2', {page: '#home'});
+            const s = h.ctx.fss4_draft_get_session();
+            const bar = s.getBottomBarModel();
+            assert.ok(!bar.buttons.saveDns.visible || /不应用到运行/.test(bar.buttons.saveDns.label),
+                'bottom bar save-only must be secondary/hidden or labelled 不应用到运行');
+            assert.equal(typeof s.getUserStatusView, 'function', 'public session.getUserStatusView() required');
+            H.assertUserView(s.getUserStatusView(), {
+                state: 'editing', message: '1 项待生效，尚未改变流量', primaryAction: A.saveAndApply,
+                mustSecondaryActions: [A.discard, A.saveOnlySecondary], riskRequired: false, loadSavedCount: 0,
+            }, fixture);
+        },
+    });
+
+    return require('./fixtures/fss4_ux_flow_pr1_helpers.js').runNamedSuite('fss4_page_drafts.js', cases, c => c.fn());
+}
+
+const PR1_ONLY = process.env.FSS4_UX_FLOW_PR1_ONLY === '1';
+const BASELINE_ONLY = process.env.FSS4_UX_FLOW_BASELINE_ONLY === '1';
+
+(async () => {
+    if (!PR1_ONLY) {
+        await runAll();
+        console.log('BASELINE_OK tests/fss4_page_drafts.js all pre-existing assertions passed');
+    }
+    if (!BASELINE_ONLY) {
+        const summary = await runPr1UxFlowContract();
+        const totals = require('./fixtures/fss4_ux_flow_pr1_helpers.js').summarizeSuites([summary]);
+        if (totals.red > 0) process.exitCode = 1;
+    }
+})().catch(e => {
+    console.error('UNEXPECTED_SUITE_FAILURE', e && e.stack ? e.stack : e);
     process.exitCode = 1;
 });

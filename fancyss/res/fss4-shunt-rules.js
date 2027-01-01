@@ -985,6 +985,208 @@
 		};
 	}
 
+	function sampleDomainFromToken(token) {
+		if (typeof token !== 'string') return '';
+		var raw = lower(trim(token));
+		if (!raw || raw.indexOf('keyword:') === 0 || raw.indexOf('ip-cidr') === 0) return '';
+		var body = raw.replace(/^(domain|full):/, '').replace(/^\*\./, '');
+		var norm = normalizeDomainToken(body);
+		if (!norm || /\.fss4-symbolic\.invalid$/.test(norm)) return '';
+		var tld = norm.split('.').pop();
+		return /[a-z]/.test(tld) ? norm : '';
+	}
+
+	function normalizeExampleList(list, limit) {
+		var out = [], seen = Object.create(null), max = limit || 3;
+		if (!Array.isArray(list)) return out;
+		for (var i = 0; i < list.length && out.length < max; i++) {
+			var d = sampleDomainFromToken(list[i]);
+			if (d && !seen[d]) { seen[d] = true; out.push(d); }
+		}
+		return out;
+	}
+
+	function ruleSourceView(rule, ctx) {
+		ctx = isObj(ctx) ? ctx : {};
+		var r = isObj(rule) ? rule : {};
+		var presetId = trim(r.preset || '');
+		var manifestById = isObj(ctx.manifestById) ? ctx.manifestById : {};
+		var customById = isObj(ctx.customById) ? ctx.customById : {};
+		var referenceCount = null;
+		if (Array.isArray(ctx.rules)) {
+			if (presetId) {
+				referenceCount = 0;
+				for (var ri = 0; ri < ctx.rules.length; ri++) {
+					if (ctx.rules[ri] && String(ctx.rules[ri].preset || '') === presetId) referenceCount++;
+				}
+			} else {
+				referenceCount = 1;
+			}
+		}
+		var kind = '', kindLabel = '', label = '', description = '', domainCount = null, ipCount = null;
+		var referenceSource = '', referenceDetail = '', examples = [], valid = true;
+
+		if (presetId && own(customById, presetId)) {
+			var cp = normalizeCustomPreset(customById[presetId], 1);
+			kind = 'custom_preset'; kindLabel = '定制合集';
+			label = cp.label || presetId;
+			description = cp.description || '';
+			domainCount = cp.site_count; ipCount = cp.ip_count;
+			var cd = [];
+			for (var di = 0; di < cp.domainStats.canonicalEntries.length; di++) cd.push(cp.domainStats.canonicalEntries[di]);
+			examples = normalizeExampleList(cd);
+			referenceSource = '定制合集（用户自定义配置）';
+			referenceDetail = '引用定制合集「' + label + '」';
+			valid = cp.domainStats.valid && cp.ipStats.valid;
+		} else if (presetId && own(manifestById, presetId)) {
+			var mp = manifestById[presetId];
+			var mc = isObj(mp.manifestCounts) ? mp.manifestCounts : null;
+			kind = 'builtin'; kindLabel = '内置合集';
+			label = trim(mp.label || mp.name || presetId);
+			description = trim(mp.description || '');
+			var sc = mc ? mc.site : mp.site_count, ic = mc ? mc.ip : mp.ip_count;
+			domainCount = (typeof sc === 'number' && isFinite(sc)) ? sc : (Number(sc) || 0);
+			ipCount = (typeof ic === 'number' && isFinite(ic)) ? ic : (Number(ic) || 0);
+			examples = normalizeExampleList(mp.examples);
+			if (!examples.length && Array.isArray(mp._canonicalSite)) examples = normalizeExampleList(mp._canonicalSite);
+			referenceSource = '内置合集库（随包清单）';
+			referenceDetail = trim(mp.file || '') || 'shunt_manifest.json.js';
+		} else if (!presetId && typeof r.custom_b64 === 'string' && r.custom_b64) {
+			var text = base64DecodeUtf8(r.custom_b64), dp = parseDomainRulesText(text);
+			var ipLines = [];
+			text.split(/\n/).forEach(function (line) {
+				var clean = trim(line.replace(/#.*$/, ''));
+				if (clean && parseIpRulesText(clean).valid) ipLines.push(clean);
+			});
+			var ipCountParsed = ipLines.length ? parseIpRulesText(ipLines.join('\n')).uniqueCount : (Array.isArray(r.ips) ? r.ips.length : 0);
+			kind = 'inline_custom'; kindLabel = '内联规则';
+			label = trim(r.remark || '') || '原内联规则';
+			description = '';
+			domainCount = dp.uniqueCount; ipCount = ipCountParsed;
+			examples = normalizeExampleList(dp.canonicalEntries);
+			referenceSource = '本规则内联配置（无合集引用）';
+			referenceDetail = '规则内联域名与地址列表';
+			valid = dp.valid;
+		} else if (presetId) {
+			kind = 'missing'; kindLabel = '合集待修复';
+			label = trim(r.remark || '') || presetId;
+			description = '';
+			domainCount = null; ipCount = null;
+			referenceSource = '引用的合集未在清单或定制合集中找到';
+			referenceDetail = '原引用合集标识 ' + presetId;
+			valid = false;
+		} else {
+			kind = 'missing'; kindLabel = '合集待修复';
+			label = trim(r.remark || '') || '未命名规则';
+			referenceSource = '未绑定合集';
+			referenceDetail = '';
+			valid = false;
+		}
+
+		var dcText = domainCount === null ? '待核实' : domainCount + ' 条';
+		var ipText = ipCount === null ? '待核实' : ipCount + ' 条';
+		var countText = '域名 ' + dcText + ' · IP ' + ipText;
+		var examplesText = examples.length ? examples.join('、') : '无可用域名示例';
+		return {
+			presetId: presetId,
+			kind: kind,
+			kindLabel: kindLabel,
+			label: label,
+			description: description,
+			domainCount: domainCount,
+			ipCount: ipCount,
+			count: domainCount === null || ipCount === null ? null : domainCount + ipCount,
+			countText: countText,
+			shortCountText: '域名 ' + (domainCount === null ? '?' : domainCount) + ' · IP ' + (ipCount === null ? '?' : ipCount),
+			referenceSource: referenceSource,
+			referenceDetail: referenceDetail,
+			referenceCount: referenceCount,
+			examples: examples,
+			examplesText: examplesText,
+			hasExamples: examples.length > 0,
+			valid: valid,
+			matchSummary: kindLabel + '「' + label + '」· ' + countText
+		};
+	}
+
+	function isUintNumber(v) {
+		return typeof v === 'number' && isFinite(v) && v >= 0 && v <= 9007199254740991 && Math.floor(v) === v;
+	}
+
+	function ruleHitStatus(record, ctx) {
+		ctx = isObj(ctx) ? ctx : {};
+		function unobserved(reason) {
+			return {state: 'unobserved', status: 'unobserved', label: '未观测', count: null, lastHitAt: null, sampledAt: null,
+				reason: reason, text: '未观测 · ' + reason};
+		}
+		try {
+			if (ctx.capable === false) return unobserved('当前未接入同代命中观测能力');
+			if (!isObj(record)) return unobserved('暂无同代命中记录');
+			if (record.writes !== 0) return unobserved('命中记录未通过只读校验');
+			if (record.ruleId != null && ctx.ruleId != null && String(record.ruleId) !== String(ctx.ruleId)) {
+				return unobserved('记录对应其他规则');
+			}
+			var recEpoch = isObj(record.epoch) ? record.epoch : null;
+			var curEpoch = isObj(ctx.epoch) ? ctx.epoch : null;
+			if (!recEpoch || !curEpoch) return unobserved('命中记录缺少运行代次绑定');
+			var rb = recEpoch.bootId, cb = curEpoch.bootId;
+			if (typeof rb !== 'string' || !trim(rb) || typeof cb !== 'string' || !trim(cb)) {
+				return unobserved('命中记录或当前上下文缺少 bootId');
+			}
+			var numKeys = ['runEpoch', 'wanEpoch', 'loadedRevision'];
+			for (var n = 0; n < numKeys.length; n++) {
+				if (!isUintNumber(recEpoch[numKeys[n]]) || !isUintNumber(curEpoch[numKeys[n]])) {
+					return unobserved('命中记录或当前上下文缺少完整 ' + numKeys[n]);
+				}
+			}
+			if (rb !== cb || recEpoch.runEpoch !== curEpoch.runEpoch ||
+				recEpoch.wanEpoch !== curEpoch.wanEpoch || recEpoch.loadedRevision !== curEpoch.loadedRevision) {
+				return unobserved('命中记录不属于当前 boot/run/wan/加载代次');
+			}
+			if (!isUintNumber(record.sampledAt) || !record.sampledAt || !isUintNumber(record.count)) {
+				return unobserved('命中记录字段不完整');
+			}
+			var maxAge = isUintNumber(ctx.maxAgeMs) && ctx.maxAgeMs > 0 ? ctx.maxAgeMs : 60000;
+			var now = typeof ctx.now === 'number' && isFinite(ctx.now) ? ctx.now : Date.now();
+			var atMs = record.sampledAt < 1e11 ? record.sampledAt * 1000 : record.sampledAt;
+			var lastHitMs = (isUintNumber(record.lastHitAt) && record.lastHitAt) ? (record.lastHitAt < 1e11 ? record.lastHitAt * 1000 : record.lastHitAt) : null;
+			var age = now - atMs;
+			if (!(age >= -15000 && age < maxAge)) {
+				return {state: 'expired', status: 'expired', label: '已过期', count: null, lastHitAt: null, sampledAt: atMs,
+					reason: '命中记录已过期或采样时钟异常', text: '已过期 · 命中记录已过期或采样时钟异常'};
+			}
+			return {state: 'observed', status: 'observed', label: '命中 ' + record.count + ' 次', count: record.count,
+				lastHitAt: lastHitMs, sampledAt: atMs, reason: '同代命中记录', text: '命中 ' + record.count + ' 次 · 同代命中记录'};
+		} catch (_) {
+			return unobserved('命中记录读取或校验异常');
+		}
+	}
+
+	// Read-only partial domain material built solely from proven bundled examples.
+	// Never expands an unproven domain and never represents a full preset or live traffic.
+	function exampleAssetMaterials(entries) {
+		var siteAssets = {}, domainMap = {}, examplesByDomain = {}, presetIds = [], count = 0;
+		if (!Array.isArray(entries)) return {materials: {siteAssets: {}}, domainMap: {}, examplesByDomain: {}, presetIds: [], count: 0};
+		for (var i = 0; i < entries.length; i++) {
+			var it = entries[i];
+			if (!isObj(it)) continue;
+			var ex = normalizeExampleList(it.examples);
+			if (!ex.length) continue;
+			var sa = Array.isArray(it.site_assets) ? it.site_assets : (Array.isArray(it.site) ? it.site : []);
+			if (!sa.length || !trim(sa[0])) continue;
+			var key = trim(sa[0]), bucket = siteAssets[key] ? siteAssets[key].split('\n') : [], inBucket = Object.create(null);
+			for (var b = 0; b < bucket.length; b++) inBucket[bucket[b]] = true;
+			for (var j = 0; j < ex.length; j++) {
+				var line = 'domain:' + ex[j];
+				if (!inBucket[line]) { inBucket[line] = true; bucket.push(line); }
+				if (!own(domainMap, ex[j])) { domainMap[ex[j]] = true; examplesByDomain[ex[j]] = ex.slice(); count++; }
+			}
+			siteAssets[key] = bucket.join('\n');
+			presetIds.push(String(it.id || ''));
+		}
+		return {materials: {siteAssets: siteAssets}, domainMap: domainMap, examplesByDomain: examplesByDomain, presetIds: presetIds, count: count};
+	}
+
 	function normalizeBuiltInManifest(manifest, assetMaterials, assetMeta) {
 		var raw = Array.isArray(manifest) ? manifest : [];
 		var meta = isObj(assetMeta) ? assetMeta : {};
@@ -1026,6 +1228,7 @@
 					ip: ipCount,
 					total: totalCount
 				},
+				examples: normalizeExampleList(Array.isArray(it.examples) ? it.examples : canonical.site),
 				canonicalCounts: {
 					available: canonical.available,
 					site: canonical.siteCount,
@@ -4258,6 +4461,9 @@
 		normalizeRule: normalizeRule,
 		serializeRuleForDbus: serializeRuleForDbus,
 		normalizeBuiltInManifest: normalizeBuiltInManifest,
+		ruleSourceView: ruleSourceView,
+		ruleHitStatus: ruleHitStatus,
+		exampleAssetMaterials: exampleAssetMaterials,
 		searchBuiltInPresets: searchBuiltInPresets,
 		computeQuota: computeQuota,
 		extractRuleMaterialSet: extractRuleMaterialSet,

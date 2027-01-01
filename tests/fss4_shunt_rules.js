@@ -1085,6 +1085,108 @@ for (const value of ['', '0', '1']) {
 	assert.equal(view.writes, 0);
 }
 
+// #310 PR4 · rule source view & same-generation hit observation.
+{
+	const manifest = loadRealManifest();
+	const byId = {};
+	for (const p of manifest) byId[p.id] = p;
+	const cp = SR.serializeCustomPreset({id:'custom_tv', label:'电视', description:'自定义电视域名', domains:'domain:example.org\nkeyword:tvbrand\nfull:full.example.org', ips:'192.0.2.0/24'});
+	const norm = SR.normalizeBuiltInManifest(manifest, {}, {bundled:true});
+	const genFn = fs.readFileSync(path.join(ROOT, 'scripts/update_geodata_assets.sh'), 'utf8')
+		.match(/preset_examples\(\) \(\n[\s\S]*?\n\)\n/);
+	assert.ok(genFn, 'preset_examples function present in generator script');
+	for (const p of manifest) {
+		const res = spawnSync('sh', ['-c', genFn[0] + '\nSITE_DIR="$1"\npreset_examples "$2" "$3"', '_',
+			path.join(RULES_NG2_ROOT, 'site'), p.id, JSON.stringify(p.site_assets || [])],
+			{env: Object.assign({}, process.env, {PATH: (process.env.PATH || '') + ':' + (process.env.HOME || '') + '/fss4tools'})});
+		assert.equal(res.status, 0, 'preset_examples shell status for ' + p.id + ': ' + String(res.stderr));
+		assert.deepEqual(JSON.parse(res.stdout.toString()), Array.from(p.examples), 'generator/file examples match for ' + p.id);
+	}
+	const netRule = SR.normalizeRule({id:'net', preset:'netflix', target_node_id:'2'}, 1);
+	const netView = SR.ruleSourceView(netRule, {manifestById: norm.byId, customById:{}, rules:[netRule]});
+	assert.equal(netView.kind, 'builtin');
+	assert.equal(netView.label, byId.netflix.label);
+	assert.equal(netView.description, byId.netflix.description);
+	assert.equal(netView.domainCount, byId.netflix.site_count);
+	assert.equal(netView.ipCount, byId.netflix.ip_count);
+	assert.ok(netView.examples.length > 0 && netView.examples.length <= 3);
+	assert.match(netView.referenceSource, /内置/);
+	assert.equal(netView.referenceCount, 1);
+	for (const p of manifest) {
+		assert.ok(Array.isArray(p.examples) && p.examples.length >= 1 && p.examples.length <= 3, p.id);
+		assert.deepEqual(Array.from(norm.byId[p.id].examples), Array.from(p.examples), p.id);
+		const text = (p.site_assets || []).map(a => {
+			const f = path.join(RULES_NG2_ROOT, 'site', a + '.txt');
+			return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+		}).join('\n');
+		for (const ex of p.examples) {
+			assert.ok(ex.indexOf('.') > 0 && ex.indexOf(' ') === -1, ex);
+			assert.ok(text.split('\n').some(line => line === 'domain:' + ex || line === 'full:' + ex), p.id + ' example must come from content: ' + ex);
+		}
+	}
+	const customView = SR.ruleSourceView({id:'tv', preset:'custom_tv'}, {manifestById: norm.byId, customById:{custom_tv: SR.normalizeCustomPreset(cp)}});
+	assert.equal(customView.kind, 'custom_preset');
+	assert.equal(customView.domainCount, 3);
+	assert.equal(customView.ipCount, 1);
+	assert.deepEqual(customView.examples, ['example.org', 'full.example.org']);
+	assert.ok(customView.referenceSource.indexOf('定制') >= 0 && customView.description === '自定义电视域名');
+	const ipOnly = SR.ruleSourceView({id:'ip', preset:'custom_ip'}, {manifestById: norm.byId, customById:{custom_ip: SR.normalizeCustomPreset({id:'custom_ip', label:'纯IP', ips:'192.0.2.0/24'})}});
+	assert.deepEqual(ipOnly.examples, []);
+	assert.equal(ipOnly.ipCount, 1);
+	const inlineView = SR.ruleSourceView({id:'in', preset:'', custom_b64: SR.base64EncodeUtf8('full:login.example.net\nkeyword:secretword')}, {});
+	assert.ok(inlineView.examples.indexOf('login.example.net') >= 0);
+	assert.ok(inlineView.examples.every(d => d.indexOf('secretword') < 0));
+	const missing = SR.ruleSourceView({id:'x', preset:'missing_one'}, {manifestById: norm.byId});
+	assert.equal(missing.domainCount, null);
+
+	const nowMs = 1700000000000, nowSec = nowMs / 1000;
+	const epoch = {loadedRevision:12, runEpoch:3, bootId:'b1', wanEpoch:4};
+	let h = SR.ruleHitStatus(null, {capable:false, epoch, now:nowMs});
+	assert.equal(h.state, 'unobserved'); assert.doesNotMatch(h.text, /0\s*次/);
+	h = SR.ruleHitStatus(null, {capable:true, epoch, now:nowMs});
+	assert.equal(h.state, 'unobserved'); assert.doesNotMatch(h.text, /0\s*次/);
+	const rec = {ruleId:'net', count:7, sampledAt:nowSec - 2, lastHitAt:nowSec - 5, epoch, writes:0};
+	h = SR.ruleHitStatus(rec, {ruleId:'net', capable:true, epoch, now:nowMs, maxAgeMs:60000});
+	assert.equal(h.state, 'observed'); assert.equal(h.count, 7); assert.equal(h.lastHitAt, (nowSec-5)*1000);
+	h = SR.ruleHitStatus(Object.assign({}, rec, {count:0}), {ruleId:'net', capable:true, epoch, now:nowMs, maxAgeMs:60000});
+	assert.equal(h.state, 'observed'); assert.equal(h.count, 0);
+	h = SR.ruleHitStatus(Object.assign({}, rec, {sampledAt:nowSec - 90}), {ruleId:'net', capable:true, epoch, now:nowMs, maxAgeMs:60000});
+	assert.equal(h.state, 'expired'); assert.equal(h.count, null); assert.doesNotMatch(h.text, /0\s*次/);
+	// loadedRevision alone is never sufficient; all four generation fields must exist and match.
+	for (const missingKey of ['bootId', 'runEpoch', 'wanEpoch', 'loadedRevision']) {
+		const ctxMiss = Object.assign({}, epoch); delete ctxMiss[missingKey];
+		const recMissEpoch = Object.assign({}, epoch); delete recMissEpoch[missingKey];
+		for (const [rEpoch, cEpoch] of [[epoch, ctxMiss], [recMissEpoch, epoch]]) {
+			const hh = SR.ruleHitStatus(Object.assign({}, rec, {epoch:rEpoch}), {ruleId:'net', capable:true, epoch:cEpoch, now:nowMs, maxAgeMs:60000});
+			assert.equal(hh.state, 'unobserved', 'missing epoch field ' + missingKey);
+			assert.equal(hh.count, null); assert.doesNotMatch(hh.text, /0\s*次|7\s*次/);
+		}
+	}
+	// Loaded revision only (the old bug) must never validate a record.
+	h = SR.ruleHitStatus({...rec, epoch:{loadedRevision:12}}, {ruleId:'net', capable:true, epoch:{loadedRevision:12}, now:nowMs, maxAgeMs:60000});
+	assert.equal(h.state, 'unobserved'); assert.equal(h.count, null);
+	// Cross-restart bootId, wan/run epoch drift, writes!=0 and throwing getters all fail closed to 未观测.
+	for (const delta of [{bootId:'b2'}, {wanEpoch:99}, {runEpoch:99}, {loadedRevision:13}]) {
+		h = SR.ruleHitStatus(rec, {ruleId:'net', capable:true, epoch:Object.assign({}, epoch, delta), now:nowMs, maxAgeMs:60000});
+		assert.equal(h.state, 'unobserved'); assert.equal(h.count, null); assert.doesNotMatch(h.text, /0\s*次|7\s*次/);
+	}
+	h = SR.ruleHitStatus(Object.assign({}, rec, {writes:1}), {ruleId:'net', capable:true, epoch, now:nowMs, maxAgeMs:60000});
+	assert.equal(h.state, 'unobserved'); assert.equal(h.count, null);
+	const throwingRec = Object.assign({}, rec);
+	Object.defineProperty(throwingRec, 'count', {get() { throw new Error('corrupt record'); }});
+	h = SR.ruleHitStatus(throwingRec, {ruleId:'net', capable:true, epoch, now:nowMs, maxAgeMs:60000});
+	assert.equal(h.state, 'unobserved'); assert.equal(h.count, null);
+
+	// Representative-domain read-only material pack only exposes proven examples.
+	const pack = SR.exampleAssetMaterials(manifest);
+	assert.ok(Object.keys(pack.materials.siteAssets).length > 0);
+	assert.ok(pack.domainMap['netflix.com'] === true);
+	assert.ok(!('unproven-example-domain.invalid' in pack.domainMap));
+	const noExPack = SR.exampleAssetMaterials(manifest.map(p => ({id:p.id, site_assets:p.site_assets})));
+	assert.deepEqual(Object.keys(noExPack.materials.siteAssets), []);
+	assert.deepEqual(Object.keys(noExPack.domainMap), []);
+}
+
 console.log('tests/fss4_shunt_rules.js: all checks passed');
 if (require.main === module) {
 	for (const suite of ['fss4_unified_route', 'fss4_family_routes']) {

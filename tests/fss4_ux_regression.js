@@ -51,7 +51,8 @@ function fixture(route, opts={}) {
     createDraftSessionOpts:()=>({}),...opts.bridge
   };
   win.Fss4Transport={createRouterTransport:()=>bridge};
-  win.Fss4Drafts={createDraftSession:()=>({probeChannel:()=>({ok:true}),
+  if (opts.pollOpts) win.FSS4_UX_FLOW_POLL_OPTS=opts.pollOpts;
+  win.Fss4Drafts={createDraftSession:(so)=>opts.draftsFactory?opts.draftsFactory(so):({probeChannel:()=>({ok:true}),
     getVersions:()=>({savedRevision:12,loadedRevision:12}),...opts.client})};
   doc.contains=n=>doc.body.contains(n);
   doc.createElementNS=(ns,tag)=>doc.createElement(tag);
@@ -85,20 +86,54 @@ function fixture(route, opts={}) {
   }
   return {u,win,doc,ss,fss,storage,edit,click,button};
 }
+function dnsFaultSessionFactory(opts2={}) {
+  const D=lib('drafts'),capabilities={authenticated:true,sameOrigin:true,opaqueHandle:true,queryableResponse:true,prewriteIsolated:true};
+  const counters={confirm:0,query:0};
+  const digest='a'.repeat(64);
+  const epoch={bootId:'B1',wanEpoch:4,runEpoch:7,savedRevision:12,loadedRevision:12,resourceDigest:'rules1',capabilityDigest:'cap1'};
+  const session=D.createDraftSession({schema:2,transport:'http',capabilities,baseRevision:12,savedRevision:12,loadedRevision:12,
+    epoch,kv:{ss_basic_dns_plan:'1'},loadedKv:{ss_basic_dns_plan:'1'},
+    readLiveKv:()=>({ss_basic_dns_plan:'2'}),
+    send:(raw)=>{
+      const m=JSON.parse(raw);
+      if(m.method==='change.preview') return JSON.stringify({v:1,method:m.method,kind:'response',data:{
+        baseRevision:m.data.baseRevision,epoch:m.data.epoch,op:m.data.op,scope:m.data.scope,changes:m.data.changes,
+        planId:'P'+digest,inputDigest:digest,effects:['reload_dns','verify_udp_tcp','verify_query'],
+        untouched:['nodes','fallback','profiles','businessIPv6'],snapshotId:'R12',expiresAt:null,ttlSec:300}});
+      if(m.method==='change.confirm'){
+        counters.confirm++;
+        return JSON.stringify({v:1,method:m.method,kind:'response',data:{requestId:m.data.requestId,state:'accepted',
+          savedRevision:12,loadedRevision:12,bootId:'B1',wanEpoch:4,runEpoch:7,components:{dns:'pending'},
+          guardState:'unchanged',rollback:'not_required',nextAction:'query',failure:null}});
+      }
+      counters.query++;
+      return JSON.stringify({v:1,kind:'error',method:'change.query',data:{requestId:m.data.requestId,code:'RECEIPT_UNAVAILABLE',
+        path:'requestId',retry:'query',writes:0,expected:null,observed:null}});
+    }});
+  return {session,counters};
+}
+async function waitForButton(doc,label){
+  const start=Date.now();
+  while(Date.now()-start<8000){
+    const b=doc.querySelectorAll('button').find(x=>x.textContent===label);
+    if(b&&!b.disabled)return b;
+    await new Promise(r=>setTimeout(r,10));
+  }
+  throw new Error('timeout waiting '+label+' in '+doc.body.textContent.slice(-400));
+}
 test('01 DNS query fault must not release the original request', async()=>{
-  const capabilities=Object.fromEntries(lib('txn').probeTransport({transport:'http',method:'change.query'}).missing.map(k=>[k,true]));
-  let queried=0;
-  const real=lib('drafts').createDraftSession({capabilities,send:raw=>{
-    const req=JSON.parse(raw);assert.equal(req.method,'change.query');queried++;
-    return {v:1,kind:'error',method:'change.query',data:{requestId:req.data.requestId,code:'RECEIPT_UNAVAILABLE',
-      path:'requestId',retry:'query',writes:0,expected:null,observed:null}};
-  }});
-  const {u,edit,click,storage}=fixture('dns',{dns:true,client:{setFieldDraft(){},
-    preview:async()=>({ok:true,plan:{},requestId:'DNS_case01'}),confirm:async()=>({ok:false,state:'unknown'}),
-    queryOriginal:p=>real.queryOriginal(p)}});
-  await next();edit('ss_basic_dns_plan','2');click('保存 / 应用 DNS');click('仅保存主方案');
-  await next();click('确认仅保存主方案');await next();
-  assert(u.state.receipts()[0].pending);await u.state.queryOriginal();assert.equal(queried,1);
+  const {session,counters}=dnsFaultSessionFactory();
+  const {u,edit,click,storage,doc}=fixture('dns',{dns:true,draftsFactory:()=>session,
+    pollOpts:{pollIntervalMs:5,maxPolls:3,maxDurationMs:500}});
+  await next();edit('ss_basic_dns_plan','2');click('保存并生效');
+  (await waitForButton(doc,'确认并生效')).click();
+  await waitForButton(doc,'人工对账');
+  assert(u.state.receipts()[0].pending);
+  const autoQueries=counters.query;
+  assert(autoQueries>=1,'auto queried original task');
+  await u.state.queryOriginal();
+  assert.equal(counters.query,autoQueries+1,'manual query issues one original-id query');
+  assert.equal(counters.confirm,1,'never re-sends change.confirm');
   assert.deepEqual([u.state.receipts()[0].pending,storage.size,u.evidence().canWriteDns],[true,1,false]);
 });
 test('02 policy save must leave unconfirmed checks in the draft',async()=>{
@@ -243,20 +278,23 @@ test('14 MASQUE capability is retained without exposing node credentials',()=>{
   }
 });
 test('15 automatic DNS query failure stays pending through refresh without resending',async()=>{
-  let sent=0,queries=0;
-  const {click,edit,storage}=fixture('dns',{dns:true,client:{setFieldDraft(){},
-    preview:async()=>({ok:true,plan:{},requestId:'DNS_case15'}),
-    confirm:async()=>{sent++;return {ok:false,state:'accepted'}},
-    queryOriginal:async()=>{queries++;return {kind:'fault',state:'error',code:'RECEIPT_UNAVAILABLE',writes:0}}
-  }});
-  await next();edit('ss_basic_dns_plan','2');click('保存 / 应用 DNS');click('仅保存主方案');
-  await next();click('确认仅保存主方案');await next();
+  const {session,counters}=dnsFaultSessionFactory();
+  const {click,edit,storage,doc,u}=fixture('dns',{dns:true,draftsFactory:()=>session,
+    pollOpts:{pollIntervalMs:5,maxPolls:3,maxDurationMs:500}});
+  await next();edit('ss_basic_dns_plan','2');click('保存并生效');
+  (await waitForButton(doc,'确认并生效')).click();
+  await waitForButton(doc,'人工对账');
   const pending=JSON.parse(storage.get('fss4.ux.pending.v1'));
+  assert.deepEqual(Object.keys(pending).sort(),['at','id','kind']);
+  assert.equal(pending.id,session.getRequestId());
+  const queries=counters.query;
   const refreshed=fixture('main',{pending,bridge:{queryViaHttp:async id=>{
-    assert.equal(id,pending.id);queries++;return {kind:'error',data:{code:'RECEIPT_UNAVAILABLE',writes:0}};
+    assert.equal(id,pending.id);counters.query++;return {kind:'error',data:{code:'RECEIPT_UNAVAILABLE',writes:0}};
   }}});
   await next();await refreshed.u.state.queryOriginal();assert(refreshed.u.state.receipts()[0].pending);
-  assert.equal(sent,1);assert.equal(queries,2);
+  assert.equal(u.state.receipts()[0].pending,true);
+  assert.equal(counters.confirm,1,'never resend confirm after query failure');
+  assert.equal(counters.query,queries+1,'only read-only original-id query added');
 });
 test('16 stale or unreadable policy values abort before dispatch',async()=>{
   for(const live of [{ss_failover_s1:'5'},null]){

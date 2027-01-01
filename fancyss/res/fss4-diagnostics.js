@@ -301,5 +301,62 @@
             hardwareNote: '实机抓包验证 RTT_TCP 与 RTT_TLS 差值需在物理路由器执行'
         };
     }
-    return {terminalSummary:terminalSummary,browserControl:browserControl,routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, inspectBoth:inspectBoth, aggregate:aggregate, session:session, egressProfile:egressProfile};
+    // Static, non-sensitive failure descriptions. Raw responses and error messages
+    // never enter labels, URLs or logs; no failure offers an unrelated DNS load.
+    function channelFailure(code, area, reasonText) {
+        area = area || 'diag';
+        var label, reason, retryLabel = area === 'dig' ? '重新查询' : area === 'logs' ? '重试读取' : '重新读取';
+        var repairRoute = 'status', repairLabel = '查看运行详情', repairParams = {};
+        if (code === 'query_failed') {
+            label = '查询失败';
+            reason = area === 'dig' ? 'DNS 查询未成功（解析失败、超时或被拒绝）' : area === 'logs' ? '日志查询请求未完成或连接中断' : '查询未完成，未取得可用结果';
+            if (area === 'dig') { repairRoute = 'logs'; repairLabel = '查看解析日志'; repairParams = {tabName:'resolver'}; }
+            else if (area === 'logs') { repairRoute = 'main'; repairLabel = '查看任务记录'; }
+            else { repairRoute = 'acl'; repairLabel = '查看访问控制'; retryLabel = '重试查询'; }
+        } else if (code === 'execution_failed') {
+            label = '执行失败';
+            reason = area === 'dig' ? '探测执行器调用失败，未生成可核验回执' : area === 'logs' ? '日志读取任务执行异常，本次刷新未完成' : '执行器调用失败，未返回可验证结果';
+            repairRoute = 'logs'; repairLabel = '查看插件日志'; repairParams = {tabName:'plugin'};
+        } else if (code === 'receipt_unavailable') {
+            label = '回执不可用';
+            reason = area === 'dig' ? '未收到 DNS 探测回执（通道未连接、工具未就绪或运行代次已变化）' : area === 'logs' ? '日志文件未返回可用回执（读取通道或登录状态不可用）' : '设备状态回执不可用，无法核实运行证据';
+        } else if (code === 'unverifiable_response') {
+            label = '响应不可验证';
+            reason = area === 'dig' ? '探测响应的格式、目标或代次无法核验，未采用该响应' : area === 'logs' ? '日志响应格式无法识别或已超限，原始内容未展示' : '响应内容无法核验，未作为运行证据';
+            repairLabel = '核对运行详情';
+        } else {
+            return null;
+        }
+        if (typeof reasonText === 'string' && reasonText) reason = reasonText;
+        return {code:code, label:label, reason:reason, message:label + '：' + reason,
+            retryLabel:retryLabel, repairRoute:repairRoute, repairLabel:repairLabel, repairParams:repairParams,
+            writes:0, allowLoadDns:false};
+    }
+    function digFailure(info) {
+        info = info || {};
+        if (!info.supported) return channelFailure('receipt_unavailable', 'dig', 'DNS 探测通道未就绪或未连接，未收到执行回执');
+        if (info.threw || info.rejected) return channelFailure('execution_failed', 'dig');
+        if (!info.rawReceived) return channelFailure('receipt_unavailable', 'dig', '未收到 DNS 探测回执（dig 工具未就绪、服务未运行或代次校验未通过）');
+        if (info.expired) return channelFailure('unverifiable_response', 'dig', '采样已过期或设备时钟异常，请重新查询');
+        if (info.stale) return channelFailure('unverifiable_response', 'dig', '加载方案或版本已变化，原采样不能代表当前运行');
+        if (!info.validSample) return channelFailure('unverifiable_response', 'dig');
+        if (info.result === 'timeout') return channelFailure('query_failed', 'dig', 'DNS 查询超时，未收到上游应答');
+        if (info.result === 'refused') return channelFailure('query_failed', 'dig', 'DNS 查询被拒绝（REFUSED）');
+        if (info.result === 'failed') return channelFailure('query_failed', 'dig', 'DNS 查询失败（解析失败或返回异常）');
+        return null;
+    }
+    function logFailure(info) {
+        info = info || {};
+        if (info.noFetch) return channelFailure('receipt_unavailable', 'logs', '日志只读请求通道不可用，无法读取日志文件');
+        if (info.rejected) return channelFailure('execution_failed', 'logs');
+        if (info.threw) return channelFailure('query_failed', 'logs', '日志读取请求失败（连接中断或请求被拒绝）');
+        if (info.httpBad) {
+            var st = Routes.isUint(info.status) && info.status > 0 ? info.status : 0;
+            return channelFailure('receipt_unavailable', 'logs', '日志接口返回异常状态（HTTP ' + (st || '未知') + '）或发生页面跳转，可能未登录或服务未发布日志');
+        }
+        if (info.contentFailed) return channelFailure('unverifiable_response', 'logs');
+        return channelFailure('receipt_unavailable', 'logs', '日志读取未获得 HTTP 回包或未完成响应，无法核实日志内容');
+    }
+    return {terminalSummary:terminalSummary,browserControl:browserControl,routerControl:routerControl,createProbe:createProbe,trace:trace, inspect:inspect, inspectBoth:inspectBoth, aggregate:aggregate, session:session, egressProfile:egressProfile,
+        channelFailure:channelFailure, digFailure:digFailure, logFailure:logFailure};
 }));

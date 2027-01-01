@@ -32,6 +32,7 @@ async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,co
         assert.deepEqual(body.params,['probe']);
         return response('transport.probe',device);
     }
+    let lastTask=null;
     function wsFactory() {
         let header;
         return {readyState:1,close(){},send(frame) {
@@ -77,6 +78,14 @@ async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,co
                         runEpoch:device.runEpoch,components:c,guardState:protectedTask?'active':'unchanged',
                         rollback:protectedTask?'failed':'not_required',nextAction:protectedTask?'reconcile':load?'none':'apply',
                         failure:protectedTask?{code:'DNS_QUERY_FAILED',path:'query'}:null});
+                    lastTask=result.data;
+                }
+            } else if (method==='change.query') {
+                if (!lastTask || data.requestId!==lastTask.requestId) {
+                    result={v:1,kind:'error',method,data:{requestId:data.requestId,code:'RECEIPT_UNAVAILABLE',
+                        path:'requestId',retry:'query',writes:0,expected:null,observed:null}};
+                } else {
+                    result=response(method,structuredClone(lastTask));
                 }
             } else throw Error('Unexpected '+method);
             this.onmessage({data:transport.RPC_FRAME_BEGIN+JSON.stringify(result)+transport.RPC_FRAME_END});
@@ -99,11 +108,31 @@ async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,co
         target.value=value;
         target._listeners.find(l=>l.type==='change').fn({target});
     }
-    async function run(action) {
-        click('保存 / 应用 DNS'); click(action); await tick();
-        click('确认'+action); await tick();
+    async function untilBtn(label, enabled=true) {
+        const start=Date.now();
+        while (Date.now()-start < 8000) {
+            const b=button(label);
+            if (b && (!enabled || !b.disabled)) return b;
+            await new Promise(r=>setTimeout(r,15));
+        }
+        throw new Error('Timed out waiting for button '+label+' in '+doc.body.textContent.slice(-500));
     }
-    return {u,device,calls,writes,loads,click,select,run,button,doc};
+    async function run(action) {
+        if (action==='仅保存主方案') {
+            click('仅保存（不应用到运行）');
+            (await untilBtn('确认仅保存')).click();
+        } else if (action==='加载已保存方案') {
+            click('保存 / 应用 DNS');
+            (await untilBtn('应用已保存版本')).click();
+            (await untilBtn('确认并生效')).click();
+        } else {
+            click('保存 / 应用 DNS');
+            (await untilBtn('确认并生效')).click();
+        }
+        await untilBtn('关闭');
+        await tick();
+    }
+    return {u,device,calls,writes,loads,click,select,run,button,untilBtn,doc};
 }
 async function test() {
     for (const pkg of ['full','lite']) for (const schema of ['1','2']) {
@@ -123,7 +152,10 @@ async function test() {
         const d=await mount({pkg,schema});d.select('2');await d.run('保存并加载主方案');
         assert.equal(d.u.items().length,0);
         assert.equal(d.u.evidence().loadedRevision,13);assert.equal(d.u.evidence().savedRevision,13);
-        assert.deepEqual(d.calls,['change.preview','change.confirm']);
+        assert.equal(d.calls.filter(c=>c==='change.preview').length,1,'single server preview in normal flow');
+        assert.equal(d.calls.filter(c=>c==='change.confirm').length,1,'single confirm dispatch');
+        assert.equal(d.calls[0],'change.preview');assert.equal(d.calls[1],'change.confirm');
+        assert.ok(d.calls.slice(2).every(c=>c==='change.query') && d.calls.includes('change.query'),'post-confirm queries verify runtime state');
     }
     for (const mutate of [
         p=>delete p.realWriteScope,p=>delete p.field,p=>delete p.allowedScopes,p=>delete p.sessionToken,
@@ -134,7 +166,8 @@ async function test() {
     ]) {
         const t=await mount({mutate,flag:true});
         assert.equal(t.u.evidence().canWriteDns,false,String(mutate));
-        t.select('2');t.click('预览 DNS');assert.equal(t.button('仅保存主方案'),undefined);
+        t.select('2');t.click('预览 DNS');
+        assert.equal(t.button('确认仅保存'),undefined);assert.equal(t.button('仅保存（不应用到运行）'),undefined);
         assert.equal(t.doc.querySelector('.ux-dialog a.ux-compat'),null);assert.deepEqual(t.calls,[]);
     }
     const reset=await mount({});
@@ -148,7 +181,12 @@ async function test() {
         const t=await mount({mutate});
         assert.equal(t.u.evidence().canLoadDns,false);
         t.select('2');t.click('保存 / 应用 DNS');
-        assert.equal(t.button('保存并加载主方案'),undefined);assert.ok(t.button('仅保存主方案'));
+        await t.untilBtn('确认并生效',false);
+        const dlg=t.doc.querySelector('.ux-dialog');
+        const applyBtn=Array.from(dlg.querySelectorAll('button')).find(b=>b.textContent==='确认并生效');
+        const saveBtn=Array.from(dlg.querySelectorAll('button')).find(b=>b.textContent==='仅保存（不应用到运行）');
+        assert.ok(applyBtn && applyBtn.disabled,'apply confirm disabled without load verification tools');
+        assert.ok(saveBtn && !saveBtn.disabled,'save-only remains available when runtime reload is unavailable');
     }
     const failed=await mount({badProof:true});failed.select('2');await failed.run('保存并加载主方案');
     assert.equal(failed.u.state.receipts()[0].pending,true);

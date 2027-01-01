@@ -207,6 +207,97 @@
                 source: source, configured6: six.text, valid: matches(m, r) && !four.error && !six.error,
                 error: four.error ? 'IPv4 · ' + four.error : six.error ? 'IPv6 · ' + six.error : ''};
         }
+        function sourceView(m, r) {
+            if (!S.ruleSourceView) return {kindLabel:'', label:title(m, r), shortCountText:'', examples:[], examplesText:'', description:'', countText:'', referenceSource:'', referenceDetail:'', referenceCount:null};
+            return S.ruleSourceView(r, {manifestById: catalog.byId, customById: m.customById, rules: m.rules});
+        }
+        function front4Text(m, r) {
+            if (r.action !== 'proxy') return '不适用（直连或拒绝）';
+            if (r.front4Mode === 'none' || r.dialer_node_id === 'NONE') return '不使用前置';
+            if (r.dialer_node_id) return nodeName(m, readRef(r, 'dialer_node'));
+            return '继承节点前置';
+        }
+        function front6Text(m, r) {
+            if (r.ipv6_mode === 'node') {
+                if (r.front6Mode === 'none' || r.ipv6_dialer_node_id === 'NONE') return '不使用前置';
+                if (r.ipv6_dialer_node_id) return nodeName(m, readRef(r, 'ipv6_dialer_node'));
+                return '继承节点前置';
+            }
+            if (r.ipv6_mode === 'direct' || r.ipv6_mode === 'reject') return '不适用';
+            return '继承 IPv4 路径前置';
+        }
+        function hitStatusFor(ruleId) {
+            if (!S.ruleHitStatus) return null;
+            var capable = typeof u.state.ruleHitRecord === 'function', record = null;
+            if (capable) { try { record = u.state.ruleHitRecord(ruleId); } catch (_) { record = null; } }
+            var epoch = {};
+            try {
+                var tp = u.win.Fss4Transport && u.win.Fss4Transport.getLastProbe;
+                var probe = tp ? tp() : null;
+                if (probe && probe.epoch) epoch = Object.assign({}, probe.epoch);
+            } catch (_) {}
+            var ev = u.evidence ? u.evidence() : {};
+            if (ev && ev.loadedRevision != null && epoch.loadedRevision == null) epoch.loadedRevision = ev.loadedRevision;
+            if (u.state.ruleHitEpoch) {
+                var extra = typeof u.state.ruleHitEpoch === 'function' ? u.state.ruleHitEpoch() : u.state.ruleHitEpoch;
+                if (extra) epoch = Object.assign(epoch, extra);
+            }
+            return S.ruleHitStatus(record, {ruleId: ruleId, capable: capable, epoch: epoch, now: Date.now(), maxAgeMs: 60000});
+        }
+        function hitTextFor(ruleId) {
+            var h = hitStatusFor(ruleId);
+            if (!h) return '未观测';
+            if (h.state === 'observed') {
+                return h.label + (h.lastHitAt ? ' · 最近命中 ' + stamp(h.lastHitAt / 1000) : ' · 最近命中时间未记录') +
+                    (h.sampledAt ? ' · 采样 ' + stamp(h.sampledAt / 1000) : '');
+            }
+            return h.label + ' · ' + h.reason;
+        }
+        function sourceModalBox(m, r) {
+            var v = sourceView(m, r), p = path(m, r);
+            return box(line('匹配合集', v.kindLabel + ' · ' + v.label),
+                v.description ? line('说明', v.description) : null,
+                line('域名 / IP 数', v.countText),
+                line('代表域名', v.examplesText),
+                line('引用来源', v.referenceSource + (v.referenceDetail ? ' · ' + v.referenceDetail : '')),
+                v.referenceCount !== null && r.preset ? line('引用规则', v.referenceCount + ' 条规则引用此合集') : null,
+                line('IPv4 路径', p.v4), line('IPv4 前置', front4Text(m, r)),
+                line('IPv6 路径', p.configured6 + (m.entry6 ? '' : ' · 未启用')), line('IPv6 前置', front6Text(m, r)),
+                line('命中观测', hitTextFor(r.id)));
+        }
+        function sourceCardDetails(m, r) {
+            var v = sourceView(m, r);
+            function item(label, value) { return el('small', {style: {display: 'block'}}, label + '：' + value); }
+            return el('details', {class: 'uxp-source'}, el('summary', {}, '合集与来源详情'),
+                el('div', {}, item('匹配合集', v.kindLabel + ' · ' + v.label),
+                    v.description ? item('说明', v.description) : null,
+                    item('域名 / IP 数', v.countText),
+                    item('代表域名', v.examplesText),
+                    item('引用来源', v.referenceSource + (v.referenceDetail ? ' · ' + v.referenceDetail : '')),
+                    item('IPv4 路径', r.enabled ? path(m, r).v4 : '已停用'),
+                    item('IPv4 前置', front4Text(m, r)),
+                    item('IPv6 路径', m.entry6 ? path(m, r).configured6 : '未启用'),
+                    item('IPv6 前置', front6Text(m, r)),
+                    item('命中观测', hitTextFor(r.id))));
+        }
+        function testRulePath(ruleId, overrides) {
+            var ov = overrides || {}, m = snapshot(true), r = findId(m.rules, ruleId);
+            if (!r && !ov.target) return notify('规则已变化，请重新选择。');
+            var v = r ? sourceView(m, r) : null;
+            var target = ov.target || (v && v.examples.length ? v.examples[0] : '') || (r ? title(m, r) : '');
+            if (!target) return notify('该规则暂无可用测试域名或服务名。');
+            var device = ov.device || 'default';
+            var transport = ov.transport === 'udp' ? 'udp' : 'tcp';
+            var rawPort = String(ov.port || '443');
+            var port = /^[1-9][0-9]{0,4}$/.test(rawPort) && Number(rawPort) <= 65535 ? rawPort : '443';
+            var family = ov.family === '6' ? '6' : '4';
+            var rid = r ? r.id : '';
+            u.state.diagContext = {target: target, ruleId: rid, preset: r ? r.preset : str(ov.preset),
+                device: device, transport: transport, port: port, family: family, service: r ? title(m, r) : ''};
+            u.go('diag', {q: target, source: 'rules', role: rid || undefined, preset: (r && r.preset) || undefined,
+                device: device, family: family, focus: 'diag-target'});
+        }
+        u.state.testRulePath = testRulePath;
         function globalPath(m) {
             if (m.global6.mode === 'node') return chain(m, m.global6.node, null, '6');
             if (m.global6.mode === 'direct') return {text: '直连'};
@@ -351,6 +442,7 @@
                 var error = !limits.ok ? '启用规则的双栈出口合计最多 8 个不同节点。' : paths.error;
                 var canDirectApply = !error && singleBranch && typeof u.state.previewRetarget === 'function';
                 var body = stack(
+                    sourceModalBox(m, r),
                     caps.v4 ? u.field('IPv4 出口', select(targetOpts, r.target_node_id, function (v) {
                         chooseTarget(r, m, v, false); draw('shunt_rule_target');
                     }, 'shunt_rule_target'), r.dialer_node_id ? '当前前置：' + nodeName(saved, readRef(r, 'dialer_node')) : '') :
@@ -380,6 +472,7 @@
                     if (changedKeys.length) u.toast('已加入待应用草稿');
                 }
                 var actions = [
+                    btn('测试路径', function () { testRulePath(r.id); }, 'sm link', {'aria-label': '测试路径 ' + title(m, r)}),
                     btn('编辑规则', function () { editRule(id); }, 'sm link'),
                     u.cancel(),
                     btn('加入草稿', function () { commit(false); }, canDirectApply ? 'ghost' : 'primary', {disabled: !!error}),
@@ -738,6 +831,7 @@
                     !orig ? u.field('选择合集',select(sources,selected,function (v) {
                         selected = v; draw('shunt_rule_source');
                     },'shunt_rule_source')) : null,
+                    sourceModalBox(m, candidate),
                     u.field('IPv4 动作',select([['proxy','指定节点'],['direct','直连'],['reject','拒绝']],op4,
                         change('shunt_rule_action',function (v) {op4 = v;}),'shunt_rule_action')),
                     proxy ? u.grid(
@@ -749,7 +843,8 @@
                         u.field('IPv6 出口',select(opts,n6 ? target6.id : '',change('shunt_rule_ipv6_node',function (v) {target6=choose(m,v);}), 'shunt_rule_ipv6_node')),
                         u.field('IPv6 前置',select(fronts,f6===null ? 'invalid' : dialer6.id,change('shunt_rule_ipv6_dialer',function (v) {dialer6=choose(m,v);}), 'shunt_rule_ipv6_dialer'))) : null,
                     error ? u.note(error,'warn') : box(line('IPv4',result.v4),line('IPv6',result.v6))),
-                    [u.cancel(),btn('预检规则', submit, 'primary', {disabled:!!error || !(changed4 || changed6)})]);
+                    [orig ? btn('测试路径', function () { testRulePath(candidate.id); }, 'sm link', {'aria-label': '测试路径 ' + title(m, candidate)}) : null,
+                        u.cancel(),btn('预检规则', submit, 'primary', {disabled:!!error || !(changed4 || changed6)})]);
                 if (focus) u.focus('ux-'+focus);
             }
             draw();
@@ -787,11 +882,17 @@
                 var sp = path(saved, sr), dp = path(m, r), name = sp.name;
                 var dirty = sp.v4 !== dp.v4 || sp.v6 !== dp.v6;
                 var caps = retargetBranches(saved, sr);
+                var sv = sourceView(m, r);
                 var identity = el('div', {class: 'uxp-identity'},
                     el('span', {class: 'uxp-badge tone' + (i % 3)}, icon(r.preset)),
                     el('div', {},
                         el('b', {}, name, dirty ? ' ' : '', dirty ? u.tag('待应用', 'ok') : null),
                         el('small', {}, r.enabled ? '优先级 ' + (i + 1) : '已停用'),
+                        el('small', {class: 'uxp-source-summary'}, sv.kindLabel + ' · ' + sv.shortCountText),
+                        el('small', {class: 'uxp-examples'}, '代表 ' + (sv.examples[0] || '无可用域名')),
+                        sourceCardDetails(m, r),
+                        tools(btn('测试路径', function () { testRulePath(r.id); }, 'sm link',
+                            {'aria-label': '测试路径 ' + name, 'data-ux-field': 'test-path-' + r.id, disabled: !!m.error})),
                         u.route() === 'rules' ? ruleTools(saved, sr, i, m.rules.length) : null,
                         !dp.valid && r.enabled ? el('small', {class: 'warn'}, '待修复') : null));
                 var actionBtn = btn(caps.any ? '更换出口' : '查看', function () { ruleEditor(r.id); }, 'sm link', {
@@ -1023,9 +1124,10 @@
         function rules() {
             var saved = snapshot(true), m = snapshot(false), p = u.params(), multi = saved.mode === '7';
             if (saved.error) return stack(u.top('分流与出口', '规则载入异常'), u.note(saved.error, 'warn'), u.link('检查备份', 'backup'));
-            if (p !== handled && p.preset) {
+            if (p !== handled && (p.preset || p.focus)) {
                 handled = p;
-                var hit = first(m.rules, function (x) { return x.preset === p.preset; });
+                var focusId = p.focus && p.focus.indexOf('ux-path-') === 0 ? decodeURIComponent(p.focus.slice(8)) : '';
+                var hit = focusId ? findId(m.rules, focusId) : first(m.rules, function (x) { return x.preset === p.preset; });
                 if (hit) {
                     focused = hit.id;
                     u.win.setTimeout(function () { if (u.route() === 'rules') u.focus(focusKey(hit.id)); }, 0);
@@ -1104,7 +1206,7 @@
                 }) : null,
                 u.tools(u.link('管理规则', 'rules'), u.link('延迟测试', 'speed'), u.link('路径诊断', 'diag'), u.link('运行详情', 'status')));
         }
-        function compiler(m, overrides) {
+        function compiler(m, overrides, assetMaterials) {
             var inputs = overrides || (u.state.routeInputs ? u.state.routeInputs() : {});
             var sys = lookup(m, m.system), fb = m.fallback, six = m.global6.node;
             var options = {
@@ -1122,6 +1224,7 @@
                     frontId: fb.front.id, frontIdentity: fb.front.identity},
                 global6: {mode: m.global6.mode, targetUid: six.uid || null, locator: Number(six.id) || null, identity: six.identity}
             };
+            if (assetMaterials) options.assetMaterials = assetMaterials;
             return D.createDualstackManager(options);
         }
         function dual() {
@@ -1205,10 +1308,14 @@
                 [u.cancel(),btn('预检合集',submit,'primary')]);
         }
         u.state.editPreset = function () { presetEditor(selectedPreset || undefined); };
-        var selectedPreset = '';
+        var selectedPreset = '', customParams = null;
         function custom() {
-            var m = snapshot(true), list = m.customPresets;
+            var m = snapshot(true), list = m.customPresets, cp = u.params();
             if (m.error) return stack(u.top('定制规则', '规则载入异常'), u.note(m.error, 'warn'));
+            if (cp !== customParams) {
+                customParams = cp;
+                if (cp.preset && own(m.customById, cp.preset)) selectedPreset = cp.preset;
+            }
             var selected = findId(list, selectedPreset) || list[0], capacity = S.verifyCustomPresetsQuota(list);
             var uses = selected ? presetUses(m,selected.id) : [], baseline=editorBase(m);
             selectedPreset = selected ? selected.id : '';
@@ -1259,7 +1366,7 @@
             var m = snapshot(!!savedOnly);
             return m.rules.filter(function (r) { return r.enabled; }).map(function (r) { return path(m, r); });
         };
-        u.state.pathCompiler = function (inputs, savedOnly) { return compiler(snapshot(!!savedOnly), inputs); };
+        u.state.pathCompiler = function (inputs, savedOnly, assetMaterials) { return compiler(snapshot(!!savedOnly), inputs, assetMaterials); };
         u.state.canEnable = function () { return canEnable(snapshot(true)); };
         u.state.references = function (id, model) {
             var m = model || snapshot(false), names = [];
