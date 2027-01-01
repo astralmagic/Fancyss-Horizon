@@ -407,42 +407,53 @@ wt_wrap_user_outbound_json() {
 		return $?
 	fi
 	run jq --arg addr "${target_addr}" --arg tag "${tag_name}" '
-		def patch_addr:
-			(.outbound // (.outbounds[0] // {})) as $ob
-			| ($ob.protocol // "") as $protocol
-			| if $addr == "" then
-				.
-			elif ($protocol == "vmess" or $protocol == "vless") then
-				if has("outbound") then
-					.outbound.settings.vnext[0].address = $addr
-				elif ((.outbounds // []) | length) > 0 then
-					.outbounds[0].settings.vnext[0].address = $addr
-				else
-					.
-				end
-			elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan") then
-				if has("outbound") then
-					.outbound.settings.servers[0].address = $addr
-				elif ((.outbounds // []) | length) > 0 then
-					.outbounds[0].settings.servers[0].address = $addr
-				else
-					.
-				end
-			elif ($protocol == "hysteria") then
-				if has("outbound") then
-					.outbound.settings.address = $addr
-				elif ((.outbounds // []) | length) > 0 then
-					.outbounds[0].settings.address = $addr
-				else
-					.
-				end
+		def flatten_legacy_ob($ob):
+			($ob.protocol // "") as $protocol
+			| if (($ob.settings | type) != "object") then
+				$ob
+			  elif ($protocol == "vmess" or $protocol == "vless")
+				and (($ob.settings.vnext | type) == "array")
+				and (($ob.settings.vnext | length) == 1)
+				and (($ob.settings.vnext[0] | type) == "object")
+				and (
+					(($ob.settings.vnext[0] | has("users")) | not)
+					or ((($ob.settings.vnext[0].users | type) == "array") and (($ob.settings.vnext[0].users | length) <= 1) and ((($ob.settings.vnext[0].users | length) == 0) or (($ob.settings.vnext[0].users[0] | type) == "object")))
+				) then
+				($ob.settings.vnext[0]) as $entry
+				| (if (($entry.users | type) == "array") and (($entry.users | length) == 1) then $entry.users[0] else {} end) as $user
+				| ($ob | .settings = (($entry | del(.users)) + $user + (.settings | del(.vnext))))
+			  elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http")
+				and (($ob.settings.servers | type) == "array")
+				and (($ob.settings.servers | length) == 1)
+				and (($ob.settings.servers[0] | type) == "object")
+				and (
+					(($ob.settings.servers[0] | has("users")) | not)
+					or ((($ob.settings.servers[0].users | type) == "array") and (($ob.settings.servers[0].users | length) <= 1) and ((($ob.settings.servers[0].users | length) == 0) or (($ob.settings.servers[0].users[0] | type) == "object")))
+				) then
+				($ob.settings.servers[0]) as $entry
+				| (if (($entry.users | type) == "array") and (($entry.users | length) == 1) then $entry.users[0] else {} end) as $user
+				| ($ob | .settings = (($entry | del(.users)) + $user + (.settings | del(.servers))))
+			  else
+				$ob
+			  end;
+		def patch_ob_addr($ob; $addr):
+			if $addr == "" then
+				$ob
 			else
-				.
+				($ob.protocol // "") as $protocol
+				| if ($protocol == "vmess" or $protocol == "vless") and (($ob.settings.vnext | type) == "array") and (($ob.settings.vnext | length) > 0) then
+					($ob | .settings.vnext[0].address = $addr)
+				elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http") and (($ob.settings.servers | type) == "array") and (($ob.settings.servers | length) > 0) then
+					($ob | .settings.servers[0].address = $addr)
+				elif ($protocol == "vmess" or $protocol == "vless" or $protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http" or $protocol == "hysteria" or $protocol == "hysteria2") and (($ob.settings | type) == "object") then
+					($ob | .settings.address = $addr)
+				else
+					$ob
+				end
 			end;
-		patch_addr
-		| (.outbound // (.outbounds[0] // {})) as $ob
-		| if ($ob | type) == "object" and (($ob | keys | length) > 0) then
-			($ob | .tag = $tag)
+		(.outbound // (.outbounds[0] // {})) as $raw_ob
+		| if ($raw_ob | type) == "object" and (($raw_ob | keys | length) > 0) then
+			(flatten_legacy_ob($raw_ob) | patch_ob_addr(.; $addr) | .tag = $tag)
 		else
 			empty
 		end
@@ -619,14 +630,10 @@ wt_gen_ss_outbound() {
 			"tag": "proxy${nu}",
 			"protocol": "shadowsocks",
 			"settings": {
-				"servers": [
-					{
-						"address": "${_server_ip_tmp}",
-						"port": ${_server_port_tmp},
-						"password": "$(wt_json_escape_str "${ss_pass}")",
-						"method": "${ss_meth}"
-					}
-				]
+				"address": "${_server_ip_tmp}",
+				"port": ${_server_port_tmp},
+				"password": "$(wt_json_escape_str "${ss_pass}")",
+				"method": "${ss_meth}"
 			},
 			"streamSettings": {
 				"network": "${_network}"
@@ -791,24 +798,24 @@ wt_gen_vmess_outbound() {
 			;;
 		esac
 
+		local v2ray_mux_line=""
+		if [ "$(wt_node_get_plain v2ray_mux_enable ${nu})" == "1" ];then
+			v2ray_mux_line=",
+				\"mux\": {
+					\"enabled\": true,
+					\"concurrency\": ${v2ray_mux_concurrency}
+				}"
+		fi
+
 		cat >"${out_file}" <<-EOF
 			{
 				"tag": "proxy${nu}",
 				"protocol": "vmess",
 				"settings": {
-					"vnext": [
-						{
-							"address": "${_server_ip}",
-							"port": $(wt_node_get_plain port ${nu}),
-							"users": [
-								{
-									"id": "$(wt_node_get_plain v2ray_uuid ${nu})"
-									,"alterId": $(wt_node_get_plain v2ray_alterid ${nu})
-									,"security": "$(wt_node_get_plain v2ray_security ${nu})"
-								}
-							]
-						}
-					]
+					"address": "${_server_ip}",
+					"port": $(wt_node_get_plain port ${nu}),
+					"id": "$(wt_node_get_plain v2ray_uuid ${nu})",
+					"security": "$(wt_node_get_plain v2ray_security ${nu})"
 				},
 				"streamSettings": {
 					"network": "${v2ray_network}"
@@ -820,11 +827,7 @@ wt_gen_vmess_outbound() {
 					,"httpSettings": $h2
 					,"quicSettings": $qc
 					,"grpcSettings": $gr
-				},
-				"mux": {
-					"enabled": $(get_function_switch $(wt_node_get_plain v2ray_mux_enable ${nu})),
-					"concurrency": ${v2ray_mux_concurrency}
-				}
+				}${v2ray_mux_line}
 			}
 		EOF
 
@@ -1046,17 +1049,9 @@ wt_gen_vless_outbound() {
 				"tag": "proxy${nu}",
 				"protocol": "${xray_prot}",
 				"settings": {
-					"vnext": [
-						{
-							"address": "${_server_ip}",
-							"port": ${xray_port},
-							"users": [
-								{
+					"address": "${_server_ip}",
+					"port": ${xray_port},
 ${xray_user_json}
-								}
-							]
-						}
-					]
 				},
 				"streamSettings": {
 					"network": "${xray_network}"
@@ -1073,8 +1068,7 @@ ${xray_user_json}
 					,"httpupgradeSettings": $htup
 					,"xhttpSettings": $xht
 					,"sockopt": {"tcpFastOpen": $(get_function_switch ${ss_basic_tfo})}
-				},
-				"mux": {"enabled": false}
+				}
 			}
 		EOF
 
@@ -1132,12 +1126,9 @@ wt_gen_trojan_outbound() {
 			"tag": "proxy${nu}",
 			"protocol": "trojan",
 			"settings": {
-				"servers": [{
-					"address": "${_server_ip}",
-					"port": ${trojan_port},
-					"password": "$(wt_json_escape_str "${trojan_uuid}")"
-				}
-				]
+				"address": "${_server_ip}",
+				"port": ${trojan_port},
+				"password": "$(wt_json_escape_str "${trojan_uuid}")"
 			},
 			"streamSettings": {
 				"network": "${_trojan_network}",
@@ -1289,10 +1280,8 @@ wt_gen_anytls_outbound() {
 			"tag": "proxy${nu}",
 			"protocol": "socks",
 			"settings": {
-				"servers": [{
-					"address": "127.0.0.1",
-					"port": ${socks5_port}
-				}]
+				"address": "127.0.0.1",
+				"port": ${socks5_port}
 			},
 			"streamSettings": {
 				"network": "tcp"

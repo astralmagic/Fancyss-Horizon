@@ -2052,15 +2052,21 @@ extract_xray_like_server_field_from_json_text() {
 		| ($ob.protocol // "") as $protocol
 		| if ($protocol == "vmess" or $protocol == "vless") then
 			if $field == "host" then
-				($ob.settings.vnext[0].address // "")
+				($ob.settings.address // $ob.settings.vnext[0].address // "")
 			else
-				(($ob.settings.vnext[0].port // "") | tostring)
+				(($ob.settings.port // $ob.settings.vnext[0].port // "") | tostring)
 			end
-		elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan") then
+		elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http") then
 			if $field == "host" then
-				($ob.settings.servers[0].address // "")
+				($ob.settings.address // $ob.settings.servers[0].address // "")
 			else
-				(($ob.settings.servers[0].port // "") | tostring)
+				(($ob.settings.port // $ob.settings.servers[0].port // "") | tostring)
+			end
+		elif ($protocol == "hysteria" or $protocol == "hysteria2") then
+			if $field == "host" then
+				($ob.settings.address // "")
+			else
+				(($ob.settings.port // "") | tostring)
 			end
 		else
 			""
@@ -2260,10 +2266,25 @@ rewrite_xray_like_outbound_server() {
 	protocol=$(cat "${config_file}" | run jq -r '.outbounds[0].protocol // empty' 2>/dev/null)
 	case "${protocol}" in
 	vmess|vless)
-		cat "${config_file}" | run jq --arg addr "${target_addr}" '.outbounds[0].settings.vnext[0].address = $addr' > "${tmp_file}" || return 1
+		cat "${config_file}" | run jq --arg addr "${target_addr}" '
+			if ((.outbounds[0].settings.vnext | type) == "array" and (.outbounds[0].settings.vnext | length) > 0) then
+				.outbounds[0].settings.vnext[0].address = $addr
+			else
+				.outbounds[0].settings.address = $addr
+			end
+		' > "${tmp_file}" || return 1
 		;;
-	socks|shadowsocks|trojan)
-		cat "${config_file}" | run jq --arg addr "${target_addr}" '.outbounds[0].settings.servers[0].address = $addr' > "${tmp_file}" || return 1
+	socks|shadowsocks|trojan|http)
+		cat "${config_file}" | run jq --arg addr "${target_addr}" '
+			if ((.outbounds[0].settings.servers | type) == "array" and (.outbounds[0].settings.servers | length) > 0) then
+				.outbounds[0].settings.servers[0].address = $addr
+			else
+				.outbounds[0].settings.address = $addr
+			end
+		' > "${tmp_file}" || return 1
+		;;
+	hysteria|hysteria2)
+		cat "${config_file}" | run jq --arg addr "${target_addr}" '.outbounds[0].settings.address = $addr' > "${tmp_file}" || return 1
 		;;
 	*)
 		return 0
@@ -2271,6 +2292,79 @@ rewrite_xray_like_outbound_server() {
 	esac
 
 	mv -f "${tmp_file}" "${config_file}"
+}
+
+normalize_custom_xray_outbounds_file() {
+	local outbounds_file="$1"
+	local tmp_file="${outbounds_file}.flat.$$"
+	local legacy_before="0"
+	local legacy_after="0"
+	local legacy_migrated="0"
+
+	[ -s "${outbounds_file}" ] || return 0
+	if ! run jq '
+		def is_single_vnext($ob):
+			(($ob.protocol // "") as $p | ($p == "vmess" or $p == "vless"))
+			and (($ob.settings | type) == "object")
+			and (($ob.settings.vnext | type) == "array")
+			and (($ob.settings.vnext | length) == 1)
+			and (($ob.settings.vnext[0] | type) == "object")
+			and (
+				(($ob.settings.vnext[0] | has("users")) | not)
+				or ((($ob.settings.vnext[0].users | type) == "array") and (($ob.settings.vnext[0].users | length) <= 1) and ((($ob.settings.vnext[0].users | length) == 0) or (($ob.settings.vnext[0].users[0] | type) == "object")))
+			);
+		def is_single_servers($ob):
+			(($ob.protocol // "") as $p | ($p == "socks" or $p == "shadowsocks" or $p == "trojan" or $p == "http"))
+			and (($ob.settings | type) == "object")
+			and (($ob.settings.servers | type) == "array")
+			and (($ob.settings.servers | length) == 1)
+			and (($ob.settings.servers[0] | type) == "object")
+			and (
+				(($ob.settings.servers[0] | has("users")) | not)
+				or ((($ob.settings.servers[0].users | type) == "array") and (($ob.settings.servers[0].users | length) <= 1) and ((($ob.settings.servers[0].users | length) == 0) or (($ob.settings.servers[0].users[0] | type) == "object")))
+			);
+		def flatten_ob($ob):
+			if is_single_vnext($ob) then
+				($ob.settings.vnext[0]) as $entry
+				| (if (($entry.users | type) == "array") and (($entry.users | length) == 1) then $entry.users[0] else {} end) as $user
+				| ($ob | .settings = (($entry | del(.users)) + $user + (.settings | del(.vnext))))
+			elif is_single_servers($ob) then
+				($ob.settings.servers[0]) as $entry
+				| (if (($entry.users | type) == "array") and (($entry.users | length) == 1) then $entry.users[0] else {} end) as $user
+				| ($ob | .settings = (($entry | del(.users)) + $user + (.settings | del(.servers))))
+			else
+				$ob
+			end;
+		map(flatten_ob(.))
+	' "${outbounds_file}" > "${tmp_file}" 2>/dev/null; then
+		rm -f "${tmp_file}" >/dev/null 2>&1
+		return 1
+	fi
+
+	legacy_before="$(run jq -r '
+		[ .[] | select(
+			(((.protocol // "") == "vmess" or (.protocol // "") == "vless") and ((.settings | type) == "object") and (.settings | has("vnext")))
+			or
+			(((.protocol // "") == "socks" or (.protocol // "") == "shadowsocks" or (.protocol // "") == "trojan" or (.protocol // "") == "http") and ((.settings | type) == "object") and (.settings | has("servers")))
+		) ] | length
+	' "${outbounds_file}" 2>/dev/null || echo 0)"
+	legacy_after="$(run jq -r '
+		[ .[] | select(
+			(((.protocol // "") == "vmess" or (.protocol // "") == "vless") and ((.settings | type) == "object") and (.settings | has("vnext")))
+			or
+			(((.protocol // "") == "socks" or (.protocol // "") == "shadowsocks" or (.protocol // "") == "trojan" or (.protocol // "") == "http") and ((.settings | type) == "object") and (.settings | has("servers")))
+		) ] | length
+	' "${tmp_file}" 2>/dev/null || echo 0)"
+	legacy_migrated="$((legacy_before - legacy_after))"
+
+	mv -f "${tmp_file}" "${outbounds_file}"
+	if [ "${legacy_migrated}" -gt 0 ] 2>/dev/null; then
+		echo_date "⚠️警告：检测到自定义JSON配置使用旧版 settings.vnext / settings.servers 嵌套格式，Xray v26.12.22+ 已移除该格式；已自动转换为扁平化 settings 格式以保持兼容，建议尽快更新您的自定义 JSON！"
+	fi
+	if [ "${legacy_after}" -gt 0 ] 2>/dev/null; then
+		echo_date "⚠️警告：检测到自定义JSON配置包含多条目 settings.vnext / settings.servers，无法自动扁平化，请拆分为多个独立 outbound 节点！"
+	fi
+	return 0
 }
 
 # ================================= ss stop ===============================
@@ -7464,25 +7558,24 @@ creat_vmess_json() {
 			],
 		EOF
 		# outbounds area
+		local v2ray_mux_line=""
+		if [ "${ss_basic_v2ray_mux_enable}" = "1" ]; then
+			v2ray_mux_line=",
+					\"mux\": {
+						\"enabled\": true,
+						\"concurrency\": ${ss_basic_v2ray_mux_concurrency}
+					}"
+		fi
 		cat >>"$VMESS_CONFIG_TEMP" <<-EOF
 			"outbounds": [
 				{
 					"tag": "proxy",
 					"protocol": "vmess",
 					"settings": {
-						"vnext": [
-							{
-								"address": "${ss_basic_server}",
-								"port": $ss_basic_port,
-								"users": [
-									{
-										"id": "$ss_basic_v2ray_uuid"
-										,"alterId": $ss_basic_v2ray_alterid
-										,"security": "$ss_basic_v2ray_security"
-									}
-								]
-							}
-						]
+						"address": "${ss_basic_server}",
+						"port": $ss_basic_port,
+						"id": "$ss_basic_v2ray_uuid",
+						"security": "$ss_basic_v2ray_security"
 					},
 					"streamSettings": {
 						"network": "$ss_basic_v2ray_network"
@@ -7494,11 +7587,7 @@ creat_vmess_json() {
 						,"httpSettings": $h2
 						,"quicSettings": $qc
 						,"grpcSettings": $gr
-					},
-					"mux": {
-						"enabled": $(get_function_switch $ss_basic_v2ray_mux_enable),
-						"concurrency": $ss_basic_v2ray_mux_concurrency
-					}
+					}${v2ray_mux_line}
 				}
 			]
 			}
@@ -7552,6 +7641,7 @@ creat_vmess_json() {
 			echo_date "错误：自定义${VCORE_NAME} JSON 缺少有效的 outbound/outbounds 出站配置！"
 			close_in_five flag
 		fi
+		normalize_custom_xray_outbounds_file "${OUTBOUND_LIST_FILE}" || true
 		local TEMPLATE="{
 							\"log\": {
 								\"access\": \"none\",
@@ -7747,14 +7837,10 @@ creat_xray_ss_json() {
 					"tag": "proxy",
 					"protocol": "shadowsocks",
 					"settings": {
-						"servers": [
-							{
-								"address": "${_xray_ss_server}"
-								,"port": ${_xray_ss_port}
-								,"password": "$(json_escape_str "${ss_basic_password}")"
-								,"method": "${ss_basic_method}"
-							}
-						]
+						"address": "${_xray_ss_server}"
+						,"port": ${_xray_ss_port}
+						,"password": "$(json_escape_str "${ss_basic_password}")"
+						,"method": "${ss_basic_method}"
 					},
 					"streamSettings": {
 						"network": "${_xray_ss_network}"
@@ -7777,14 +7863,10 @@ creat_xray_ss_json() {
 					"tag": "proxy",
 					"protocol": "shadowsocks",
 					"settings": {
-						"servers": [
-							{
-								"address": "${ss_basic_server}"
-								,"port": ${ss_basic_port}
-								,"password": "$(json_escape_str "${ss_basic_password}")"
-								,"method": "${ss_basic_method}"
-							}
-						]
+						"address": "${ss_basic_server}"
+						,"port": ${ss_basic_port}
+						,"password": "$(json_escape_str "${ss_basic_password}")"
+						,"method": "${ss_basic_method}"
 					},
 					"streamSettings": {
 						"network": "raw",
@@ -7816,12 +7898,10 @@ creat_xray_ss_json() {
 				"tag": "proxy-udp",
 				"protocol": "shadowsocks",
 				"settings": {
-					"servers": [{
-						"address": $addr,
-						"port": $port,
-						"password": $password,
-						"method": $method
-					}]
+					"address": $addr,
+					"port": $port,
+					"password": $password,
+					"method": $method
 				},
 				"streamSettings": {"network": "raw"}
 			}]
@@ -8125,17 +8205,9 @@ creat_vless_json() {
 					"tag": "proxy",
 					"protocol": "${ss_basic_xray_prot}",
 					"settings": {
-						"vnext": [
-							{
-								"address": "${ss_basic_server}",
-								"port": ${ss_basic_port},
-								"users": [
-									{
+						"address": "${ss_basic_server}",
+						"port": ${ss_basic_port},
 ${xray_user_json}
-									}
-								]
-							}
-						]
 					},
 					"streamSettings": {
 						"network": "$ss_basic_xray_network"
@@ -8151,10 +8223,6 @@ ${xray_user_json}
 						,"httpupgradeSettings": $htup
 						,"xhttpSettings": $xht
 						,"sockopt": {"tcpFastOpen": $(get_function_switch ${ss_basic_tfo})}
-					},
-					"mux": {
-						"enabled": false,
-						"concurrency": -1
 					}
 				}
 			]
@@ -8212,6 +8280,7 @@ ${xray_user_json}
 			echo_date "错误：自定义Xray JSON 缺少有效的 outbound/outbounds 出站配置！"
 			close_in_five flag
 		fi
+		normalize_custom_xray_outbounds_file "${OUTBOUND_LIST_FILE}" || true
 		local TEMPLATE="{
 							\"log\": {
 								\"access\": \"none\",
@@ -8492,11 +8561,9 @@ creat_trojan_json(){
 			{
 				"protocol": "trojan",
 				"settings": {
-					"servers": [{
 					"address": "$(json_escape_str "${ss_basic_server}")",
 					"port": ${ss_basic_port},
 					"password": "$(json_escape_str "${ss_basic_trojan_uuid}")"
-					}]
 				},
 				"streamSettings": {
 					"network": "${_trojan_network}",

@@ -5498,6 +5498,35 @@ fss_xray_json_extract_namespaced_outbounds() {
 			| map(select(type == "object" and (keys | length) > 0));
 		def sanitize_tag($t):
 			($t | tostring | gsub("[^A-Za-z0-9._-]"; "_"));
+		def flatten_legacy_ob($ob):
+			($ob.protocol // "") as $protocol
+			| if (($ob.settings | type) != "object") then
+				$ob
+			  elif ($protocol == "vmess" or $protocol == "vless")
+				and (($ob.settings.vnext | type) == "array")
+				and (($ob.settings.vnext | length) == 1)
+				and (($ob.settings.vnext[0] | type) == "object")
+				and (
+					(($ob.settings.vnext[0] | has("users")) | not)
+					or ((($ob.settings.vnext[0].users | type) == "array") and (($ob.settings.vnext[0].users | length) <= 1) and ((($ob.settings.vnext[0].users | length) == 0) or (($ob.settings.vnext[0].users[0] | type) == "object")))
+				) then
+				($ob.settings.vnext[0]) as $entry
+				| (if (($entry.users | type) == "array") and (($entry.users | length) == 1) then $entry.users[0] else {} end) as $user
+				| ($ob | .settings = (($entry | del(.users)) + $user + (.settings | del(.vnext))))
+			  elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http")
+				and (($ob.settings.servers | type) == "array")
+				and (($ob.settings.servers | length) == 1)
+				and (($ob.settings.servers[0] | type) == "object")
+				and (
+					(($ob.settings.servers[0] | has("users")) | not)
+					or ((($ob.settings.servers[0].users | type) == "array") and (($ob.settings.servers[0].users | length) <= 1) and ((($ob.settings.servers[0].users | length) == 0) or (($ob.settings.servers[0].users[0] | type) == "object")))
+				) then
+				($ob.settings.servers[0]) as $entry
+				| (if (($entry.users | type) == "array") and (($entry.users | length) == 1) then $entry.users[0] else {} end) as $user
+				| ($ob | .settings = (($entry | del(.users)) + $user + (.settings | del(.servers))))
+			  else
+				$ob
+			  end;
 		def patch_ob_addr($ob; $addr):
 			if $addr == "" then
 				$ob
@@ -5507,7 +5536,7 @@ fss_xray_json_extract_namespaced_outbounds() {
 					($ob | .settings.vnext[0].address = $addr)
 				elif ($protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http") and (($ob.settings.servers | type) == "array") and (($ob.settings.servers | length) > 0) then
 					($ob | .settings.servers[0].address = $addr)
-				elif ($protocol == "hysteria" or $protocol == "hysteria2") and (($ob.settings | type) == "object") then
+				elif ($protocol == "vmess" or $protocol == "vless" or $protocol == "socks" or $protocol == "shadowsocks" or $protocol == "trojan" or $protocol == "http" or $protocol == "hysteria" or $protocol == "hysteria2") and (($ob.settings | type) == "object") then
 					($ob | .settings.address = $addr)
 				else
 					$ob
@@ -5549,7 +5578,7 @@ fss_xray_json_extract_namespaced_outbounds() {
 			) as $tag_map
 			| [
 				range(0; ($list | length)) as $i
-				| $list[$i] as $ob
+				| flatten_legacy_ob($list[$i]) as $ob
 				| (if $i == 0 then
 					($ob | .tag = $main_tag)
 					| (if ($list | length) == 1 then patch_ob_addr(.; $main_addr) else . end)
