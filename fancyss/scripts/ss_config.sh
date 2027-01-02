@@ -54,6 +54,16 @@ stop_fancyss(){
 }
 
 pre_start(){
+	# 启动前先核验 jq 可用性；缺失或损坏时自动倒计时安全关闭插件，避免半残运行。
+	if [ -f /koolshare/scripts/ss_jq.sh ]; then
+		. /koolshare/scripts/ss_jq.sh
+		if ! fss_prepare_jq; then
+			fss_jq_missing_close_in_five
+			return 1
+		fi
+		export FSS_JQ_PREPARED=1
+	fi
+
 	# 计数器
 	local flag_count=0
 	
@@ -221,21 +231,20 @@ case $1 in
 start)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss
 	exit $?
 	;;
 start_shunt_hot)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss_shunt_hot
 	exit $?
 	;;
 save_only)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
 	save_only_fancyss 2>&1 | tee -a /tmp/upload/ss_log.txt
 	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
 	unset_lock
@@ -244,14 +253,14 @@ reload_*)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	begin_node_receipt "$1" ws "${2:-}"
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start reload_fancyss_scopes "$1"
 	exit $?
 	;;
 start_by_ws)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss
 	exit $?
 	;;
@@ -274,7 +283,7 @@ start)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss
 	exit $?
 	;;
@@ -282,7 +291,7 @@ start_shunt_hot)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss_shunt_hot
 	exit $?
 	;;
@@ -290,7 +299,6 @@ save_only)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
-	pre_start
 	save_only_fancyss | tee -a /tmp/upload/ss_log.txt 2>&1
 	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
 	unset_lock
@@ -300,14 +308,14 @@ reload_*)
 	true > /tmp/upload/ss_log.txt
 	begin_node_receipt "$2" http "$1"
 	http_response "$1"
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start reload_fancyss_scopes "$2"
 	exit $?
 	;;
 start_by_ws)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss
 	exit $?
 	;;

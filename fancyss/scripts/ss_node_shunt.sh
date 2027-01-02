@@ -2006,7 +2006,7 @@ fss_shunt_emit_outbounds_json() {
 			emitted="${emitted}${file_key} "
 		done < "${chain_dep_file}"
 	fi
-	printf ',\n        {"tag":"direct","protocol":"freedom","settings":{}}'
+	printf ',\n        {"tag":"direct","protocol":"freedom","settings":{},"streamSettings":{"sockopt":{"mark":2048}}}'
 	printf ',\n        {"tag":"reject","protocol":"blackhole","settings":{}}'
 }
 

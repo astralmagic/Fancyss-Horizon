@@ -596,6 +596,10 @@ class SubscriptionUADownloadTests(unittest.TestCase):
         secret_url = "https://sub.example.test/api?token=SECRET_XYZ_999"
         fns = shell_functions(
             "fancyss/scripts/ss_node_subscribe.sh",
+            "sub_keep_last_http_header_block",
+            "sub_prepare_curl_bin",
+            "sub_curl_download_atomic",
+            "sub_wget_download_atomic",
             "download_by_curl",
             "download_by_wget",
         )
@@ -614,7 +618,15 @@ class SubscriptionUADownloadTests(unittest.TestCase):
 import json, sys
 with open({repr(str(argv_log))}, "a") as f:
     f.write(json.dumps({{"tool": "curl", "argv": sys.argv[1:]}}) + "\\n")
-sys.stdout.write("mock-curl-payload")
+out_path = None
+for i, a in enumerate(sys.argv):
+    if a == "-o" and i + 1 < len(sys.argv):
+        out_path = sys.argv[i + 1]
+if out_path:
+    with open(out_path, "w") as out:
+        out.write("mock-curl-payload")
+else:
+    sys.stdout.write("mock-curl-payload")
 ''',
             )
             write_executable(
@@ -650,6 +662,8 @@ SUB_BY_PROXY="2"
 CURR_NODE="1"
 DOMAIN_NAME="sub.example.test"
 MOCK_CURL_BIN="{bin_dir}/mock_curl"
+SUB_CURL_SRC="{bin_dir}/mock_curl"
+SUB_CURL_BIN="/tmp/curl-subscribe"
 echo_date() {{ printf '%s\\n' "$*"; }}
 sub_header_file_path() {{ printf '%s/hdr_%s.txt' "$DIR" "$1"; }}
 get_type_name() {{ printf 'vmess'; }}
@@ -681,7 +695,7 @@ download_by_wget "http://plain.example.test/sub"
                 res = run_shell(shell, script, PATH=f"{bin_dir}:{os.environ['PATH']}")
                 self.assertEqual(res.returncode, 0, f"{shell} failed: {res.stderr}\n{res.stdout}")
                 self.assertTrue(self.curl_link.is_symlink())
-                self.assertEqual(os.readlink(self.curl_link), "/koolshare/bin/curl-fancyss")
+                self.assertEqual(os.readlink(self.curl_link), str(bin_dir / "mock_curl"))
                 self.assertNotIn("SECRET_XYZ_999", res.stdout + res.stderr)
 
                 calls = [json.loads(line) for line in argv_log.read_text().splitlines()]
