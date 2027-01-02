@@ -399,7 +399,6 @@ fss4_conn_locked_probe() (
 fss4_connectivity_probe() (
 	umask 077
 	jq_bin="${1:-}"
-	if [ -z "$jq_bin" ] || [ ! -x "$jq_bin" ]; then jq_bin="$(command -v "$jq_bin" 2>/dev/null || true)"; fi
 	if [ -z "$jq_bin" ] || [ ! -x "$jq_bin" ]; then jq_bin="$(fss4_pick_jq 2>/dev/null || true)"; fi
 	[ -n "$jq_bin" ] && [ -x "$jq_bin" ] || exit 1
 	root="$(fss4_rt_root)" || exit 1
