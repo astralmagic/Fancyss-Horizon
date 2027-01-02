@@ -693,7 +693,7 @@
             }, function() { uxDns.connecting = null; useUxProbe(null); return null; });
             return uxDns.connecting;
         }
-        function resyncAndRepreviewUx(op, keys, openPreview, targetValue) {
+        function resyncAndRepreviewUx(op, keys, openPreview, targetValue, autoFlag) {
             if (uxDns.busy || uxDns.pending) return Promise.resolve(null);
             uxDns.blocked = false;
             uxDns.lastUserView = null;
@@ -703,7 +703,7 @@
                 return ensureUxDns().then(function() {
                     drawFooter();
                     u.render();
-                    if (openPreview) return startUxPreview(op === 'save' ? 'save' : 'apply', Array.isArray(keys) ? keys : ['ss_basic_dns_plan'], targetValue);
+                    if (openPreview) return startUxPreview(op === 'save' ? 'save' : 'apply', Array.isArray(keys) ? keys : ['ss_basic_dns_plan'], targetValue, undefined, !!autoFlag);
                     u.toast('已重新核对连接与权限');
                     return null;
                 });
@@ -758,7 +758,8 @@
         }
         function renderFlowModal(flow, title, contentNodes, actions, onCancel) {
             var root = el('div', {'data-ux-flow-root':String(flow ? flow.token : 0)}, contentNodes);
-            modal(title, root, actions, onCancel);
+            if (flow && flow.autoConfirm) pushModal(title, root, actions, onCancel);
+            else modal(title, root, actions, onCancel);
         }
         function cancelUxFlow(flow) {
             flow.closed = true;
@@ -885,8 +886,8 @@
             if (flow.autoConfirm) {
                 var psteps = !flow.keys.length ? ['准备恢复点', '加载已保存配置', '运行验证'] :
                     flow.op === 'save' ? ['校验与备份', '写入配置', '核对结果'] : ['校验与备份', '写入配置', '重载与验证'];
-                taskProgress.start({title: flow.op === 'save' && flow.keys.length ? '正在保存 DNS 方案' : '正在应用 DNS 设置',
-                    subtitle:'DNS 主方案', steps:psteps, percent:8, status:'正在检查设置…'});
+                flow.progressHandle = taskProgress.start({title: flow.op === 'save' && flow.keys.length ? '正在保存 DNS 方案' : '正在应用 DNS 设置',
+                    subtitle:'DNS 主方案', steps:psteps, indeterminate:true, status:'正在检查设置…'});
             } else {
                 renderFlowModal(flow, flow.op === 'save' ? '仅保存主方案' : '保存并生效',
                     [el('div', {class:'ux-flow-status'}, el('strong', {}, '正在校验方案')), note('正在生成服务端预览…')],
@@ -895,13 +896,13 @@
             var chainPromise = ensureUxDns().then(function(ctx) {
                 if (flow.closed || uxDns.flow !== flow) return {ok:false, code:'CANCELLED'};
                 if (!ctx || !ctx.session) {
-                    if (flow.autoConfirm) taskProgress.close();
+                    flow.done = true; dismissAutoCard(flow);
                     renderUxPreviewFailure(flow, {code:'TRANSPORT_UNAVAILABLE', message:'当前连接未开放直接写入'}, op);
                     return {ok:false, code:'TRANSPORT_UNAVAILABLE'};
                 }
                 var ev = u.evidence() || {};
                 if (!ev.canWriteDns) {
-                    if (flow.autoConfirm) taskProgress.close();
+                    flow.done = true; dismissAutoCard(flow);
                     showUxDnsReadonlyModal(ev);
                     return {ok:false, code:'TRANSPORT_UNAVAILABLE'};
                 }
@@ -909,7 +910,7 @@
                 if (flow.keys.length) {
                     var chk = state.dnsCheck ? state.dnsCheck(flow.target) : {ok:true};
                     if (chk && !chk.ok) {
-                        if (flow.autoConfirm) taskProgress.close();
+                        flow.done = true; dismissAutoCard(flow);
                         renderFlowModal(flow, '方案需检查', [note(chk.message || '所选方案参数不可用，请先检查上游配置。', 'warn')], [u.cancel()], function() { cancelUxFlow(flow); });
                         return {ok:false, code:'INVALID_INPUT'};
                     }
@@ -924,14 +925,14 @@
                     flow.previewRes = pv;
                     flow.requestId = pv.requestId;
                     if (flow.autoConfirm) {
-                        taskProgress.update({percent:28, step:0, status:'校验通过，正在提交应用…'});
+                        dnsProgress(flow).update({indeterminate:true, step:0, status:'校验通过，正在提交应用…'});
                         return confirmUxFlow(flow).then(function() { return pv; });
                     }
                     renderUxConfirmCard(flow, pv, s.getConfirmViewModel(flow.op));
                     return pv;
                 });
             }, function() {
-                if (flow.autoConfirm) taskProgress.close();
+                flow.done = true; dismissAutoCard(flow);
                 if (!flow.closed) renderUxPreviewFailure(flow, {code:'TRANSPORT_UNAVAILABLE'}, flow.op);
                 return {ok:false, code:'TRANSPORT_UNAVAILABLE'};
             });
@@ -939,7 +940,8 @@
             return chainPromise;
         }
         function renderUxPreviewFailure(flow, res, op) {
-            if (flow && flow.autoConfirm) taskProgress.close();
+            if (flow) flow.done = true;
+            dismissAutoCard(flow);
             if (res && res.code === 'NO_CHANGE') {
                 renderFlowModal(flow, 'DNS 主方案', [
                     el('div', {'data-user-state':'clean'}, el('strong', {}, '当前无新的 DNS 差异')),
@@ -1092,6 +1094,20 @@
             if (flow) renderFlowModal(flow, uv && uv.title ? uv.title : '变更结果', bodyNodes, actions, function() { flow.closed = true; });
             else modal(uv && uv.title ? uv.title : '变更结果', stack(bodyNodes), actions);
         }
+        function dismissAutoCard(flow) {
+            if (flow && flow.progressHandle) flow.progressHandle.dismiss();
+            else if (flow && flow.autoConfirm) taskProgress.dismiss();
+        }
+        function dnsProgress(flow) { return (flow && flow.progressHandle) || taskProgress; }
+        var DNS_STAGE_PROGRESS = {
+            accepted:{percent:22, step:1, status:'已受理，正在准备恢复点…'},
+            saved:{percent:50, step:1, status:'配置已保存，准备重载解析服务…'},
+            loading:{percent:75, step:2, status:'正在重载 DNS 并验证连通性…'}
+        };
+        function applyDnsStage(target, key) {
+            var m = key && DNS_STAGE_PROGRESS[key];
+            if (target && m) target.update({percent:m.percent, step:m.step, status:m.status});
+        }
         function stopDnsStagePoll(flow) {
             if (flow && flow.stagePollTimer) { try { win.clearTimeout(flow.stagePollTimer); } catch (ignoreS) {} flow.stagePollTimer = null; }
         }
@@ -1107,15 +1123,9 @@
                     Promise.resolve(api.queryViaHttp(taskId, opts)).then(function(env) {
                         if (!flow.running || flow.done || !env || !env.data) return;
                         var st = env.data.state;
-                        if (!st || st === lastState) return;
+                        if (!st || st === lastState || !DNS_STAGE_PROGRESS[st]) return;
                         lastState = st;
-                        var map = {
-                            accepted:{percent:22, step:1, text:'已受理，正在准备恢复点…'},
-                            saved:{percent:50, step:1, text:'配置已保存，准备重载解析服务…'},
-                            loading:{percent:75, step:2, text:'正在重载 DNS 并验证连通性…'}
-                        };
-                        var m = map[st];
-                        if (m && flow.autoConfirm) taskProgress.update({percent:m.percent, step:m.step, status:m.text});
+                        if (flow.autoConfirm) applyDnsStage(dnsProgress(flow), st);
                     }, function() {}).catch(function() {});
                 } catch (ignoreP) {}
             }
@@ -1124,14 +1134,41 @@
         function confirmUxFlow(flow) {
             if (!flow || flow.submitting || flow.done || flow.closed || uxDns.busy) return Promise.resolve({ok:false, code:'DUPLICATE_IGNORED'});
             var s = uxDns.session;
-            if (!s || !flow.previewRes) return Promise.resolve({ok:false, code:'NO_PLAN'});
+            function retryAutoButton() {
+                return {label:'重新应用', primary:true, fn:function() {
+                    u.dnsReview({op:flow.op, keys:flow.keys, targetValue:flow.target, auto:true});
+                }};
+            }
+            if (!s || !flow.previewRes) {
+                if (flow.autoConfirm) {
+                    flow.done = true;
+                    if (flow.progressHandle) flow.progressHandle.fail('DNS 设置未执行', {message:'预览信息已失效，本次未写入配置。',
+                        extra:['任务编号：' + (flow.requestId || '')], actions:[retryAutoButton()]});
+                    else dismissAutoCard(flow);
+                    drawFooter();
+                }
+                return Promise.resolve({ok:false, code:'NO_PLAN'});
+            }
             if (typeof s.isPlanCurrent === 'function' && !s.isPlanCurrent()) {
+                if (flow.autoConfirm) {
+                    flow.done = true;
+                    if (flow.progressHandle) flow.progressHandle.fail('配置已变化，本次未写入', {message:'设备配置在应用前已更新，未覆盖最新配置。',
+                        extra:['任务编号：' + (flow.requestId || '')],
+                        actions:[{label:'按最新配置重新应用', primary:true, fn:function() {
+                            resyncAndRepreviewUx(flow.op, flow.keys, true, flow.target, true);
+                        }}]});
+                    drawFooter();
+                    return Promise.resolve({ok:false, code:'REPLAN', draftKept:true});
+                }
                 return Promise.resolve(runReuseFailure(flow));
             }
             var evNow = uxEvidence();
             if (!evNow.canWriteDns || (flow.op === 'apply' && !evNow.canLoadDns)) {
-                uxDns.lastUserView = uxUserStatus({fault:{code:'TRANSPORT_UNAVAILABLE', path:'transport', retry:'query', writes:null, requestId:null}});
-                renderUxResult(flow, uxDns.lastUserView, null);
+                uxDns.lastUserView = uxUserStatus({fault:{code:'TRANSPORT_UNAVAILABLE', path:'transport', retry:'query', writes:0, requestId:null}});
+                if (flow.autoConfirm) {
+                    flow.done = true;
+                    dnsProgress(flow).fail('当前无法执行该 DNS 操作', {message:'服务停用或未开放写入通道，本次未写入配置。', actions:[retryAutoButton()]});
+                } else renderUxResult(flow, uxDns.lastUserView, null);
                 drawFooter();
                 return Promise.resolve({ok:false, code:'TRANSPORT_UNAVAILABLE'});
             }
@@ -1144,16 +1181,13 @@
             uxDns.lastUserView = uxUserStatus({receipt:{requestId:task.id, state:'accepted', savedRevision:s.getVersions().savedRevision, loadedRevision:s.getVersions().loadedRevision,
                 bootId:'', wanEpoch:0, runEpoch:0, components:{dns:'pending'}, guardState:'unchanged', rollback:'not_required', nextAction:'query', failure:null}});
             if (flow.autoConfirm) {
-                taskProgress.update({percent:32, step:1, status: flow.op === 'save' ? '正在写入保存设置…' : '正在写入配置并备份…'});
+                dnsProgress(flow).update({indeterminate:true, step:1, status: flow.op === 'save' ? '正在写入保存设置…' : '正在写入配置并备份…'});
             } else showUxFlowProgressModal(flow, {userView:uxDns.lastUserView});
             drawFooter();
             var ropts = Object.assign({}, uxPollOptions(flow), {reusePreview:true, keys:flow.keys, requestId:flow.requestId,
                 onUpdate:function(out) {
                     if (!flow.autoConfirm && isFlowModalVisible(flow)) showUxFlowProgressModal(flow, out);
-                    if (flow.autoConfirm && out && out.receipt && out.receipt.state) {
-                        var stMap = {accepted:22, saved:50, loading:75};
-                        if (stMap[out.receipt.state]) taskProgress.update({percent:stMap[out.receipt.state], step:out.receipt.state === 'loading' ? 2 : 1});
-                    }
+                    if (flow.autoConfirm && out && out.receipt && out.receipt.state) applyDnsStage(dnsProgress(flow), out.receipt.state);
                     drawFooter();
                 }});
             startDnsStagePoll(flow, task.id);
@@ -1161,16 +1195,20 @@
                 flow.done = true;
                 flow.running = false;
                 stopDnsStagePoll(flow);
-                if (flow.autoConfirm) taskProgress.update({status:'已收到设备结果，正在核对运行状态…'});
+                if (flow.autoConfirm) dnsProgress(flow).update({indeterminate:true, status:'已收到设备结果，正在核对运行状态…'});
                 return settleUxOutcome(task, r, false, flow).then(function(uv) {
                     uxDns.busy = false;
                     uxDns.lastUserView = uv;
                     if (flow.autoConfirm) {
-                        if (uv && uv.state === 'success') taskProgress.succeed(flow.op === 'save' ? '已保存' : '设置已生效', flow.op === 'save' ? '已保存，尚未应用到运行' : 'DNS 设置已生效并通过运行核对');
-                        else if (uv && uv.state === 'saved_only') taskProgress.succeed('已保存（未应用到运行）', '主方案已保存，尚未应用到当前运行');
+                        if (uv && uv.state === 'success') dnsProgress(flow).succeed(flow.op === 'save' ? '已保存' : '设置已生效', flow.op === 'save' ? '已保存，尚未应用到运行' : 'DNS 设置已生效并通过运行核对');
+                        else if (uv && uv.state === 'saved_only') dnsProgress(flow).succeed('已保存（未应用到运行）', '主方案已保存，尚未应用到当前运行');
                         else if (uv && (uv.state === 'unknown' || uv.state === 'protected' || uv.state === 'conflict')) {
-                            taskProgress.close(); renderUxResult(flow, uv, r);
-                        } else taskProgress.fail('DNS 设置未完成', {message:(uv && (uv.message || uv.title)) || '设备未确认完成', extra:['任务编号：' + task.id]});
+                            dismissAutoCard(flow); renderUxResult(flow, uv, r);
+                        } else dnsProgress(flow).fail('DNS 设置未完成', {message:(uv && (uv.message || uv.title)) || '设备未确认完成', extra:['任务编号：' + task.id],
+                            actions:[{label:'同步最新配置', primary:true, fn:function() {
+                                dismissAutoCard(flow);
+                                if (state.syncSavedState) state.syncSavedState();
+                            }}]});
                         u.render(); drawFooter();
                         return uv;
                     }
@@ -1187,7 +1225,7 @@
                 uxDns.busy = false;
                 var uv = markUxUnknown(task, {code:'TRANSPORT_UNAVAILABLE'}, null);
                 drawFooter();
-                if (flow.autoConfirm) taskProgress.close();
+                dismissAutoCard(flow);
                 if (flow.autoConfirm || isFlowModalVisible(flow)) renderUxResult(flow, uv, null);
                 else u.toast(uv.message || '任务状态已更新');
                 return {ok:false, code:'TRANSPORT_UNAVAILABLE'};
@@ -1592,13 +1630,27 @@
             u.dnsReview = function(opts) {
                 opts = opts || {};
                 if (opts.auto && uxDns.flow && uxDns.flow.autoConfirm && !uxDns.flow.done && !uxDns.flow.closed) {
-                    taskProgress.show();
-                    return uxDns.flow.autoChain || Promise.resolve(null);
+                    var af = uxDns.flow;
+                    if (af.progressHandle) { af.progressHandle.show(); }
+                    else { taskProgress.show(); }
+                    return af.autoChain || Promise.resolve(null);
+                }
+                if (opts.auto && taskProgress.active()) {
+                    u.toast('正在应用其他设置，请稍候…');
+                    return Promise.resolve({ok:false, code:'BUSY'});
                 }
                 var ev = u.evidence() || {};
                 var hasTv = opts.targetValue !== undefined && opts.targetValue !== null;
                 var v = hasTv ? String(opts.targetValue) : dnsCurrentValue(), stored = String(u.saved('ss_basic_dns_plan', '1')), dirty = v !== String(stored);
-                if (uxDns.busy) { showUxFlowProgressModal(uxDns.flow, null); return; }
+                if (uxDns.busy) {
+                    if (uxDns.flow && uxDns.flow.autoConfirm) {
+                        if (uxDns.flow.progressHandle) { uxDns.flow.progressHandle.show(); }
+                        else { taskProgress.show(); }
+                        return uxDns.flow.autoChain || Promise.resolve(null);
+                    }
+                    showUxFlowProgressModal(uxDns.flow, null);
+                    return;
+                }
                 if (uxDns.pending) {
                     var puv = uxDns.lastUserView || uxUserStatus({fault:{code:'RECONCILE_REQUIRED', path:'query', retry:'query', writes:null, requestId:uxDns.pending.id}});
                     renderUxResult(null, puv, null);
@@ -1613,24 +1665,26 @@
         }
         var uxFlowToken = 0;
         function createTaskProgressWidget() {
-            var S = {root:null, dotEl:null, headBtns:null, titleEl:null, subEl:null, statusEl:null, elapsedEl:null,
+            var S = {root:null, headBtns:null, titleEl:null, subEl:null, statusEl:null, elapsedEl:null,
                 barEl:null, trackEl:null, stepsEl:null, detailPanel:null, detailList:null, extraEl:null, actionsEl:null,
                 running:false, closedByUser:false, minimized:false, detailsOpen:false,
                 startedAt:0, steps:[], activeStep:0, events:[], extras:[], state:'idle', token:0, hideTimer:null, tickTimer:null, lastStatus:''};
+
+            function owns(owner) { return owner === undefined || owner === S.token; }
             function pad2(n) { return n < 10 ? '0' + n : String(n); }
-            function clockText(ms) { var d = new Date(ms); return padTime(d.getHours(), d.getMinutes(), d.getSeconds()); }
-            function padTime(h, m, s) { return pad2(h) + ':' + pad2(m) + ':' + pad2(s); }
-            function elapsedText(ms) {
-                var sec = Math.max(0, Math.floor(ms / 1000));
+            function clockText(ms) { var d = new Date(ms); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
+            function elapsedText() {
+                var sec = Math.max(0, Math.floor((Date.now() - S.startedAt) / 1000));
                 return sec >= 60 ? Math.floor(sec / 60) + '分' + (sec % 60) + '秒' : sec + ' 秒';
             }
             function clearTimers() {
-                if (S.tickTimer) { try { win.clearTimeout(S.tickTimer); } catch (ignoreT) {} S.tickTimer = null; }
-                if (S.hideTimer) { try { win.clearTimeout(S.hideTimer); } catch (ignoreH) {} S.hideTimer = null; }
+                if (S.tickTimer) { try { win.clearTimeout(S.tickTimer); } catch (e1) {} S.tickTimer = null; }
+                if (S.hideTimer) { try { win.clearTimeout(S.hideTimer); } catch (e2) {} S.hideTimer = null; }
             }
-            function removeRoot() {
-                if (S.root && S.root.parentNode) S.root.parentNode.removeChild(S.root);
-                S.root = null;
+            function detachDom() { if (S.root && S.root.parentNode) S.root.parentNode.removeChild(S.root); }
+            function mount() {
+                if (!S.root) buildRoot();
+                else if (!S.root.parentNode && doc.body) doc.body.appendChild(S.root);
             }
             function paintSteps() {
                 if (!S.stepsEl) return;
@@ -1643,16 +1697,9 @@
             }
             function renderTimeline() {
                 if (!S.detailList) return;
-                var items = [];
-                for (var i = 0; i < S.events.length; i++) {
-                    items.push(el('li', {class:'ux-tf-event'}, clockText(S.events[i].at) + ' · ' + S.events[i].text));
-                }
-                put(S.detailList, items);
-            }
-            function renderExtras() {
-                if (!S.extraEl) return;
-                S.extraEl.textContent = S.extras.join('\n');
-                S.extraEl.hidden = !S.extras.length;
+                var rows = [];
+                for (var i = 0; i < S.events.length; i++) rows.push(el('li', {class:'ux-tf-event'}, clockText(S.events[i].at) + ' · ' + S.events[i].text));
+                put(S.detailList, rows);
             }
             function pushEvent(text) {
                 if (!text) return;
@@ -1661,37 +1708,36 @@
                 if (S.events.length > 40) S.events.shift();
                 renderTimeline();
             }
-            function appendExtras(extra) {
+            function renderExtras() {
+                if (!S.extraEl) return;
+                S.extraEl.textContent = S.extras.join('\n');
+                S.extraEl.hidden = !S.extras.length;
+            }
+            function addExtras(extra) {
                 if (!extra) return;
                 var lines = Array.isArray(extra) ? extra : String(extra).split('\n');
-                lines.forEach(function(l) {
-                    if (l !== null && l !== undefined && String(l).length) S.extras.push(String(l));
-                });
+                for (var i = 0; i < lines.length; i++) if (lines[i] !== null && lines[i] !== undefined && String(lines[i]).length) S.extras.push(String(lines[i]));
                 if (S.extras.length > 80) S.extras = S.extras.slice(-80);
                 renderExtras();
             }
-            function syncVisibility() {
+            function syncView() {
                 if (!S.root) return;
                 S.root.hidden = false;
-                var cls = 'ux4 ux-task-float';
-                if (S.minimized) cls += ' is-mini';
-                if (S.state === 'success') cls += ' is-ok';
-                if (S.state === 'error') cls += ' is-err';
-                S.root.className = cls;
+                S.root.className = 'ux4 ux-task-float' + (S.minimized ? ' is-mini' : '') + (S.state === 'success' ? ' is-ok' : S.state === 'error' ? ' is-err' : '');
                 S.root.setAttribute('data-task-state', S.state);
                 if (S.detailPanel) S.detailPanel.hidden = !S.detailsOpen || S.minimized;
             }
             function paintHeadButtons() {
                 if (!S.headBtns) return;
                 var list = [];
-                if (!S.minimized) list.push(btn(S.detailsOpen ? '收起详情' : '详情', function() { api.expand(!S.detailsOpen); }, 'link sm ux-tf-toggle'));
+                if (!S.minimized) list.push(btn(S.detailsOpen ? '收起详情' : '详情', function() { doExpand(!S.detailsOpen, undefined); }, 'link sm ux-tf-toggle'));
                 if (S.running) {
                     list.push(btn(S.minimized ? '展开' : '最小化', function() {
                         S.minimized = !S.minimized; S.closedByUser = false;
-                        paintHeadButtons(); syncVisibility();
+                        paintHeadButtons(); syncView();
                     }, 'ghost sm ux-tf-min', {'aria-label':S.minimized ? '展开进度卡' : '最小化进度卡'}));
                 } else {
-                    list.push(btn('关闭', function() { api.close(); }, 'ghost sm ux-tf-close', {'aria-label':'关闭进度卡'}));
+                    list.push(btn('关闭', function() { doClose(undefined); }, 'ghost sm ux-tf-close', {'aria-label':'关闭进度卡'}));
                 }
                 put(S.headBtns, list);
             }
@@ -1699,28 +1745,21 @@
                 if (!S.actionsEl) return;
                 var out = [];
                 (actions || []).forEach(function(a) {
-                    if (a && a.label && typeof a.fn === 'function') {
-                        out.push(btn(a.label, function() { a.fn(); }, a.primary ? 'primary' : 'ghost sm'));
-                    }
+                    if (a && a.label && typeof a.fn === 'function') out.push(btn(a.label, function() { a.fn(); }, a.primary ? 'primary' : 'ghost sm'));
                 });
-                if (S.state === 'error' && !actions.some(function(a) { return a && a.label === '关闭'; })) {
-                    out.push(btn('关闭', function() { api.close(); }, 'ghost'));
-                }
+                var hasClose = (actions || []).some(function(a) { return a && a.label === '关闭'; });
+                if (S.state === 'error' && !hasClose) out.push(btn('关闭', function() { doClose(undefined); }, 'ghost'));
                 put(S.actionsEl, out);
                 S.actionsEl.hidden = !out.length;
             }
             function buildRoot() {
-                removeRoot();
                 S.root = el('section', {class:'ux4 ux-task-float', 'data-ux-task-float':'1', 'aria-live':'polite'});
-                var headRow = el('div', {class:'ux-tf-head'});
-                S.dotEl = el('span', {class:'ux-tf-dot', 'aria-hidden':'true'});
                 S.titleEl = el('strong', {class:'ux-tf-title'}, '正在应用设置');
                 S.elapsedEl = el('span', {class:'ux-tf-elapsed sub'}, '0 秒');
                 S.headBtns = el('div', {class:'ux-tf-head-btns'});
-                put(headRow, [S.dotEl, S.titleEl, S.elapsedEl, S.headBtns]);
-                S.trackEl = el('div', {class:'ux-tf-track', role:'progressbar', 'aria-label':'任务进度', 'aria-valuemin':'0', 'aria-valuemax':'100'});
+                var headRow = el('div', {class:'ux-tf-head'}, [el('span', {class:'ux-tf-dot', 'aria-hidden':'true'}), S.titleEl, S.elapsedEl, S.headBtns]);
                 S.barEl = el('div', {class:'ux-tf-bar indet'});
-                put(S.trackEl, [S.barEl]);
+                S.trackEl = el('div', {class:'ux-tf-track', role:'progressbar', 'aria-label':'任务进度', 'aria-valuemin':'0', 'aria-valuemax':'100'}, [S.barEl]);
                 S.subEl = el('div', {class:'sub ux-tf-sub'}, '');
                 S.statusEl = el('div', {class:'ux-tf-status', role:'status'}, '');
                 S.stepsEl = el('div', {class:'ux-tf-steps'});
@@ -1731,19 +1770,120 @@
                 var bodyEl = el('div', {class:'ux-tf-body'}, [S.trackEl, S.subEl, S.statusEl, S.stepsEl, S.actionsEl, S.detailPanel]);
                 S.root.appendChild(headRow);
                 S.root.appendChild(bodyEl);
-                if (doc.body && !S.root.parentNode) doc.body.appendChild(S.root);
             }
             function startTicker() {
                 var tok = S.token;
                 function beat() {
                     if (!S.running || tok !== S.token || !S.root) return;
-                    if (S.elapsedEl) S.elapsedEl.textContent = elapsedText(Date.now() - S.startedAt);
+                    S.elapsedEl.textContent = elapsedText();
                     S.tickTimer = win.setTimeout(beat, 1000);
                 }
                 S.tickTimer = win.setTimeout(beat, 1000);
             }
+            function doUpdate(opts, silent, owner) {
+                if (!owns(owner) || !S.root) return;
+                if (typeof opts.step === 'number' && opts.step >= 0) S.activeStep = opts.step;
+                if (opts.indeterminate) {
+                    S.trackEl.hidden = false;
+                    S.barEl.className = 'ux-tf-bar indet';
+                    S.barEl.style.width = '';
+                    S.trackEl.removeAttribute('aria-valuenow');
+                } else if (typeof opts.percent === 'number') {
+                    var p = Math.max(0, Math.min(100, Math.round(opts.percent)));
+                    S.trackEl.hidden = false;
+                    S.barEl.className = 'ux-tf-bar';
+                    S.barEl.style.width = p + '%';
+                    S.trackEl.setAttribute('aria-valuenow', String(p));
+                }
+                if (opts.status) {
+                    S.statusEl.textContent = opts.status;
+                    if (opts.status !== S.lastStatus) {
+                        S.lastStatus = opts.status;
+                        if (!silent) pushEvent(opts.status);
+                    }
+                }
+                if (opts.extra) addExtras(opts.extra);
+                paintSteps(); syncView();
+            }
+            function doSucceed(title, detailText, force, owner) {
+                if (!owns(owner)) return;
+                var hideQuietly = S.closedByUser && !force;
+                clearTimers();
+                S.closedByUser = false; S.running = false; S.state = 'success'; S.minimized = false;
+                if (hideQuietly) {
+                    detachDom();
+                    if (S.root) S.root.hidden = true;
+                    toast(title || '设置已生效');
+                    return;
+                }
+                mount();
+                S.titleEl.textContent = title || '已生效';
+                S.statusEl.textContent = detailText || '设置已完成';
+                S.elapsedEl.textContent = elapsedText();
+                S.barEl.className = 'ux-tf-bar';
+                S.barEl.style.width = '100%';
+                S.trackEl.hidden = false;
+                S.trackEl.setAttribute('aria-valuenow', '100');
+                S.activeStep = S.steps.length;
+                paintSteps(); pushEvent(title || '已完成'); paintActions([]); paintHeadButtons(); syncView();
+                var tok = S.token;
+                S.hideTimer = win.setTimeout(function() {
+                    if (tok === S.token && S.state === 'success' && !S.detailsOpen) doClose(owner);
+                }, 8000);
+            }
+            function doFail(title, opts, owner) {
+                opts = opts || {};
+                if (!owns(owner)) return;
+                clearTimers();
+                S.closedByUser = false; S.minimized = false; S.detailsOpen = true; S.running = false; S.state = 'error';
+                mount();
+                S.titleEl.textContent = title || '设置未生效';
+                S.statusEl.textContent = opts.message || '';
+                addExtras(opts.extra);
+                S.trackEl.hidden = true;
+                pushEvent(opts.message || title || '未完成');
+                paintActions(opts.actions || []);
+                paintHeadButtons(); syncView();
+            }
+            function doClose(owner) {
+                if (!owns(owner)) return;
+                clearTimers();
+                S.closedByUser = true;
+                detachDom();
+            }
+            function doDismiss(owner) {
+                if (!owns(owner)) return;
+                clearTimers();
+                S.closedByUser = true; S.running = false; S.state = 'idle';
+                detachDom();
+                S.root = null;
+            }
+            function doShow(owner) {
+                if (!owns(owner) || !S.root) return;
+                S.closedByUser = false; S.minimized = false;
+                mount();
+                if (S.running && !S.tickTimer) startTicker();
+                paintHeadButtons(); syncView();
+            }
+            function doExpand(open, owner) {
+                if (!owns(owner)) return;
+                S.detailsOpen = open !== false; S.closedByUser = false; S.minimized = false;
+                mount();
+                paintHeadButtons(); syncView();
+            }
+            function makeHandle(owner) {
+                return {
+                    update: function(o) { doUpdate(o || {}, false, owner); },
+                    succeed: function(t, d, force) { doSucceed(t, d, force, owner); },
+                    fail: function(t, o) { doFail(t, o, owner); },
+                    close: function() { doClose(owner); },
+                    dismiss: function() { doDismiss(owner); },
+                    show: function() { doShow(owner); },
+                    expand: function(o) { doExpand(o, owner); }
+                };
+            }
             var api = {
-                start:function(opts) {
+                start: function(opts) {
                     opts = opts || {};
                     clearTimers();
                     S.token += 1;
@@ -1751,108 +1891,34 @@
                     S.activeStep = 0; S.events = []; S.extras = []; S.lastStatus = '';
                     S.running = true; S.state = 'running'; S.closedByUser = false; S.minimized = false;
                     S.detailsOpen = !!opts.detailsOpen; S.startedAt = Date.now();
+                    detachDom();
+                    S.root = null;
                     buildRoot();
                     S.titleEl.textContent = opts.title || '正在应用设置';
                     S.subEl.textContent = opts.subtitle || '';
                     S.subEl.hidden = !opts.subtitle;
                     S.elapsedEl.textContent = '0 秒';
-                    S.trackEl.hidden = false;
                     var initialStatus = opts.status || S.steps[0] || '正在准备…';
-                    api.update({status:initialStatus, percent:opts.percent, indeterminate:opts.percent === undefined || opts.percent === null, step:0, silent:true});
+                    doUpdate({status:initialStatus, step:0, indeterminate:opts.indeterminate || opts.percent === undefined || opts.percent === null, percent:opts.percent}, true, S.token);
                     S.lastStatus = initialStatus;
                     pushEvent(initialStatus);
-                    paintActions([]); paintHeadButtons(); syncVisibility();
+                    paintActions([]); paintHeadButtons(); syncView();
+                    mount();
                     startTicker();
-                    return api;
+                    return makeHandle(S.token);
                 },
-                update:function(opts) {
-                    opts = opts || {};
-                    if (!S.root) return;
-                    if (typeof opts.step === 'number' && opts.step >= 0) S.activeStep = opts.step;
-                    if (typeof opts.percent === 'number') {
-                        var p = Math.max(0, Math.min(100, Math.round(opts.percent)));
-                        S.trackEl.hidden = false;
-                        S.barEl.className = 'ux-tf-bar';
-                        S.barEl.style.width = p + '%';
-                        S.trackEl.setAttribute('aria-valuenow', String(p));
-                    } else if (opts.indeterminate) {
-                        S.trackEl.hidden = false;
-                        S.barEl.className = 'ux-tf-bar indet';
-                        S.barEl.style.width = '';
-                        S.trackEl.removeAttribute('aria-valuenow');
-                    }
-                    if (opts.status) {
-                        S.statusEl.textContent = opts.status;
-                        if (opts.status !== S.lastStatus) {
-                            S.lastStatus = opts.status;
-                            if (!opts.silent) pushEvent(opts.status);
-                        }
-                    }
-                    if (opts.extra) appendExtras(opts.extra);
-                    paintSteps(); syncVisibility();
-                },
-                note:function(text, extra) {
-                    if (text) pushEvent(text);
-                    if (extra) appendExtras(extra);
-                },
-                succeed:function(title, detailText, force) {
-                    if (S.closedByUser && !force) { toast(title || '设置已生效'); return; }
-                    clearTimers();
-                    if (!S.root) { toast(title || '设置已生效'); return; }
-                    S.running = false; S.state = 'success'; S.minimized = false;
-                    S.titleEl.textContent = title || '已生效';
-                    S.statusEl.textContent = detailText || '设置已完成';
-                    S.elapsedEl.textContent = elapsedText(Date.now() - S.startedAt);
-                    S.barEl.className = 'ux-tf-bar';
-                    S.barEl.style.width = '100%';
-                    S.trackEl.hidden = false;
-                    S.trackEl.setAttribute('aria-valuenow', '100');
-                    S.activeStep = S.steps.length;
-                    paintSteps(); pushEvent(title || '已完成'); paintActions([]); paintHeadButtons(); syncVisibility();
-                    var tok = S.token;
-                    S.hideTimer = win.setTimeout(function() {
-                        if (tok === S.token && S.state === 'success' && !S.detailsOpen) api.close();
-                    }, 8000);
-                },
-                fail:function(title, opts) {
-                    opts = opts || {};
-                    clearTimers();
-                    S.running = false; S.state = 'error'; S.closedByUser = false; S.minimized = false; S.detailsOpen = true;
-                    if (!S.root) {
-                        if (!toastBlock(title || '设置未生效', opts.message)) return;
-                        return;
-                    }
-                    if (!S.root.parentNode && doc.body) doc.body.appendChild(S.root);
-                    S.titleEl.textContent = title || '设置未生效';
-                    S.statusEl.textContent = opts.message || '';
-                    appendExtras(opts.extra);
-                    S.trackEl.hidden = true;
-                    pushEvent(opts.message || title || '未完成');
-                    paintActions(opts.actions || []);
-                    paintHeadButtons(); syncVisibility();
-                },
-                close:function() {
-                    clearTimers();
-                    S.closedByUser = true; S.running = false; S.state = 'closed';
-                    removeRoot();
-                },
-                show:function() {
-                    if (!S.root) return;
-                    S.closedByUser = false; S.minimized = false;
-                    if (!S.root.parentNode && doc.body) doc.body.appendChild(S.root);
-                    paintHeadButtons(); syncVisibility();
-                },
-                expand:function(open) {
-                    if (!S.root) return;
-                    S.detailsOpen = open !== false; S.closedByUser = false; S.minimized = false;
-                    paintHeadButtons(); syncVisibility();
-                },
-                active:function() { return !!S.running; },
-                visible:function() { return !!(S.root && S.root.parentNode); },
-                state:function() { return S.state; },
-                node:function() { return S.root; }
+                update: function(o) { doUpdate(o || {}, false, undefined); },
+                succeed: function(t, d, f) { doSucceed(t, d, f, undefined); },
+                fail: function(t, o) { doFail(t, o, undefined); },
+                close: function() { doClose(undefined); },
+                dismiss: function() { doDismiss(undefined); },
+                show: function() { doShow(undefined); },
+                expand: function(o) { doExpand(o, undefined); },
+                active: function() { return !!S.running; },
+                visible: function() { return !!(S.root && S.root.parentNode && !S.root.hidden); },
+                state: function() { return S.state; },
+                node: function() { return S.root; }
             };
-            function toastBlock(title, msg) { toast(title + (msg ? '：' + msg : '')); return true; }
             return api;
         }
         var taskProgress = createTaskProgressWidget();

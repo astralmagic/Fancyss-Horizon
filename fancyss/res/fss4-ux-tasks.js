@@ -501,7 +501,7 @@
         }
         function recoverWorkspace(task) {
             if (pending!==task || !task.protected || busy) return;
-            return u.modal('核对未完成的操作',u.note('核验原任务和备份。若写入中断，将尝试恢复之前的配置，服务可能短暂中断。','warn'),
+            return u.pushModal('核对未完成的操作',u.note('核验原任务和备份。若写入中断，将尝试恢复之前的配置，服务可能短暂中断。','warn'),
                 [u.cancel(),u.btn('核对并恢复',function(){
                     if (pending!==task || !task.protected || busy) return;
                     busy=true;u.close();u.render();
@@ -511,6 +511,7 @@
                         if (pending!==task) return;
                         if (r && r.error) {
                             busy=false;u.render();
+                            if (task.progressHook) return task.progressHook('恢复未完成，仍保留保护状态，可稍后重试。', 'protected');
                             return u.toast(r.error==='BUSY'?'设备忙，请稍后再试。':'无法安全恢复，已保留原任务。');
                         }
                         workspaceResult(task,r);
@@ -522,7 +523,7 @@
             if (!r || r.requestId!==task.id || (task.action && r.action!==task.action)) return unknown();
             if (r.state==='running' && (task.polls||0)<15) {
                 task.polls=(task.polls||0)+1;
-                return win.setTimeout(function(){queryWorkspace(task);},4000);
+                return win.setTimeout(function(){if (pending===task) queryWorkspace(task);},4000);
             }
             if (r.state==='protected') {
                 task.protected=true;busy=false;u.render();
@@ -603,7 +604,7 @@
             var sensitive=spec.action==='batchNodes' || spec.action==='profile' && (params.sslinks || fields.url || fields.ua_custom) ||
                 spec.action==='localNode' && (!params.before || Object.keys(fields).some(state.nodeFieldSensitive));
             if (sensitive && !state.profileTransportSecure()) return unavailable('修改密码或订阅需要先建立安全连接。');
-            var hasGuard = uxDnsGuardActive(), hasBusy = anyBusy(), hasBlocked = anyBlocked(), hasPending = anyPending();
+            var hasGuard = uxDnsGuardActive(), hasBusy = anyBusy() || u.progress.active(), hasBlocked = anyBlocked(), hasPending = anyPending();
             if (hasGuard || hasBusy || hasBlocked || hasPending) {
                 if (!hasGuard && !hasBlocked && !hasPending && hasBusy) {
                     if (spec.onFailure) spec.onFailure('BUSY');
@@ -627,22 +628,24 @@
             var showConfirm = spec.confirm === true;
             var editor = u.currentModal(), flowStacked = !!editor;
             var flowOnStack = false;
-            var previewSummary = null, progressEnded = false, liveTimer = null, pollClient = null, pollInFlight = false;
+            var previewSummary = null, progressEnded = false, liveTimer = null, liveStopped = true, pollClient = null, pollInFlight = false, progressHandle = null;
             var actionLabels = {rule:'分流规则',preset:'合集预设',exit:'默认出口',mode:'使用方式',power:'服务开关',restart:'重启插件',
                 manualFailover:'主备切换',order:'节点顺序',upstreams:'上游解析设置',list:'黑白名单',device:'设备规则',family:'网络防护',
                 preferences:'界面偏好',profile:'订阅档案',localNode:'本地节点',removeNode:'删除节点',batchNodes:'导入节点',checks:'检测设置',
                 schedule:'定时任务',performance:'性能设置',ruleSchedule:'规则更新计划',speedSchedule:'定时测速',subDefaults:'订阅默认设置'};
             var subLabel = spec.progressLabel || actionLabels[spec.action] || '';
             function stopLivePoll() {
+                liveStopped = true;
                 if (liveTimer) { try { win.clearTimeout(liveTimer); } catch (ignoreL) {} liveTimer = null; }
                 if (pollClient) { try { pollClient.close(); } catch (ignoreP) {} pollClient = null; }
             }
             function startLivePoll(taskRef) {
                 stopLivePoll();
+                liveStopped = false;
                 if (!win.Fss4Transport || !win.Fss4Transport.createRouterTransport) return;
                 try { pollClient = routeClient(8000); } catch (ignoreC) { pollClient = null; return; }
                 function tickPoll() {
-                    if (progressEnded || cancelled || taskRef.finished) return;
+                    if (liveStopped || cancelled) return;
                     liveTimer = win.setTimeout(tickPoll, 2500);
                     if (pollInFlight || !pollClient) return;
                     pollInFlight = true;
@@ -650,16 +653,21 @@
                     try {
                         Promise.resolve(qc.nativeAction('query', {requestId:taskRef.id})).then(function(r) {
                             pollInFlight = false;
-                            if (progressEnded || taskRef.finished) return;
+                            if (liveStopped) return;
                             if (r && r.state === 'running') {
-                                u.progress.update({status:subLabel ? subLabel + '：正在写入并生效…' : '正在写入并生效…'});
+                                if (progressHandle) progressHandle.update({indeterminate:true, status:subLabel ? subLabel + '：正在写入并生效…' : '正在写入并生效…'});
                             } else if (r && (r.state === 'saved' || r.state === 'applied')) {
-                                u.progress.update({percent:88, step:2, status:'设备已返回结果，正在核对…'});
+                                if (progressHandle) progressHandle.update({indeterminate:true, status:'设备已返回结果，正在核对…'});
                             }
                         }, function() { pollInFlight = false; }).catch(function() { pollInFlight = false; });
                     } catch (ignoreQ) { pollInFlight = false; }
                 }
                 liveTimer = win.setTimeout(tickPoll, 2200);
+            }
+            function ensureProgress() {
+                if (!progressHandle) progressHandle = u.progress.start({title:'正在应用设置', subtitle:subLabel,
+                    steps:['校验配置','写入并应用','核对结果'], indeterminate:true, status:'正在准备设置…'});
+                return progressHandle;
             }
             function taskExtraLines() {
                 var lines = ['任务编号：' + task.id];
@@ -672,24 +680,29 @@
             }};
             task.progressHook = function(text, status) {
                 progressEnded = true; stopLivePoll(); task.finished = true;
+                var ph = ensureProgress();
                 if (status === 'saved' || status === 'applied') {
                     var detail = (previewSummary && typeof previewSummary.added === 'number')
                         ? '新增 ' + previewSummary.added + ' 个 · 更新 ' + previewSummary.updated + ' 个 · 保留 ' + previewSummary.kept + ' 个（订阅中消失的节点已保留）'
                         : text;
-                    u.progress.succeed(text, detail, !!task.forceProgressShow);
+                    ph.succeed(text, detail, !!task.forceProgressShow);
                     task.forceProgressShow = false;
                     return;
                 }
                 if (status === 'protected') {
-                    u.progress.fail('应用未完成，已进入保护', {message:text, extra:taskExtraLines(), actions:[
-                        {label:'核对并恢复', primary:true, fn:function() { task.forceProgressShow = true; u.progress.close(); recoverWorkspace(task); }}
+                    ph.fail('应用未完成，已进入保护', {message:text, extra:taskExtraLines(), actions:[
+                        {label:'核对并恢复', primary:true, fn:function() { task.forceProgressShow = true; ph.show(); recoverWorkspace(task); }}
                     ]});
                     return;
                 }
                 var actions = [];
-                if (status === 'unknown') actions.push({label:'查询上次结果', primary:true, fn:function() { u.progress.close(); state.queryOriginal(); }});
-                if (status === 'restored' || status === 'unverified') actions.push({label:'同步最新配置', primary:true, fn:function() { u.progress.close(); syncSavedState(); }});
-                u.progress.fail(status === 'restored' ? '设置未生效，已恢复原配置' : status === 'unverified' ? '设置结果核对不一致' : '应用未完成',
+                if (status === 'unknown') actions.push({label:'查询上次结果', primary:true, fn:function() {
+                    progressEnded = false; task.forceProgressShow = true;
+                    ph.show(); ph.update({indeterminate:true, status:'正在查询上次任务结果…'});
+                    state.queryOriginal();
+                }});
+                if (status === 'restored' || status === 'unverified') actions.push({label:'同步最新配置', primary:true, fn:function() { ph.dismiss(); syncSavedState(); }});
+                ph.fail(status === 'restored' ? '设置未生效，已恢复原配置' : status === 'unverified' ? '设置结果核对不一致' : '应用未完成',
                     {message:text, extra:taskExtraLines(), actions:actions});
             };
             var data={requestId:task.id,schema:schema(),action:spec.action,base:base,params:JSON.parse(JSON.stringify(spec.params))};
@@ -721,16 +734,15 @@
                 u.render();
                 if (sent) {
                     progressEnded = true; stopLivePoll(); task.finished = true;
-                    u.progress.fail('设置未生效', {message:errorText(code), extra:taskExtraLines(), actions:[
-                        {label:'同步配置', primary:true, fn:function() { u.progress.close(); syncSavedState(); }}
+                    ensureProgress().fail('设置未生效', {message:errorText(code), extra:taskExtraLines(), actions:[
+                        {label:'同步配置', primary:true, fn:function() { if (progressHandle) progressHandle.dismiss(); syncSavedState(); }}
                     ]});
                 } else {
                     progressEnded = true; stopLivePoll();
-                    if (u.progress.state() === 'running') u.progress.close();
-                    var failActions = [u.cancel(),code==='SAMPLE_EXPIRED'?u.link('节点测速','speed'):u.btn('同步配置',function(){closeFlow();syncSavedState();},'primary')];
-                    var failBody = u.note(errorText(code),'warn');
-                    if (flowStacked) { closeFlow(); flowOnStack=true; u.pushModal('操作未执行',failBody,failActions,null); }
-                    else { flowOnStack=true; u.modal('操作未执行',failBody,failActions,null); }
+                    if (progressHandle) progressHandle.dismiss();
+                    closeFlow();
+                    var failActions = [u.cancel(),code==='SAMPLE_EXPIRED'?u.link('节点测速','speed'):u.btn('同步配置',function(){u.close();syncSavedState();},'primary')];
+                    u.pushModal('操作未执行', u.note(errorText(code),'warn'), failActions, null);
                 }
                 if (typeof spec.onFailure === 'function') spec.onFailure(code);
             }
@@ -741,18 +753,22 @@
                 if (currentProjection()!==base) return fail('STALE_RULES');
                 sent=true;remember(task);
                 if (showConfirm) closeFlow();
-                if (!u.progress.active()) u.progress.start({title:'正在应用设置', subtitle:subLabel, steps:['校验配置','写入并应用','核对结果'], status:'正在应用…'});
-                u.progress.update({percent:45, step:1, status:subLabel ? subLabel + '：正在写入并应用…' : '正在写入并应用…', indeterminate:true});
+                ensureProgress().update({step:1, indeterminate:true, status:subLabel ? subLabel + '：正在写入并应用…' : '正在写入并应用…'});
                 startLivePoll(task);
                 u.render();
                 return c.nativeAction('confirm',data).then(function(r){
+                    stopLivePoll();
                     if (r && r.error) return fail(r.error);
                     c.close();return workspaceResult(task,r);
-                },function(){c.close();return queryWorkspace(task);});
+                },function(){
+                    stopLivePoll();
+                    ensureProgress().update({indeterminate:true, status:'正在按原任务查询结果…'});
+                    c.close();return queryWorkspace(task);
+                });
             }
             busy=true;
             if (showConfirm) showFlow(spec.title,u.note(spec.busyText || '请稍候…'),[u.btn(spec.cancelLabel || (flowStacked ? '返回修改' : '取消'),closeCancel,'ghost')],cancel);
-            else u.progress.start({title:'正在应用设置', subtitle:subLabel, steps:['校验配置','写入并应用','核对结果'], status:'正在检查设置…'});
+            else ensureProgress().update({indeterminate:true, status:'正在检查设置…'});
             return c.nativeAction('preview',data).then(function(r){
                 if (cancelled || progressEnded) return;
                 if (!r || r.state!=='ready' || r.writes!==0 || r.requestId!==task.id || r.action!==task.action) return fail(r && r.error);

@@ -935,7 +935,7 @@
             var uses = presetUses(m, params.id), active = uses.some(function (r) { return r.enabled; });
             if (params.op === 'delete' && uses.length) return notify('该合集正在被规则使用，暂不可删除。');
             var running = active && runningNow(m);
-            var confirm = false;
+            var confirm = params.op === 'delete';
             var name = params.op === 'delete' ? (findId(m.customPresets, params.id) || {}).label || '' : params.label;
             var presetDetails = stack(box(findId(m.customPresets, params.id) ? line('原内容', describePreset(findId(m.customPresets, params.id))) : null,
                 params.op !== 'delete' ? line('新内容', describePreset(params)) : null,

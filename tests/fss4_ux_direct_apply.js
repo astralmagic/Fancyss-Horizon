@@ -44,6 +44,7 @@ function makeEnv(opts = {}) {
                         if (previewBehavior === 'fail') return Promise.resolve({state: 'error', error: 'STALE_RULES', requestId: data.requestId, action: data.action});
                         return new Promise(resolve => {
                             clientObj._resolvePreview = () => resolve({state: 'ready', writes: 0, requestId: data.requestId, action: data.action, summary: opts.previewSummary || undefined});
+                            clientObj._failPreview = () => resolve({state: 'error', error: 'STALE_RULES', requestId: data.requestId, action: data.action});
                         });
                     }
                     if (verb === 'confirm') {
@@ -82,6 +83,10 @@ function makeEnv(opts = {}) {
         resolvePreview() {
             const target = clients.find(c => c._resolvePreview && !c._previewDone);
             if (target) { target._previewDone = true; target._resolvePreview(); }
+        },
+        failPreview() {
+            const target = clients.find(c => c._failPreview && !c._previewDone);
+            if (target) { target._previewDone = true; target._failPreview(); }
         }};
 }
 
@@ -113,7 +118,7 @@ async function run() {
         assert.equal(u.progress.visible(), false, 'success auto-hides after 8s');
         u.progress.start({title: '正在应用设置'});
         u.progress.fail('应用未完成', {message: '服务验证未通过', extra: ['任务编号：UX_TEST']});
-        assert.equal(card.hasAttribute('data-task-state'), false || true, 'old detached card reference not reused');
+        assert.equal(doc.contains(card), false, 'old card node detached when new run started');
         const errCard = doc.querySelector('[data-ux-task-float]');
         assert.equal(errCard.getAttribute('data-task-state'), 'error');
         assert.equal(errCard.querySelector('.ux-tf-details').hidden, false, 'error expands details by default');
@@ -121,6 +126,47 @@ async function run() {
         assert.equal(u.progress.visible(), true, 'error card never auto-hides');
         u.progress.close();
         assert.equal(u.progress.visible(), false);
+    }
+
+    // 1b. Indeterminate beats percent, manual close keeps task running, fail remounts, stale handles cannot clobber.
+    {
+        const env = makeEnv(), u = env.u, doc = env.doc;
+        u.progress.start({title: '正在应用设置', steps: ['校验', '写入']});
+        u.progress.update({percent: 45, indeterminate: true});
+        const c1 = doc.querySelector('[data-ux-task-float]');
+        const bar1 = c1.querySelector('.ux-tf-bar');
+        assert.ok(bar1.className.indexOf('indet') >= 0, 'indeterminate flag wins over percent');
+        assert.equal(bar1.style.width, '', 'indeterminate bar has no fixed width');
+        assert.equal(c1.querySelector('[role="progressbar"]').hasAttribute('aria-valuenow'), false, 'indeterminate removes aria-valuenow');
+
+        u.progress.close();
+        assert.equal(u.progress.visible(), false, 'manual close detaches card');
+        assert.equal(u.progress.active(), true, 'manual close does not mark running task finished');
+        u.render();
+        const pill = doc.querySelector('.ux-status-pill');
+        assert.ok(pill && pill.textContent.indexOf('应用中') >= 0, 'topbar still shows applying after manual close');
+        pill.click();
+        assert.equal(u.progress.visible(), true, 'clicking topbar re-opens hidden progress card');
+
+        u.progress.fail('连接中断');
+        assert.equal(u.progress.visible(), true, 'failure card remounts even after user closed it');
+        assert.equal(u.progress.state(), 'error');
+        env.scheduler.advance(60000);
+        assert.equal(u.progress.visible(), true, 'remounted error card still does not auto-hide');
+
+        const h1 = u.progress.start({title: '旧任务'});
+        const h2 = u.progress.start({title: '新任务'});
+        h1.update({status: '旧任务更新'});
+        h1.succeed('旧任务成功');
+        h1.fail('旧任务失败');
+        h1.close();
+        assert.equal(doc.querySelectorAll('[data-ux-task-float]').length, 1, 'only one progress card exists in DOM at any time');
+        assert.equal(u.progress.state(), 'running', 'stale handle calls are ignored');
+        assert.equal(u.progress.visible(), true, 'stale handle close cannot hide new task');
+        assert.equal(doc.querySelector('[data-ux-task-float] .ux-tf-title').textContent, '新任务');
+        assert.ok(doc.querySelector('[data-ux-task-float] .ux-tf-status').textContent.indexOf('旧任务') < 0, 'stale handle cannot overwrite status text');
+        h2.dismiss();
+        assert.equal(u.progress.active(), false);
     }
 
     // 2. Default nativeAction runs silent preview -> confirm, non-blocking card stays live through confirm and route switch.
@@ -146,6 +192,9 @@ async function run() {
         const queries = env.calls.filter(c => c.verb === 'query');
         assert.ok(queries.length >= 1, 'liveness query polled during slow confirm');
         assert.ok(queries.every(q => q.clientId !== cfWireClientId(env)), 'liveness query uses a separate transport client');
+        const busyR = await u.dnsReview({auto: true, targetValue: '2'});
+        assert.ok(busyR && busyR.code === 'BUSY', 'auto DNS review refused while another apply is running');
+        assert.equal(u.progress.active(), true, 'busy DNS review leaves active progress card intact');
         env.win.db_fss.fss_node_order = '1,2';
         env.pendingConfirms[0].resolve({
             state: 'saved', savedHash: env.win.Fss4Dualstack.sha256Hex('1,2\n'), schema: 2,
@@ -187,6 +236,23 @@ async function run() {
             .querySelector('button').click();
         assert.equal(env.u.modalDepth(), depthBefore, 'closing error modal returns to original editor');
         assert.equal(failedCount, 1);
+    }
+
+    // 3c. Preview fails asynchronously after user opened another modal mid-flight: error stacks, never replaces user modal.
+    {
+        const env = makeEnv();
+        env.u.modal('用户弹窗乙', env.u.note('乙的内容标记XYZ'), [env.u.cancel()]);
+        const depthBefore = env.u.modalDepth();
+        const p = env.u.state.nativeAction({action: 'order', confirm: false, params: {after: '1,2'}});
+        env.failPreview();
+        await p;
+        await flush();
+        assert.equal(env.calls.filter(c => c.verb === 'confirm').length, 0);
+        assert.equal(env.u.modalDepth(), depthBefore + 1, 'preview failure pushes a new modal layer');
+        const layers = env.doc.querySelectorAll('.ux-dialog');
+        const topText = layers[layers.length - 1].textContent;
+        assert.ok(topText.includes('操作未执行'), 'top modal is the preview failure notice');
+        assert.ok(env.doc.body.textContent.includes('乙的内容标记XYZ'), 'user modal content remains mounted underneath');
     }
 
     // 4. Explicit confirm:true (used for destructive confirms) still asks once then applies with non-blocking progress.

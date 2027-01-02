@@ -387,6 +387,16 @@ function assertAclLine(mount, expected) {
     assert.equal(calls[0].params.policy, 'proxy');
     u.closeAllModals();
 
+    const delBtn = mount.querySelector('[data-ux-field="delete_custom_' + customPreset.id + '"]');
+    assert.ok(delBtn, 'unreferenced custom preset has delete button');
+    const delCalls = [];
+    u.state.nativeAction = spec => { delCalls.push(spec); };
+    delBtn.click();
+    assert.equal(delCalls.length, 1, 'delete dispatches preset spec');
+    assert.equal(delCalls[0].confirm, true, 'deleting custom preset keeps explicit confirm:true');
+    assert.equal(delCalls[0].params.op, 'delete');
+    u.closeAllModals();
+
     // Unreferenced custom preset shows 删除; referenced one shows plain muted text instead.
     const refCustom = setup({customPresets: [customPreset], rules: [
         {id: 'c1', preset: customPreset.id, target_node_id: '2', enabled: '1', ipv6_mode: 'inherit'}

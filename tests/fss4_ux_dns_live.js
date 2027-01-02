@@ -21,7 +21,7 @@ function live() {
         runtimeEvidence:{...epoch,verified:true,dnsPlan:'1',udp:'verified',tcp:'verified',query:'verified',lastRequestId:'older'}};
 }
 function response(method,data) {return {v:1,kind:'response',method,data:structuredClone(data)};}
-async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,conflict=false,protectedTask=false,deferConfirm=false,httpQuery=null}={}) {
+async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,conflict=false,protectedTask=false,failReceipt=false,deferConfirm=false,httpQuery=null}={}) {
     const device=live(), calls=[], writes=[], loads=[], previews=[], httpQueries=[];
     mutate(device);
     let planned, pendingConfirm=null;
@@ -75,7 +75,7 @@ async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,co
                         }
                         const checked=load?'verified':'skipped';
                         const c={dns:checked,udp:checked,tcp:checked,query:checked};
-                        result=response(method,{requestId,state:protectedTask?'protected':load?'loaded':'saved_only',
+                        result=response(method,{requestId,state:protectedTask?'protected':(failReceipt && load)?'failed':load?'loaded':'saved_only',
                             savedRevision:device.savedRevision,loadedRevision:device.loadedRevision,bootId:'B1',wanEpoch:4,
                             runEpoch:device.runEpoch,components:c,guardState:protectedTask?'active':'unchanged',
                             rollback:protectedTask?'failed':'not_required',nextAction:protectedTask?'reconcile':load?'none':'apply',
@@ -322,6 +322,32 @@ async function test() {
     assert.equal(polled.u.evidence().savedRevision,13);
     assert.equal(polled.u.evidence().loadedRevision,13);
     assert.equal(polled.u.items().length,0);
+    // Auto chain failed receipt: error card offers sync action + close and stays out of modal stack.
+    const failAuto=await mount({failReceipt:true});
+    const faBtn=Array.from(failAuto.doc.getElementById('ux-ss_basic_dns_plan').querySelectorAll('button'))
+        .find(b=>b.textContent==='SmartDNS');
+    faBtn.click();
+    failAuto.doc.querySelector('[data-ux-savebar] .ux-savebar button.primary').click();
+    await failAuto.until(()=>{
+        const c=failAuto.doc.querySelector('[data-ux-task-float]');
+        return c && c.getAttribute('data-task-state')==='error';
+    },'auto failed receipt renders error progress card');
+    const faCard=failAuto.doc.querySelector('[data-ux-task-float]');
+    assert.equal(failAuto.u.progress.active(),false);
+    assert.equal(failAuto.u.modalDepth(),0);
+    assert.ok(faCard.querySelector('.ux-tf-actions').textContent.includes('同步最新配置'),'failed card offers sync action');
+    assert.ok(Array.from(faCard.querySelectorAll('button')).some(b=>b.textContent==='关闭'),'failed card also has close action');
+
+    // Auto preview CONFLICT while user modal already open: stacks on top via pushModal, dismisses card, preserves user modal.
+    const autoConf=await mount({conflict:true});
+    autoConf.u.modal('用户另一弹窗',autoConf.u.note('底层用户内容QWERTY'),[autoConf.u.cancel()]);
+    const confDepth=autoConf.u.modalDepth();
+    autoConf.u.dnsReview({op:'apply',keys:['ss_basic_dns_plan'],targetValue:'2',auto:true});
+    await autoConf.untilBtn('重新预览');
+    assert.equal(autoConf.u.modalDepth(),confDepth+1,'auto preview conflict pushes modal above user modal');
+    assert.ok(autoConf.doc.body.textContent.includes('底层用户内容QWERTY'),'user modal remains mounted under stacked conflict');
+    assert.equal(autoConf.u.progress.active(),false,'auto preview conflict dismisses progress card');
+
     console.log('PASS #290 R12 DNS workbench, scoped grant, save/load, evidence failures, conflict and protection');
 }
 test().catch(e=>{console.error(e);process.exitCode=1;});
