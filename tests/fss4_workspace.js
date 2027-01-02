@@ -29,7 +29,7 @@ function op(x,action,params) {
     return {data,call,async preview(){
         const db=env.readDbus(), writes=env.dbusSets();
         const response=await call('preview');
-        assert.deepEqual(response,{requestId,state:'ready',writes:0,action});
+        assert.ok(response.reload==='yes'||response.reload==='no','preview reload field'); const {reload,...rest}=response; assert.deepEqual(rest,{requestId,state:'ready',writes:0,action});
         assert.deepEqual(env.readDbus(),db);
         assert.deepEqual(env.dbusSets(),writes);
     }};

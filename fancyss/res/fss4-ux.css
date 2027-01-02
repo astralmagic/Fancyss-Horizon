@@ -96,7 +96,7 @@ body.ux4-host > .ux-panel {border-radius:0;min-height:100vh}
     border-radius:15px;display:flex;flex-direction:column;box-shadow:0 20px 70px #0008}
 .ux4 .ux-dialog>h2 {font-size:19px;padding:16px 20px 12px;outline:none}
 .ux4 .ux-dialog-body {padding:6px 20px 18px;overflow:auto;overscroll-behavior:contain;min-height:0}
-.ux4 .ux-actions {border-top:1px solid var(--line);padding:13px 18px;justify-content:flex-end}
+.ux4 .ux-actions {border-top:1px solid var(--line);padding:13px 18px;justify-content:flex-end;flex-wrap:wrap}
 .ux4 [hidden] {display:none!important}
 @container(max-width:620px) {
     .ux4 .ux-subnav button {padding-inline:7px}
@@ -162,6 +162,16 @@ body.ux4-host > .ux-panel {border-radius:0;min-height:100vh}
 
 /* Page-local save bar: rendered only when that page has unsaved changes. */
 .ux4 .ux-savebar { position:sticky; bottom:0; margin-top:16px; padding:11px 14px; background:#162836f2; border:1px solid #3a675f; border-radius:11px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; box-shadow:0 -8px 22px #0005; z-index:4; }
+.ux4 .ux-savebar-side { display:flex; flex-direction:column; align-items:flex-end; gap:6px; max-width:100%; }
+.ux4 .ux-savebar-side>.tools { justify-content:flex-end; }
+.ux4 .ux-impact-note { font-size:13px; line-height:1.45; color:var(--sub); text-align:right; }
+.ux4 .ux-impact-note.warn { color:var(--amber); }
+.ux4 .ux-dialog-body>.stack>.ux-impact-note, .ux4 .ux-dialog-body>.ux-impact-note { margin-top:10px; }
+@media(max-width:600px) {
+    .ux4 .ux-savebar-title { flex:1 1 100%; }
+    .ux4 .ux-savebar-side { flex:1 1 100%; align-items:stretch; }
+    .ux4 .ux-savebar-side, .ux4 .ux-savebar-side .ux-impact-note { text-align:left; }
+}
 .ux4 button.ux-help-btn { min-width:32px; width:32px; height:32px; padding:0; border-radius:8px; font-weight:700; }
 .ux4 .ux-map-layer { background:#162431; border:1px solid #2b4256; border-radius:11px; padding:11px 13px; }
 .ux4 .ux-map-arrow { text-align:center; color:var(--mint); font-size:16px; line-height:20px; margin:3px 0; }

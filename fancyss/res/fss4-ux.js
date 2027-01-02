@@ -319,16 +319,80 @@
         function anyFormDirty() {
             return Object.keys(formStates).some(function(k){ var st = formStates[k]; return st.draft && !equal(st.draft, st.defaultsFn()); });
         }
+        function impactCopyLocal(kind, opts) {
+            if (state.impactCopy) return state.impactCopy(kind, opts || {});
+            opts = opts || {};
+            var n = Number(opts.count) || 0;
+            if (kind === 'restart') return {before: n > 1 ? '保存后插件会重启 ' + n + ' 次，网络会多次短暂中断' :
+                (opts.directRestart ? '重启插件，网络会短暂中断' : '保存后重启插件，网络会短暂中断'), task: '插件正在重启，网络可能短暂中断', tone: 'warn'};
+            if (kind === 'dns') return {before: '保存后重载 DNS，域名解析可能短暂中断', task: '正在重载 DNS', tone: 'warn'};
+            if (kind === 'off') return {before: '所有设备将不再使用代理，网络会短暂中断。', task: '正在停用插件，网络可能短暂中断', tone: 'warn'};
+            if (kind === 'idle') return {before: '插件未启用，设置会在启用后生效', task: '正在保存', tone: ''};
+            return {before: '', task: '正在保存', tone: ''};
+        }
+        function impactFallbackOf(action, params, ctx) {
+            params = params || {}; ctx = ctx || {};
+            var on = String(ctx.enable != null ? ctx.enable : saved('ss_basic_enable', '0')) === '1';
+            var mode = String(ctx.mode != null ? ctx.mode : saved('ss_basic_mode', '7'));
+            if (action === 'power') return String(params.enable) === '0' ? 'off' : 'restart';
+            if (action === 'restart') return on ? 'restart' : 'none';
+            if (/^(device|list|family|exit|mode|manualFailover)$/.test(action)) return on ? 'restart' : 'none';
+            if (action === 'rule') return on && mode === '7' ? 'restart' : 'none';
+            if (action === 'preset') return on && mode === '7' && !!ctx.presetUsed ? 'restart' : 'none';
+            if (action === 'upstreams') return params.apply === true && on ? 'restart' : 'none';
+            if (action === 'dns' || action === 'dns-plan' || action === 'change') return 'dns';
+            return 'none';
+        }
+        function impactElement(kind, opts) {
+            if (!kind || kind === 'none') return null;
+            var copy = impactCopyLocal(kind, opts || {});
+            var text = (opts && opts.text) || copy.before;
+            if (!text) return null;
+            return el('div', {class:'ux-impact-note' + (copy.tone ? ' ' + copy.tone : ''), 'data-impact':kind}, text);
+        }
+        function impactLine(action, params, ctx) {
+            ctx = ctx || {};
+            var kind;
+            if (typeof state.impactView === 'function') kind = state.impactView(action, params, ctx);
+            else {
+                kind = typeof state.impactOf === 'function' ? state.impactOf(action, params, ctx) : impactFallbackOf(action, params, ctx);
+                if (kind === 'none' && ctx.enable !== '1' && String(ctx.enable != null ? ctx.enable : saved('ss_basic_enable', '0')) !== '1' &&
+                    impactFallbackOf(action, params, Object.assign({}, ctx, {enable: '1'})) === 'restart') kind = 'idle';
+            }
+            return impactElement(kind, ctx);
+        }
+        function resolveBarImpact(impact) {
+            if (!impact || impact === 'none') return {kind:null, opts:{}};
+            if (typeof impact === 'string') return {kind:impact, opts:{}};
+            if (typeof impact === 'object') {
+                if (impact.kind) return {kind:impact.kind, opts:impact.ctx || impact};
+                if (impact.action) {
+                    var k = typeof state.impactView === 'function' ? state.impactView(impact.action, impact.params, impact.ctx) :
+                        typeof state.impactOf === 'function' ? state.impactOf(impact.action, impact.params, impact.ctx) : null;
+                    return {kind:k, opts:impact.ctx || {}};
+                }
+            }
+            return {kind:null, opts:{}};
+        }
         function fillSaveBar(node, fs, opts) {
             opts = opts || {};
             put(node, []);
             if (!fs.dirty()) return;
             if (fs.key === 'dns' && dnsTaskActive()) return;
             var busy = !!(opts.busy && opts.busy());
-            var label = busy ? (opts.busyLabel || '请稍候…') : (typeof opts.saveLabel === 'function' ? opts.saveLabel() : (opts.saveLabel || '保存'));
+            var rawImpact = typeof opts.impact === 'function' ? opts.impact() : opts.impact;
+            var resolved = resolveBarImpact(rawImpact);
+            var label;
+            if (busy) label = opts.busyLabel || '请稍候…';
+            else if (typeof opts.saveLabel === 'function') label = opts.saveLabel();
+            else if (rawImpact !== undefined && rawImpact !== null) label = resolved.kind === 'restart' ? '保存并生效' : '保存';
+            else label = opts.saveLabel || '保存';
             var discardBtn = btn('放弃', function(){ if (opts.onDiscard) opts.onDiscard(); else fs.discard(); }, 'link sm', {disabled:busy});
             var saveBtn = btn(label, function(){ if (opts.onSave) opts.onSave(); }, 'primary', {disabled: busy || !!(opts.disabled && opts.disabled())});
-            var barNode = el('div', {class:'ux-savebar'}, el('div',{}, el('strong',{}, opts.title || '有未保存的更改')), tools(discardBtn, saveBtn));
+            var impNode = impactElement(resolved.kind, resolved.opts);
+            var barNode = el('div', {class:'ux-savebar' + (impNode ? ' has-impact' : '')},
+                el('div', {class:'ux-savebar-title'}, el('strong',{}, opts.title || '有未保存的更改')),
+                el('div', {class:'ux-savebar-side'}, impNode, tools(discardBtn, saveBtn)));
             node.appendChild(barNode);
         }
         var saveBarOpts = Object.create(null);
@@ -1850,6 +1914,8 @@
                     S.barEl.style.width = p + '%';
                     S.trackEl.setAttribute('aria-valuenow', String(p));
                 }
+                if (opts.title) S.titleEl.textContent = opts.title;
+                if (opts.subtitle !== undefined) { S.subEl.textContent = opts.subtitle || ''; S.subEl.hidden = !opts.subtitle; }
                 if (opts.status) {
                     S.statusEl.textContent = opts.status;
                     if (opts.status !== S.lastStatus) {
@@ -1884,7 +1950,7 @@
                 var tok = S.token;
                 S.hideTimer = win.setTimeout(function() {
                     if (tok === S.token && S.state === 'success' && !S.detailsOpen) doClose(owner);
-                }, 8000);
+                }, 4000);
             }
             function doFail(title, opts, owner) {
                 opts = opts || {};
@@ -1982,7 +2048,7 @@
             pref:pref, setPref:setPref, hasPrefs:hasPrefs, clearPrefs:clearPrefs,
             revert:revert, items:session.items, review:review, el:el, btn:btn, top:top, row:row, grid:grid, stack:stack,
             tools:tools, box:box, tag:tag, field:field, line:line, note:note, link:link, select:select, toggle:toggle,
-            input:input,modal:modal,pushModal:pushModal,closeAllModals:closeAllModals,close:close,cancel:cancel,toast:toast,focus:focus,compat:compat,modalDepth:function(){ return modalLayers.length; },formState:formState,saveBar:saveBar,
+            input:input,modal:modal,pushModal:pushModal,closeAllModals:closeAllModals,close:close,cancel:cancel,toast:toast,focus:focus,compat:compat,modalDepth:function(){ return modalLayers.length; },formState:formState,saveBar:saveBar,impactLine:impactLine,
             currentModal:function(){return dialog;}, progress:taskProgress,
             go:go, params:function(){return params;}, route:function(){return current;}, render:render,
             page:function(k,fn){ if (!nav.PAGE_BY_HASH[k]) throw new Error('Non-canonical page registration '+k); if (routes[k]) throw new Error('Duplicate page '+k); routes[k]=fn; },

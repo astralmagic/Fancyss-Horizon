@@ -594,6 +594,53 @@
             }));
         };
         state.taskAttention=function(){ return !!(uxDnsGuardActive() || anyBusy() || anyPending() || anyBlocked() || (probe && probe.guardState==='active')); };
+        // Single source of truth for restart/DNS impact, mirroring $reload in ss_fss4_workspace.sh.
+        state.impactOf=function(action,params,ctx) {
+            params=params||{}; ctx=ctx||{};
+            var enable=ctx.enable!=null?String(ctx.enable):String(u.saved('ss_basic_enable','0')||'0');
+            var mode=ctx.mode!=null?String(ctx.mode):String(u.saved('ss_basic_mode','7')||'');
+            var on=enable==='1';
+            switch(action) {
+                case 'power': return String(params.enable)==='0'?'off':'restart';
+                case 'restart': return on?'restart':'none';
+                case 'device': case 'list': case 'family': case 'exit': case 'mode': case 'manualFailover':
+                    return on?'restart':'none';
+                case 'rule':
+                    return on&&mode==='7'?'restart':'none';
+                case 'preset':
+                    return on&&mode==='7'&&!!ctx.presetUsed?'restart':'none';
+                case 'upstreams':
+                    return params.apply===true&&on?'restart':'none';
+                case 'dns': case 'dns-plan': case 'change':
+                    return 'dns';
+                default:
+                    return 'none';
+            }
+        };
+        state.impactView=function(action,params,ctx) {
+            var kind=state.impactOf(action,params,ctx);
+            if (kind!=='none') return kind;
+            var enable=ctx&&ctx.enable!=null?String(ctx.enable):String(u.saved('ss_basic_enable','0'));
+            if (enable!=='1' && state.impactOf(action,params,Object.assign({},ctx||{},{enable:'1'}))==='restart') return 'idle';
+            return 'none';
+        };
+        state.impactCopy=function(kind,opts) {
+            opts=opts||{};
+            var count=Number(opts.count)||0;
+            switch(kind) {
+                case 'restart':
+                    return {before:count>1?'保存后插件会重启 '+count+' 次，网络会多次短暂中断':(opts.directRestart?'重启插件，网络会短暂中断':'保存后重启插件，网络会短暂中断'),
+                        task:'插件正在重启，网络可能短暂中断',tone:'warn'};
+                case 'dns':
+                    return {before:'保存后重载 DNS，域名解析可能短暂中断',task:'正在重载 DNS',tone:'warn'};
+                case 'off':
+                    return {before:'所有设备将不再使用代理，网络会短暂中断。',task:'正在停用插件，网络可能短暂中断',tone:'warn'};
+                case 'idle':
+                    return {before:'插件未启用，设置会在启用后生效',task:'正在保存',tone:''};
+                default:
+                    return {before:'',task:'正在保存',tone:''};
+            }
+        };
         state.nativeAction=function(spec) {
             function unavailable(message) {
                 if (spec.onFailure) spec.onFailure('UNAVAILABLE');
@@ -629,7 +676,7 @@
             var editor = u.currentModal(), flowStacked = !!editor;
             var flowOnStack = false;
             var previewSummary = null, progressEnded = false, liveTimer = null, liveStopped = true, pollClient = null, pollInFlight = false, progressHandle = null, flowMask = null, flowPrimaryBtn = null;
-            var actionLabels = {rule:'分流规则',preset:'合集预设',exit:'默认出口',mode:'使用方式',power:'服务开关',restart:'重启插件',
+            var actionLabels = {rule:'分流规则',preset:'合集预设',exit:'默认出口',mode:'使用方式',power:'插件开关',restart:'重启插件',
                 manualFailover:'主备切换',order:'节点顺序',upstreams:'上游解析设置',list:'黑白名单',device:'设备规则',family:'网络防护',
                 preferences:'界面偏好',profile:'订阅档案',localNode:'本地节点',removeNode:'删除节点',batchNodes:'导入节点',checks:'检测设置',
                 schedule:'定时任务',performance:'性能设置',ruleSchedule:'规则更新计划',speedSchedule:'定时测速',subDefaults:'订阅默认设置'};
@@ -664,12 +711,19 @@
                 }
                 liveTimer = win.setTimeout(tickPoll, 2200);
             }
-            function opDisplayTitle() { return spec.title ? String(spec.title).replace(/^确认/, '') : ''; }
+            function opDisplayTitle() { return spec.title ? String(spec.title).replace(/^确认/, '').replace(/[？?]$/, '') : ''; }
+            var explicitImpact = typeof spec.impact==='string' ? spec.impact : (spec.impact && spec.impact.kind ? String(spec.impact.kind) : '');
+            var preImpactKind = explicitImpact || state.impactOf(spec.action, params, spec.impactCtx);
+            var progressKind = state.impactView(spec.action, params, spec.impactCtx);
+            if (explicitImpact) progressKind = explicitImpact;
+            var stepInfo = spec.stepInfo && Number(spec.stepInfo.total)>1 ?
+                {index:Number(spec.stepInfo.index)||1, total:Number(spec.stepInfo.total)} : null;
+            function stepPrefix() { return stepInfo ? '第 ' + stepInfo.index + ' / ' + stepInfo.total + ' 步 · ' : ''; }
+            function progressTitle() { return progressKind==='off' ? '正在停用插件' : '正在应用设置'; }
+            function progressSub() { return state.impactCopy(progressKind, {count: stepInfo ? stepInfo.total : Number(spec.impactCount || 0), directRestart: !!spec.directRestart}).task; }
             function ensureProgress() {
-                var opTitle = opDisplayTitle();
-                var subText = (subLabel || '') + (opTitle && opTitle !== subLabel ? (subLabel ? ' · ' : '') + opTitle : '');
-                if (!progressHandle) progressHandle = u.progress.start({title:'正在应用设置', subtitle:subText,
-                    steps:['校验配置','写入并应用','核对结果'], indeterminate:true, status:'正在准备设置…'});
+                if (!progressHandle) progressHandle = u.progress.start({title:progressTitle(), subtitle:progressSub(),
+                    steps:['校验配置','写入并应用','核对结果'], indeterminate:true, status:stepPrefix()+'正在准备设置…'});
                 return progressHandle;
             }
             function taskExtraLines() {
@@ -711,8 +765,11 @@
                     state.queryOriginal();
                 }});
                 if (status === 'restored' || status === 'unverified') actions.push(syncAction('同步最新配置'));
-                ph.fail(status === 'restored' ? '设置未生效，已恢复原配置' : status === 'unverified' ? '设置结果核对不一致' : '应用未完成',
-                    {message:text, extra:taskExtraLines(), actions:actions});
+                var failExtra = taskExtraLines();
+                if (stepInfo) failExtra.push('已完成步骤已生效，未执行的修改仍保留在页面上。');
+                ph.fail(status === 'restored' ? '设置未生效，已恢复原配置' : status === 'unverified' ? '设置结果核对不一致' :
+                    stepInfo ? '已完成 ' + (stepInfo.index - 1) + ' 步，第 ' + stepInfo.index + ' 步失败' : '应用未完成',
+                    {message:text, extra:failExtra, actions:actions});
             };
             var data={requestId:task.id,schema:schema(),action:spec.action,base:base,params:JSON.parse(JSON.stringify(spec.params))};
             function cancel(afterCancel){
@@ -755,7 +812,10 @@
                 u.render();
                 if (sent) {
                     progressEnded = true; stopLivePoll(); task.finished = true;
-                    ensureProgress().fail('设置未生效', {message:errorText(code), extra:taskExtraLines(), actions:[syncAction('同步配置')]});
+                    var sentExtra = taskExtraLines();
+                    if (stepInfo) sentExtra.push('已完成步骤已生效，未执行的修改仍保留在页面上。');
+                    ensureProgress().fail(stepInfo ? '已完成 ' + (stepInfo.index - 1) + ' 步，第 ' + stepInfo.index + ' 步失败' : '设置未生效',
+                        {message: errorText(code), extra: sentExtra, actions: [syncAction('同步配置')]});
                 } else {
                     progressEnded = true; stopLivePoll();
                     if (flowPrimaryBtn) { flowPrimaryBtn.disabled = true; flowPrimaryBtn = null; }
@@ -773,7 +833,8 @@
                 if (currentProjection()!==base) return fail('STALE_RULES');
                 sent=true;remember(task);
                 if (showConfirm) closeFlow();
-                ensureProgress().update({step:1, indeterminate:true, status:subLabel ? subLabel + '：正在写入并应用…' : '正在写入并应用…'});
+                ensureProgress().update({step:1, title:progressTitle(), subtitle:progressSub(), indeterminate:true,
+                    status:stepPrefix()+(subLabel ? subLabel + '：' : '')+'正在写入并应用…'});
                 startLivePoll(task);
                 u.render();
                 return c.nativeAction('confirm',data).then(function(r){
@@ -788,19 +849,35 @@
             }
             busy=true;
             if (showConfirm) showFlow(spec.title,u.note(spec.busyText || '请稍候…'),[u.btn(spec.cancelLabel || (flowStacked ? '返回修改' : '取消'),closeCancel,'ghost')],cancel);
-            else ensureProgress().update({indeterminate:true, status:'正在检查设置…'});
+            else ensureProgress().update({indeterminate:true, status:stepPrefix()+'正在检查设置…'});
             return c.nativeAction('preview',data).then(function(r){
                 if (cancelled || progressEnded) return;
                 if (!r || r.state!=='ready' || r.writes!==0 || r.requestId!==task.id || r.action!==task.action) return fail(r && r.error);
                 previewSummary = (r.summary && typeof r.summary === 'object') ? r.summary : null;
+                if (r.reload === 'yes' || r.reload === true || r.reload === 'no' || r.reload === false) {
+                    var serverReload = r.reload === 'yes' || r.reload === true;
+                    var localReload = preImpactKind === 'restart' || preImpactKind === 'off';
+                    if (serverReload !== localReload && win.console && typeof win.console.warn === 'function') {
+                        try { win.console.warn('workspace.preview reload differs from pre-click estimate: ' + preImpactKind + ' -> ' + String(r.reload)); } catch (ignoreWarn) {}
+                    }
+                    if (!serverReload) progressKind = preImpactKind === 'dns' ? 'dns' : 'none';
+                    else if (progressKind !== 'off') progressKind = 'restart';
+                    if (!showConfirm) ensureProgress().update({title:progressTitle(), subtitle:progressSub(), indeterminate:true});
+                }
                 if (!showConfirm) return confirm();
                 var details=spec.details;
                 if (spec.previewDetails) {
                     try {details=spec.previewDetails(r);} catch(ignore){return fail('INVALID_REQUEST');}
                     if (!details) return fail('INVALID_REQUEST');
                 }
-                var okBtn = u.btn(spec.label || '确认并应用', confirm, 'primary');
-                showFlow(spec.title,details,[u.btn(spec.cancelLabel || (flowStacked ? '返回修改' : '取消'),closeCancel,'ghost'),okBtn],cancel);
+                var okClass = spec.buttonClass || (spec.action === 'power' && String(params.enable) === '0' ? 'danger' : 'primary');
+                var okBtn = u.btn(spec.label || '确认并应用', confirm, okClass);
+                var confirmBody = details;
+                if (spec.action !== 'power' && typeof u.impactLine === 'function') {
+                    var impactNode = u.impactLine(spec.action, params, spec.impactCtx);
+                    if (impactNode) confirmBody = u.stack(details, impactNode);
+                }
+                showFlow(spec.title,confirmBody,[u.btn(spec.cancelLabel || (flowStacked ? '返回修改' : '取消'),closeCancel,'ghost'),okBtn],cancel);
                 flowPrimaryBtn = okBtn;
             },function(){fail();});
         };

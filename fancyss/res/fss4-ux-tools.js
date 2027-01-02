@@ -10,7 +10,7 @@
             {title:'网络概览', page:'home', keywords:'home overview 首页 概览 网络状态 当前方案'},
             {title:'使用方式与主模式', page:'home', opener:'openMode', keywords:'ss_basic_mode 使用方式 主模式 分流模式 单节点模式 系统代理 白名单 黑名单 gfw chn 全局'},
             {title:'选择当前出口节点', page:'rules', opener:'openExit', keywords:'当前节点 选择出口 更换节点 切换节点 ssconf_basic_node 出口节点'},
-            {title:'插件开关与服务启停', page:'home', opener:'openPower', keywords:'ss_basic_enable 插件开关 科学上网开关 启动 停止 启用 停用 服务控制'},
+            {title:'插件开关', page:'home', opener:'openPower', keywords:'ss_basic_enable 插件开关 科学上网开关 启动 停止 启用 停用 服务控制 服务开关 启用服务 停用服务'},
             {title:'分流规则', page:'rules', keywords:'rules 分流规则 规则列表 路由规则 shunt 代理规则 直连规则'},
             {title:'内置分流合集', page:'rules', params:{tab:'presets'}, keywords:'presets 内置合集 规则合集 流媒体 应用合集 netflix youtube 国内 国外 分流模板'},
             {title:'自定义规则与合集', page:'rules', params:{tab:'presets', kind:'custom'}, keywords:'custom 自定义合集 自建规则 域名规则 规则编辑 ss_basic_shunt_rules shunt_rule_action shunt_rule_target'},

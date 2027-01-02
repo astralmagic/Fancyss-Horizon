@@ -424,7 +424,7 @@ async function test() {
         assert.equal(nativeSpec.params.target.id, '2');
         assert.equal(nativeSpec.params.before.id, '1');
         assert.equal(nativeSpec.params.sample, 'SP_12345678');
-        assert.match(nativeSpec.details.textContent, /切换期间插件会短暂重启，网络可能短暂中断。/);
+        assert.ok(nativeSpec.details.textContent.indexOf('短暂中断') >= 0, 'manual failover impact text in details');
         assert.doesNotMatch(nativeSpec.details.textContent + ' ' + nativeSpec.label + ' ' + nativeSpec.title, /请确认|确认后继续|确认切换/);
         assert.equal(nativeSpec.canSwitch(), true);
         win.db_fss.fss_node_failover_identity = 'changed-plan';

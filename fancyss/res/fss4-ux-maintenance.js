@@ -173,7 +173,7 @@
         }
         function repairError(code) {
             var reasons = {
-                SERVICE_ACTIVE: '更新核心前需要先停用服务。', INCOMPATIBLE: '恢复点与本机、节点或计划不匹配。',
+                SERVICE_ACTIVE: '更新核心前需要先停用插件。', INCOMPATIBLE: '恢复点与本机、节点或计划不匹配。',
                 NO_CHANGES: '设置没有变化。', NETWORK_UNVERIFIED: '未能核验管理连接或 DNS。',
                 CORE_MISSING: '本机缺少核心。', CORE_UNTRUSTED: '无法确认核心路径或权限，已停止操作。',
                 VERIFY_FAILED: '核心校验失败，未写入。', CORRUPT: '恢复点已损坏。',
@@ -228,11 +228,10 @@
             }, lost);
         }
         function serviceStopModal(title) {
-            return u.modal(title, u.note('更新核心前需要先停用服务。', 'warn'),
-                [u.cancel(), S.openPower ? btn('停用服务', function () {
-                    u.close();
-                    S.openPower();
-                }, 'primary') : u.btn('知道了', u.close, 'primary')]);
+            return u.modal(title, u.note('更新核心前需要先停用插件。', 'warn'),
+                [u.cancel(), S.openPower ? btn('停用插件', function () {
+                    S.openPower({onSaved: function () { u.render(); }});
+                }, 'danger') : u.btn('知道了', u.close, 'primary')]);
         }
         function repairConflict() {
             if (fs && fs.dirty()) return '请先保存或放弃本页更改。';
@@ -331,10 +330,11 @@
         }
         function restartButton() {
             if (savedVal('ss_basic_enable', '0') !== '1') return null;
-            return btn('立即重启', function () {
-                submit({action: 'restart', params: {}, title: '重启插件', confirm: false, label: '重启插件',
-                    details: u.note('将重启插件，连接会短暂中断', 'warn')});
-            }, 'ghost sm');
+            var btnNode = btn('立即重启', function () {
+                submit({action: 'restart', params: {}, title: '重启插件', confirm: false, label: '重启插件', impact: 'restart',
+                    impactCtx: {directRestart: true}, details: u.impactLine('restart', {}, {directRestart: true})});
+            }, 'ghost sm', {title: '重启插件，网络会短暂中断'});
+            return u.stack ? u.stack(u.impactLine('restart', {}, {directRestart: true}), btnNode) : btnNode;
         }
 
         function ruleScheduleDefaults() {

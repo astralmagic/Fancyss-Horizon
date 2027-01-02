@@ -112,10 +112,10 @@ async function run() {
         assert.equal(card.querySelector('.ux-tf-bar').style.width, '60%');
         assert.equal(card.querySelectorAll('[data-step-state="on"]').length, 1);
         u.progress.succeed('已生效', '设置已完成');
-        env.scheduler.advance(5000);
-        assert.equal(u.progress.visible(), true, 'success stays visible before 8s auto-hide');
-        env.scheduler.advance(4000);
-        assert.equal(u.progress.visible(), false, 'success auto-hides after 8s');
+        env.scheduler.advance(3000);
+        assert.equal(u.progress.visible(), true, 'success stays visible before 4s auto-hide');
+        env.scheduler.advance(1500);
+        assert.equal(u.progress.visible(), false, 'success auto-hides after 4s');
         u.progress.start({title: '正在应用设置'});
         u.progress.fail('应用未完成', {message: '服务验证未通过', extra: ['任务编号：UX_TEST']});
         assert.equal(doc.contains(card), false, 'old card node detached when new run started');

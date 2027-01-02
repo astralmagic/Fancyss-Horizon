@@ -397,11 +397,11 @@
                 op === 'delete' ? null : box(
                     line('优先级', (op === 'up' || op === 'down' ? (m.rules.indexOf(before) + 1) + ' → ' : '') + (index + 1)),
                     line('IPv4', delta('v4')), line('IPv6', delta('v6')), line('未命中出口', fallbackText(m, m.fallback))),
-                m.mode !== '7' ? u.note('当前不是分流模式，保存后规则备用，不影响当前上网。') :
-                    running ? u.note('保存后网络会短暂中断。', 'warn') : u.note('保存设置，不影响当前网络。'),
+                m.mode !== '7' ? u.note('当前不是分流模式，保存后规则备用，不影响当前上网。') : null,
                 overlaps(m, rows));
             return dispatch({action: 'rule', params: params, title: opLabel + '规则 · ' + title(m, r),
                 details: details, label: primaryLabel, confirm: confirm,
+                impactCtx: {mode: m.mode, enable: str(u.saved('ss_basic_enable'))},
                 onCancel: nativeCancel(details),
                 onSuccess: function () {
                     focused = r.id;
@@ -519,7 +519,8 @@
                         change('shunt_rule_ipv6_dialer', function (v) { dialer6 = pickFront(v); }), 'shunt_rule_ipv6_dialer')) : null,
                     !m.entry6 ? el('div', {class: 'sub'}, 'IPv6 代理未开启，IPv6 设置将在开启后生效。') : null,
                     detail,
-                    error ? u.note(error, 'warn') : null);
+                    error ? u.note(error, 'warn') : null,
+                    u.impactLine('rule', {id: candidate.id}, {mode: m.mode}));
                 body.classList.add('uxp-editor');
                 var actions = [u.cancel(), btn(running ? '保存并生效' : '保存', submit, 'primary', {disabled: !!(error || (orig && !changed4 && !changed6))})];
                 openLayer(usePush, orig ? '编辑规则 · ' + title(m, r) : '新增分流规则', body, actions);
@@ -656,7 +657,7 @@
                         details: stack(box(line(plan.label, plan.from + ' → ' + plan.to), line('新备用节点', plan.from),
                             line('备用测速', r.url + ' · ' + measured.ms + ' ms · ' + new Date(r.at * 1000).toLocaleString()),
                             plan.split ? line('固定分流规则', '保持不变') : null),
-                            u.note('保存后网络会短暂中断。切回时需重新测速并确认。', 'warn')),
+                            u.note('切回时需重新测速并确认。')),
                         onSuccess: function () { previousSwap = back ? null : {before: plan.before, target: plan.target}; }});
                 }, unavailable);
             }
@@ -704,9 +705,7 @@
                         m.entry6 ? line('IPv6 出口', via6) : null,
                         switching ? line('分流规则', m.rules.length + ' 条 · ' + (multi ? '按规则匹配' : '保留设置，暂停匹配')) :
                             multi ? line('分流规则', '保持不变') : null),
-                        widened ? u.note('切换后默认代理会覆盖更多设备流量。', 'warn') : null,
-                        u.note(running ? (migration ? '保存后网络会短暂中断，默认出口设置会一并更新。' : '保存后网络会短暂中断。') :
-                            '保存设置，不影响当前网络。', running ? 'warn' : ''));
+                        widened ? u.note('切换后默认代理会覆盖更多设备流量。', 'warn') : null);
                 }
                 function preview() {
                     if (error || !changed) return;
@@ -738,7 +737,8 @@
                         front = !v || v === 'NONE' ? ref(v) : choose(m, v);
                         draw('shunt_default_dialer');
                     }, 'shunt_default_dialer')) : null,
-                    error ? u.note(error, 'warn') : changed ? summary() : u.note(running ? '保存后网络会短暂中断。' : '保存设置，不影响当前网络。'));
+                    error ? u.note(error, 'warn') : changed ? summary() : null,
+                    changed ? u.impactLine(switching ? 'mode' : 'exit', {target: exitValue(m, target, !multi)}, {mode: mode, enable: running ? '1' : '0'}) : null);
                 body.classList.add('uxp-editor');
                 var actions = [u.cancel(), btn(saveLabel, preview, 'primary', {disabled: !!error || !changed})];
                 openLayer(usePush, switching ? '切换模式' : name, body, actions);
@@ -766,11 +766,13 @@
                 [u.cancel(), btn('选择出口', function () { u.state.openExit(); }, 'ghost'), btn('查看规则', function () {
                     u.close(); u.go('rules');
                 }, 'primary')]);
-            var powerDetails = stack(box(line('使用方式', modeText(m)), line(exitLabel(m), exitText(m))),
-                u.note(stopping ? '停用后受管设备会停止代理，配置会保留，网络可能短暂中断。' : '启用后受管设备开始按当前设置上网。', 'warn'));
+            var powerDetails = stopping ? u.note('所有设备将不再使用代理，网络会短暂中断。', 'warn') :
+                stack(box(line('使用方式', modeText(m)), line(exitLabel(m), exitText(m))),
+                    u.note('启用后受管设备开始按当前设置上网。'));
             dispatch({action: 'power', params: {enable: stopping ? '0' : '1', target: stopping ? '' : exitValue(m, m.system, m.mode !== '7')},
-                title: stopping ? '停用服务' : '启用服务', label: stopping ? '确认停用' : '确认启用', confirm: false,
-                details: powerDetails, onCancel: nativeCancel(powerDetails),
+                title: stopping ? '停用插件？' : '启用插件', label: stopping ? '停用' : '启用插件', confirm: stopping,
+                buttonClass: stopping ? 'danger' : 'primary', cancelLabel: opts.cancelLabel,
+                details: powerDetails,
                 onSuccess: function () { if (typeof opts.onSaved === 'function') opts.onSaved(); u.render(); }});
         };
         function createId(prefix) {
@@ -937,15 +939,16 @@
             var running = active && runningNow(m);
             var confirm = params.op === 'delete';
             var name = params.op === 'delete' ? (findId(m.customPresets, params.id) || {}).label || '' : params.label;
-            var presetDetails = stack(box(findId(m.customPresets, params.id) ? line('原内容', describePreset(findId(m.customPresets, params.id))) : null,
+            var pctx = {mode: m.mode, enable: str(u.saved('ss_basic_enable')), presetUsed: active};
+            var presetDetails = box(findId(m.customPresets, params.id) ? line('原内容', describePreset(findId(m.customPresets, params.id))) : null,
                 params.op !== 'delete' ? line('新内容', describePreset(params)) : null,
-                line('引用规则', uses.length ? uses.length + ' 条' : '无'),
-                line('运行影响', running ? '保存后网络会短暂中断' : '保存设置，不影响当前网络')),
-                running ? u.note('保存后网络会短暂中断。', 'warn') : null);
+                line('引用规则', uses.length ? uses.length + ' 条' : '无'));
             dispatch({action: 'preset', params: params,
                 title: ({new: '新增', edit: '修改', delete: '删除'})[params.op] + '合集 · ' + name,
                 label: running ? '保存并生效' : (params.op === 'delete' ? '确认删除' : '保存'),
                 confirm: confirm, details: presetDetails, onCancel: nativeCancel(presetDetails),
+                impactCtx: pctx,
+                impact: (u.state.impactView ? u.state.impactView('preset', params, pctx) : ''),
                 onSuccess: function () {
                     selectedPreset = params.op === 'delete' ? '' : params.id;
                     u.render();
@@ -984,11 +987,13 @@
                 }
                 savePreset(m, params, baseline);
             }
-            var editorRunning = original && runningNow(m) && presetUses(m, item.id).some(function (r) { return r.enabled; });
+            var presetUsed = !!(original && presetUses(m, item.id).some(function (r) { return r.enabled; }));
+            var editorRunning = presetUsed && runningNow(m);
             u.modal(original ? '编辑合集' : '新增定制合集', stack(
                 u.field('合集名称', name), u.field('描述', desc),
                 u.field('域名（每行一条）', domains, 'example.org · full:example.org · keyword:example'),
-                u.field('IP 或 CIDR（每行一条）', ips), error),
+                u.field('IP 或 CIDR（每行一条）', ips), error,
+                u.impactLine('preset', {id: item.id}, {mode: m.mode, enable: str(u.saved('ss_basic_enable')), presetUsed: presetUsed})),
                 [u.cancel(), btn(editorRunning ? '保存并生效' : '保存', submit, 'primary')]);
         }
         var selectedPreset = '';
@@ -1210,11 +1215,12 @@
                         metrics ? line('运行时长', duration(metrics.uptime)) : null,
                         traffic ? line('流量合计 ↑ / ↓', size(traffic.upload) + ' / ' + size(traffic.download)) : null,
                         s && s.sampledAt ? line('最近检测', stamp(s.samples && s.samples.at || s.sampledAt)) : null),
+                    enabled ? u.impactLine('restart', {}, {directRestart: true}) : null,
                     el('div', {class: 'tools uxp-rt-controls'},
                         btn('切换模式', function () { u.state.openMode({push: true, onSaved: function () { loadRuntime(function () { refreshRt(); }); } }); }, 'sm ghost'),
-                        enabled ? btn('重启插件', function () { restartPlugin(); }, 'sm ghost') : null,
-                        btn(enabled ? '停用服务' : '启用服务', function () {
-                            u.state.openPower({onSaved: function () { loadRuntime(function () { refreshRt(); }); }});
+                        enabled ? btn('重启插件', function () { restartPlugin(); }, 'sm ghost', {title: '重启插件，网络会短暂中断'}) : null,
+                        btn(enabled ? '停用插件' : '启用插件', function () {
+                            u.state.openPower({cancelLabel: '取消', onSaved: function () { loadRuntime(function () { refreshRt(); }); }});
                         }, enabled ? 'sm ghost' : 'sm primary')));
             }
             function refreshRt() {
@@ -1222,9 +1228,9 @@
                 mountInto(rtBody, paintRuntime(sample()));
             }
             function restartPlugin() {
-                var restartDetails = stack(box(line('使用方式', modeText(snapshot(true)))), u.note('重启期间网络会短暂中断。', 'warn'));
+                var restartDetails = box(line('使用方式', modeText(snapshot(true))));
                 dispatch({action: 'restart', params: {}, title: '重启插件', label: '重启插件', confirm: false,
-                    details: restartDetails, onCancel: nativeCancel(restartDetails),
+                    impact: 'restart', details: restartDetails,
                     onSuccess: function () { loadRuntime(function () { refreshRt(); }); }});
             }
             openLayer(false, '运行状态', rtBody, [
@@ -1468,6 +1474,7 @@
                     el('span', {class: 'uxp-summary-text'}, '当前模式：' + modeText(m) + ' · 未命中出口：' + exitText(m)),
                     tools(btn('切换模式', function () { u.state.openMode(); }, 'link sm'),
                         btn('更换默认出口', function () { u.state.openExit(); }, 'link sm')))),
+                multi && tab === 'rules' ? u.impactLine('rule', {}, {mode: m.mode, enable: str(u.saved('ss_basic_enable'))}) : null,
                 el('div', {class: 'seg uxp-seg uxp-rules-tabs', role: 'tablist'},
                     btn('分流规则', function () { viewState.rulesTab = 'rules'; menuFor = ''; u.render(); },
                         tab === 'rules' ? 'on uxp-seg-on' : 'uxp-seg-btn', {'aria-selected': tab === 'rules' ? 'true' : 'false', role: 'tab'}),

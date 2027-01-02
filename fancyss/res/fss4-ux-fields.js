@@ -720,19 +720,24 @@
                 if (!u.state.nativeAction) return error('操作组件未加载，请刷新。');
                 var params={route:route,fields:changes};
                 if (apply) params.apply=true;
-                u.state.nativeAction({action:'upstreams',params:params,title:'保存 DNS 设置',label:apply?'保存并重启插件':'仅保存',confirm:false,
+                u.state.nativeAction({action:'upstreams',params:params,title:'保存 DNS 设置',label:apply?applyButtonLabel():'仅保存',confirm:false,
                     details:u.stack(u.box(names.map(function(name){return u.el('div',{},name);})),
-                        apply ? u.note('将重启插件并加载已保存的配置，连接会短暂中断。','warn') : u.note('仅保存，未重载服务。')),
+                        apply ? u.impactLine('upstreams', params) : u.note('仅保存，未重载服务。')),
                     onSuccess:function(){delete upstreamDrafts[route];}});
+            }
+            function applyButtonLabel() {
+                if (typeof u.state.impactOf === 'function' && u.state.impactOf('upstreams', {apply: true}) === 'restart') return '保存并生效';
+                return saved('ss_basic_enable', '1') === '1' ? '保存并生效' : '保存';
             }
             function paint() {
                 host.textContent='';
                 host.appendChild(u.stack(route==='dns'?common():route==='china'?china():
                     u.stack(u.box(strategy('ss_basic_smrt')),smart('chn'),smart('gfw')),
                     draft.error?u.note(draft.error,'warn'):null,
+                    canApply() ? u.impactLine('upstreams', {apply: true}) : null,
                     u.tools(u.btn('取消修改',function(){delete upstreamDrafts[route];u.render();},'ghost'),
                         u.btn('保存 DNS 设置',function(){save(false);},canApply()?'ghost':'primary'),
-                        canApply()?u.btn('保存并加载',function(){save(true);},'primary'):null)));
+                        canApply()?u.btn(applyButtonLabel(),function(){save(true);},'primary'):null)));
             }
             paint();
             return host;

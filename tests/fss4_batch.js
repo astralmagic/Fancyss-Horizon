@@ -52,7 +52,7 @@ function op(x,rows=x.rows,schema=2) {
     return {requestId,call,async preview() {
         const db=x.env.readDbus();
         const response=await call('preview');
-        assert.deepEqual(response,{requestId,action:'batchNodes',state:'ready',writes:0});
+        assert.deepEqual(response,{requestId,action:'batchNodes',state:'ready',writes:0,reload:'no'});
         assert.deepEqual(x.env.readDbus(),db);
     }};
 }

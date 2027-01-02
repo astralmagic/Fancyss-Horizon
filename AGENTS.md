@@ -28,7 +28,7 @@
 
 ### 提交与恢复
 
-- 工作台常规保存默认在后台静默连续执行 `preview → confirm`（后端预览与确认安全序列不变），不弹中间预览确认卡，由非阻塞进度卡展示阶段与结果；仅删除节点、删除订阅档案、删除自定义合集及备份还原等难撤销操作保留一次明确交互确认。停用/重启/手动主备切换等用户已点击明确动作按钮的操作直接生效，并在进度卡与详情中展示影响范围与结果。安全底线不变：不自动重发 `confirm`、preview 写入为 0、断线先查原任务。进度卡带任务归属句柄（旧任务句柄不能覆盖新任务），`indeterminate` 期间不显示假百分比，手动关闭仅隐藏卡片视图不中断在途任务，失败卡驻留并恢复显示。
+- 工作台常规保存默认在后台静默连续执行 `preview → confirm`（后端预览与确认安全序列不变），不弹中间预览确认卡，由非阻塞进度卡展示阶段与结果；仅删除节点、删除订阅档案、删除自定义合集、备份还原等难撤销操作以及「停用插件」保留一次明确交互确认（停用确认走 `preview` 后一次确认、危险按钮样式，取消/Esc 零写入；启用插件、重启插件与手动主备切换仍直接生效、不弹确认）。断网/重载影响统一由 `u.state.impactOf`（对应 `ss_fss4_workspace.sh` 的 `$reload`）与 `u.impactLine` / `u.saveBar({impact})` 在点击前展示；`workspace.preview` 额外返回 `reload`，任务卡副标题以预览回执校准（与点击前判断不一致时以服务端为准并 `console.warn`）。安全底线不变：不自动重发 `confirm`、preview 写入为 0、断线先查原任务。进度卡带任务归属句柄（旧任务句柄不能覆盖新任务），`indeterminate` 期间不显示假百分比，手动关闭仅隐藏卡片视图不中断在途任务，失败卡驻留并恢复显示，成功态 4 秒自动收起。
 - 写操作统一经过预览、确认和原任务号查询。锁内重验版本、摘要、身份、权限、能力和恢复点；断线重连先查原任务。
 - 保存版与已加载版分别记录。只有组件回读和运行证据完整时才推进 `loadedRevision`；无法确定时返回未知并要求对账。
 - `change.preview`/`change.confirm` 的真实写范围保持为 `dns.plan → ss_basic_dns_plan`（`transport.probe` 的 `allowedScopes` 为 `["dns.plan"]`）；仅保存写一个业务键且不 reload，明确 apply 后才执行 DNS 重载及 UDP/TCP/实际查询验证。受控 WS RPC（`fancyss/ss/websocket` + `ss_fss4_bridge.sh`）另提供 `change.reconcile`（锁内严格校验全部任务文件与在线 DNS 三段验证后才解除 Fail-Closed `guard.json`）与 `failover.save`（锁内按 Schema 1/2 严格隔离、校验 `backupUid`/Lite/L3 D4、落盘 0600 恢复点、回读 DBus 并在补偿失败时开启 Fail-Closed 保护，同时写入可供 `change.query` 查询的脱敏回执）。

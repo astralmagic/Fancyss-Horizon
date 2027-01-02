@@ -455,7 +455,7 @@ function assertAclLine(mount, expected) {
     s2.u.closeAllModals();
 }
 
-// 10b. openPower submits workspace power action with silent confirm:false and clean copy.
+// 10b. openPower confirms once when stopping and submits directly when enabling.
 {
     const s = setup();
     const specs = [];
@@ -464,8 +464,18 @@ function assertAclLine(mount, expected) {
     assert.equal(specs.length, 1);
     assert.equal(specs[0].action, 'power');
     assert.equal(specs[0].params.enable, '0');
-    assert.equal(specs[0].confirm, false);
-    assertCleanCopy(specs[0].details, 'openPower details');
+    assert.equal(specs[0].confirm, true);
+    assert.equal(specs[0].title, '停用插件？');
+    assert.equal(specs[0].label, '停用');
+    assert.equal(specs[0].buttonClass, 'danger');
+    assert.equal(specs[0].details.textContent, '所有设备将不再使用代理，网络会短暂中断。');
+    s.u.state.openPower({cancelLabel: '取消'});
+    assert.equal(specs[1].cancelLabel, '取消');
+    const sOn = setup({overrides: {ss_basic_enable: '0'}});
+    sOn.u.state.nativeAction = spec => specs.push(spec);
+    sOn.u.state.openPower();
+    assert.equal(specs[2].params.enable, '1');
+    assert.equal(specs[2].confirm, false);
 }
 
 // 11. openRuntimeModal & #status / #welcome / #flow / #custom legacy redirects.

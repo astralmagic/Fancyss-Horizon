@@ -176,7 +176,7 @@ async function scheduleSegment() {
     assert.equal(restartSpec.confirm, false);
     assert.equal(restartSpec.title, '重启插件');
     assert.equal(restartSpec.label, '重启插件');
-    assert.match(restartSpec.details.textContent, /将重启插件，连接会短暂中断/);
+    assert.ok(restartSpec.details && restartSpec.details.getAttribute('data-impact') === 'restart', 'restart impact line from u.impactLine');
 
     // Direct cron + perf edits save sequentially via schedule + performance.
     t.set('ss_reboot_check', '4');
@@ -240,9 +240,9 @@ async function serviceActiveAndRuleUpdate() {
     t.u.state.coreUpdate = async () => { throw new Error('must not call coreUpdate while running'); };
     t.u.render();
     t.click('更新或修复 Xray');
-    assert.match(t.text(), /更新核心前需要先停用服务。/);
+    assert.match(t.text(), /更新核心前需要先停用插件。/);
     assertCleanCopy(t.text());
-    t.click('停用服务');
+    t.click('停用插件');
     assert.equal(powerOpened, 1);
 
     // Manual rule update keeps preview/confirm/query receipts and clean copy.

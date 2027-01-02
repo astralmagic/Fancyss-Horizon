@@ -719,7 +719,7 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 					params:{before:before, target:target, front:'', sample:r.requestId},
 					canSwitch:function() { return active() && currentPlan() === planJson && !!manualSpeedRow(r, target); },
 					details:u.stack(u.line('出口', plan.from + ' → ' + plan.to),
-						u.note('切换期间插件会短暂重启，网络可能短暂中断。', 'warn')),
+						u.impactLine('manualFailover', {}, {})),
 					onSuccess:function() { manualCheckSeq++; }});
 			}, function() { if (active()) needSpeed(); });
 		}
@@ -864,6 +864,7 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 				backupOptions.unshift([d.backupUid, '原备用需重新核对', true]);
 			}
 			return stack(u.top('故障与监测', '', b('切换到备用节点', openManualSwitch, 'ghost')),
+				u.impactLine ? u.impactLine('manualFailover', {}, {}) : null,
 				box(title('监测模式'),
 					row(seg('关闭', d.enable !== '1', function() { fs.update(function(dr) { dr.enable = '0'; }); }),
 						seg('仅提醒', d.enable === '1', function() { fs.update(function(dr) { dr.enable = '1'; }); }, failPrefix + 'enable')),
