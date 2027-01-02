@@ -9,7 +9,7 @@ version=4.0.0-dev.45
 url=https://github.com/astralmagic/Fancyss-Horizon/releases/download/beta-4.0.0-dev.45-hnd-full-m4/fancyss_hnd_full.tar.gz
 archive_hash=__ARCHIVE_SHA256__
 installer_hash=edfecd0f3f8576c64bbf00c18794aed1e7bddd4a5457d751792ace2c7d159f70
-service_hash=a300b18197983e950a39bf5191f235d02372a33aa7c2dabe5ba9460ee73d0cdd
+service_hash=4bca0195c1dc495607ae6a6e05a4bf0580e9eddf4e02dc344821fcf1811764a3
 receipt=/koolshare/configs/fancyss/install-v1/latest
 ks=/koolshare
 live=/tmp/shadowsocks
@@ -296,7 +296,7 @@ registered "$version" && package_type "$ks" &&
     [ -f "$receipt" ] && [ ! -L "$receipt" ] &&
     awk -v old="$before" -v ver="$version" -v en="$enabled" '
         NR==1 && NF==8 && $1~/^[0-9]+-[0-9]+$/ && $1!=old && $2==ver && $3==en &&
-        $4~/^18b32606db4f005a80a822c8a67312e3:([a-f0-9-]+|unknown)$/ &&
+        $4~/^014340e8eb35630848f65a70ac49b407:([a-f0-9-]+|unknown)$/ &&
         $5=="returned" && $6=="verified" && $7==(en==1?"restart_returned":"disabled") &&
         ($8=="unchanged" || $8=="pending") {ok=1}
         END {exit !(ok && NR==1)}' "$receipt" ||

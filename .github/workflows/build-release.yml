@@ -118,6 +118,7 @@ jobs:
           python3 tests/test_uri_credentials_decode.py -v
           python3 tests/test_hy2_port_hopping_obfs.py -v
           python3 tests/test_ss_http_obfs_and_udp.py -v
+          python3 tests/test_xray_flat_schema_phase1.py -v
           python3 tests/test_static_ip_cidr.py -v
           python3 tests/test_acl_three_match_modes.py -v
           python3 tests/test_dualstack_game_dns_hijack.py -v
@@ -246,7 +247,7 @@ jobs:
           export MOCK_XRAY_VER
           UPDATE_ARG=""
           DBUS_SET=""
-          get_latest_version latest_2
+          get_latest_version latest_3
           assert_eq "$UPDATE_ARG" ""
           assert_eq "$DBUS_SET" "ss_basic_xray_version=v26.11.9"
 
@@ -254,14 +255,14 @@ jobs:
           export MOCK_XRAY_VER
           UPDATE_ARG=""
           DBUS_SET=""
-          get_latest_version latest_2
+          get_latest_version latest_3
           assert_eq "$UPDATE_ARG" "v26.11.9-676eaf6"
 
           MOCK_XRAY_VER="v26.12.0"
           export MOCK_XRAY_VER
           UPDATE_ARG=""
           DBUS_SET=""
-          get_latest_version latest_2
+          get_latest_version latest_3
           assert_eq "$UPDATE_ARG" ""
           assert_eq "$DBUS_SET" "ss_basic_xray_version=v26.12.0"
           EOF
@@ -446,7 +447,7 @@ jobs:
       - name: Verify packaged binaries
         run: |
           set -euo pipefail
-          xray_version="$(tr -d '\r\n' < binaries/xray/latest_2.txt)"
+          xray_version="$(tr -d '\r\n' < binaries/xray/latest_3.txt)"
           naive_version="$(tr -d '\r\n' < binaries/naive/latest.txt)"
           tuic_version="$(tr -d '\r\n' < binaries/tuic-client/latest.txt)"
           smartdns_version="$(tr -d '\r\n' < binaries/smartdns/latest.txt)"

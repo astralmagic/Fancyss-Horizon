@@ -659,10 +659,10 @@ hot_switch_normalize_outbound_file() {
 			elif ($raw | test("^[^:]+:[0-9]+$")) then ($raw | sub(":[0-9]+$"; ""))
 			else $raw end;
 		tojson,
-		  ([.settings.vnext[]?.address, .settings.servers[]?.address, .settings.address, (.settings.peers[]?.endpoint // empty | endpoint_host(.))] | map(select(type == "string" and length > 0)) | .[0] // ""),
+		  ([.settings.address, .settings.vnext[]?.address, .settings.servers[]?.address, (.settings.peers[]?.endpoint // empty | endpoint_host(.))] | map(select(type == "string" and length > 0)) | .[0] // ""),
 		  (.protocol // ""),
-		  (if .protocol == "shadowsocks" then .settings.servers[0].method // "" else "" end),
-		  (if .protocol == "shadowsocks" then .settings.servers[0].password // "" else "" end)
+		  (if .protocol == "shadowsocks" then (.settings.method // .settings.servers[0].method // "") else "" end),
+		  (if .protocol == "shadowsocks" then (.settings.password // .settings.servers[0].password // "") else "" end)
 	' "${src_file}" 2>/dev/null)"; then
 		return 1
 	fi
@@ -696,7 +696,13 @@ EOF
 				fi
 				case "${decoded_pass}" in
 				*":"*)
-					run jq --arg pw "${decoded_pass}" '.settings.servers[0].password = $pw' "${dst_file}" > "${dst_file}.ss2022" 2>/dev/null &&
+					run jq --arg pw "${decoded_pass}" '
+						if ((.settings.servers | type) == "array" and (.settings.servers | length) > 0) then
+							.settings.servers[0].password = $pw
+						else
+							.settings.password = $pw
+						end
+					' "${dst_file}" > "${dst_file}.ss2022" 2>/dev/null &&
 						mv -f "${dst_file}.ss2022" "${dst_file}" || rm -f "${dst_file}.ss2022" >/dev/null 2>&1 || true
 					;;
 				esac

@@ -20,7 +20,7 @@ cleanup() {
 trap cleanup EXIT
 
 upx=${1:-upx}
-xray_ref=$(cat "$root/binaries/xray/latest_2.txt")
+xray_ref=$(cat "$root/binaries/xray/latest_3.txt")
 smartdns_ref=$(cat "$root/binaries/smartdns/latest.txt")
 go_version=$(sed -n 's/^GO_VERSION="\([^"]*\)"$/\1/p' "$root/scripts/ensure_local_go.sh")
 test -n "$go_version"

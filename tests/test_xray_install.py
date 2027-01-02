@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -137,6 +138,68 @@ xri_stage ./new && install_binary
         self.assertNotIn("更新成功", out)
         self.assertEqual((self.root / "attempts").read_text(), "Xray new\nXray old\n")
         self.assertIn("Xray old", self.core.read_text())
+
+    def test_standalone_config_test_failure_rolls_back_cleanly(self):
+        cfg = self.root / "xray.json"
+        cfg.write_text('{"outbounds":[{"protocol":"vless"}]}\n')
+        self.core.write_text('#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "-test" ]; then exit 0; fi\necho Xray old\n')
+        self.core.chmod(0o755)
+        self.src.write_text('#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "-test" ]; then exit 23; fi\necho Xray new\n')
+        code = shell_function("fancyss/scripts/ss_xray.sh", "install_binary")
+        code = code.replace("/koolshare/perp", str(self.root / "perp"))
+        for running in (True, False):
+            with self.subTest(running=running):
+                (self.root / "killed").unlink(missing_ok=True)
+                pidof_body = "echo 123" if running else "return 1"
+                out = self.run_script(code + f"""
+XRAY_CONFIG_FILE="{cfg}"
+run(){{ "$@"; }}
+pidof(){{ {pidof_body}; }}
+killall(){{ touch "{self.root}/killed"; }}
+sleep(){{ :; }}
+start_xray(){{ touch "{self.root}/restarted"; return 0; }}
+xri_stage ./new && install_binary
+""", ok=False)
+                self.assertIn("无法兼容当前配置", out)
+                self.assertNotIn("更新成功", out)
+                self.assertFalse((self.root / "killed").exists())
+                self.assertIn("Xray old", self.core.read_text())
+
+        asset_dir = self.root / "rules_dat"
+        asset_dir.mkdir()
+        self.core.write_text(
+            f'#!{sys.executable}\nimport os, sys\n'
+            f'if sys.argv[1:3] == ["run", "-test"]:\n'
+            f'    sys.exit(0 if os.environ.get("xray.location.asset") == {str(asset_dir)!r} else 42)\n'
+            f'print("Xray old")\n'
+        )
+        self.core.chmod(0o755)
+        self.src.write_text(
+            f'#!{sys.executable}\nimport os, sys\n'
+            f'if sys.argv[1:3] == ["run", "-test"]:\n'
+            f'    sys.exit(23 if os.environ.get("xray.location.asset") == {str(asset_dir)!r} else 42)\n'
+            f'print("Xray new")\n'
+        )
+        out = self.run_script(code + f"""
+XRAY_CONFIG_FILE="{cfg}"
+XRAY_ASSET_DIR="{asset_dir}"
+run(){{ env -i PATH="$PATH" "$@"; }}
+pidof(){{ echo 123; }}
+killall(){{ touch "{self.root}/killed"; }}
+sleep(){{ :; }}
+start_xray(){{ touch "{self.root}/restarted"; return 0; }}
+xri_stage ./new && install_binary
+""", ok=False)
+        self.assertIn("无法兼容当前配置", out)
+        self.assertFalse((self.root / "killed").exists())
+        self.assertIn("Xray old", self.core.read_text())
+
+    def test_standalone_updater_uses_latest_3_channel(self):
+        ss_xray = (ROOT / "fancyss/scripts/ss_xray.sh").read_text()
+        self.assertIn("get_latest_version latest_3", ss_xray)
+        self.assertNotIn("get_latest_version latest_2", ss_xray)
+        self.assertEqual((ROOT / "binaries/xray/latest_2.txt").read_text().strip(), "v26.11.9-676eaf6")
+        self.assertTrue((ROOT / "binaries/xray/latest_3.txt").read_text().strip())
 
     def test_failed_package_extraction_and_exit_status(self):
         code = "PLATFORM=hnd PKGTYPE=full fancyss_version_online=4.0\n"

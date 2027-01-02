@@ -865,7 +865,8 @@
 			if (!isXhttp) return {isXhttp: false, main: null, downlink: null, hasIndependentDownlink: false, errors: [], warnings: []};
 			var fallbackAddr = '';
 			if (ob && isObj(ob.settings)) {
-				if (Array.isArray(ob.settings.vnext) && ob.settings.vnext[0]) fallbackAddr = nstr(ob.settings.vnext[0].address);
+				if (typeof ob.settings.address === 'string' && ob.settings.address) fallbackAddr = nstr(ob.settings.address);
+				else if (Array.isArray(ob.settings.vnext) && ob.settings.vnext[0]) fallbackAddr = nstr(ob.settings.vnext[0].address);
 				else if (Array.isArray(ob.settings.servers) && ob.settings.servers[0]) fallbackAddr = nstr(ob.settings.servers[0].address);
 			}
 			var mainInfo = inspectSingleStreamChannel(st, 'main', fallbackAddr);

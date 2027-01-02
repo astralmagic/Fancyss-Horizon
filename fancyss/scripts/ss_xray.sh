@@ -122,11 +122,31 @@ update_now(){
 }
 
 install_binary(){
-	local info
+	local info old_cfg_ok=0 new_cfg_ok=0 asset_dir="${XRAY_ASSET_DIR:-/koolshare/ss/rules_ng2/dat}"
+	if [ -s "$XRAY_CONFIG_FILE" ] && [ -x "$xri_bin" ]; then
+		if [ -d "$asset_dir" ]; then
+			run env "xray.location.asset=$asset_dir" "$xri_bin" run -test -c "$XRAY_CONFIG_FILE" >/dev/null 2>&1 && old_cfg_ok=1
+		else
+			run "$xri_bin" run -test -c "$XRAY_CONFIG_FILE" >/dev/null 2>&1 && old_cfg_ok=1
+		fi
+	fi
 	# Rename first. Existing processes keep the old inode until stopped.
 	if ! xri_activate; then
 		echo_date "Xray 安装失败，正在回滚核心。"
 		return 1
+	fi
+	if [ "$old_cfg_ok" = "1" ]; then
+		if [ -d "$asset_dir" ]; then
+			run env "xray.location.asset=$asset_dir" "$xri_bin" run -test -c "$XRAY_CONFIG_FILE" >/dev/null 2>&1 && new_cfg_ok=1
+		else
+			run "$xri_bin" run -test -c "$XRAY_CONFIG_FILE" >/dev/null 2>&1 && new_cfg_ok=1
+		fi
+		if [ "$new_cfg_ok" != "1" ]; then
+			echo_date "Xray 新核心无法兼容当前配置 ${XRAY_CONFIG_FILE}，正在回滚至原核心。"
+			trap - EXIT HUP INT TERM
+			xri_rollback || return 1
+			return 1
+		fi
 	fi
 	if [ -n "$(pidof xray)" ]; then
 		[ -f "/koolshare/perp/xray/rc.main" ] && perpctl d xray >/dev/null 2>&1
@@ -200,7 +220,7 @@ case $2 in
 	echo_date "===================================================================" | tee -a /tmp/upload/ss_log.txt
 	echo_date "                xray程序更新" | tee -a /tmp/upload/ss_log.txt
 	echo_date "===================================================================" | tee -a /tmp/upload/ss_log.txt
-	(get_latest_version latest_2) >> /tmp/upload/ss_log.txt 2>&1
+	(get_latest_version latest_3) >> /tmp/upload/ss_log.txt 2>&1
 	status=$?
 	[ "$status" = 0 ] || echo_date "Xray 更新失败。" | tee -a /tmp/upload/ss_log.txt
 	echo_date "===================================================================" | tee -a /tmp/upload/ss_log.txt
