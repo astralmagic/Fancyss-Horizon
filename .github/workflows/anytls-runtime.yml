@@ -34,6 +34,8 @@ jobs:
             /fancyss/bin-*/chinadns-ng
             /binaries/sub-tool/sub-tool-v0.1.27-linux-x86_64
             /binaries/node-tool/node-tool-v0.1.22-linux-x86_64
+            /binaries/node-tool/node-tool-v0.1.23-linux-x86_64
+            /binaries/geotool/geotool-v1.4-linux-x86_64
             /binaries/anytls-zig/anytls-zig-v0.1.12-linux-x86_64
             /binaries/xray/latest_2.txt
             /binaries/xray/latest_3.txt
