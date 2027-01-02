@@ -131,7 +131,7 @@ dir="$TESTROOT/koolshare/configs/fancyss/install-v1"
 mkdir -p "$dir"
 service=disabled
 [ "$ENABLED" != 1 ] || service=restart_returned
-sum=18b32606db4f005a80a822c8a67312e3
+sum=014340e8eb35630848f65a70ac49b407
 [ "$SCENARIO" != wrong_receipt ] || sum=deadbeef
 printf '600-12 4.0.0-dev.45 %s %s:abcd returned verified %s unchanged\\n' "$ENABLED" "$sum" "$service" > "$dir/latest"
 """)
