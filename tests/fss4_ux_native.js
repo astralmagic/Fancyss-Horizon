@@ -63,28 +63,48 @@ async function exercise(behavior) {
     assert.deepEqual(calls,[]);
     assert.equal(storage.size,0);
     u.set('ss_basic_dns_plan','2',{base:'1',page:'dns',label:'DNS'});
-    await u.state.nativeAction({action:'preferences',params:form,title:'保存显示设置',details:u.note('显示设置'),label:'确认保存',onSuccess(){success++;}});
-    const btn=doc.querySelectorAll('button').find(b=>b.textContent===(behavior==='cancel'?'取消':'确认保存'));
-    assert.ok(btn);btn.click();btn.click();
-    await tick();await tick();
+    const isModalMode = behavior === 'cancel';
+    u.state.nativeAction({action:'preferences',params:form,title:'保存显示设置',details:u.note('显示设置'),label:'确认保存',confirm:isModalMode,onSuccess(){success++;}});
+    if (isModalMode) {
+        await tick(); await tick();
+        const cancelBtn = doc.querySelectorAll('button').find(b=>b.textContent==='取消');
+        assert.ok(cancelBtn, 'explicit confirm:true renders cancel button');
+        cancelBtn.click();
+        await tick();
+        assert.deepEqual(calls,['preview'],'cancel on explicit confirm card sends zero confirm');
+        assert.equal(u.progress.active(),false,'cancel leaves no running progress card');
+        assert.equal(storage.size,0); assert.equal(u.items().length,1);
+        assert.equal(success,0);
+        assert.equal(u.state.syncRequired(),false);
+        return;
+    }
+    await tick(); await tick(); await tick();
     if(behavior==='recover'){
         assert.equal(storage.size,1);
         assert.equal(u.state.receipts()[0].pending,true);
-        u.state.guardButton().click();
-        const restore=doc.querySelectorAll('button').find(b=>b.textContent==='核对并恢复');
-        assert.ok(restore);restore.click();restore.click();
-        await tick();await tick();
+        assert.equal(u.progress.state(),'error','protected terminal stays visible on non-blocking progress card');
+        const card = u.progress.node();
+        const recBtn = Array.from(card.querySelectorAll('button')).find(b=>b.textContent==='核对并恢复');
+        assert.ok(recBtn,'protected progress card offers 核对并恢复');
+        recBtn.click();
+        await tick();
+        const dlgBtns = Array.from(doc.querySelectorAll('.ux-dialog button')).filter(b=>b.textContent==='核对并恢复');
+        assert.ok(dlgBtns.length,'recovery modal asks explicit confirmation before recover RPC');
+        dlgBtns[dlgBtns.length-1].click();
+        await tick(); await tick(); await tick();
         assert.deepEqual(calls,['preview','confirm','recover']);
         assert.equal(storage.size,0);
         assert.equal(u.state.syncRequired(),true);
         assert.equal(u.items().length,1);
+        assert.equal(u.progress.state(),'error','restored recovery reports on progress card');
         return;
     }
-    assert.deepEqual(calls,behavior==='lost'?['preview','confirm','query']:behavior==='cancel'?['preview']:['preview','confirm']);
-    assert.equal(storage.size,0);assert.equal(u.items().length,1);
+    assert.deepEqual(calls,behavior==='lost'?['preview','confirm','query']:['preview','confirm']);
+    assert.equal(storage.size,0); assert.equal(u.items().length,1);
     assert.equal(success,['lost','saved'].includes(behavior)?1:0);
     assert.equal(reads,['lost','saved','drift'].includes(behavior)?3:0);
     assert.equal(u.state.syncRequired(),['drift','stale'].includes(behavior));
+    assert.equal(u.progress.state(),['lost','saved'].includes(behavior)?'success':'error','silent auto flow progress card matches outcome');
 }
 (async()=>{for(const x of ['cancel','lost','saved','drift','stale','recover'])await exercise(x);
     console.log('PASS workspace cancel, query after disconnect, double-click, drift and unrelated drafts');

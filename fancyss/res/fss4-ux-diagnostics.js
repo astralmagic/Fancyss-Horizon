@@ -715,11 +715,11 @@ var base = row(sub(rt ? '运行状态采样已过期' : '尚未读取运行状�
 				var measured = manualSpeedRow(r, plan.target);
 				if (!measured) return needSpeed();
 				var before = plan.before, target = plan.target;
-				return state.nativeAction({action:'manualFailover', title:'切换到备用节点', label:'确认切换',
+				return state.nativeAction({action:'manualFailover', title:'切换到备用节点', confirm:false, label:'切换备用节点',
 					params:{before:before, target:target, front:'', sample:r.requestId},
 					canSwitch:function() { return active() && currentPlan() === planJson && !!manualSpeedRow(r, target); },
 					details:u.stack(u.line('出口', plan.from + ' → ' + plan.to),
-						u.note('插件将重启，连接会短暂中断。请确认后继续。', 'warn')),
+						u.note('切换期间插件会短暂重启，网络可能短暂中断。', 'warn')),
 					onSuccess:function() { manualCheckSeq++; }});
 			}, function() { if (active()) needSpeed(); });
 		}

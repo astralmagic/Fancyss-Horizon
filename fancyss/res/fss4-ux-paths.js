@@ -383,7 +383,7 @@
             var problem = ruleError(m, rows);
             if (problem) return notify(problem);
             var running = runningNow(m);
-            var confirm = op === 'delete' ? true : (extra.confirm !== undefined ? extra.confirm : running);
+            var confirm = false;
             var opLabel = ({new: '新增', edit: '修改', delete: '删除', up: '上移', down: '下移', enable: '启用', disable: '停用'})[op] || '修改';
             var before = findId(m.rules, r.id), after = findId(rows, r.id);
             var from = before && path(m, before), to = after && path(m, after);
@@ -650,7 +650,7 @@
                     var measured = speedRow(r, plan.target);
                     if (!measured) return unavailable();
                     return dispatch({action: 'manualFailover', title: back ? '确认切回原节点' : '确认主备互换',
-                        label: back ? '切回并重启' : '切换并重启', confirm: true,
+                        label: back ? '切回并重启' : '切换并重启', confirm: false,
                         params: {before: plan.before, target: plan.target, front: '', sample: r.requestId},
                         canSwitch: function () { return unchanged() && !!speedRow(r, plan.target); },
                         details: stack(box(line(plan.label, plan.from + ' → ' + plan.to), line('新备用节点', plan.from),
@@ -715,7 +715,7 @@
                     if (switching) { params.mode = mode; params.ingress = multi ? entry : m.entry; }
                     var details = summary();
                     dispatch({action: switching ? 'mode' : 'exit', params: params,
-                        title: switching ? '切换模式' : '更换' + name, label: saveLabel, confirm: running,
+                        title: switching ? '切换模式' : '更换' + name, label: saveLabel, confirm: false,
                         details: details, onCancel: nativeCancel(details),
                         onSuccess: function () {
                             if (typeof opts.onSaved === 'function') opts.onSaved();
@@ -769,7 +769,7 @@
             var powerDetails = stack(box(line('使用方式', modeText(m)), line(exitLabel(m), exitText(m))),
                 u.note(stopping ? '停用后受管设备会停止代理，配置会保留，网络可能短暂中断。' : '启用后受管设备开始按当前设置上网。', 'warn'));
             dispatch({action: 'power', params: {enable: stopping ? '0' : '1', target: stopping ? '' : exitValue(m, m.system, m.mode !== '7')},
-                title: stopping ? '停用服务' : '启用服务', label: stopping ? '确认停用' : '确认启用', confirm: true,
+                title: stopping ? '停用服务' : '启用服务', label: stopping ? '确认停用' : '确认启用', confirm: false,
                 details: powerDetails, onCancel: nativeCancel(powerDetails),
                 onSuccess: function () { if (typeof opts.onSaved === 'function') opts.onSaved(); u.render(); }});
         };
@@ -935,7 +935,7 @@
             var uses = presetUses(m, params.id), active = uses.some(function (r) { return r.enabled; });
             if (params.op === 'delete' && uses.length) return notify('该合集正在被规则使用，暂不可删除。');
             var running = active && runningNow(m);
-            var confirm = params.op === 'delete' ? true : running;
+            var confirm = false;
             var name = params.op === 'delete' ? (findId(m.customPresets, params.id) || {}).label || '' : params.label;
             var presetDetails = stack(box(findId(m.customPresets, params.id) ? line('原内容', describePreset(findId(m.customPresets, params.id))) : null,
                 params.op !== 'delete' ? line('新内容', describePreset(params)) : null,
@@ -1223,7 +1223,7 @@
             }
             function restartPlugin() {
                 var restartDetails = stack(box(line('使用方式', modeText(snapshot(true)))), u.note('重启期间网络会短暂中断。', 'warn'));
-                dispatch({action: 'restart', params: {}, title: '重启插件', label: '确认重启', confirm: true,
+                dispatch({action: 'restart', params: {}, title: '重启插件', label: '重启插件', confirm: false,
                     details: restartDetails, onCancel: nativeCancel(restartDetails),
                     onSuccess: function () { loadRuntime(function () { refreshRt(); }); }});
             }

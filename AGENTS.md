@@ -28,6 +28,7 @@
 
 ### 提交与恢复
 
+- 工作台常规保存默认在后台静默连续执行 `preview → confirm`（后端预览与确认安全序列不变），不弹中间预览确认卡，由非阻塞进度卡展示阶段与结果；仅删除节点/删除订阅档案及备份还原等难撤销操作保留一次明确交互确认。安全底线不变：不自动重发 `confirm`、preview 写入为 0、断线先查原任务。
 - 写操作统一经过预览、确认和原任务号查询。锁内重验版本、摘要、身份、权限、能力和恢复点；断线重连先查原任务。
 - 保存版与已加载版分别记录。只有组件回读和运行证据完整时才推进 `loadedRevision`；无法确定时返回未知并要求对账。
 - `change.preview`/`change.confirm` 的真实写范围保持为 `dns.plan → ss_basic_dns_plan`（`transport.probe` 的 `allowedScopes` 为 `["dns.plan"]`）；仅保存写一个业务键且不 reload，明确 apply 后才执行 DNS 重载及 UDP/TCP/实际查询验证。受控 WS RPC（`fancyss/ss/websocket` + `ss_fss4_bridge.sh`）另提供 `change.reconcile`（锁内严格校验全部任务文件与在线 DNS 三段验证后才解除 Fail-Closed `guard.json`）与 `failover.save`（锁内按 Schema 1/2 严格隔离、校验 `backupUid`/Lite/L3 D4、落盘 0600 恢复点、回读 DBus 并在补偿失败时开启 Fail-Closed 保护，同时写入可供 `change.query` 查询的脱敏回执）。

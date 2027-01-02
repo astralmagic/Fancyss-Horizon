@@ -275,8 +275,8 @@
 			opts = opts || {};
 			var isRunning = running(), labelText = opts.label || (isRunning ? '保存并生效' : '保存');
 			var body = u.stack(details && details.length ? u.stack(details) : null,
-				isRunning && opts.impact !== false ? u.note(impactNote) : null);
-			page.nativeAction({action:actionName, params:params, title:title, label:labelText, confirm:isRunning,
+				opts.impact === true ? u.note(impactNote) : null);
+			page.nativeAction({action:actionName, params:params, title:title, label:labelText, confirm:false,
 				details:body, onSuccess:opts.onSuccess, onCancel:opts.onCancel});
 		}
 		function policyText(eff) {
@@ -836,18 +836,18 @@
 					var order = (!cur.ipv6.on || cur.ipv6.on === '0') && savedRtcNeedsIpv6() ? ['rtc', 'dual'] : ['dual', 'rtc'];
 					var first = make(order[0]), second = make(order[1]);
 					steps.push({action:'family', params:first.params, title:'IPv6 与防泄漏', label:isRun ? '保存并生效' : '保存',
-						confirm:isRun, details:u.stack(u.stack(first.lines.concat(second.lines)), isRun ? u.note(impactNote) : null)});
+						confirm:false, details:u.stack(u.stack(first.lines.concat(second.lines)))});
 					var secondDetail = make(order[1]);
 					steps.push({action:'family', params:secondDetail.params, title:secondDetail.name, label:isRun ? '保存并生效' : '保存',
 						confirm:false, details:u.stack(u.stack(secondDetail.lines))});
 				} else if (dualChanged) {
 					var one = make('dual');
 					steps.push({action:'family', params:one.params, title:one.name, label:isRun ? '保存并生效' : '保存',
-						confirm:isRun, details:u.stack(u.stack(one.lines), isRun ? u.note(impactNote) : null)});
+						confirm:false, details:u.stack(u.stack(one.lines))});
 				} else {
 					var oneR = make('rtc');
 					steps.push({action:'family', params:oneR.params, title:oneR.name, label:isRun ? '保存并生效' : '保存',
-						confirm:isRun, details:u.stack(u.stack(oneR.lines), isRun ? u.note(impactNote) : null)});
+						confirm:false, details:u.stack(u.stack(oneR.lines))});
 				}
 				runNativeSteps(steps, function (ok) {
 					networkSaving = false;
@@ -1127,7 +1127,7 @@
 					var params = {route:route, fields:fields};
 					if (applyFlag) params.apply = true;
 					return {action:'upstreams', params:params, title:title,
-						label:applyFlag ? '保存并生效' : '保存', confirm:!!applyFlag,
+						label:applyFlag ? '保存并生效' : '保存', confirm:false,
 						details:u.stack(u.stack(names.map(function (n) { return e('div', {}, n); })), applyFlag ? u.note(impactNote) : null)};
 				}
 				if (mNeed) steps.push(upSpec('dns', mBuild.fields, false, mBuild.names, '保存通用解析设置'));

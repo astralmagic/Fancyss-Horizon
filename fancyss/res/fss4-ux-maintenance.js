@@ -332,7 +332,7 @@
         function restartButton() {
             if (savedVal('ss_basic_enable', '0') !== '1') return null;
             return btn('立即重启', function () {
-                submit({action: 'restart', params: {}, title: '重启插件', confirm: true, label: '确认重启',
+                submit({action: 'restart', params: {}, title: '重启插件', confirm: false, label: '重启插件',
                     details: u.note('将重启插件，连接会短暂中断', 'warn')});
             }, 'ghost sm');
         }

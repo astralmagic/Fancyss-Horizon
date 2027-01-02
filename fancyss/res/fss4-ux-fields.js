@@ -720,7 +720,7 @@
                 if (!u.state.nativeAction) return error('操作组件未加载，请刷新。');
                 var params={route:route,fields:changes};
                 if (apply) params.apply=true;
-                u.state.nativeAction({action:'upstreams',params:params,title:'确认 DNS 设置',label:apply?'保存并重启插件':'仅保存',
+                u.state.nativeAction({action:'upstreams',params:params,title:'保存 DNS 设置',label:apply?'保存并重启插件':'仅保存',confirm:false,
                     details:u.stack(u.box(names.map(function(name){return u.el('div',{},name);})),
                         apply ? u.note('将重启插件并加载已保存的配置，连接会短暂中断。','warn') : u.note('仅保存，未重载服务。')),
                     onSuccess:function(){delete upstreamDrafts[route];}});

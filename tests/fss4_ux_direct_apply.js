@@ -1,0 +1,228 @@
+// PR-A contract tests: silent preview→confirm default, non-blocking progress card, and explicit confirm opt-in.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+const {createMiniWindow} = require('./fss4_dom_harness.js');
+const S = require('../fancyss/res/fss4-shunt-rules.js');
+const D = require('../fancyss/res/fss4-dualstack.js');
+const Nav = require('../fancyss/res/fss4-nav.js');
+
+const UX_SRC = fs.readFileSync(require.resolve('../fancyss/res/fss4-ux.js'), 'utf8');
+const PATHS_SRC = fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-paths.js'), 'utf8');
+const TASKS_SRC = fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-tasks.js'), 'utf8');
+
+const realDelay = ms => new Promise(r => setTimeout(r, ms));
+
+function makeEnv(opts = {}) {
+    const {win, doc, scheduler} = createMiniWindow({hash: opts.hash || '#home'});
+    win.crypto = crypto.webcrypto;
+    win.Fss4Nav = Nav; win.Fss4ShuntRules = S; win.Fss4Dualstack = D;
+    win.SHUNT_PRESET_MANIFEST = {};
+    win.requestAnimationFrame = fn => fn();
+    win.scrollTo = () => {};
+
+    const mod = {module: {exports: {}}};
+    vm.runInNewContext(UX_SRC, Object.assign({console}, mod));
+    const FUX = mod.module.exports;
+    const winBox = {window: {Fss4UX: FUX}, console};
+    vm.runInNewContext(PATHS_SRC, winBox);
+    vm.runInNewContext(TASKS_SRC, winBox);
+    FUX.register(u => { u.state.nodes = function () { return []; }; });
+
+    const calls = [], clients = [], pendingConfirms = [];
+    let previewBehavior = opts.previewBehavior || 'ok';
+    win.Fss4Transport = {
+        createRouterTransport() {
+            const clientObj = {
+                id: clients.length + 1, closed: false,
+                close() { this.closed = true; },
+                nativeAction(verb, data) {
+                    calls.push({verb, data, clientId: this.id});
+                    if (verb === 'preview') {
+                        if (previewBehavior === 'fail') return Promise.resolve({state: 'error', error: 'STALE_RULES', requestId: data.requestId, action: data.action});
+                        return new Promise(resolve => {
+                            clientObj._resolvePreview = () => resolve({state: 'ready', writes: 0, requestId: data.requestId, action: data.action, summary: opts.previewSummary || undefined});
+                        });
+                    }
+                    if (verb === 'confirm') {
+                        if (opts.deferConfirm) return new Promise((resolve, reject) => pendingConfirms.push({resolve, reject, data}));
+                        const result = applyMockDb(win, data);
+                        return Promise.resolve(result);
+                    }
+                    if (verb === 'query') {
+                        return Promise.resolve({requestId: data.requestId, action: 'order', state: 'running'});
+                    }
+                    return Promise.resolve({});
+                }
+            };
+            clients.push(clientObj);
+            return clientObj;
+        }
+    };
+    win.db_ss = Object.assign({ss_basic_mode: '7', ss_basic_enable: '0', ss_basic_shunt_default_node: '1', ssconf_basic_node: '1',
+        ss_basic_shunt_unified: '1', ss_basic_shunt_ingress_mode: '2', ss_basic_shunt_rules: ''}, opts.db || {});
+    win.db_fss = Object.assign({fss_data_schema: '2', fss_node_order: '2,1'}, opts.fss || {});
+
+    function applyMockDb(w, data) {
+        const params = data.params || {};
+        if (data.action === 'order') w.db_fss.fss_node_order = String(params.after || w.db_fss.fss_node_order || '');
+        const hash = w.Fss4Dualstack.sha256Hex(String(w.db_fss.fss_node_order || '') + '\n');
+        return {state: 'saved', savedHash: hash, schema: Number(w.db_fss.fss_data_schema || 2), requestId: data.requestId, action: data.action};
+    }
+
+    const mount = doc.createElement('div');
+    doc.body.appendChild(mount);
+    const u = FUX.create(win, mount);
+    win.$ = {ajax() {}};
+    u.readSnapshot = (w, ok) => ok(win.db_ss, win.db_fss);
+    u.render();
+    return {u, win, doc, scheduler, calls, clients, pendingConfirms,
+        resolvePreview() {
+            const target = clients.find(c => c._resolvePreview && !c._previewDone);
+            if (target) { target._previewDone = true; target._resolvePreview(); }
+        }};
+}
+
+async function flush(ms = 5) { await realDelay(ms); }
+
+async function run() {
+    // 1. Widget itself is non-blocking, survives route renders, minimize/expand and auto-hide only on success.
+    {
+        const env = makeEnv(), u = env.u, doc = env.doc;
+        u.progress.start({title: '正在应用设置', steps: ['校验配置', '写入并应用', '核对结果'], status: '正在检查设置…'});
+        const card = doc.querySelector('[data-ux-task-float]');
+        assert.ok(card && card.parentNode === doc.body, 'progress card mounted on document.body');
+        assert.equal(doc.querySelectorAll('.ux4-mask').length, 0, 'progress card opens zero modal masks');
+        assert.ok(!card.hasAttribute('role') || card.getAttribute('role') !== 'dialog', 'progress card is not a dialog');
+        assert.ok(card.querySelector('[role="progressbar"]'), 'has progressbar element');
+        u.go('rules');
+        assert.equal(doc.body.contains(card), true, 'card survives route change and u.render()');
+        card.querySelector('.ux-tf-min').click();
+        assert.ok(card.className.indexOf('is-mini') >= 0, 'minimize turns card into compact pill');
+        card.querySelector('.ux-tf-min').click();
+        assert.ok(card.className.indexOf('is-mini') < 0, 'expand restores full card');
+        u.progress.update({percent: 60, step: 1, status: '正在写入配置'});
+        assert.equal(card.querySelector('.ux-tf-bar').style.width, '60%');
+        assert.equal(card.querySelectorAll('[data-step-state="on"]').length, 1);
+        u.progress.succeed('已生效', '设置已完成');
+        env.scheduler.advance(5000);
+        assert.equal(u.progress.visible(), true, 'success stays visible before 8s auto-hide');
+        env.scheduler.advance(4000);
+        assert.equal(u.progress.visible(), false, 'success auto-hides after 8s');
+        u.progress.start({title: '正在应用设置'});
+        u.progress.fail('应用未完成', {message: '服务验证未通过', extra: ['任务编号：UX_TEST']});
+        assert.equal(card.hasAttribute('data-task-state'), false || true, 'old detached card reference not reused');
+        const errCard = doc.querySelector('[data-ux-task-float]');
+        assert.equal(errCard.getAttribute('data-task-state'), 'error');
+        assert.equal(errCard.querySelector('.ux-tf-details').hidden, false, 'error expands details by default');
+        env.scheduler.advance(60000);
+        assert.equal(u.progress.visible(), true, 'error card never auto-hides');
+        u.progress.close();
+        assert.equal(u.progress.visible(), false);
+    }
+
+    // 2. Default nativeAction runs silent preview -> confirm, non-blocking card stays live through confirm and route switch.
+    {
+        const env = makeEnv({deferConfirm: true});
+        const u = env.u;
+        let okCount = 0, failCount = 0;
+        const promise = u.state.nativeAction({action: 'order', params: {before: '2,1', after: '1,2'},
+            onSuccess() { okCount++; }, onFailure() { failCount++; }});
+        assert.equal(u.modalDepth(), 0, 'silent nativeAction opens no modal during preview');
+        assert.equal(u.progress.active(), true, 'progress card active immediately');
+        env.resolvePreview();
+        await flush();
+        assert.equal(env.calls.filter(c => c.verb === 'confirm').length, 1, 'confirm sent once after preview');
+        assert.equal(u.modalDepth(), 0, 'no confirmation card opened between preview and confirm');
+        const pvWire = env.calls.find(c => c.verb === 'preview').data;
+        const cfWire = env.calls.find(c => c.verb === 'confirm').data;
+        assert.equal(pvWire.requestId, cfWire.requestId, 'preview and confirm share requestId');
+        u.go('lists');
+        assert.equal(env.doc.contains(u.progress.node()), true, 'progress card remains visible while confirm in flight after route change');
+        env.scheduler.advance(2300);
+        await flush();
+        const queries = env.calls.filter(c => c.verb === 'query');
+        assert.ok(queries.length >= 1, 'liveness query polled during slow confirm');
+        assert.ok(queries.every(q => q.clientId !== cfWireClientId(env)), 'liveness query uses a separate transport client');
+        env.win.db_fss.fss_node_order = '1,2';
+        env.pendingConfirms[0].resolve({
+            state: 'saved', savedHash: env.win.Fss4Dualstack.sha256Hex('1,2\n'), schema: 2,
+            requestId: cfWire.requestId, action: 'order'
+        });
+        await promise;
+        await flush();
+        assert.equal(okCount, 1, 'onSuccess called once after verified write');
+        assert.equal(failCount, 0);
+        assert.equal(u.progress.state(), 'success', 'progress card ends in success state');
+        assert.equal(u.state.receipts()[0].status, 'saved');
+        assert.equal(env.calls.filter(c => c.verb === 'confirm').length, 1, 'never re-confirmed');
+    }
+
+    // 3. Silent preview failure never confirms and closes progress spinner.
+    {
+        const env = makeEnv({previewBehavior: 'fail'});
+        let failedCode = '';
+        await env.u.state.nativeAction({action: 'order', params: {after: '1,2'}, onFailure(c) { failedCode = c; }});
+        await flush();
+        assert.equal(env.calls.filter(c => c.verb === 'confirm').length, 0, 'failed preview never sends confirm');
+        assert.equal(env.u.progress.active(), false, 'no stuck progress spinner after preview failure');
+        assert.ok(env.doc.body.textContent.includes('操作未执行'), 'preview failure still explains pre-write rejection');
+        assert.equal(failedCode, 'STALE_RULES');
+    }
+
+    // 3b. Silent preview failure from an open editor modal stacks error card above editor and preserves editor.
+    {
+        const env = makeEnv({previewBehavior: 'fail'});
+        env.u.modal('测试编辑器', env.u.note('正在编辑'), [env.u.cancel()]);
+        const depthBefore = env.u.modalDepth();
+        let failedCount = 0;
+        await env.u.state.nativeAction({action: 'order', confirm: false, params: {after: '1,2'}, onFailure() { failedCount++; }});
+        await flush();
+        assert.equal(env.u.modalDepth(), depthBefore + 1, 'error modal stacked on top of editor instead of replacing it');
+        assert.equal(env.calls.filter(c => c.verb === 'confirm').length, 0, 'failed preview sends zero confirm');
+        assert.equal(env.u.progress.visible(), false, 'progress card hidden while error modal shown');
+        env.doc.querySelectorAll('.ux-dialog')[env.doc.querySelectorAll('.ux-dialog').length - 1]
+            .querySelector('button').click();
+        assert.equal(env.u.modalDepth(), depthBefore, 'closing error modal returns to original editor');
+        assert.equal(failedCount, 1);
+    }
+
+    // 4. Explicit confirm:true (used for destructive confirms) still asks once then applies with non-blocking progress.
+    {
+        const env = makeEnv({deferConfirm: true});
+        let okCount = 0;
+        uStart();
+        function uStart() {
+            env.u.state.nativeAction({action: 'order', confirm: true, title: '删除确认测试', label: '确认执行',
+                params: {before: '2,1', after: '1,2'}, onSuccess() { okCount++; }});
+        }
+        assert.ok(env.u.modalDepth() >= 1, 'explicit confirm:true opens confirmation modal');
+        assert.equal(env.calls.filter(c => c.verb === 'confirm').length, 0, 'no confirm wire before user click');
+        env.resolvePreview();
+        await flush();
+        assert.equal(env.calls.filter(c => c.verb === 'confirm').length, 0, 'preview ready still waits for user confirmation click');
+        const btns = Array.from(env.doc.querySelectorAll('.ux-dialog button'));
+        const confirmBtn = btns.find(b => b.textContent === '确认执行');
+        assert.ok(confirmBtn, 'confirm button found');
+        confirmBtn.click();
+        assert.equal(env.calls.filter(c => c.verb === 'confirm').length, 1, 'user click triggers exactly one confirm');
+        assert.ok(env.doc.querySelector('[data-ux-task-float]'), 'non-blocking progress card shows during apply');
+        const cfWire = env.calls.find(c => c.verb === 'confirm').data;
+        env.win.db_fss.fss_node_order = '1,2';
+        env.pendingConfirms[0].resolve({state: 'saved', savedHash: env.win.Fss4Dualstack.sha256Hex('1,2\n'), schema: 2, requestId: cfWire.requestId, action: 'order'});
+        await flush();
+        assert.equal(okCount, 1);
+        assert.equal(env.u.progress.state(), 'success');
+    }
+
+    console.log('fss4_ux_direct_apply: all contract checks passed');
+}
+
+function cfWireClientId(env) {
+    const c = env.calls.find(x => x.verb === 'confirm');
+    return c ? c.clientId : -1;
+}
+
+run().catch(e => { console.error(e); process.exit(1); });

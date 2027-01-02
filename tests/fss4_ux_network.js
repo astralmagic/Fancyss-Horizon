@@ -158,12 +158,13 @@ const tv = {
     ctx.u.state.nativeAction = spec => { tasks.push(spec); if (spec.onSuccess) spec.onSuccess(); return Promise.resolve(); };
     ctx.savePage();
     assert.equal(tasks.length, 1);
+    assert.equal(ctx.doc.querySelectorAll('.ux4-mask').length, 0, 'list save opens no preview modal');
     assert.equal(tasks[0].action, 'list');
-    assert.equal(tasks[0].confirm, true);
+    assert.equal(tasks[0].confirm, false);
     assert.equal(tasks[0].label, '保存并生效');
     assert.deepEqual(tasks[0].params.whiteDomain, ['direct.example', 'proxy.example']);
     assert.deepEqual(tasks[0].params.blackDomain, ['proxy.example']);
-    assert.match(tasks[0].details.textContent, /保存后重启网络服务，网络会短暂中断/);
+    assert.doesNotMatch(tasks[0].details.textContent, /重启网络服务|短暂中断/, 'list save no longer claims network restart interruption');
     assert.equal(ctx.saveBarEl(), null, 'lists savebar not cleared after onSuccess');
     assertCleanCopy(ctx.doc, 'lists saved');
 
@@ -190,7 +191,26 @@ const tv = {
     stopped.savePage();
     assert.equal(stoppedTasks.length, 1);
     assert.equal(stoppedTasks[0].confirm, false);
-    assert.doesNotMatch(stoppedTasks[0].details.textContent, /短暂中断/);
+    assert.doesNotMatch(stoppedTasks[0].details.textContent, /重启网络服务|短暂中断/);
+}
+
+// 2b. Device add while running: confirm:false, no network-restart impactNote, no extra preview modal layer.
+{
+    const ctx = open('devices', {ss_basic_enable:'1'});
+    ctx.reads[0].finish(tv);
+    const devTasks = [];
+    ctx.u.state.nativeAction = spec => { devTasks.push(spec); return Promise.resolve(); };
+    ctx.clickText('添加设备');
+    assert.equal(ctx.u.modalDepth(), 1, 'device editor modal open');
+    ctx.edit('acl_ip', '192.168.50.99');
+    ctx.clickIn(ctx.doc.querySelector('.ux-dialog'), '添加');
+    assert.equal(devTasks.length, 1, 'device add calls nativeAction once');
+    assert.equal(devTasks[0].action, 'device');
+    assert.equal(devTasks[0].confirm, false);
+    assert.equal(devTasks[0].label, '保存并生效');
+    assert.doesNotMatch(devTasks[0].details.textContent, /重启网络服务|短暂中断/, 'device save no longer claims network restart interruption');
+    assert.equal(ctx.u.modalDepth(), 1, 'device save stub opened no extra preview modal layer');
+    ctx.u.closeAllModals();
 }
 
 // 3. DNS merged page: view switch, leave guard, save cases 1-4.
@@ -234,7 +254,7 @@ const tv = {
 {
     const ctx = open('dns');
     const plans = [], tasks = [];
-    ctx.u.dnsApplyDraft = p => { plans.push(p); ctx.win.db_ss.ss_basic_dns_plan = p; ctx.u.render(); };
+    ctx.u.dnsApplyDraft = (p, opts) => { plans.push(p); if (opts && opts.onSaved) opts.onSaved(); ctx.win.db_ss.ss_basic_dns_plan = p; ctx.u.render(); };
     ctx.u.evidence = () => ({canWriteDns:true, savedRevision:1, loadedRevision:1, dnsPlan:'1'});
     ctx.u.render();
     ctx.u.state.nativeAction = s => { tasks.push(s); return Promise.resolve(); };
@@ -282,7 +302,7 @@ const tv = {
     assert.equal(tasks[0].action, 'upstreams');
     assert.equal(tasks[0].params.route, 'china');
     assert.equal(tasks[0].params.apply, true);
-    assert.equal(tasks[0].confirm, true);
+    assert.equal(tasks[0].confirm, false);
     assert.equal(tasks[0].label, '保存并生效');
     assert.equal(tasks[0].params.fields.ss_basic_chng, '2');
     assert(!('ss_basic_chng_ipv6_drop_proxy' in tasks[0].params.fields));
@@ -360,7 +380,7 @@ const tv = {
 {
     const ctx = open('dns', {ss_basic_enable:'0'});
     const plans = [], tasks = [];
-    ctx.u.dnsApplyDraft = p => plans.push(p);
+    ctx.u.dnsApplyDraft = (p, opts) => { plans.push(p); if (opts && opts.onSaved) opts.onSaved(); };
     ctx.u.evidence = () => ({canWriteDns:true, savedRevision:1, loadedRevision:1, dnsPlan:'1'});
     ctx.u.render();
     ctx.u.state.nativeAction = s => { tasks.push(s); return Promise.resolve(); };
@@ -371,6 +391,7 @@ const tv = {
     assert.equal(tasks.length, 1, 'second nativeAction started before first completed');
     assert.equal(tasks[0].params.route, 'dns');
     assert.equal(tasks[0].confirm, false);
+    assert.equal(ctx.doc.querySelectorAll('.ux4-mask').length, 0, 'silent dns upstream step opens no preview modal');
     assert.equal(plans.length, 0);
     assert(ctx.saveBarEl(), 'savebar hidden while chain still running');
 
@@ -378,6 +399,7 @@ const tv = {
     ctx.advance();
     assert.equal(tasks.length, 2);
     assert.equal(tasks[1].params.route, 'china');
+    assert.equal(tasks[1].confirm, false);
     assert.equal(plans.length, 0);
 
     tasks[1].onSuccess();
@@ -418,7 +440,8 @@ for (const schema of [1, 2]) {
     ctx.advance();
     assert.equal(tasks.length, 1);
     assert.equal(tasks[0].action, 'family');
-    assert.equal(tasks[0].confirm, true);
+    assert.equal(tasks[0].confirm, false);
+    assert.doesNotMatch(tasks[0].details.textContent, /重启网络服务|短暂中断/, 'family save no longer claims network restart interruption');
     assert.deepEqual(Object.keys(tasks[0].params).sort(), ['enabled', 'outbound', 'page', 'priority', 'target']);
     assert.equal(tasks[0].params.page, 'dual');
     assert.equal(tasks[0].params.priority, 'fallback');
@@ -434,12 +457,14 @@ for (const schema of [1, 2]) {
     ctx.advance();
     assert.equal(tasks.length, 2);
     assert.equal(tasks[1].params.page, 'rtc');
+    assert.equal(tasks[1].confirm, false);
+    assert.doesNotMatch(tasks[1].details.textContent, /重启网络服务|短暂中断/);
     assert.deepEqual(Object.keys(tasks[1].params).sort(), ['action', 'enabled', 'ipv6', 'page', 'ports', 'target']);
     assert.equal(tasks[1].params.ports, 'all');
 }
 
 {
-    // Both changed: one confirmation (first) + sequential second after onSuccess.
+    // Both changed: silent first step + sequential second after verified onSuccess, no restart impactNote.
     const ctx = open('network', {ss_basic_proxy_ipv6:'0', ss_basic_block_webrtc:'0', ss_basic_enable:'1'});
     const tasks = [];
     ctx.u.state.nativeAction = s => { tasks.push(s); return Promise.resolve(); };
@@ -449,17 +474,34 @@ for (const schema of [1, 2]) {
     ctx.edit('ss_basic_block_webrtc_action', 'reject');
     ctx.savePage();
     assert.equal(tasks.length, 1);
-    assert.equal(tasks[0].confirm, true);
+    assert.equal(tasks[0].confirm, false);
+    assert.equal(ctx.doc.querySelectorAll('.ux4-mask').length, 0, 'family chained save opens no preview modal');
     assert.match(tasks[0].details.textContent, /IPv6 代理/);
     assert.match(tasks[0].details.textContent, /WebRTC 防泄漏/);
-    assert.match(tasks[0].details.textContent, /保存后重启网络服务，网络会短暂中断/);
+    assert.doesNotMatch(tasks[0].details.textContent, /重启网络服务|短暂中断/);
     tasks[0].onSuccess();
     ctx.advance();
     assert.equal(tasks.length, 2);
     assert.equal(tasks[1].confirm, false);
+    assert.doesNotMatch(tasks[1].details.textContent, /重启网络服务|短暂中断/);
     tasks[1].onSuccess();
     ctx.advance();
     assert.equal(ctx.saveBarEl(), null);
+
+    // Failure on first family step stops chain before second and keeps save bar usable.
+    const failNet = open('network', {ss_basic_proxy_ipv6:'0', ss_basic_block_webrtc:'0', ss_basic_enable:'1'});
+    const failTasks = [];
+    failNet.u.state.nativeAction = s => { failTasks.push(s); return Promise.resolve(); };
+    failNet.edit('ss_basic_proxy_ipv6', true);
+    failNet.edit('ss_basic_proxy_ipv6_outbound', 'direct');
+    failNet.edit('ss_basic_block_webrtc', true);
+    failNet.savePage();
+    assert.equal(failTasks.length, 1);
+    failTasks[0].onFailure('WRITE_FAILED');
+    failNet.advance();
+    assert.equal(failTasks.length, 1, 'failed family step stops chain before next step');
+    assert(failNet.saveBarEl(), 'failed family chain keeps save bar');
+    assert(failNet.saveBarEl().querySelectorAll('button').every(b => !b.disabled), 'failed family chain releases save button');
 
     // Cross dependency: turning IPv6 off while saved WebRTC proxies IPv6 orders WebRTC first.
     const cross = open('network', {ss_basic_proxy_ipv6:'1', ss_basic_block_webrtc:'1',
@@ -576,11 +618,34 @@ for (const initialQuic of ['1', '0']) {
     assert(!viaGo.doc.getElementById('ux-lists-white').className.split(/\s+/).includes('hl'), 'u.go lists kind=black white card must not have hl');
 }
 
+async function dnsStepFailureGuard() {
+    const ctx = open('dns', {ss_basic_enable:'0'});
+    const plans = [], tasks = [];
+    ctx.u.dnsApplyDraft = (p, opts) => { plans.push(p); if (opts && opts.onSaved) opts.onSaved(); };
+    ctx.u.evidence = () => ({canWriteDns:true, savedRevision:1, loadedRevision:1, dnsPlan:'1'});
+    ctx.u.render();
+    ctx.u.state.nativeAction = s => { tasks.push(s); return Promise.resolve(); };
+    ctx.edit('ss_basic_node_ipv4_only', true);
+    ctx.edit('ss_basic_chng', '2');
+    ctx.doc.querySelector('[data-ux-plan="2"]').click();
+    ctx.savePage();
+    assert.equal(tasks.length, 1, 'dns failure guard: only first step started');
+    assert.equal(tasks[0].confirm, false);
+    assert.equal(ctx.doc.querySelectorAll('.ux4-mask').length, 0, 'dns silent step opens no preview modal');
+    tasks[0].onFailure('UPSTREAM_FAILED');
+    ctx.advance(0);
+    for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r));
+    assert.equal(tasks.length, 1, 'failed dns upstream step never starts next step');
+    assert.equal(plans.length, 0, 'failed dns upstream chain never enters dnsApplyDraft plan step');
+    assert(ctx.saveBarEl(), 'failed dns chain keeps save bar');
+    assert(ctx.saveBarEl().querySelectorAll('button').every(b => !b.disabled), 'failed dns chain releases save button');
+}
+
 // Use the real task runner to exercise cross-page bridge refresh and terminal rollback.
 async function serialSave() {
     vm.runInNewContext(fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-tasks'), 'utf8'), {window:{Fss4UX:shell}});
     const ctx = open('network', {ss_basic_proxy_ipv6:'0', ss_basic_block_webrtc:'0'});
-    const {win,u} = ctx, calls = [], tick = () => new Promise(resolve => setImmediate(resolve));
+    const {win,u,doc} = ctx, calls = [], tick = () => new Promise(resolve => setImmediate(resolve));
     win.crypto = require('node:crypto').webcrypto;
     win.$ = {ajax() {}};
     u.readSnapshot = (w,ok) => ok(win.db_ss,win.db_fss);
@@ -589,7 +654,7 @@ async function serialSave() {
     win.Fss4Transport = {createRouterTransport:() => ({
         async probe() { probes++; return {ok:false}; },
         async nativeAction(verb,data) {
-            calls.push([verb,data.params.page]);
+            calls.push([verb,data.params && data.params.page]);
             const state = verb==='preview' ? 'ready' : data.params.page==='dual' ? 'applied' : 'restored';
             return {requestId:data.requestId,action:data.action,state,schema:2,writes:0,savedHash:data.base};
         },
@@ -600,9 +665,9 @@ async function serialSave() {
     ctx.edit('ss_basic_proxy_ipv6', true);
     ctx.edit('ss_basic_proxy_ipv6_outbound', 'direct');
     ctx.edit('ss_basic_block_webrtc', true);
-    ctx.savePage(); await tick();
-    ctx.clickText('保存并生效',ctx.doc.querySelector('.ux-dialog'));
-    await tick(); ctx.advance(); await tick();
+    ctx.savePage();
+    for (let i = 0; i < 25 && calls.length < 4; i++) { await tick(); ctx.advance(0); await tick(); }
+    assert.equal(doc.querySelectorAll('.ux4-mask').length, 0, 'silent serial network saves open no preview modal');
     assert.deepEqual(calls,[['preview','dual'],['confirm','dual'],['preview','rtc'],['confirm','rtc']]);
     assert.equal(u.state.receipts()[0].status,'restored');
     assert.equal(probes,1, 'network saves do not need to reprobe DNS');
@@ -614,5 +679,5 @@ async function serialSave() {
     assert.equal(calls.length,4);
     assert.ok(ctx.saveBarEl().querySelectorAll('button').every(b=>!b.disabled));
 }
-serialSave().then(()=>console.log('UX network canonical pages, serial saves and rollback passed'))
+dnsStepFailureGuard().then(serialSave).then(()=>console.log('UX network canonical pages, serial saves and rollback passed'))
     .catch(e=>{console.error(e);process.exitCode=1;});

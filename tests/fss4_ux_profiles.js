@@ -149,15 +149,13 @@ for(const other of [{url:''},{schedule:{enabled:true}},{schedule:{}},{version:2}
     const {click,calls,check,doc,saved}=open();
     assert.equal(doc.querySelector('a.ux-compat'),null);
     click('立即同步');
-    assert.equal(calls[0].confirm,true);
-    assert.equal(calls[0].label,'确认同步');
+    assert.equal(calls[0].confirm,false);
+    assert.equal(calls[0].label,'同步订阅');
     const spec=calls[0];
     assert.equal(spec.params.op,'sync');assert.equal(spec.params.id,'a1');
     assert.equal(spec.params.before,sha(saved.ss_subprof_a1));
     assert.deepEqual(Object.keys(spec.params.fields),[]);
-    assert.equal(spec.previewDetails({}),null);
-    assert.equal(spec.previewDetails({summary:{added:0,updated:1,removed:1,kept:0}}),null);
-    assert.match(spec.previewDetails({summary:{added:2,updated:1,removed:0,kept:3}}).textContent,/新增2 个.*更新1 个.*保留3 个/);
+    assert.equal(spec.previewDetails,undefined,'sync preview card removed: diff summary shown on completion progress card');
     check();
 }
 {
