@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SSCONFIG_SH = ROOT / "fancyss/ss/ssconfig.sh"
 WEBTEST_GEN_SH = ROOT / "fancyss/scripts/ss_webtest_gen.sh"
 WEBTEST_SH = ROOT / "fancyss/scripts/ss_webtest.sh"
-NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.21-linux-x86_64"))
+NODE_TOOL = Path(os.environ.get("FSS_TEST_NODE_TOOL", ROOT / "binaries/node-tool/node-tool-v0.1.22-linux-x86_64"))
 XRAY_AARCH64 = ROOT / "fancyss/bin-hnd_v8/xray"
 
 
@@ -273,10 +273,11 @@ creat_xray_ss_json
             http_cfg = json.loads((tmp / "http.json").read_text(encoding="utf-8"))
             http_ob = http_cfg["outbounds"][0]
             self.assertNotIn("sockopt", http_ob)
-            self.assertEqual(http_ob["settings"]["servers"][0]["password"], 'p"w\\2022')
+            self.assertNotIn("servers", http_ob["settings"])
+            self.assertEqual(http_ob["settings"]["password"], 'p"w\\2022')
             # Xray v26.11.9 does not parse Shadowsocks "uot"; do not emit a
             # misleading field or claim UDP-over-TCP support.
-            self.assertNotIn("uot", http_ob["settings"]["servers"][0])
+            self.assertNotIn("uot", http_ob["settings"])
             self.assertEqual(http_ob["streamSettings"]["network"], "tcp")
             self.assertEqual(len(http_cfg["outbounds"]), 1)
             self.assertNotIn("routing", http_cfg)
@@ -291,9 +292,10 @@ creat_xray_ss_json
             tls_cfg = json.loads((tmp / "tls.json").read_text(encoding="utf-8"))
             tls_ob = tls_cfg["outbounds"][0]
             self.assertNotIn("sockopt", tls_ob)
-            self.assertEqual(tls_ob["settings"]["servers"][0]["address"], "127.0.0.1")
-            self.assertEqual(tls_ob["settings"]["servers"][0]["port"], 18388)
-            self.assertNotIn("uot", tls_ob["settings"]["servers"][0])
+            self.assertNotIn("servers", tls_ob["settings"])
+            self.assertEqual(tls_ob["settings"]["address"], "127.0.0.1")
+            self.assertEqual(tls_ob["settings"]["port"], 18388)
+            self.assertNotIn("uot", tls_ob["settings"])
             self.assertEqual(tls_ob["streamSettings"]["network"], "raw")
             self.assertNotIn("tcpSettings", tls_ob["streamSettings"])
             # UDP cannot traverse the local TCP-only obfs helper. It must use
@@ -302,11 +304,12 @@ creat_xray_ss_json
             tls_udp = tls_cfg["outbounds"][1]
             self.assertEqual(tls_udp["tag"], "proxy-udp")
             self.assertEqual(tls_udp["protocol"], "shadowsocks")
-            self.assertEqual(tls_udp["settings"]["servers"][0]["address"], "ss.example.com")
-            self.assertEqual(tls_udp["settings"]["servers"][0]["port"], 8388)
-            self.assertEqual(tls_udp["settings"]["servers"][0]["password"], 'p"w\\2022')
-            self.assertEqual(tls_udp["settings"]["servers"][0]["method"], "aes-256-gcm")
-            self.assertNotIn("uot", tls_udp["settings"]["servers"][0])
+            self.assertNotIn("servers", tls_udp["settings"])
+            self.assertEqual(tls_udp["settings"]["address"], "ss.example.com")
+            self.assertEqual(tls_udp["settings"]["port"], 8388)
+            self.assertEqual(tls_udp["settings"]["password"], 'p"w\\2022')
+            self.assertEqual(tls_udp["settings"]["method"], "aes-256-gcm")
+            self.assertNotIn("uot", tls_udp["settings"])
             self.assertEqual(tls_udp["streamSettings"]["network"], "raw")
             udp_rules = [
                 rule for rule in tls_cfg["routing"]["rules"]
@@ -317,7 +320,8 @@ creat_xray_ss_json
             plain_cfg = json.loads((tmp / "plain.json").read_text(encoding="utf-8"))
             plain_ob = plain_cfg["outbounds"][0]
             self.assertNotIn("sockopt", plain_ob)
-            self.assertNotIn("uot", plain_ob["settings"]["servers"][0])
+            self.assertNotIn("servers", plain_ob["settings"])
+            self.assertNotIn("uot", plain_ob["settings"])
             self.assertEqual(plain_ob["streamSettings"]["network"], "raw")
             self.assertNotIn("tcpSettings", plain_ob["streamSettings"])
             self.assertEqual(plain_ob["streamSettings"]["sockopt"]["tcpcongestion"], "bbr")
@@ -375,14 +379,16 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
             http_ob = json.loads((tmp / "wt_http.json").read_text(encoding="utf-8"))
             self.assertNotIn("sockopt", http_ob)
             self.assertEqual(http_ob["streamSettings"]["sockopt"]["tcpcongestion"], "bbr")
-            self.assertNotIn("uot", http_ob["settings"]["servers"][0])
+            self.assertNotIn("servers", http_ob["settings"])
+            self.assertNotIn("uot", http_ob["settings"])
             self.assertEqual(http_ob["streamSettings"]["network"], "tcp")
             assert_simple_obfs_http_headers(self, http_ob["streamSettings"]["tcpSettings"], "cdn.example.com")
 
             tls_ob = json.loads((tmp / "wt_tls.json").read_text(encoding="utf-8"))
             self.assertNotIn("sockopt", tls_ob)
             self.assertEqual(tls_ob["streamSettings"]["sockopt"]["tcpcongestion"], "bbr")
-            self.assertNotIn("uot", tls_ob["settings"]["servers"][0])
+            self.assertNotIn("servers", tls_ob["settings"])
+            self.assertNotIn("uot", tls_ob["settings"])
             self.assertEqual(tls_ob["streamSettings"]["network"], "raw")
             self.assertTrue((tmp / "s2.sh").exists())
             self.assertTrue((tmp / "k2.sh").exists())
@@ -390,7 +396,8 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
             plain_ob = json.loads((tmp / "wt_plain.json").read_text(encoding="utf-8"))
             self.assertNotIn("sockopt", plain_ob)
             self.assertEqual(plain_ob["streamSettings"]["sockopt"]["tcpcongestion"], "bbr")
-            self.assertNotIn("uot", plain_ob["settings"]["servers"][0])
+            self.assertNotIn("servers", plain_ob["settings"])
+            self.assertNotIn("uot", plain_ob["settings"])
             self.assertEqual(plain_ob["streamSettings"]["network"], "raw")
 
             if shutil.which("qemu-aarch64") and XRAY_AARCH64.exists():
@@ -411,13 +418,13 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
         wt_text = WEBTEST_SH.read_text(encoding="utf-8")
         m = re.search(r'^WT_WEBTEST_CACHE_GEN_REV="([^"]+)"', wt_text, re.M)
         self.assertIsNotNone(m)
-        self.assertEqual(m.group(1), "20261221_ss_http_controls")
+        self.assertEqual(m.group(1), "20270101_xray_flat_schema")
 
     def test_native_node_tool_ss_http_obfs_and_sockopt_parity(self) -> None:
         if platform.system() != "Linux" or platform.machine() != "x86_64":
             self.skipTest("Native Linux x86_64 node-tool only runs on Linux x86_64")
         if not NODE_TOOL.exists():
-            self.skipTest("Native node-tool v0.1.21 binary not yet synced")
+            self.skipTest("Native node-tool v0.1.22 binary not yet synced")
 
         def b64(obj: dict) -> str:
             return base64.b64encode(json.dumps(obj).encode("utf-8")).decode("ascii")
@@ -505,7 +512,7 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
         try:
             ver_res = subprocess.run([str(NODE_TOOL), "version"], capture_output=True, text=True)
             self.assertEqual(ver_res.returncode, 0, ver_res.stdout + ver_res.stderr)
-            self.assertIn("0.1.21", ver_res.stdout)
+            self.assertIn("0.1.22", ver_res.stdout)
 
             nt_res = subprocess.run(
                 [
@@ -628,12 +635,12 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
                             primary = {
                                 "tag": "proxy",
                                 "protocol": "shadowsocks",
-                                "settings": {"servers": [{
+                                "settings": {
                                     "address": "127.0.0.1",
                                     "port": public_port,
                                     "password": password,
                                     "method": method,
-                                }]},
+                                },
                                 "streamSettings": {"network": "raw"},
                             }
                             outbounds = [primary]
@@ -642,12 +649,12 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
                             primary = {
                                 "tag": "proxy",
                                 "protocol": "shadowsocks",
-                                "settings": {"servers": [{
+                                "settings": {
                                     "address": "127.0.0.1",
                                     "port": public_port,
                                     "password": password,
                                     "method": method,
-                                }]},
+                                },
                                 "streamSettings": {
                                     "network": "tcp",
                                     "tcpSettings": _http_obfs_tcp_settings("cdn.example.com"),
@@ -659,23 +666,23 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
                             primary = {
                                 "tag": "proxy",
                                 "protocol": "shadowsocks",
-                                "settings": {"servers": [{
+                                "settings": {
                                     "address": "127.0.0.1",
                                     "port": obfs_local_port,
                                     "password": password,
                                     "method": method,
-                                }]},
+                                },
                                 "streamSettings": {"network": "raw"},
                             }
                             udp_out = {
                                 "tag": "proxy-udp",
                                 "protocol": "shadowsocks",
-                                "settings": {"servers": [{
+                                "settings": {
                                     "address": "127.0.0.1",
                                     "port": public_port,
                                     "password": password,
                                     "method": method,
-                                }]},
+                                },
                                 "streamSettings": {"network": "raw"},
                             }
                             outbounds = [primary, udp_out]
@@ -688,7 +695,8 @@ WT_OBFS="" WT_OBFS_HOST="" WT_GEN_OUT_FILE="{tmp}/wt_plain.json" WT_GEN_START_FI
                                 }],
                             }
                         for outbound in outbounds:
-                            self.assertNotIn("uot", outbound["settings"]["servers"][0])
+                            self.assertNotIn("servers", outbound["settings"])
+                            self.assertNotIn("uot", outbound["settings"])
 
                         client_cfg = case / "xray-client.json"
                         client_doc = {

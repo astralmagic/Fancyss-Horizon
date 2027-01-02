@@ -1854,11 +1854,14 @@ function build_node_derived_info(obj) {
 				if (!target) {
 					return;
 				}
-				if (target.settings && target.settings.servers && isArray(target.settings.servers)) {
-					serverAddr = target.settings.servers[0].address || serverAddr;
-				}
-				if (target.settings && target.settings.vnext && isArray(target.settings.vnext)) {
-					serverAddr = target.settings.vnext[0].address || serverAddr;
+				if (target.settings) {
+					if (target.settings.address) {
+						serverAddr = target.settings.address || serverAddr;
+					} else if (target.settings.servers && isArray(target.settings.servers) && target.settings.servers.length > 0 && target.settings.servers[0]) {
+						serverAddr = target.settings.servers[0].address || serverAddr;
+					} else if (target.settings.vnext && isArray(target.settings.vnext) && target.settings.vnext.length > 0 && target.settings.vnext[0]) {
+						serverAddr = target.settings.vnext[0].address || serverAddr;
+					}
 				}
 				serverProt = target.protocol || serverProt;
 			}
@@ -11931,64 +11934,24 @@ function generate_node_info() {
 			var json = JSON.parse(Base64.decode(db_ss[p + "_v2ray_json_" + idx]));
 			var server_addr = '';
 			var server_prot = '';
+			var v2_ob = null;
 			if("outbound" in json){
-				if(isArray(json.outbound)){
-					//array
-					if(json.outbound[0].settings.servers){
-						if(isArray(json.outbound[0].settings.servers)){
-							server_addr = json.outbound[0].settings.servers[0].address;
-						}
-					}
-					if(json.outbound[0].settings.vnext){
-						if(isArray(json.outbound[0].settings.vnext)){
-							server_addr = json.outbound[0].settings.vnext[0].address;
-						}
-					}
-					server_prot = json.outbound[0].protocol;
-				}else{
-					//object
-					if(json.outbound.settings.servers){
-						if(isArray(json.outbound.settings.servers)){
-							server_addr = json.outbound.settings.servers[0].address;
-						}
-					}
-					if(json.outbound.settings.vnext){
-						if(isArray(json.outbound.settings.vnext)){
-							server_addr = json.outbound.settings.vnext[0].address;
-						}
-					}
-					server_prot = json.outbound.protocol;
-				}
+				v2_ob = isArray(json.outbound) ? json.outbound[0] : json.outbound;
 			}
-
 			if("outbounds" in json){
-				if(isArray(json.outbounds)){
-					//array
-					if(json.outbounds[0].settings.servers){
-						if(isArray(json.outbounds[0].settings.servers)){
-							server_addr = json.outbounds[0].settings.servers[0].address;
-						}
+				v2_ob = isArray(json.outbounds) ? json.outbounds[0] : json.outbounds;
+			}
+			if(v2_ob){
+				if(v2_ob.settings){
+					if(v2_ob.settings.address){
+						server_addr = v2_ob.settings.address;
+					}else if(v2_ob.settings.servers && isArray(v2_ob.settings.servers) && v2_ob.settings.servers.length > 0){
+						server_addr = v2_ob.settings.servers[0].address;
+					}else if(v2_ob.settings.vnext && isArray(v2_ob.settings.vnext) && v2_ob.settings.vnext.length > 0){
+						server_addr = v2_ob.settings.vnext[0].address;
 					}
-					if(json.outbounds[0].settings.vnext){
-						if(isArray(json.outbounds[0].settings.vnext)){
-							server_addr = json.outbounds[0].settings.vnext[0].address;
-						}
-					}
-					server_prot = json.outbounds[0].protocol;
-				}else{
-					//object
-					if(json.outbounds.settings.servers){
-						if(isArray(json.outbounds.settings.servers)){
-							server_addr = json.outbounds.settings.servers[0].address;
-						}
-					}
-					if(json.outbounds.settings.vnext){
-						if(isArray(json.outbounds.settings.vnext)){
-							server_addr = json.outbounds.settings.vnext[0].address;
-						}
-					}
-					server_prot = json.outbounds.protocol;
 				}
+				server_prot = v2_ob.protocol || '';
 			}
 			obj["server"] = server_addr;
 			obj["protoc"] = server_prot;
@@ -11998,64 +11961,24 @@ function generate_node_info() {
 			var json = JSON.parse(Base64.decode(db_ss[p + "_xray_json_" + idx]));
 			var server_addr = '';
 			var server_prot = '';
+			var xr_ob = null;
 			if("outbound" in json){
-				if(isArray(json.outbound)){
-					//array
-					if(json.outbound[0].settings.servers){
-						if(isArray(json.outbound[0].settings.servers)){
-							server_addr = json.outbound[0].settings.servers[0].address;
-						}
-					}
-					if(json.outbound[0].settings.vnext){
-						if(isArray(json.outbound[0].settings.vnext)){
-							server_addr = json.outbound[0].settings.vnext[0].address;
-						}
-					}
-					server_prot = json.outbound[0].protocol;
-				}else{
-					//object
-					if(json.outbound.settings.servers){
-						if(isArray(json.outbound.settings.servers)){
-							server_addr = json.outbound.settings.servers[0].address;
-						}
-					}
-					if(json.outbound.settings.vnext){
-						if(isArray(json.outbound.settings.vnext)){
-							server_addr = json.outbound.settings.vnext[0].address;
-						}
-					}
-					server_prot = json.outbound.protocol;
-				}
+				xr_ob = isArray(json.outbound) ? json.outbound[0] : json.outbound;
 			}
-
 			if("outbounds" in json){
-				if(isArray(json.outbounds)){
-					//array
-					if(json.outbounds[0].settings.servers){
-						if(isArray(json.outbounds[0].settings.servers)){
-							server_addr = json.outbounds[0].settings.servers[0].address;
-						}
+				xr_ob = isArray(json.outbounds) ? json.outbounds[0] : json.outbounds;
+			}
+			if(xr_ob){
+				if(xr_ob.settings){
+					if(xr_ob.settings.address){
+						server_addr = xr_ob.settings.address;
+					}else if(xr_ob.settings.servers && isArray(xr_ob.settings.servers) && xr_ob.settings.servers.length > 0){
+						server_addr = xr_ob.settings.servers[0].address;
+					}else if(xr_ob.settings.vnext && isArray(xr_ob.settings.vnext) && xr_ob.settings.vnext.length > 0){
+						server_addr = xr_ob.settings.vnext[0].address;
 					}
-					if(json.outbounds[0].settings.vnext){
-						if(isArray(json.outbounds[0].settings.vnext)){
-							server_addr = json.outbounds[0].settings.vnext[0].address;
-						}
-					}
-					server_prot = json.outbounds[0].protocol;
-				}else{
-					//object
-					if(json.outbounds.settings.servers){
-						if(isArray(json.outbounds.settings.servers)){
-							server_addr = json.outbounds.settings.servers[0].address;
-						}
-					}
-					if(json.outbounds.settings.vnext){
-						if(isArray(json.outbounds.settings.vnext)){
-							server_addr = json.outbounds.settings.vnext[0].address;
-						}
-					}
-					server_prot = json.outbounds.protocol;
 				}
+				server_prot = xr_ob.protocol || '';
 			}
 			if(server_prot == "shadowsocks"){
 				server_prot = "ss";

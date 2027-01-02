@@ -20,7 +20,7 @@ make(){
   update arm32-v7a armv7
   update arm64-v8a arm64
   md5_binaries
-  echo -n "v$LATEST_VERSION" > latest_2.txt
+  echo -n "v$LATEST_VERSION" > latest_3.txt
 }
 
 make

@@ -27,7 +27,7 @@ WT_BATCH_ACTIVE=0
 WT_BATCH_FINALIZED=0
 WT_BATCH_ABORT_REASON=""
 WT_WEBTEST_CACHE_REV="1"
-WT_WEBTEST_CACHE_GEN_REV="20261221_ss_http_controls"
+WT_WEBTEST_CACHE_GEN_REV="20270101_xray_flat_schema"
 WT_WEBTEST_CACHE_LOCK="/tmp/fss_webtest_cache.lock"
 WT_WEBTEST_CACHE_STATE_DIR="/tmp/fancyss_cache_state"
 WT_WEBTEST_CACHE_STATE_FILE="${WT_WEBTEST_CACHE_STATE_DIR}/webtest.state"
@@ -3903,11 +3903,9 @@ creat_trojan_json(){
 				"tag": "proxy${nu}",
 				"protocol": "trojan",
 				"settings": {
-					"servers": [{
 					"address": "${_server_ip}",
 					"port": ${trojan_port},
 					"password": "${trojan_uuid}"
-					}]
 				},
 				"streamSettings": {
 					"network": "tcp",
