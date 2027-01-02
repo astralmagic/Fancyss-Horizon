@@ -405,6 +405,43 @@ console.log(JSON.stringify({{ flatVless, flatSs, legacyVmess }}));
         self.assertEqual(data["flatSs"], {"server": "flat-ss.example", "protoc": "ss"})
         self.assertEqual(data["legacyVmess"], {"server": "legacy-vmess.example", "protoc": "vmess"})
 
+        s2_start = asp.index('var jsonField = "";')
+        s2_end = asp.index('return obj;\n}', s2_start)
+        s2_snippet = asp[s2_start:s2_end]
+        s2_js = f"""
+function isArray(v) {{ return Array.isArray(v); }}
+const Base64 = {{ decode: (s) => Buffer.from(s, 'base64').toString('utf8') }};
+function parseSchema2(obj) {{
+  {s2_snippet}
+  return obj;
+}}
+const b64 = (o) => Buffer.from(JSON.stringify(o), 'utf8').toString('base64');
+const flatVless = parseSchema2({{
+  xray_use_json: '1',
+  xray_json: b64({{ outbounds: [{{ protocol: 'vless', settings: {{ address: 's2-flat-vless.example', port: 443 }} }}] }}),
+}});
+const flatSs = parseSchema2({{
+  xray_use_json: '1',
+  xray_json: b64({{ outbounds: [{{ protocol: 'shadowsocks', settings: {{ address: 's2-flat-ss.example', port: 8388 }} }}] }}),
+}});
+const legacyVmess = parseSchema2({{
+  v2ray_use_json: '1',
+  v2ray_json: b64({{ outbounds: [{{ protocol: 'vmess', settings: {{ vnext: [{{ address: 's2-legacy-vmess.example', port: 443 }}] }} }}] }}),
+}});
+const emptyServers = parseSchema2({{
+  xray_use_json: '1',
+  xray_json: b64({{ outbounds: [{{ protocol: 'trojan', settings: {{ servers: [] }} }}] }}),
+}});
+console.log(JSON.stringify({{ flatVless, flatSs, legacyVmess, emptyServers }}));
+"""
+        s2_res = subprocess.run(["node", "-e", s2_js], capture_output=True, text=True, timeout=10)
+        self.assertEqual(s2_res.returncode, 0, s2_res.stdout + s2_res.stderr)
+        s2_data = json.loads(s2_res.stdout)
+        self.assertEqual((s2_data["flatVless"]["server"], s2_data["flatVless"]["protoc"]), ("s2-flat-vless.example", "vless"))
+        self.assertEqual((s2_data["flatSs"]["server"], s2_data["flatSs"]["protoc"]), ("s2-flat-ss.example", "ss"))
+        self.assertEqual((s2_data["legacyVmess"]["server"], s2_data["legacyVmess"]["protoc"]), ("s2-legacy-vmess.example", "vmess"))
+        self.assertEqual((s2_data["emptyServers"]["server"], s2_data["emptyServers"]["protoc"]), ("", "trojan"))
+
     def test_webtest_gen_all_protocols_emit_flat_outbounds_and_pass_xray_test(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)

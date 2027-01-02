@@ -1854,11 +1854,14 @@ function build_node_derived_info(obj) {
 				if (!target) {
 					return;
 				}
-				if (target.settings && target.settings.servers && isArray(target.settings.servers)) {
-					serverAddr = target.settings.servers[0].address || serverAddr;
-				}
-				if (target.settings && target.settings.vnext && isArray(target.settings.vnext)) {
-					serverAddr = target.settings.vnext[0].address || serverAddr;
+				if (target.settings) {
+					if (target.settings.address) {
+						serverAddr = target.settings.address || serverAddr;
+					} else if (target.settings.servers && isArray(target.settings.servers) && target.settings.servers.length > 0 && target.settings.servers[0]) {
+						serverAddr = target.settings.servers[0].address || serverAddr;
+					} else if (target.settings.vnext && isArray(target.settings.vnext) && target.settings.vnext.length > 0 && target.settings.vnext[0]) {
+						serverAddr = target.settings.vnext[0].address || serverAddr;
+					}
 				}
 				serverProt = target.protocol || serverProt;
 			}

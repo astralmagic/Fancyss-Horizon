@@ -2,6 +2,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -161,6 +162,35 @@ xri_stage ./new && install_binary
                 self.assertNotIn("更新成功", out)
                 self.assertFalse((self.root / "killed").exists())
                 self.assertIn("Xray old", self.core.read_text())
+
+        asset_dir = self.root / "rules_dat"
+        asset_dir.mkdir()
+        self.core.write_text(
+            f'#!{sys.executable}\nimport os, sys\n'
+            f'if sys.argv[1:3] == ["run", "-test"]:\n'
+            f'    sys.exit(0 if os.environ.get("xray.location.asset") == {str(asset_dir)!r} else 42)\n'
+            f'print("Xray old")\n'
+        )
+        self.core.chmod(0o755)
+        self.src.write_text(
+            f'#!{sys.executable}\nimport os, sys\n'
+            f'if sys.argv[1:3] == ["run", "-test"]:\n'
+            f'    sys.exit(23 if os.environ.get("xray.location.asset") == {str(asset_dir)!r} else 42)\n'
+            f'print("Xray new")\n'
+        )
+        out = self.run_script(code + f"""
+XRAY_CONFIG_FILE="{cfg}"
+XRAY_ASSET_DIR="{asset_dir}"
+run(){{ env -i PATH="$PATH" "$@"; }}
+pidof(){{ echo 123; }}
+killall(){{ touch "{self.root}/killed"; }}
+sleep(){{ :; }}
+start_xray(){{ touch "{self.root}/restarted"; return 0; }}
+xri_stage ./new && install_binary
+""", ok=False)
+        self.assertIn("无法兼容当前配置", out)
+        self.assertFalse((self.root / "killed").exists())
+        self.assertIn("Xray old", self.core.read_text())
 
     def test_standalone_updater_uses_latest_3_channel(self):
         ss_xray = (ROOT / "fancyss/scripts/ss_xray.sh").read_text()
