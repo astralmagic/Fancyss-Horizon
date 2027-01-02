@@ -159,7 +159,7 @@ sync_binary(){
 		local VERSION_FLAG="latest.txt"
 
 		if [ "${BIN}" == "xray" ];then
-			local VERSION_FLAG="latest_2.txt"
+			local VERSION_FLAG="latest_3.txt"
 		fi
 
 		local version=$(cat ${CURR_PATH}/binaries/${BIN}/${VERSION_FLAG})

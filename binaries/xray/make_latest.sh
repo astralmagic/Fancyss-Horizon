@@ -147,7 +147,7 @@ compress_and_finalize() {
 	# Keep existing convention file name, but store the folder name.
 	# NOTE: This becomes "vX.Y.Z-<sha>" (as requested).
 	if [ "${BUILD_REF}" = "tag" ]; then
-		echo -n "${OUTDIR}" > "${DIR}/latest_2.txt"
+		echo -n "${OUTDIR}" > "${DIR}/latest_3.txt"
 	else
 		echo -n "${OUTDIR}" > "${DIR}/latest_2_main.txt"
 	fi
