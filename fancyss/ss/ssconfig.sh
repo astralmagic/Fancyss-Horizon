@@ -9599,18 +9599,23 @@ fss_write_gfwlist_static_ips() {
 fss_seed_gfwlist_ipsets() {
 	local seed_dir="/tmp/fss_gfw_seed.$$"
 	local hdr="" has_timeout="0"
-	mkdir -p "${seed_dir}" || return 1
+	rm -rf "${seed_dir}" >/dev/null 2>&1 || true
+	( umask 077 && mkdir -p "${seed_dir}" ) || return 1
 	if fss_write_gfwlist_static_ips 4 "${seed_dir}/gfw4.txt"; then
 		hdr="$(ipset list -t gfwlist </dev/null 2>/dev/null | sed -n '/^Header:/p')"
 		case "${hdr}" in *timeout*) has_timeout="1" ;; *) has_timeout="0" ;; esac
 		awk -v t="${has_timeout}" 'NF==1 && $1 ~ /^[0-9.\/]+$/ { if (t == "1") print "add gfwlist", $1, "timeout 0"; else print "add gfwlist", $1 }' "${seed_dir}/gfw4.txt" > "${seed_dir}/gfw4.ipset"
-		[ ! -s "${seed_dir}/gfw4.ipset" ] || ipset -! restore < "${seed_dir}/gfw4.ipset" >/dev/null 2>&1 || true
+		if [ -s "${seed_dir}/gfw4.ipset" ]; then
+			ipset -R -! < "${seed_dir}/gfw4.ipset" >/dev/null 2>&1 || ipset -R < "${seed_dir}/gfw4.ipset" >/dev/null 2>&1 || true
+		fi
 	fi
 	if ipset list -n gfwlist6 >/dev/null 2>&1 && fss_write_gfwlist_static_ips 6 "${seed_dir}/gfw6.txt"; then
 		hdr="$(ipset list -t gfwlist6 </dev/null 2>/dev/null | sed -n '/^Header:/p')"
 		case "${hdr}" in *timeout*) has_timeout="1" ;; *) has_timeout="0" ;; esac
 		awk -v t="${has_timeout}" 'NF==1 && $1 ~ /^[0-9a-fA-F:\/]+$/ { if (t == "1") print "add gfwlist6", $1, "timeout 0"; else print "add gfwlist6", $1 }' "${seed_dir}/gfw6.txt" > "${seed_dir}/gfw6.ipset"
-		[ ! -s "${seed_dir}/gfw6.ipset" ] || ipset -! restore < "${seed_dir}/gfw6.ipset" >/dev/null 2>&1 || true
+		if [ -s "${seed_dir}/gfw6.ipset" ]; then
+			ipset -R -! < "${seed_dir}/gfw6.ipset" >/dev/null 2>&1 || ipset -R < "${seed_dir}/gfw6.ipset" >/dev/null 2>&1 || true
+		fi
 	fi
 	rm -rf "${seed_dir}" >/dev/null 2>&1 || true
 	return 0
@@ -12273,13 +12278,23 @@ _start_iptables() {
 	# router itself (isolated to OUTPUT with BCM4916-safe 0x0800 anti-loop mark + POSTROUTING scrub)
 	if [ "${ss_basic_mode}" != "6" ];then
 		ensure_chain nat SHADOWSOCKS_OUT || return 1
-		append_if_not_exists nat -A SHADOWSOCKS_OUT -p tcp -m mark --mark 0x0800/0x0800 -j RETURN || return 1
+		append_if_not_exists nat -A SHADOWSOCKS_OUT -p tcp -m set --match-set ignlist dst -j RETURN || return 1
+		if ! append_if_not_exists nat -A SHADOWSOCKS_OUT -p tcp -m mark --mark 0x0800/0x0800 -j RETURN; then
+			echo_date "警告：内核不支持 xt_mark 掩码匹配 (0x0800/0x0800)，跳过 SHADOWSOCKS_OUT 防环路标记规则。"
+		fi
 		append_if_not_exists nat -A SHADOWSOCKS_OUT -p tcp -m set --match-set router dst -j REDIRECT --to-ports 3333 || return 1
 		append_if_not_exists nat -A OUTPUT -p tcp -j SHADOWSOCKS_OUT || return 1
 
-		ensure_chain mangle SHADOWSOCKS_POST || return 1
-		append_if_not_exists mangle -A SHADOWSOCKS_POST -m mark --mark 0x0800/0x0800 -j MARK --set-xmark 0x0/0x0800 || return 1
-		append_if_not_exists mangle -A POSTROUTING -j SHADOWSOCKS_POST || return 1
+		if ensure_chain mangle SHADOWSOCKS_POST &&
+			append_if_not_exists mangle -A SHADOWSOCKS_POST -m mark --mark 0x0800/0x0800 -j MARK --set-xmark 0x0/0x0800 &&
+			append_if_not_exists mangle -A POSTROUTING -j SHADOWSOCKS_POST; then
+			:
+		else
+			echo_date "警告：内核不支持 mangle POSTROUTING 清除 0x0800 标记，已跳过 SHADOWSOCKS_POST。"
+			iptables -t mangle -D POSTROUTING -j SHADOWSOCKS_POST >/dev/null 2>&1 || true
+			iptables -t mangle -F SHADOWSOCKS_POST >/dev/null 2>&1 || true
+			iptables -t mangle -X SHADOWSOCKS_POST >/dev/null 2>&1 || true
+		fi
 
 		# make sure these match go proxy inside router
 		if [ "${mangle}" = "1" ]; then
@@ -12682,13 +12697,23 @@ _start_ipv6_iptables() {
 
 	if [ "${ss_basic_mode}" != "6" ];then
 		ensure_chain6 nat SHADOWSOCKS6_OUT || return 1
-		append_if_not_exists6 nat -A SHADOWSOCKS6_OUT -p tcp -m mark --mark 0x0800/0x0800 -j RETURN || return 1
+		append_if_not_exists6 nat -A SHADOWSOCKS6_OUT -p tcp -m set --match-set ignlist6 dst -j RETURN || return 1
+		if ! append_if_not_exists6 nat -A SHADOWSOCKS6_OUT -p tcp -m mark --mark 0x0800/0x0800 -j RETURN; then
+			echo_date "警告：IPv6 内核不支持 xt_mark 掩码匹配 (0x0800/0x0800)，跳过 SHADOWSOCKS6_OUT 防环路标记规则。"
+		fi
 		append_if_not_exists6 nat -A SHADOWSOCKS6_OUT -p tcp -m set --match-set router6 dst -j REDIRECT --to-ports $(get_tproxy_port6) || return 1
 		append_if_not_exists6 nat -A OUTPUT -p tcp -j SHADOWSOCKS6_OUT || return 1
 
-		ensure_chain6 mangle SHADOWSOCKS6_POST || return 1
-		append_if_not_exists6 mangle -A SHADOWSOCKS6_POST -m mark --mark 0x0800/0x0800 -j MARK --set-xmark 0x0/0x0800 || return 1
-		append_if_not_exists6 mangle -A POSTROUTING -j SHADOWSOCKS6_POST || return 1
+		if ensure_chain6 mangle SHADOWSOCKS6_POST &&
+			append_if_not_exists6 mangle -A SHADOWSOCKS6_POST -m mark --mark 0x0800/0x0800 -j MARK --set-xmark 0x0/0x0800 &&
+			append_if_not_exists6 mangle -A POSTROUTING -j SHADOWSOCKS6_POST; then
+			:
+		else
+			echo_date "警告：IPv6 内核不支持 mangle POSTROUTING 清除 0x0800 标记，已跳过 SHADOWSOCKS6_POST。"
+			ip6tables -t mangle -D POSTROUTING -j SHADOWSOCKS6_POST >/dev/null 2>&1 || true
+			ip6tables -t mangle -F SHADOWSOCKS6_POST >/dev/null 2>&1 || true
+			ip6tables -t mangle -X SHADOWSOCKS6_POST >/dev/null 2>&1 || true
+		fi
 
 		if [ "${mangle}" = "1" ]; then
 			append_if_not_exists6 mangle -A OUTPUT -p udp -m set --match-set router6 dst -m udp --dport 53 -j MARK --set-mark 0x7/0xffffffff || return 1
@@ -15241,12 +15266,26 @@ stop_ws(){
 # =========================================================================
 
 case $ACTION in
-start|restart|start_nat|reload_scopes|reload_node|reload_proxy_only|reload_dns_process|failover_switch)
+start|restart)
 	if [ "${FSS_JQ_PREPARED:-0}" != "1" ] && [ -f /koolshare/scripts/ss_jq.sh ]; then
 		if [ "$ACTION" = "restart" ] || [ "$(dbus get ss_basic_enable)" = "1" ]; then
 			. /koolshare/scripts/ss_jq.sh
 			if ! fss_prepare_jq; then
 				fss_jq_missing_close_in_five
+				exit 1
+			fi
+			export FSS_JQ_PREPARED=1
+		fi
+	fi
+	;;
+start_nat|reload_scopes|reload_node|reload_proxy_only|reload_dns_process|failover_switch)
+	if [ "${FSS_JQ_PREPARED:-0}" != "1" ] && [ -f /koolshare/scripts/ss_jq.sh ]; then
+		if [ "$(dbus get ss_basic_enable)" = "1" ]; then
+			. /koolshare/scripts/ss_jq.sh
+			if ! fss_prepare_jq; then
+				_jq_reason="$(fss_jq_diag_reason 2>/dev/null || true)"
+				echo_date "错误：缺少可运行的 jq（${_jq_reason:-unknown}），已按 Fail-Closed 策略中止 ${ACTION} 并保留当前运行状态！" | tee -a "${LOG_FILE}"
+				echo_date "${FSS_JQ_HINT}" | tee -a "${LOG_FILE}"
 				exit 1
 			fi
 			export FSS_JQ_PREPARED=1

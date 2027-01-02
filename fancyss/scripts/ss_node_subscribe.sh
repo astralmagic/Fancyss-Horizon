@@ -8522,7 +8522,7 @@ sub_prepare_curl_bin(){
 		SUB_LAST_DOWNLOAD_ERROR="local curl unavailable"
 		return 1
 	fi
-	if [ ! -L "${dst}" ] || [ ! -f "${dst}" ] || [ ! -x "${dst}" ]; then
+	if [ ! -L "${dst}" ] || [ "$(readlink "${dst}" 2>/dev/null)" != "${src}" ] || [ ! -f "${dst}" ] || [ ! -x "${dst}" ]; then
 		ln -sf "${src}" "${dst}" 2>/dev/null || {
 			echo_date "⚠️本地 curl 订阅链接创建失败（${dst}），跳过 curl 订阅下载。"
 			SUB_LAST_DOWNLOAD_ERROR="local curl unavailable"

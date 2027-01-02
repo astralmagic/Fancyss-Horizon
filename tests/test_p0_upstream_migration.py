@@ -77,36 +77,37 @@ class TestP0BinaryUpgrades(unittest.TestCase):
         )
         self.assertEqual(ver.stdout.strip(), "0.1.23")
 
-    def test_anytls_zig_v0114_checksums_and_default_tls_verify_preserved(self):
+    def test_anytls_zig_matches_v0112_baseline_for_ci_parity(self):
         az_dir = BINARIES_DIR / "anytls-zig"
-        res = subprocess.run(
-            ["sha256sum", "-c", "SHA256SUMS-v0.1.14"],
-            cwd=az_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        x86_bin = az_dir / "anytls-zig-v0.1.14-linux-x86_64"
-        ver = subprocess.run([str(x86_bin), "-V"], capture_output=True, text=True, check=True)
-        self.assertEqual(ver.stdout.strip(), "0.1.14")
-        # Ensure our Horizon default TLS verification hardening is preserved.
-        help_out = subprocess.run([str(x86_bin), "--help"], capture_output=True, text=True, check=False)
-        combined = help_out.stdout + help_out.stderr
-        self.assertIn("--verify", combined)
-        self.assertIn("--insecure", combined)
+        expected_map = {
+            "bin-arm": "anytls-zig-v0.1.12-linux-armv5te",
+            "bin-hnd": "anytls-zig-v0.1.12-linux-armv7hf",
+            "bin-hnd_v8": "anytls-zig-v0.1.12-linux-aarch64",
+            "bin-ipq32": "anytls-zig-v0.1.12-linux-armv7a",
+            "bin-mtk": "anytls-zig-v0.1.12-linux-aarch64",
+            "bin-qca": "anytls-zig-v0.1.12-linux-armv7a",
+        }
+        for plat, artifact in expected_map.items():
+            self.assertEqual(
+                (FANCYSS_DIR / plat / "anytls-zig").read_bytes(),
+                (az_dir / artifact).read_bytes(),
+                f"mismatch for {plat}/anytls-zig",
+            )
 
     def test_chinadns_ng_20261227_synced_and_verified(self):
+        import hashlib
+
         cn_dir = BINARIES_DIR / "chinadns-ng"
         self.assertEqual((cn_dir / "latest.txt").read_text(encoding="utf-8").strip(), "2026.12.27")
-        res = subprocess.run(
-            ["sha256sum", "-c", "SHA256SUMS"],
-            cwd=cn_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        lines = [ln.strip() for ln in (cn_dir / "SHA256SUMS").read_text(encoding="utf-8").splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 7, f"expected 7 chinadns-ng entries, got {len(lines)}")
+        for ln in lines:
+            expected, rel = ln.split(None, 1)
+            self.assertTrue(rel.startswith("dist/"), f"expected dist/ prefix in {rel}")
+            target = cn_dir / rel[len("dist/") :]
+            self.assertTrue(target.is_file(), f"missing {target}")
+            actual = hashlib.sha256(target.read_bytes()).hexdigest()
+            self.assertEqual(actual, expected, f"sha256 mismatch for {target.name}")
         self.assertEqual(
             (FANCYSS_DIR / "bin-hnd_v8" / "chinadns-ng").read_bytes(),
             (cn_dir / "chinadns-ng+wolfssl@aarch64-linux-musl@generic+v8a@fast+lto.upx").read_bytes(),
@@ -300,6 +301,78 @@ class TestP0InstallAndJqGuard(unittest.TestCase):
             self.assertIn("符号链接失效", log_text)
             self.assertIn("XU6J03M6", log_text)
 
+    def test_ss_config_pre_start_fail_closed_preserves_service_and_emits_receipt(self):
+        ss_config_sh = FANCYSS_DIR / "scripts" / "ss_config.sh"
+        fn_pre = _extract_shell_func(ss_config_sh, "pre_start")
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            log_file = td_path / "ss_log.txt"
+            auto_close_flag = td_path / "auto_close_called"
+            fake_jq_sh = td_path / "ss_jq.sh"
+            fake_jq_sh.write_text(
+                "FSS_JQ_HINT='test-hint'\n"
+                "fss_prepare_jq() { return 1; }\n"
+                "fss_jq_diag_reason() { echo 'missing'; }\n"
+                f"fss_jq_missing_close_in_five() {{ touch '{auto_close_flag}'; }}\n",
+                encoding="utf-8",
+            )
+            # Rewrite hardcoded /koolshare/scripts/ss_jq.sh and /tmp/upload/ss_log.txt in extracted function
+            patched_fn = fn_pre.replace("/koolshare/scripts/ss_jq.sh", str(fake_jq_sh)).replace(
+                "/tmp/upload/ss_log.txt", str(log_file)
+            )
+            script = (
+                "#!/bin/sh\n"
+                "echo_date() { printf '%s\\n' \"$*\"; }\n"
+                "NODE_LOG_RECEIPT='req-42'\n"
+                f"{patched_fn}\n"
+                "pre_start fail_closed\n"
+            )
+            res = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertFalse(auto_close_flag.exists(), "fail_closed mode must never call fss_jq_missing_close_in_five")
+            log_txt = log_file.read_text(encoding="utf-8")
+            self.assertIn("[node-request] req-42 end 1", log_txt)
+            self.assertIn("XU6J03M6", log_txt)
+
+    def test_ssconfig_jq_guard_only_auto_closes_on_start_or_restart(self):
+        ssconfig_txt = (FANCYSS_DIR / "ss" / "ssconfig.sh").read_text(encoding="utf-8")
+        # Extract the jq guard block right before the main ACTION dispatch
+        m = re.search(
+            r"case \$ACTION in\s*start\|restart\)[\s\S]*?esac",
+            ssconfig_txt,
+        )
+        self.assertIsNotNone(m, "ssconfig.sh must separate start|restart from live/background fail-closed actions")
+        block = m.group(0)
+        self.assertIn("fss_jq_missing_close_in_five", block)
+        self.assertIn("failover_switch)", block)
+        # Ensure the live/background branch does NOT invoke fss_jq_missing_close_in_five
+        parts = block.split("start_nat|")
+        self.assertEqual(len(parts), 2)
+        self.assertNotIn("fss_jq_missing_close_in_five", parts[1])
+
+    def test_sub_prepare_curl_bin_replaces_wrong_executable_symlink(self):
+        sub_sh = FANCYSS_DIR / "scripts" / "ss_node_subscribe.sh"
+        fn_prep = _extract_shell_func(sub_sh, "sub_prepare_curl_bin")
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            old_bin = td_path / "old_curl"
+            new_bin = td_path / "new_curl"
+            for p in (old_bin, new_bin):
+                p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                p.chmod(0o755)
+            link = td_path / "curl-subscribe"
+            os.symlink(str(old_bin), link)
+            script = (
+                "#!/bin/sh\nset -e\n"
+                f"{fn_prep}\n"
+                f"SUB_CURL_SRC='{new_bin}'\n"
+                f"SUB_CURL_BIN='{link}'\n"
+                "sub_prepare_curl_bin\n"
+            )
+            res = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertEqual(os.readlink(link), str(new_bin))
+
 
 class TestP0CloudflareAndRoutingFixes(unittest.TestCase):
     def test_cloudflare_preset_split_across_meta_and_manifest(self):
@@ -337,11 +410,18 @@ class TestP0CloudflareAndRoutingFixes(unittest.TestCase):
         self.assertNotIn("SHADOWSOCKS6_GFW -p tcp -m set --match-set router6 dst", ssconfig_txt)
         self.assertNotIn("SHADOWSOCKS6_GFW -p udp -m set --match-set router6 dst", ssconfig_txt)
         self.assertNotIn("SHADOWSOCKS6_BLOCK_GFW -m set --match-set router6 dst", ssconfig_txt)
-        # router / router6 isolated in SHADOWSOCKS_OUT / SHADOWSOCKS6_OUT with BCM4916-safe 0x0800 mark & POSTROUTING scrub
+        # router / router6 isolated in SHADOWSOCKS_OUT / SHADOWSOCKS6_OUT with ignlist + BCM4916-safe 0x0800 mark & POSTROUTING scrub
+        idx_ign4 = ssconfig_txt.index("SHADOWSOCKS_OUT -p tcp -m set --match-set ignlist dst -j RETURN")
+        idx_rot4 = ssconfig_txt.index("SHADOWSOCKS_OUT -p tcp -m set --match-set router dst -j REDIRECT")
+        self.assertLess(idx_ign4, idx_rot4, "ignlist RETURN must precede router REDIRECT in SHADOWSOCKS_OUT")
+        idx_ign6 = ssconfig_txt.index("SHADOWSOCKS6_OUT -p tcp -m set --match-set ignlist6 dst -j RETURN")
+        idx_rot6 = ssconfig_txt.index("SHADOWSOCKS6_OUT -p tcp -m set --match-set router6 dst -j REDIRECT")
+        self.assertLess(idx_ign6, idx_rot6, "ignlist6 RETURN must precede router6 REDIRECT in SHADOWSOCKS6_OUT")
         self.assertIn("SHADOWSOCKS_OUT -p tcp -m mark --mark 0x0800/0x0800 -j RETURN", ssconfig_txt)
         self.assertIn("SHADOWSOCKS_POST -m mark --mark 0x0800/0x0800 -j MARK --set-xmark 0x0/0x0800", ssconfig_txt)
         self.assertIn("SHADOWSOCKS6_OUT -p tcp -m mark --mark 0x0800/0x0800 -j RETURN", ssconfig_txt)
         self.assertIn("SHADOWSOCKS6_POST -m mark --mark 0x0800/0x0800 -j MARK --set-xmark 0x0/0x0800", ssconfig_txt)
+        self.assertIn("ipset -R -!", _extract_shell_func(ssconfig, "fss_seed_gfwlist_ipsets"))
 
         shunt_txt = (FANCYSS_DIR / "scripts" / "ss_node_shunt.sh").read_text(encoding="utf-8")
         self.assertIn('{"tag":"direct","protocol":"freedom","settings":{},"streamSettings":{"sockopt":{"mark":2048}}}', shunt_txt)

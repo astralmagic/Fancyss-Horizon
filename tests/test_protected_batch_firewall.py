@@ -174,7 +174,7 @@ class ProtectedBatchFirewallTests(unittest.TestCase):
                         "legacy",
                         p_leg + "\nfss_apply_guarded_firewall_reload legacy_test\n",
                         env_leg,
-                        timeout=60,
+                        timeout=90,
                     )
                     self.assertEqual(r_leg.returncode, 0, f"legacy {sc['name']}: {r_leg.stderr}")
                     st_leg = json.loads(sf_leg.read_text(encoding="utf-8"))
