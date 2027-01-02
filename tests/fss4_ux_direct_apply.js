@@ -283,8 +283,49 @@ async function run() {
         assert.equal(env.u.progress.state(), 'success');
     }
 
+    // 4b. confirm:true preview fails while user opened another modal above flow layer: Z untouched, stale confirm disabled.
+    {
+        const env = makeEnv();
+        const u = env.u;
+        const p = u.state.nativeAction({action: 'order', confirm: true, label: '确认执行危险项',
+            params: {before: '2,1', after: '1,2'}});
+        await flush();
+        assert.ok(u.currentModal() && u.currentModal().textContent.includes('请稍候'), 'flow busy modal is on top during preview');
+        u.pushModal('用户弹窗Z', u.note('Z层专属标记QAZ'), [u.cancel()]);
+        const depthWithZ = u.modalDepth();
+        env.failPreview();
+        await p;
+        await flush();
+        assert.equal(env.calls.filter(c => c.verb === 'confirm').length, 0, 'no confirm sent after failed preview');
+        assert.equal(u.modalDepth(), depthWithZ + 1, 'error modal pushed above Z without popping Z or orphaning flow modal');
+        assert.ok(docText(env.doc).includes('Z层专属标记QAZ'), 'user modal Z content still mounted');
+        const liveConfirmBtns = Array.from(env.doc.querySelectorAll('button'))
+            .filter(b => b.textContent === '确认执行危险项' && !b.disabled);
+        assert.equal(liveConfirmBtns.length, 0, 'no live confirm button remains after failed preview');
+        u.close();
+        assert.ok(docText(env.doc).includes('Z层专属标记QAZ'), 'closing error modal reveals user modal Z on top');
+        assert.equal(u.currentModal() && u.currentModal().textContent.includes('Z层专属标记QAZ'), true);
+    }
+
+    // 4c. confirm:true preview ready while user modal Z is open on top: flow confirm stacks above Z, never replaces Z.
+    {
+        const env = makeEnv();
+        const u = env.u;
+        u.pushModal('用户弹窗Z2', u.note('Z2保留标记WSX'), [u.cancel()]);
+        u.state.nativeAction({action: 'order', confirm: true, label: '确认危险执行',
+            params: {before: '2,1', after: '1,2'}});
+        u.pushModal('在preview期间又开的Z3', u.note('Z3专属标记EDC'), [u.cancel()]);
+        env.resolvePreview();
+        await flush();
+        assert.ok(u.currentModal() && u.currentModal().textContent.includes('确认危险执行'), 'preview-ready confirm stacked on very top');
+        assert.ok(docText(env.doc).includes('Z2保留标记WSX'), 'underlying Z2 preserved');
+        assert.ok(docText(env.doc).includes('Z3专属标记EDC'), 'user modal Z3 opened during preview preserved');
+    }
+
     console.log('fss4_ux_direct_apply: all contract checks passed');
 }
+
+function docText(doc) { return doc.body.textContent || ''; }
 
 function cfWireClientId(env) {
     const c = env.calls.find(x => x.verb === 'confirm');

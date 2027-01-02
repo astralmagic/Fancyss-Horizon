@@ -758,8 +758,8 @@
         }
         function renderFlowModal(flow, title, contentNodes, actions, onCancel) {
             var root = el('div', {'data-ux-flow-root':String(flow ? flow.token : 0)}, contentNodes);
-            if (flow && flow.autoConfirm) pushModal(title, root, actions, onCancel);
-            else modal(title, root, actions, onCancel);
+            if (isFlowModalVisible(flow)) modal(title, root, actions, onCancel);
+            else pushModal(title, root, actions, onCancel);
         }
         function cancelUxFlow(flow) {
             flow.closed = true;
@@ -875,9 +875,27 @@
             bodyNodes.push(techDetailsNode(userStatusTechLines(uv, techExtra)));
             renderFlowModal(flow, flow.op === 'save' ? '仅保存主方案' : '保存并生效', bodyNodes, actions, function() { cancelUxFlow(flow); });
         }
+        function retryAutoFlowAction(flow) {
+            return {label:'重新应用', fn:function() {
+                dismissAutoCard(flow);
+                u.dnsReview({op:flow.op, keys:flow.keys, targetValue:flow.target, auto:true});
+            }};
+        }
+        function syncAutoFlowAction(flow) {
+            return {label:'同步最新配置', primary:true, fn:function() {
+                dismissAutoCard(flow);
+                if (state.syncSavedState) state.syncSavedState();
+            }};
+        }
+        function failAutoEarly(flow, title, message) {
+            flow.done = true;
+            dnsProgress(flow).fail(title, {message:message, actions:[syncAutoFlowAction(flow), retryAutoFlowAction(flow)]});
+            drawFooter();
+        }
         function startUxPreview(op, keys, targetValue, onSaved, autoFlag) {
             var flow = {token:++uxFlowToken, op:op === 'save' ? 'save' : 'apply', keys:Array.isArray(keys) ? keys.slice() : ['ss_basic_dns_plan'], closed:false, submitting:false, running:false};
             flow.autoConfirm = !!autoFlag;
+            if (uxDns.flow && uxDns.flow !== flow && isFlowModalVisible(uxDns.flow)) close();
             if (typeof onSaved === 'function') flow.onSaved = onSaved;
             else if (uxDns.flow && uxDns.flow.onSaved) flow.onSaved = uxDns.flow.onSaved;
             uxDns.flow = flow;
@@ -894,24 +912,30 @@
                     [u.cancel()], function() { cancelUxFlow(flow); });
             }
             var chainPromise = ensureUxDns().then(function(ctx) {
-                if (flow.closed || uxDns.flow !== flow) return {ok:false, code:'CANCELLED'};
-                if (!ctx || !ctx.session) {
+                if (flow.closed || uxDns.flow !== flow) {
                     flow.done = true; dismissAutoCard(flow);
-                    renderUxPreviewFailure(flow, {code:'TRANSPORT_UNAVAILABLE', message:'当前连接未开放直接写入'}, op);
+                    return {ok:false, code:'CANCELLED'};
+                }
+                if (!ctx || !ctx.session) {
+                    flow.done = true;
+                    if (flow.autoConfirm) failAutoEarly(flow, '当前无法连接设备', '当前连接未开放直接写入，本次未写入配置。');
+                    else { dismissAutoCard(flow); renderUxPreviewFailure(flow, {code:'TRANSPORT_UNAVAILABLE', message:'当前连接未开放直接写入'}, op); }
                     return {ok:false, code:'TRANSPORT_UNAVAILABLE'};
                 }
                 var ev = u.evidence() || {};
                 if (!ev.canWriteDns) {
-                    flow.done = true; dismissAutoCard(flow);
-                    showUxDnsReadonlyModal(ev);
+                    flow.done = true;
+                    if (flow.autoConfirm) failAutoEarly(flow, '当前无法修改 DNS 主方案', '当前通道未开放写入权限或处于保护状态，本次未写入配置。');
+                    else { dismissAutoCard(flow); showUxDnsReadonlyModal(ev); }
                     return {ok:false, code:'TRANSPORT_UNAVAILABLE'};
                 }
                 var s = ctx.session;
                 if (flow.keys.length) {
                     var chk = state.dnsCheck ? state.dnsCheck(flow.target) : {ok:true};
                     if (chk && !chk.ok) {
-                        flow.done = true; dismissAutoCard(flow);
-                        renderFlowModal(flow, '方案需检查', [note(chk.message || '所选方案参数不可用，请先检查上游配置。', 'warn')], [u.cancel()], function() { cancelUxFlow(flow); });
+                        flow.done = true;
+                        if (flow.autoConfirm) failAutoEarly(flow, '方案需检查', chk.message || '所选方案参数不可用，请先检查上游配置。');
+                        else renderFlowModal(flow, '方案需检查', [note(chk.message || '所选方案参数不可用，请先检查上游配置。', 'warn')], [u.cancel()], function() { cancelUxFlow(flow); });
                         return {ok:false, code:'INVALID_INPUT'};
                     }
                     s.setFieldDraft('ss_basic_dns_plan', flow.target);
@@ -920,7 +944,7 @@
                 }
                 var popts = flow.keys.length ? {keys:[flow.keys[0]]} : {keys:[]};
                 return Promise.resolve(s.preview(flow.op, popts)).then(function(pv) {
-                    if (flow.closed || uxDns.flow !== flow) return pv;
+                    if (flow.closed || uxDns.flow !== flow) { flow.done = true; dismissAutoCard(flow); return pv; }
                     if (!pv || !pv.ok || !pv.plan) { renderUxPreviewFailure(flow, pv || {code:'INVALID_RESPONSE'}, flow.op); return pv; }
                     flow.previewRes = pv;
                     flow.requestId = pv.requestId;
@@ -932,31 +956,58 @@
                     return pv;
                 });
             }, function() {
-                flow.done = true; dismissAutoCard(flow);
-                if (!flow.closed) renderUxPreviewFailure(flow, {code:'TRANSPORT_UNAVAILABLE'}, flow.op);
+                flow.done = true;
+                if (flow.autoConfirm) {
+                    if (flow.closed) dismissAutoCard(flow);
+                    else failAutoEarly(flow, '连接中断，DNS 设置未执行', '未能连接设备完成预检，本次未写入配置。');
+                } else {
+                    dismissAutoCard(flow);
+                    if (!flow.closed) renderUxPreviewFailure(flow, {code:'TRANSPORT_UNAVAILABLE'}, flow.op);
+                }
                 return {ok:false, code:'TRANSPORT_UNAVAILABLE'};
+            });
+            chainPromise = chainPromise.then(null, function() {
+                flow.done = true;
+                if (flow.autoConfirm) {
+                    if (flow.closed) dismissAutoCard(flow);
+                    else if (taskProgress.state() !== 'error') failAutoEarly(flow, '操作未完成，请重试', '预览请求过程中断，本次未写入配置，请重新应用。');
+                } else {
+                    dismissAutoCard(flow);
+                    if (!flow.closed) renderUxPreviewFailure(flow, {code:'TRANSPORT_UNAVAILABLE'}, flow.op);
+                }
+                return {ok:false, code:'PREVIEW_INTERRUPTED'};
             });
             if (flow.autoConfirm) flow.autoChain = chainPromise;
             return chainPromise;
         }
         function renderUxPreviewFailure(flow, res, op) {
             if (flow) flow.done = true;
+            res = res || {code:'INVALID_RESPONSE'};
+            var faultData = res.fault || {code:res.code || 'PREVIEW_FAILED', path:'preview', retry:res.code === 'CONFLICT' ? 'preview' : 'repair', writes:res.writes === undefined ? 0 : res.writes, requestId:null};
+            var uv = (res.view && res.view.userView) || (res.confirmView && res.confirmView.userView) || uxUserStatus({fault:faultData});
+            if (flow && flow.autoConfirm) {
+                if (res.code === 'NO_CHANGE') { dismissAutoCard(flow); u.toast('当前无新的 DNS 差异，未修改配置'); return; }
+                if (res.code !== 'CONFLICT' && uv.state !== 'conflict' && uv.state !== 'protected') {
+                    dnsProgress(flow).fail('方案校验未通过', {message:uv.message || '本次未写入配置，请检查后重试。',
+                        actions:[syncAutoFlowAction(flow), retryAutoFlowAction(flow)]});
+                    drawFooter();
+                    return;
+                }
+            }
             dismissAutoCard(flow);
-            if (res && res.code === 'NO_CHANGE') {
+            if (res.code === 'NO_CHANGE') {
                 renderFlowModal(flow, 'DNS 主方案', [
                     el('div', {'data-user-state':'clean'}, el('strong', {}, '当前无新的 DNS 差异')),
                     note('选中项没有可提交的 DNS 变更，未写入任何配置。')
                 ], [btn('关闭', close, 'primary')], function() { flow.closed = true; });
                 return;
             }
-            var faultData = res.fault || {code:res.code || 'PREVIEW_FAILED', path:'preview', retry:res.code === 'CONFLICT' ? 'preview' : 'repair', writes:res.writes === undefined ? 0 : res.writes, requestId:null};
-            var uv = (res.view && res.view.userView) || (res.confirmView && res.confirmView.userView) || uxUserStatus({fault:faultData});
             uxDns.lastUserView = uv.state === 'editing' ? null : uv;
             var bodyNodes = [el('div', {'data-user-state':uv.state}, el('strong', {}, uv.message))];
             bodyNodes.push(renderConflictDiffs(res.confirmView || (uxDns.session && uxDns.session.getConfirmViewModel(op)) || null));
             var actions = [btn('关闭', close, 'ghost')];
             if (res.code === 'CONFLICT' || uv.state === 'conflict' || (uv.primaryAction && uv.primaryAction.id === 'repreview' && u.evidence().canWriteDns)) {
-                actions.unshift(btn('重新预览', function() { resyncAndRepreviewUx(op, flow.keys, true, flow.target); }, 'primary'));
+                actions.unshift(btn('重新预览', function() { close(); resyncAndRepreviewUx(op, flow.keys, true, flow.target); }, 'primary'));
             }
             bodyNodes.push(techDetailsNode(userStatusTechLines(uv)));
             renderFlowModal(flow, '变更预览', bodyNodes, actions, function() { cancelUxFlow(flow); });
@@ -1634,6 +1685,10 @@
                     if (af.progressHandle) { af.progressHandle.show(); }
                     else { taskProgress.show(); }
                     return af.autoChain || Promise.resolve(null);
+                }
+                if (!opts.auto && uxDns.flow && uxDns.flow.autoConfirm && !uxDns.flow.done && !uxDns.flow.closed) {
+                    u.toast('正在应用 DNS 设置，请稍候…');
+                    return Promise.resolve({ok:false, code:'BUSY'});
                 }
                 if (opts.auto && taskProgress.active()) {
                     u.toast('正在应用其他设置，请稍候…');

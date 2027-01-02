@@ -628,7 +628,7 @@
             var showConfirm = spec.confirm === true;
             var editor = u.currentModal(), flowStacked = !!editor;
             var flowOnStack = false;
-            var previewSummary = null, progressEnded = false, liveTimer = null, liveStopped = true, pollClient = null, pollInFlight = false, progressHandle = null;
+            var previewSummary = null, progressEnded = false, liveTimer = null, liveStopped = true, pollClient = null, pollInFlight = false, progressHandle = null, flowMask = null, flowPrimaryBtn = null;
             var actionLabels = {rule:'分流规则',preset:'合集预设',exit:'默认出口',mode:'使用方式',power:'服务开关',restart:'重启插件',
                 manualFailover:'主备切换',order:'节点顺序',upstreams:'上游解析设置',list:'黑白名单',device:'设备规则',family:'网络防护',
                 preferences:'界面偏好',profile:'订阅档案',localNode:'本地节点',removeNode:'删除节点',batchNodes:'导入节点',checks:'检测设置',
@@ -664,15 +664,23 @@
                 }
                 liveTimer = win.setTimeout(tickPoll, 2200);
             }
+            function opDisplayTitle() { return spec.title ? String(spec.title).replace(/^确认/, '') : ''; }
             function ensureProgress() {
-                if (!progressHandle) progressHandle = u.progress.start({title:'正在应用设置', subtitle:subLabel,
+                var opTitle = opDisplayTitle();
+                var subText = (subLabel || '') + (opTitle && opTitle !== subLabel ? (subLabel ? ' · ' : '') + opTitle : '');
+                if (!progressHandle) progressHandle = u.progress.start({title:'正在应用设置', subtitle:subText,
                     steps:['校验配置','写入并应用','核对结果'], indeterminate:true, status:'正在准备设置…'});
                 return progressHandle;
             }
             function taskExtraLines() {
                 var lines = ['任务编号：' + task.id];
                 if (subLabel) lines.push('项目：' + subLabel);
+                if (opDisplayTitle() && opDisplayTitle() !== subLabel) lines.push('操作：' + opDisplayTitle());
                 return lines;
+            }
+            function isCountNum(n) { return typeof n === 'number' && isFinite(n) && n >= 0 && Math.floor(n) === n; }
+            function syncAction(label) {
+                return {label:label || '同步最新配置', primary:true, fn:function() { if (progressHandle) progressHandle.dismiss(); syncSavedState(); }};
             }
             var task={id:requestId('UX'),kind:'workspace',at:Date.now(),action:spec.action,onFailure:spec.onFailure,onSuccess:function(r){
                 if (editor && editor===u.currentModal()) u.close();
@@ -682,8 +690,9 @@
                 progressEnded = true; stopLivePoll(); task.finished = true;
                 var ph = ensureProgress();
                 if (status === 'saved' || status === 'applied') {
-                    var detail = (previewSummary && typeof previewSummary.added === 'number')
-                        ? '新增 ' + previewSummary.added + ' 个 · 更新 ' + previewSummary.updated + ' 个 · 保留 ' + previewSummary.kept + ' 个（订阅中消失的节点已保留）'
+                    var sum = previewSummary;
+                    var detail = (sum && isCountNum(sum.added) && isCountNum(sum.updated) && isCountNum(sum.kept))
+                        ? '新增 ' + sum.added + ' 个 · 更新 ' + sum.updated + ' 个 · 保留 ' + sum.kept + ' 个' + (sum.removed === undefined || sum.removed === 0 ? '（订阅中消失的节点已保留）' : '')
                         : text;
                     ph.succeed(text, detail, !!task.forceProgressShow);
                     task.forceProgressShow = false;
@@ -701,7 +710,7 @@
                     ph.show(); ph.update({indeterminate:true, status:'正在查询上次任务结果…'});
                     state.queryOriginal();
                 }});
-                if (status === 'restored' || status === 'unverified') actions.push({label:'同步最新配置', primary:true, fn:function() { ph.dismiss(); syncSavedState(); }});
+                if (status === 'restored' || status === 'unverified') actions.push(syncAction('同步最新配置'));
                 ph.fail(status === 'restored' ? '设置未生效，已恢复原配置' : status === 'unverified' ? '设置结果核对不一致' : '应用未完成',
                     {message:text, extra:taskExtraLines(), actions:actions});
             };
@@ -712,10 +721,22 @@
                 var fn = typeof afterCancel === 'function' ? afterCancel : spec.onCancel;
                 if (fn) fn();
             }
-            function closeFlow(){ if (flowOnStack) { flowOnStack=false; u.close(); } }
+            function closeFlow(){
+                if (!flowOnStack) return;
+                flowOnStack = false;
+                if (u.currentModal() === flowMask) u.close();
+            }
             function showFlow(title, content, actions, onCancelFn) {
-                if (flowStacked && !flowStackedInit) { flowStackedInit=true; flowOnStack=true; u.pushModal(title,content,actions,onCancelFn); }
-                else { flowOnStack=true; u.modal(title,content,actions,onCancelFn); }
+                if (flowPrimaryBtn) { flowPrimaryBtn.disabled = true; flowPrimaryBtn = null; }
+                if (flowOnStack && u.currentModal() !== flowMask) {
+                    u.pushModal(title,content,actions,onCancelFn);
+                } else if (flowStacked && !flowStackedInit) {
+                    flowStackedInit=true; u.pushModal(title,content,actions,onCancelFn);
+                } else {
+                    u.modal(title,content,actions,onCancelFn);
+                }
+                flowOnStack = true;
+                flowMask = u.currentModal();
             }
             var flowStackedInit = false;
             function closeCancel(){ if (cancelled || sent) return; closeFlow(); cancel(); }
@@ -734,13 +755,12 @@
                 u.render();
                 if (sent) {
                     progressEnded = true; stopLivePoll(); task.finished = true;
-                    ensureProgress().fail('设置未生效', {message:errorText(code), extra:taskExtraLines(), actions:[
-                        {label:'同步配置', primary:true, fn:function() { if (progressHandle) progressHandle.dismiss(); syncSavedState(); }}
-                    ]});
+                    ensureProgress().fail('设置未生效', {message:errorText(code), extra:taskExtraLines(), actions:[syncAction('同步配置')]});
                 } else {
                     progressEnded = true; stopLivePoll();
-                    if (progressHandle) progressHandle.dismiss();
+                    if (flowPrimaryBtn) { flowPrimaryBtn.disabled = true; flowPrimaryBtn = null; }
                     closeFlow();
+                    if (progressHandle) progressHandle.dismiss();
                     var failActions = [u.cancel(),code==='SAMPLE_EXPIRED'?u.link('节点测速','speed'):u.btn('同步配置',function(){u.close();syncSavedState();},'primary')];
                     u.pushModal('操作未执行', u.note(errorText(code),'warn'), failActions, null);
                 }
@@ -748,7 +768,7 @@
             }
 
             function confirm(){
-                if (cancelled || sent || anyPending()) return;
+                if (cancelled || sent || progressEnded || anyPending()) return;
                 if (sensitive && !state.profileTransportSecure()) return fail('TRANSPORT_UNAVAILABLE');
                 if (currentProjection()!==base) return fail('STALE_RULES');
                 sent=true;remember(task);
@@ -779,7 +799,9 @@
                     try {details=spec.previewDetails(r);} catch(ignore){return fail('INVALID_REQUEST');}
                     if (!details) return fail('INVALID_REQUEST');
                 }
-                showFlow(spec.title,details,[u.btn(spec.cancelLabel || (flowStacked ? '返回修改' : '取消'),closeCancel,'ghost'),u.btn(spec.label || '确认并应用',confirm,'primary')],cancel);
+                var okBtn = u.btn(spec.label || '确认并应用', confirm, 'primary');
+                showFlow(spec.title,details,[u.btn(spec.cancelLabel || (flowStacked ? '返回修改' : '取消'),closeCancel,'ghost'),okBtn],cancel);
+                flowPrimaryBtn = okBtn;
             },function(){fail();});
         };
         // Single-modal preflight + confirm flow for shunt rule exit retargeting.

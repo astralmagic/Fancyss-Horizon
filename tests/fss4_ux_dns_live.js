@@ -21,7 +21,7 @@ function live() {
         runtimeEvidence:{...epoch,verified:true,dnsPlan:'1',udp:'verified',tcp:'verified',query:'verified',lastRequestId:'older'}};
 }
 function response(method,data) {return {v:1,kind:'response',method,data:structuredClone(data)};}
-async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,conflict=false,protectedTask=false,failReceipt=false,deferConfirm=false,httpQuery=null}={}) {
+async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,conflict=false,protectedTask=false,failReceipt=false,deferConfirm=false,httpQuery=null,rejectPreview=null}={}) {
     const device=live(), calls=[], writes=[], loads=[], previews=[], httpQueries=[];
     mutate(device);
     let planned, pendingConfirm=null;
@@ -43,6 +43,7 @@ async function mount({pkg='full',schema='2',mutate=()=>{},flag,badProof=false,co
             calls.push(method);
             let result;
             if (method==='change.preview') {
+                if (rejectPreview && rejectPreview()) throw new Error('simulated preview transport drop');
                 assert.deepEqual(data.scope,['dns.plan']);
                 assert.ok(data.changes.length<=1 && data.changes.every(c=>c.field===field));
                 previews.push({op:data.op,scope:Array.from(data.scope),changes:data.changes.map(c=>({field:c.field,after:c.after}))});
@@ -347,6 +348,37 @@ async function test() {
     assert.equal(autoConf.u.modalDepth(),confDepth+1,'auto preview conflict pushes modal above user modal');
     assert.ok(autoConf.doc.body.textContent.includes('底层用户内容QWERTY'),'user modal remains mounted under stacked conflict');
     assert.equal(autoConf.u.progress.active(),false,'auto preview conflict dismisses progress card');
+    autoConf.button('重新预览').click();
+    const confTopBtn=await autoConf.untilBtn('确认并生效');
+    const dialogs=autoConf.doc.querySelectorAll('.ux-dialog');
+    assert.ok(dialogs[dialogs.length-1].textContent.includes('确认并生效') && dialogs[dialogs.length-1].contains(confTopBtn),
+        'repreview confirm card is stacked on top');
+    assert.ok(autoConf.doc.body.textContent.includes('底层用户内容QWERTY'),
+        'conflict repreview never overwrites the user modal underneath');
+
+    // Auto preview Promise rejection: no stuck running card or dead deduped promise; retry on card works.
+    let dropNext=true;
+    const rej=await mount({rejectPreview:()=>dropNext});
+    Array.from(rej.doc.getElementById('ux-ss_basic_dns_plan').querySelectorAll('button')).find(b=>b.textContent==='SmartDNS').click();
+    rej.doc.querySelector('[data-ux-savebar] .ux-savebar button.primary').click();
+    await rej.until(()=>{
+        const c=rej.doc.querySelector('[data-ux-task-float]');
+        return c && c.getAttribute('data-task-state')==='error';
+    },'rejected preview renders error card');
+    assert.equal(rej.u.progress.active(),false,'rejected preview never leaves progress stuck running');
+    assert.equal(rej.u.modalDepth(),0,'rejected preview stays non-blocking on card');
+    assert.equal(rej.calls.filter(c=>c==='change.confirm').length,0,'rejected preview sends zero confirm');
+    dropNext=false;
+    const retryBtn=Array.from(rej.doc.querySelector('[data-ux-task-float]').querySelectorAll('button'))
+        .find(b=>b.textContent==='重新应用');
+    assert.ok(retryBtn,'error card offers retry button');
+    retryBtn.click();
+    await rej.until(()=>{
+        const c=rej.doc.querySelector('[data-ux-task-float]');
+        return c && c.getAttribute('data-task-state')==='success';
+    },'retry after rejected preview reaches success instead of stale autoChain');
+    assert.equal(rej.calls.filter(c=>c==='change.preview').length,2);
+    assert.equal(rej.calls.filter(c=>c==='change.confirm').length,1);
 
     console.log('PASS #290 R12 DNS workbench, scoped grant, save/load, evidence failures, conflict and protection');
 }
