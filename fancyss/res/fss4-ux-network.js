@@ -8,7 +8,6 @@
 		var PLAN = 'ss_basic_dns_plan', V6 = 'ss_basic_proxy_ipv6', OUT = V6 + '_outbound';
 		var INGRESS = 'ss_basic_shunt_ingress_mode', RTC = 'ss_basic_block_webrtc';
 		var PRIORITY = V6 + '_priority', NODE6 = V6 + '_node', RT_NODE = RTC + '_node';
-		var impactNote = '保存后重启网络服务，网络会短暂中断';
 		var plans = [['1', 'ChinaDNS-NG'], ['2', 'SmartDNS']];
 		var tagModeLabels = {'0':'直连', '1':'GFW 黑名单', '2':'大陆白名单', '3':'游戏模式', '5':'全局代理', '7':'按规则分流'};
 		var modeLabels = {'0':'直连', '1':'GFW 黑名单', '2':'大陆白名单', '3':'游戏模式', '5':'全局代理', '6':'回国模式', '7':'按规则分流'};
@@ -84,6 +83,7 @@
 				if (idx >= steps.length) { finish(true); return; }
 				var raw = steps[idx++], spec = {}, advanced = false;
 				for (var k in raw) if (own(raw, k)) spec[k] = raw[k];
+				spec.stepInfo = {index: idx, total: steps.length};
 				var prevOk = raw.onSuccess, prevCancel = raw.onCancel;
 				spec.onSuccess = function (r) {
 					if (finished || advanced) return;
@@ -274,9 +274,8 @@
 		function submitNetwork(actionName, params, title, details, opts) {
 			opts = opts || {};
 			var isRunning = running(), labelText = opts.label || (isRunning ? '保存并生效' : '保存');
-			var body = u.stack(details && details.length ? u.stack(details) : null,
-				isRunning && opts.impact !== false ? u.note(impactNote) : null);
-			page.nativeAction({action:actionName, params:params, title:title, label:labelText, confirm:isRunning,
+			var body = details && details.length ? u.stack(details) : null;
+			page.nativeAction({action:actionName, params:params, title:title, label:labelText, confirm:false,
 				details:body, onSuccess:opts.onSuccess, onCancel:opts.onCancel});
 		}
 		function policyText(eff) {
@@ -417,7 +416,7 @@
 				line('代理策略', '', mode),
 				line('代理端口', 'all 或逗号分隔端口', port),
 				line('代理 UDP', '', udp),
-				line('QUIC', '', quic))), [u.cancel(), u.btn(item ? '保存' : '添加', submit, 'primary')]);
+				line('QUIC', '', quic)), u.impactLine('device', {}, {})), [u.cancel(), u.btn(item ? '保存' : '添加', submit, 'primary')]);
 			if (focusMatch) match.focus();
 		}
 
@@ -529,7 +528,7 @@
 				vm.scopeSummary.invalidRowCount ? u.note('有设备记录待修正，请点击编辑调整。', 'warn') : null,
 				vm.rows.length ? e('div', {class:'stack'}, members) : u.box(small('暂无单独设置的设备，全部按默认规则处理。')),
 				errorBox,
-				u.saveBar(fs, {onSave:saveDefault, saveLabel:running() ? '保存并生效' : '保存'}));
+				u.saveBar(fs, {onSave:saveDefault, impact:{action:'device'}}));
 		}
 
 		var LIST_SPECS = [
@@ -653,7 +652,7 @@
 				u.box(small('匹配顺序：设备规则 → 黑白名单 → 分流规则')),
 				statusNode,
 				e('div', {class:'grid2'}, whiteCard, blackCard),
-				u.saveBar(fs, {onSave:saveLists, saveLabel:running() ? '保存并生效' : '保存'})
+				u.saveBar(fs, {onSave:saveLists, impact:{action:'list'}})
 			);
 		}
 
@@ -836,18 +835,18 @@
 					var order = (!cur.ipv6.on || cur.ipv6.on === '0') && savedRtcNeedsIpv6() ? ['rtc', 'dual'] : ['dual', 'rtc'];
 					var first = make(order[0]), second = make(order[1]);
 					steps.push({action:'family', params:first.params, title:'IPv6 与防泄漏', label:isRun ? '保存并生效' : '保存',
-						confirm:isRun, details:u.stack(u.stack(first.lines.concat(second.lines)), isRun ? u.note(impactNote) : null)});
+						confirm:false, details:u.stack(u.stack(first.lines.concat(second.lines)))});
 					var secondDetail = make(order[1]);
 					steps.push({action:'family', params:secondDetail.params, title:secondDetail.name, label:isRun ? '保存并生效' : '保存',
 						confirm:false, details:u.stack(u.stack(secondDetail.lines))});
 				} else if (dualChanged) {
 					var one = make('dual');
 					steps.push({action:'family', params:one.params, title:one.name, label:isRun ? '保存并生效' : '保存',
-						confirm:isRun, details:u.stack(u.stack(one.lines), isRun ? u.note(impactNote) : null)});
+						confirm:false, details:u.stack(u.stack(one.lines))});
 				} else {
 					var oneR = make('rtc');
 					steps.push({action:'family', params:oneR.params, title:oneR.name, label:isRun ? '保存并生效' : '保存',
-						confirm:isRun, details:u.stack(u.stack(oneR.lines), isRun ? u.note(impactNote) : null)});
+						confirm:false, details:u.stack(u.stack(oneR.lines))});
 				}
 				runNativeSteps(steps, function (ok) {
 					networkSaving = false;
@@ -863,8 +862,13 @@
 				v6Card,
 				rtcCard,
 				networkError ? u.note(networkError, 'warn') : null,
-				u.saveBar(fs, {onSave:saveNetwork, saveLabel:running() ? '保存并生效' : '保存',
-					busy:function () { return networkSaving; }, disabled:function () { return networkSaving; }})
+				u.saveBar(fs, {onSave:saveNetwork, impact:function () {
+					var cur = fs.get(), baseNow = networkDefaults(familyData()), fd = familyData();
+					var n = (JSON.stringify(dualPayload(cur.ipv6, fd)) !== JSON.stringify(dualPayload(baseNow.ipv6, fd)) ? 1 : 0) +
+						(JSON.stringify(rtcPayload(cur.rtc, fd)) !== JSON.stringify(rtcPayload(baseNow.rtc, fd)) ? 1 : 0);
+					if (!n) return 'none';
+					return running() ? (n > 1 ? {kind:'restart', count:n} : 'restart') : 'idle';
+				}, busy:function () { return networkSaving; }, disabled:function () { return networkSaving; }})
 			);
 		}
 
@@ -1105,6 +1109,19 @@
 				e('div', {class:'ux-net-adv-body'}, advBody));
 			advDetails.open = dnsAdvOpen;
 
+			function dnsImpact() {
+				if (!builders) return 'none';
+				var cur = fs.get(), baseNow = dnsDraftDefaults();
+				var planDirty = cur.plan !== baseNow.plan;
+				var cDirty = !sameKeys(cur.china, baseNow.china), sDirty = !sameKeys(cur.smart, baseNow.smart);
+				var cb = cDirty ? builders.buildChina(cur.china) : null, sb = sDirty ? builders.buildSmart(cur.smart) : null;
+				var restarts = 0;
+				if (cDirty && builders.canApply('china')) restarts++;
+				if (sDirty && builders.canApply('smart')) restarts++;
+				if (restarts) return running() ? (restarts > 1 ? {kind:'restart', count:restarts} : 'restart') : 'idle';
+				if (planDirty) return 'dns';
+				return 'none';
+			}
 			function saveDns() {
 				if (dnsSaving || !builders) return;
 				var cur = fs.get(), baseNow = dnsDraftDefaults();
@@ -1127,8 +1144,8 @@
 					var params = {route:route, fields:fields};
 					if (applyFlag) params.apply = true;
 					return {action:'upstreams', params:params, title:title,
-						label:applyFlag ? '保存并生效' : '保存', confirm:!!applyFlag,
-						details:u.stack(u.stack(names.map(function (n) { return e('div', {}, n); })), applyFlag ? u.note(impactNote) : null)};
+						label:applyFlag ? '保存并生效' : '保存', confirm:false,
+						details:u.stack(u.stack(names.map(function (n) { return e('div', {}, n); })))};
 				}
 				if (mNeed) steps.push(upSpec('dns', mBuild.fields, false, mBuild.names, '保存通用解析设置'));
 				if (cNeed) {
@@ -1161,7 +1178,7 @@
 				advDetails,
 				u.tools(goLink('测试 DNS 查询', 'diag', {tab:'dns'}), goLink('路径诊断', 'diag')),
 				dnsError ? u.note(dnsError, 'warn') : null,
-				u.saveBar(fs, {onSave:saveDns, saveLabel:saveLabel, busy:function () { return dnsSaving; },
+				u.saveBar(fs, {onSave:saveDns, saveLabel:saveLabel, impact:dnsImpact, busy:function () { return dnsSaving; },
 					disabled:function () { return dnsSaving || (planOnlyDirty() && !canWritePlan); }})
 			);
 		}

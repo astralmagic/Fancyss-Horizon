@@ -188,7 +188,7 @@ function assertAclLine(mount, expected) {
             }
             u.win.db_ss.ss_basic_shunt_rules = encoded(list);
         }
-        u.close(); // nativeAction confirm closes the top (rule) modal layer before verify
+        u.close(); // mock nativeAction closes the editor layer on verified success
         if (spec.onSuccess) spec.onSuccess();
     };
     buttons(masks()[0]).filter(b => b.textContent === '修改出口')[0].click();
@@ -295,9 +295,10 @@ function assertAclLine(mount, expected) {
     };
     byText('保存并生效', u.win.document.querySelector('.ux4-mask')).click();
     assert.equal(captured.length, 1, 'nativeAction called once for dual-stack rule edit');
+    assert.equal(u.win.document.querySelectorAll('.ux4-mask').length, 1, 'rule edit save opens no preview modal layer');
     const spec = captured[0];
     assert.equal(spec.action, 'rule');
-    assert.equal(spec.confirm, true);
+    assert.equal(spec.confirm, false);
     assert.equal(spec.label, '保存并生效');
     assert.equal(spec.params.op, 'edit');
     assert.equal(spec.params.id, 'net');
@@ -386,6 +387,16 @@ function assertAclLine(mount, expected) {
     assert.equal(calls[0].params.policy, 'proxy');
     u.closeAllModals();
 
+    const delBtn = mount.querySelector('[data-ux-field="delete_custom_' + customPreset.id + '"]');
+    assert.ok(delBtn, 'unreferenced custom preset has delete button');
+    const delCalls = [];
+    u.state.nativeAction = spec => { delCalls.push(spec); };
+    delBtn.click();
+    assert.equal(delCalls.length, 1, 'delete dispatches preset spec');
+    assert.equal(delCalls[0].confirm, true, 'deleting custom preset keeps explicit confirm:true');
+    assert.equal(delCalls[0].params.op, 'delete');
+    u.closeAllModals();
+
     // Unreferenced custom preset shows 删除; referenced one shows plain muted text instead.
     const refCustom = setup({customPresets: [customPreset], rules: [
         {id: 'c1', preset: customPreset.id, target_node_id: '2', enabled: '1', ipv6_mode: 'inherit'}
@@ -402,7 +413,7 @@ function assertAclLine(mount, expected) {
     refCustom.byText('保存并生效', refCustom.doc.querySelector('.ux4-mask')).click();
     assert.ok(refCustomPresetSpec);
     assert.equal(refCustomPresetSpec.action, 'preset');
-    assert.equal(refCustomPresetSpec.confirm, true, 'referenced & running preset save confirms once');
+    assert.equal(refCustomPresetSpec.confirm, false, 'referenced & running preset save is silent confirm:false');
     refCustom.u.closeAllModals();
 
     // 定位已引用规则 switches to rules tab and highlights rule row.
@@ -423,7 +434,7 @@ function assertAclLine(mount, expected) {
     byText('保存并生效', doc.querySelector('.ux4-mask')).click();
     assert.equal(calls.length, 1);
     assert.equal(calls[0].action, 'exit');
-    assert.equal(calls[0].confirm, true);
+    assert.equal(calls[0].confirm, false);
     u.closeAllModals();
 
     u.state.openMode();
@@ -433,6 +444,7 @@ function assertAclLine(mount, expected) {
     u.state.nativeAction = spec => { calls.push(spec); };
     byText('保存并生效', doc.querySelector('.ux4-mask')).click();
     assert.equal(calls[calls.length - 1].action, 'mode');
+    assert.equal(calls[calls.length - 1].confirm, false);
     assert.equal(calls[calls.length - 1].params.mode, '2');
     u.closeAllModals();
 
@@ -443,7 +455,7 @@ function assertAclLine(mount, expected) {
     s2.u.closeAllModals();
 }
 
-// 10b. openPower submits workspace power action with one confirm and clean copy.
+// 10b. openPower confirms once when stopping and submits directly when enabling.
 {
     const s = setup();
     const specs = [];
@@ -453,7 +465,17 @@ function assertAclLine(mount, expected) {
     assert.equal(specs[0].action, 'power');
     assert.equal(specs[0].params.enable, '0');
     assert.equal(specs[0].confirm, true);
-    assertCleanCopy(specs[0].details, 'openPower details');
+    assert.equal(specs[0].title, '停用插件？');
+    assert.equal(specs[0].label, '停用');
+    assert.equal(specs[0].buttonClass, 'danger');
+    assert.equal(specs[0].details.textContent, '所有设备将不再使用代理，网络会短暂中断。');
+    s.u.state.openPower({cancelLabel: '取消'});
+    assert.equal(specs[1].cancelLabel, '取消');
+    const sOn = setup({overrides: {ss_basic_enable: '0'}});
+    sOn.u.state.nativeAction = spec => specs.push(spec);
+    sOn.u.state.openPower();
+    assert.equal(specs[2].params.enable, '1');
+    assert.equal(specs[2].confirm, false);
 }
 
 // 11. openRuntimeModal & #status / #welcome / #flow / #custom legacy redirects.
@@ -526,10 +548,10 @@ function assertAclLine(mount, expected) {
     assert.equal(openedTasks, 1, 'task entry opens tasks modal once');
 }
 
-// 14. Real nativeAction + rule editor stack: cancel/preview-error preserve editor draft; verified success closes both.
+// 14. Real nativeAction: silent rule save stacks no confirm modal; preview error preserves editor draft; explicit confirm:true works.
 (async function stackFlowSuite() {
-    const tick = () => new Promise(r => setTimeout(r, 8));
-    function makeStackEnv() {
+    const tick = (ms = 8) => new Promise(r => setTimeout(r, ms));
+    function makeStackEnv(opts = {}) {
         const {win, doc, scheduler} = createMiniWindow({hash: '#home'});
         win.crypto = require('node:crypto').webcrypto;
         win.Fss4Nav = Nav; win.Fss4ShuntRules = S; win.Fss4Dualstack = D;
@@ -550,26 +572,61 @@ function assertAclLine(mount, expected) {
             ss_basic_proxy_ipv6: '1', ss_basic_shunt_ingress_mode: '2',
             ss_basic_dns_plan: '1', ss_acl_default_mode: 'follow'
         };
-        win.db_fss = {};
+        win.db_fss = {fss_data_schema: '2', fss_node_order: '2,3', fss_node_2: 'blob2', fss_node_3: 'blob3'};
         win.fixtureNodes = [
             {id: '2', uid: 'N:u2', identity: 'i2', source: 'local', name: '东京', type: '4', shunt: true, front: true},
             {id: '3', uid: 'N:u3', identity: 'i3', source: 'local', name: '新加坡', type: '4', shunt: true, front: true}
         ];
-        const wires = [], envState = {previewError: null, lastBase: ''};
+        const wires = [], envState = {previewError: null, pendingPreviews: [], pendingConfirms: []};
+        function applyConfirmAndHash(data) {
+            const params = data.params || {};
+            if (data.action === 'rule' && params.op === 'edit' && params.ipv4 && params.ipv4.target) {
+                const list = JSON.parse(S.base64DecodeUtf8(win.db_ss.ss_basic_shunt_rules));
+                const item = list.find(x => x.id === params.id);
+                const t = params.ipv4.target;
+                if (item && typeof t === 'object') {
+                    item.target_node_id = String(t.id);
+                    item.target_node_uid = t.uid;
+                    item.target_node_identity = t.identity;
+                    win.db_ss.ss_basic_shunt_rules = encoded(list);
+                }
+            }
+            if (data.action === 'order' && params.after !== undefined) win.db_fss.fss_node_order = String(params.after);
+            let keys;
+            if (data.action === 'order') keys = ['fss_node_order'];
+            else keys = ('ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_shunt_ingress_mode ' +
+                'ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_shunt_default_dialer_node ' +
+                'ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets ' +
+                'ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node').split(' ')
+                .concat(['fss_node_current', 'fss_node_current_identity', 'fss_node_order', 'ss_basic_shunt_rule_ts']);
+            const body = keys.map(k => {
+                const src = k.indexOf('fss_') === 0 ? win.db_fss : win.db_ss;
+                return String(src[k] == null ? '' : src[k]) + '\n';
+            }).join('');
+            return D.sha256Hex(body);
+        }
         win.Fss4Transport = {
             createRouterTransport() {
                 return {
                     close() {},
                     probe() { return Promise.resolve({ok: false}); },
                     nativeAction(verb, data) {
-                        wires.push({verb, action: data.action, params: data.params});
+                        wires.push({verb, action: data.action, params: data.params, requestId: data.requestId});
                         if (verb === 'preview') {
                             if (envState.previewError) return Promise.resolve({state: 'error', error: envState.previewError, requestId: data.requestId, action: data.action});
-                            envState.lastBase = data.base;
-                            return Promise.resolve({state: 'ready', writes: 0, requestId: data.requestId, action: data.action});
+                            return new Promise(resolve => {
+                                envState.pendingPreviews.push(() => resolve({state: 'ready', writes: 0, requestId: data.requestId, action: data.action}));
+                            });
                         }
-                        if (verb === 'confirm') return Promise.resolve({state: 'applied', schema: 1, savedHash: envState.lastBase, requestId: data.requestId, action: data.action});
-                        return Promise.resolve({});
+                        if (verb === 'confirm') {
+                            return new Promise(resolve => {
+                                envState.pendingConfirms.push(() => resolve({
+                                    state: opts.savedState || 'applied', schema: 2,
+                                    savedHash: applyConfirmAndHash(data), requestId: data.requestId, action: data.action
+                                }));
+                            });
+                        }
+                        return Promise.resolve({requestId: data.requestId, state: 'running'});
                     }
                 };
             }
@@ -579,8 +636,11 @@ function assertAclLine(mount, expected) {
         doc.body.appendChild(mount);
         IUX.register(function (u) { u.state.nodes = function () { return u.win.fixtureNodes; }; });
         const u = IUX.create(win, mount);
+        u.readSnapshot = (w, ok) => ok(w.db_ss, w.db_fss);
         u.render();
-        return {u, win, doc, wires, envState};
+        return {u, win, doc, wires, envState,
+            resolvePreview() { const fn = envState.pendingPreviews.shift(); assert.ok(fn, 'pending preview to resolve'); fn(); },
+            resolveConfirm() { const fn = envState.pendingConfirms.shift(); assert.ok(fn, 'pending confirm to resolve'); fn(); }};
     }
     const maskList = doc => Array.from(doc.querySelectorAll('.ux4-mask'));
     const topMask = doc => { const m = maskList(doc); return m[m.length - 1]; };
@@ -598,50 +658,99 @@ function assertAclLine(mount, expected) {
         sel._listeners.filter(x => x.type === 'change').forEach(x => x.fn({target: sel, currentTarget: sel}));
         return next;
     }
+    function inModal(node) {
+        for (let cur = node; cur; cur = cur.parentNode) if (cur.classList && cur.classList.contains('ux4-mask')) return true;
+        return false;
+    }
 
-    // From path map -> editor -> preview -> 返回修改 -> save -> confirm -> back to path map with one write.
+    // a) Path map -> stacked editor -> silent preview -> auto confirm -> verified success back to path map.
     {
         const env = makeStackEnv(), doc = env.doc;
         env.u.state.openPathMap();
         doc.querySelector('[data-ux-field="map_edit_net"]').click();
-        assert.equal(maskList(doc).length, 2, 'editor stacked above path map');
+        assert.equal(env.u.modalDepth(), 2, 'editor stacked above path map');
         const chosen = pickOtherTarget(doc.getElementById('ux-shunt_rule_target'));
-        clickIn(topMask(doc), '保存并生效');
+        const expectedName = (env.win.fixtureNodes.find(n => n.id === chosen) || {}).name;
+        const saveBtn = Array.from(topMask(doc).querySelectorAll('button')).find(b => b.textContent === '保存并生效');
+        assert.ok(saveBtn && !saveBtn.disabled, 'running rule editor primary button is 保存并生效 and enabled');
+        saveBtn.click();
         await tick();
-        assert.equal(maskList(doc).length, 3, 'confirm card pushed as own modal layer');
-        assert.ok(topMask(doc).textContent.includes('返回修改'), 'stacked cancel button reads 返回修改');
-        clickIn(topMask(doc), '返回修改');
-        assert.equal(maskList(doc).length, 2, 'cancel returns to rule editor layer');
-        assert.equal(doc.getElementById('ux-shunt_rule_target').value, chosen, 'rule editor choice survives confirm cancel');
-        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 0, 'cancel never sends confirm');
+        assert.equal(env.u.modalDepth(), 2, 'silent save opens no preview modal over editor');
+        assert.equal(maskList(doc).length, 2, 'still exactly two modal masks while preview pending');
+        assert.ok(!topMask(doc).textContent.includes('返回修改'), 'no preview confirm card with 返回修改');
+        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 0, 'confirm not sent before preview ready');
+        assert.equal(env.u.progress.active(), true, 'non-blocking progress card active immediately');
+        const card = doc.querySelector('[data-ux-task-float]');
+        assert.ok(card && card.parentNode === doc.body, 'progress card mounted directly under document.body');
+        assert.ok(!inModal(card), 'progress card is not inside a modal mask');
+        assert.equal(env.wires.filter(w => w.verb === 'preview').length, 1, 'preview sent once');
 
-        clickIn(topMask(doc), '保存并生效');
+        env.resolvePreview();
         await tick();
-        clickIn(topMask(doc), '保存并生效');
-        await tick(); await tick();
-        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 1, 'verified confirm sent once');
-        assert.equal(maskList(doc).length, 1, 'after verified save editor and flow layers close, path map remains');
-        const confirmWire = env.wires.filter(w => w.verb === 'confirm' && w.action === 'rule')[0];
+        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 1, 'auto confirm sent exactly once after preview ready');
+        assert.equal(env.u.modalDepth(), 2, 'no modal added while confirm in flight');
+        const pvWire = env.wires.find(w => w.verb === 'preview');
+        const confirmWire = env.wires.find(w => w.verb === 'confirm' && w.action === 'rule');
         assert.ok(confirmWire, 'rule confirm wire recorded');
+        assert.equal(pvWire.requestId, confirmWire.requestId, 'preview and confirm share requestId');
         assert.equal(confirmWire.params.id, 'net');
         assert.equal(confirmWire.params.op, 'edit');
-        assert.ok(confirmWire.params.ipv4 && String(confirmWire.params.ipv4.target) !== '', 'confirm carries IPv4 target');
+        assert.ok(confirmWire.params.ipv4 && String(confirmWire.params.ipv4.target.id) === chosen, 'confirm carries chosen IPv4 target');
+
+        env.resolveConfirm();
+        for (let i = 0; i < 12; i++) await tick();
+        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 1, 'never re-confirmed after verified completion');
+        assert.equal(env.u.modalDepth(), 1, 'verified save auto-closes rule editor back to path map');
+        assert.equal(maskList(doc).length, 1);
+        assert.ok(topMask(doc).textContent.includes('网络路径图'), 'path map modal remains on top');
+        const netBranch = Array.from(topMask(doc).querySelectorAll('.uxp-map-branch')).find(n => n.getAttribute('data-rid') === 'net');
+        assert.ok(netBranch && netBranch.textContent.includes(expectedName), 'onSaved renderMap refreshed path map exit: ' + (netBranch && netBranch.textContent));
+        assert.equal(env.u.progress.state(), 'success', 'progress card ends in success state');
+        assert.ok(card.textContent.includes('已生效') || card.textContent.includes('已保存'), 'progress card title shows saved/applied');
     }
 
-    // Preview failure keeps editor layer intact underneath error card and preserves draft.
+    // b) Preview failure from stacked editor: no confirm, 操作未执行 pushed above editor, draft kept, progress closed.
     {
         const env = makeStackEnv(), doc = env.doc;
-        env.u.state.openRuleEditor('net');
+        env.u.state.openPathMap();
+        doc.querySelector('[data-ux-field="map_edit_net"]').click();
+        assert.equal(env.u.modalDepth(), 2, 'editor stacked above path map before failing save');
         const chosen = pickOtherTarget(doc.getElementById('ux-shunt_rule_target'));
         env.envState.previewError = 'INVALID_REQUEST';
         clickIn(topMask(doc), '保存并生效');
-        await tick();
-        assert.equal(maskList(doc).length, 2, 'error card shown above still-open editor');
-        assert.ok(topMask(doc).textContent.includes('操作未执行'), 'preview failure shows 操作未执行');
-        clickIn(topMask(doc), '取消');
-        assert.equal(maskList(doc).length, 1, 'dismissing error returns to editor');
-        assert.equal(doc.getElementById('ux-shunt_rule_target').value, chosen, 'editor draft intact after preview failure');
+        for (let i = 0; i < 4; i++) await tick();
         assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 0, 'failed preview never confirms');
+        assert.equal(env.u.modalDepth(), 3, 'error modal increases modal depth by 1 above editor');
+        assert.equal(maskList(doc).length, 3, 'path map, editor and error masks all present');
+        assert.ok(topMask(doc).querySelector('.ux-dialog') && topMask(doc).textContent.includes('操作未执行'), 'preview failure shows 操作未执行 dialog');
+        assert.equal(env.u.progress.active(), false, 'progress spinner stopped after preview failure');
+        assert.equal(env.u.progress.visible(), false, 'progress card closed after preview failure');
+        clickIn(topMask(doc), '取消');
+        assert.equal(env.u.modalDepth(), 2, 'dismissing error returns to stacked rule editor');
+        assert.ok(topMask(doc).textContent.includes('编辑规则'), 'top modal is the rule editor again');
+        assert.equal(doc.getElementById('ux-shunt_rule_target').value, chosen, 'editor draft intact after preview failure');
+        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 0, 'dismissing preview error still sends no confirm');
+    }
+
+    // c) Explicit confirm:true still previews first, waits for user click, then applies with non-blocking progress.
+    {
+        const env = makeStackEnv({savedState: 'saved'}), doc = env.doc;
+        env.u.state.nativeAction({action: 'order', confirm: true, title: '调整节点顺序', label: '确认调整',
+            params: {before: '2,3', after: '3,2'}});
+        assert.equal(env.u.modalDepth(), 1, 'explicit confirm:true opens modal immediately');
+        env.resolvePreview();
+        await tick();
+        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 0, 'explicit confirm waits for user click even after preview ready');
+        const btn = Array.from(topMask(doc).querySelectorAll('button')).find(b => b.textContent === '确认调整');
+        assert.ok(btn && !btn.disabled, 'explicit confirm button rendered with spec.label');
+        btn.click();
+        assert.equal(env.wires.filter(w => w.verb === 'confirm').length, 1, 'user click sends confirm once');
+        assert.ok(doc.querySelector('[data-ux-task-float]') && !inModal(doc.querySelector('[data-ux-task-float]')), 'non-blocking progress card shown during explicit apply');
+        env.resolveConfirm();
+        for (let i = 0; i < 12; i++) await tick();
+        assert.equal(env.u.modalDepth(), 0, 'explicit confirm modal closed after apply');
+        assert.equal(env.u.progress.state(), 'success', 'explicit apply ends in progress success');
+        assert.ok(doc.querySelector('[data-ux-task-float]').textContent.includes('已保存'), 'saved state title is 已保存');
     }
 })().then(() => {
     console.log('fss4_ux_paths: all tests passed');

@@ -418,16 +418,45 @@ test('PR3 fss4-ux unknown keeps query-original and manual reconcile without re-c
 test('DNS page draft offers only progress and query while a receipt is pending', async () => {
     const m = mountUx('unknown');
     await sleep(20);
+    let releaseHeldQuery = null, heldQuery = false;
+    const origCreate = m.win.Fss4Drafts.createDraftSession;
+    m.win.Fss4Drafts.createDraftSession = opts => origCreate(Object.assign({}, opts, {
+        send(raw) {
+            if (!heldQuery && JSON.parse(raw).method === 'change.query') {
+                heldQuery = true;
+                return new Promise(resolve => {
+                    releaseHeldQuery = () => { releaseHeldQuery = null; resolve(opts.send(raw)); };
+                });
+            }
+            return opts.send(raw);
+        },
+    }));
     selectDnsPlan(m.doc,'2');
     clickPageSaveBtn(m.doc);
-    for (let i=0;i<100 && !findBtn(m.doc,'确认并生效');i++) await sleep(5);
-    findBtn(m.doc,'确认并生效').click();
-    findBtn(topDialog(m.doc),'收起窗口').click();
-    assert.ok(findBtn(footerOf(m.doc),'查看进度'));
-    assert.equal(!!m.doc.querySelector('[data-ux-savebar] .ux-savebar'),false);
+    for (let i=0;i<100 && !releaseHeldQuery;i++) await sleep(5);
+    assert.ok(releaseHeldQuery, 'confirm completed and first query is in flight');
+    const card = m.doc.querySelector('[data-ux-task-float]');
+    assert.ok(card, 'page save enters floating progress card directly');
+    assert.equal(card.parentNode, m.doc.body);
+    assert.equal(card.getAttribute('data-task-state'), 'running');
+    assert.equal(m.doc.querySelectorAll('.ux4-mask').length, 0, 'progress card is non-blocking (zero modal masks)');
+    assert.equal(findBtn(m.doc, '确认并生效'), null, 'page save auto chain opens no preview confirmation card');
+    assert.equal(!!m.doc.querySelector('[data-ux-savebar] .ux-savebar'), false, 'DNS savebar hidden while task active');
+    assert.equal(m.doc.querySelector('.ux-footer').hidden, true, 'global footer hidden while floating progress card active');
+    releaseHeldQuery();
     for (let i=0;i<200 && !findBtn(m.doc,'查询上次结果');i++) await sleep(5);
-    assert.ok(findBtn(footerOf(m.doc),'查询上次结果'));
-    assert.equal(!!m.doc.querySelector('[data-ux-savebar] .ux-savebar'),false);
+    assert.ok(findBtn(topDialog(m.doc), '查询上次结果'), 'unknown result offers query original');
+    assert.ok(findBtn(topDialog(m.doc), '核对恢复'), 'unknown result offers manual reconcile');
+    assert.equal(m.u.progress.visible(), false, 'unknown closes floating progress card');
+    assert.equal(m.u.state.receipts()[0].pending, true, 'unknown keeps task pending');
+    assert.equal(m.sim.confirms, 1);
+    assert.equal(!!m.doc.querySelector('[data-ux-savebar] .ux-savebar'), false);
+    findBtn(topDialog(m.doc), '关闭').click();
+    await sleep(20);
+    assert.ok(findBtn(footerOf(m.doc), '查询上次结果'));
+    assert.ok(findBtn(footerOf(m.doc), '核对恢复'));
+    assert.doesNotMatch(footerOf(m.doc).textContent, /保存并生效|放弃更改/);
+    assert.equal(!!m.doc.querySelector('[data-ux-savebar] .ux-savebar'), false);
     const box = m.doc.getElementById('ux-ss_basic_node_ipv4_only');
     box.checked = true;
     box._listeners.find(l=>l.type==='change').fn({target:box});
@@ -475,8 +504,8 @@ test('PR5 fss4-ux explicit save-only then apply-saved pure apply writes no value
     const applyBtn = Array.from(f.querySelectorAll('button')).find(b => b.textContent === '应用已保存版本');
     assert.ok(applyBtn, 'footer exposes 应用已保存版本');
     applyBtn.click();
-    for (let i = 0; i < 100 && !findBtn(m.doc, '确认并生效'); i++) await sleep(5);
-    findBtn(m.doc, '确认并生效').click();
+    assert.equal(findBtn(m.doc, '确认并生效'), null, 'footer 应用已保存版本 runs pure apply directly without preview card');
+    assert.equal(m.u.modalDepth(), 0, 'auto apply-saved uses non-blocking progress card instead of modal');
     for (let i = 0; i < 200 && m.sim.loadedRev !== 13; i++) await sleep(5);
     await sleep(30);
     assert.equal(m.sim.loadedRev, 13);
@@ -506,8 +535,9 @@ test('applying the saved DNS version keeps a different local plan selection', as
     await sleep(20);
     m.u.close();
     selectDnsPlan(m.doc, '1');
-    clickPageSaveBtn(m.doc);
+    m.u.dnsReview({op:'apply', targetValue:'1', auto:false});
     for (let i=0;i<100 && !findBtn(topDialog(m.doc),'应用已保存版本');i++) await sleep(5);
+    assert.ok(topDialog(m.doc) && findBtn(topDialog(m.doc), '应用已保存版本'), 'non-auto preview card offers pure apply-saved');
     findBtn(topDialog(m.doc),'应用已保存版本').click();
     for (let i=0;i<100 && !findBtn(m.doc,'确认并生效');i++) await sleep(5);
     findBtn(m.doc,'确认并生效').click();
@@ -687,9 +717,11 @@ test('PR311 review: protected receipt preserves pending+storage, shows protected
     }));
     selectDnsPlan(m.doc, '2');
     clickPageSaveBtn(m.doc);
-    for (let i = 0; i < 100 && !findBtn(m.doc, '确认并生效'); i++) await sleep(5);
-    findBtn(m.doc, '确认并生效').click();
-    for (let i = 0; i < 100 && !findBtn(m.doc, '核对恢复'); i++) await sleep(5);
+    assert.ok(m.doc.querySelector('[data-ux-task-float]'), 'page save starts non-blocking progress card');
+    assert.equal(m.doc.querySelectorAll('.ux4-mask').length, 0, 'protected flow progress never blocks via mask');
+    assert.equal(findBtn(m.doc, '确认并生效'), null, 'auto page save never renders preview confirm button');
+    for (let i = 0; i < 200 && !findBtn(m.doc, '核对恢复'); i++) await sleep(5);
+    assert.equal(m.u.progress.visible(), false, 'protected receipt closes progress card into result dialog');
 
     const origId = m.sim.lastRequestId;
     assert.ok(origId, 'captured protected requestId');
@@ -772,9 +804,10 @@ test('PR311 review: CONFLICT repreview resyncs and reopens preview instead of re
     assert.equal(mainPrimaryBtns.length, 0, '#dns header button must not duplicate primary emphasis with footer');
 
     clickPageSaveBtn(m.doc);
-    for (let i = 0; i < 100 && !findBtn(m.doc, '确认并生效'); i++) await sleep(5);
-    findBtn(m.doc, '确认并生效').click();
-    for (let i = 0; i < 100 && !findBtn(m.doc, '重新预览'); i++) await sleep(5);
+    assert.ok(m.doc.querySelector('[data-ux-task-float]'), 'page save auto chain starts progress card');
+    assert.equal(findBtn(m.doc, '确认并生效'), null, 'auto page save skips preview confirmation card');
+    for (let i = 0; i < 200 && !findBtn(m.doc, '重新预览'); i++) await sleep(5);
+    assert.equal(m.u.progress.visible(), false, 'CONFLICT closes progress card and shows conflict dialog');
     assert.equal(m.u.evidence().canWriteDns, false, 'stale baseline remains blocked immediately after CONFLICT');
 
     const previewsBefore = m.sim.seq;
@@ -812,10 +845,11 @@ test('PR311 review: cross-task mutual exclusion with fss4-ux-tasks and rolled_ba
         },
     }));
     selectDnsPlan(rb.doc, '2');
-    clickPageSaveBtn(rb.doc);
+    rb.u.dnsReview({op:'apply', targetValue:'2', auto:false});
     for (let i = 0; i < 100 && !findBtn(rb.doc, '确认并生效'); i++) await sleep(5);
+    assert.ok(findBtn(rb.doc, '确认并生效'), 'non-auto review opens preview confirmation card');
     findBtn(rb.doc, '确认并生效').click();
-    for (let i = 0; i < 100 && !findBtn(rb.doc, '查看差异'); i++) await sleep(5);
+    for (let i = 0; i < 200 && !findBtn(rb.doc, '查看差异'); i++) await sleep(5);
     findBtn(rb.doc, '查看差异').click();
     const dlg = rb.doc.querySelector('.ux-dialog');
     assert.ok(dlg && dlg.textContent.includes('待应用修改') && dlg.textContent.includes('DNS 主方案'),

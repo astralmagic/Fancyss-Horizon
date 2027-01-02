@@ -49,11 +49,11 @@ const cases=[];
 for (const [route,plan,key] of [['china','1','ss_basic_chng'],['smart','2','ss_basic_smrt']]) {
     const t=fixture(route,{ss_basic_enable:'1',ss_basic_dns_plan:plan});
     t.set(key,'2');
-    t.click('保存并加载');
+    t.click('保存并生效');
     assert.equal(t.spec().params.apply,true);
     assert.equal(t.spec().params.route,route);
     assert.equal(t.spec().params.fields[key],'2');
-    assert.equal(t.spec().label,'保存并重启插件');
+    assert.equal(t.spec().label,'保存并生效');
     assert.match(t.spec().details.textContent,/短暂中断/);
     assert.equal(t.win.db_ss[key],defaults[key]);
     t.save();
@@ -61,11 +61,11 @@ for (const [route,plan,key] of [['china','1','ss_basic_chng'],['smart','2','ss_b
     for (const extra of [{ss_basic_enable:'0'},{ss_basic_dns_plan:plan==='1'?'2':'1'},
         {ss_basic_shunt_unified:'1',ss_basic_shunt_default_node:'DIRECT'}]) {
         const inactive=fixture(route,{ss_basic_enable:'1',ss_basic_dns_plan:plan,...extra});
-        assert.doesNotMatch(inactive.html(),/保存并加载/);
+        assert.doesNotMatch(inactive.html(),/保存并生效/);
         assert.match(inactive.html(),/保存 DNS 设置/);
     }
 }
-assert.doesNotMatch(fixture('dns',{ss_basic_enable:'1'}).html(),/保存并加载/);
+assert.doesNotMatch(fixture('dns',{ss_basic_enable:'1'}).html(),/保存并生效/);
 {
     const t=fixture('dns');
     assert.equal(t.field('ss_basic_dns_plan'),null);

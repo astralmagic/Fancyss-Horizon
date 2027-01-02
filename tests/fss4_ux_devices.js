@@ -139,7 +139,7 @@ for (const schema of [1, 2]) {
         t.click('添加');
         assert.equal(t.tasks.length, 1);
         assert.equal(t.tasks[0].action, 'device');
-        assert.equal(t.tasks[0].confirm, true);
+        assert.equal(t.tasks[0].confirm, false);
         assert.equal(t.tasks[0].params.op, 'add');
         assert.equal(t.tasks[0].params.index, 2);
         assert.deepEqual(Object.keys(t.tasks[0].params).sort(), ['index', 'op', 'row']);
@@ -148,7 +148,7 @@ for (const schema of [1, 2]) {
         assert.equal(row.port, '443');
         assert.equal(row.udp, '1');
         assert.equal(row.quic, '0');
-        assert.match(t.tasks[0].details.textContent, /保存后重启网络服务，网络会短暂中断/);
+        assert.doesNotMatch(t.tasks[0].details.textContent, /重启网络服务|短暂中断/);
     }
 
     // ip_mac rejects CIDR, accepts single IPv4; MAC validation.
@@ -238,7 +238,7 @@ for (const schema of [1, 2]) {
         assert.equal(addSpec.params.index, 11, 'next index must be max existing index + 1');
     }
 
-    // Stopped service -> confirm:false on device and default saves, no impact warning.
+    // Device saves are silent (confirm:false) with no restart warning regardless of service state.
     {
         const t = open('devices', {...tv, ss_basic_enable:'0'}, schema);
         t.finish();

@@ -800,8 +800,8 @@ fss4_workspace() (
 		fi
 		"$jq" -cn --arg hash "$fingerprint" --argjson at "$now" --arg id "$rid" '{hash:$hash,at:$at,requestId:$id}' > "$w/plan" &&
 			fss4_br_atomic_copy_json "$plan" "$w/plan" || ux_fault DURABILITY_UNAVAILABLE
-		"$jq" -cn --arg id "$rid" --arg action "$action" --slurpfile summary "$w/sync-summary" \
-			'{v:1,method:"workspace.preview",kind:"response",data:({requestId:$id,action:$action,state:"ready",writes:0}+
+		"$jq" -cn --arg id "$rid" --arg action "$action" --arg reload "$reload" --slurpfile summary "$w/sync-summary" \
+			'{v:1,method:"workspace.preview",kind:"response",data:({requestId:$id,action:$action,state:"ready",writes:0,reload:$reload}+
 				(if $summary[0]==null then {} else {summary:$summary[0]} end))}'
 		exit 0
 	fi

@@ -11,7 +11,56 @@ function installUxFlowSimulatorOnPage(cfg) {
     window.__pr1 = {cards: [], wires: [], userQueryClicks: 0, probeCount: 0, manualQueryFnCalls: 0};
     const tracker = {lastEl: null};
     window.__pr1Tracker = tracker;
-    window.__pr1ResetLog = () => { window.__pr1.cards = []; window.__pr1.wires = []; window.__pr1.userQueryClicks = 0; tracker.lastEl = null; };
+    const track = {};
+    const resetTrack = () => {
+        track.progressSeen = false; track.progressStates = []; track.progressOnBody = false;
+        track.maxMasksDuringProgress = 0; track.confirmCardSeen = false; track.anyDialogSeen = false;
+        track.nonModalOk = true;
+    };
+    resetTrack();
+    window.__pr1Track = track;
+    window.__pr1ResetLog = () => { window.__pr1.cards = []; window.__pr1.wires = []; window.__pr1.userQueryClicks = 0; tracker.lastEl = null; resetTrack(); };
+
+    let realFss4UX = null;
+    const wrapFss4UX = (v) => {
+        if (v && !v.__pr1RegWrapped && typeof v.register === 'function') {
+            const origReg = v.register;
+            v.register = function(fn) {
+                return origReg.call(this, function(u) {
+                    window.__pr1Ux = u;
+                    return fn.apply(this, arguments);
+                });
+            };
+            try { Object.defineProperty(v, '__pr1RegWrapped', {value: true, enumerable: false}); } catch (_) { v.__pr1RegWrapped = true; }
+        }
+        return v;
+    };
+    Object.defineProperty(window, 'Fss4UX', {
+        configurable: true, get: () => realFss4UX, set: (v) => { realFss4UX = wrapFss4UX(v); },
+    });
+
+    function sampleTrack() {
+        const pf = document.querySelector('[data-ux-task-float]');
+        const masks = document.querySelectorAll('.ux4-mask').length;
+        const dlg = document.querySelector('section.ux-dialog');
+        if (pf) {
+            track.progressSeen = true;
+            const st = pf.getAttribute('data-task-state') || '';
+            if (st && track.progressStates.indexOf(st) < 0) track.progressStates.push(st);
+            if (pf.parentNode === document.body) track.progressOnBody = true;
+            if (masks > track.maxMasksDuringProgress) track.maxMasksDuringProgress = masks;
+            if (masks > 0 || document.body.classList.contains('ux4-open') || pf.querySelector('.ux-dialog, .ux4-mask')) track.nonModalOk = false;
+        }
+        if (dlg) {
+            track.anyDialogSeen = true;
+            if (Array.from(dlg.querySelectorAll('button')).some(b => /^确认并生效$|^确认仅保存$/.test((b.textContent || '').trim()))) track.confirmCardSeen = true;
+        }
+    }
+    document.addEventListener('readystatechange', () => {
+        if (window.__pr1TrackObs || !document.body) return;
+        window.__pr1TrackObs = new MutationObserver(sampleTrack);
+        window.__pr1TrackObs.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-task-state', 'class', 'open', 'hidden']});
+    });
 
     const GOOD_CAPS = {authenticated: true, sameOrigin: true, opaqueHandle: true, queryableResponse: true, prewriteIsolated: true};
     const sim = {
@@ -340,32 +389,66 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
         return clickButton(page, '[data-ux-savebar] .ux-savebar', textReSource || '^(保存并生效|保存)$');
     }
 
-    async function openDialogMenus(page) {
-        await page.evaluate(() => {
-            document.querySelectorAll('.ux-dialog details.ux-save-only-menu, .ux-dialog .ux-actions details').forEach(d => { d.open = true; });
+    async function progressSnapshot(page) {
+        return page.evaluate(() => {
+            const pf = document.querySelector('[data-ux-task-float]');
+            if (!pf) return null;
+            const bar = pf.querySelector('.ux-tf-bar');
+            const track = pf.querySelector('[role="progressbar"]');
+            const details = pf.querySelector('.ux-tf-details');
+            return {
+                state: pf.getAttribute('data-task-state'),
+                title: (pf.querySelector('.ux-tf-title') || {}).textContent || '',
+                status: (pf.querySelector('.ux-tf-status') || {}).textContent || '',
+                width: bar ? bar.style.width : '',
+                ariaNow: track ? track.getAttribute('aria-valuenow') : null,
+                hasProgressbar: !!track,
+                steps: Array.from(pf.querySelectorAll('.ux-tf-step')).map(s => s.getAttribute('data-step-state')),
+                parentIsBody: pf.parentNode === document.body,
+                role: pf.getAttribute('role'),
+                detailsHidden: details ? details.hidden : null,
+            };
         });
     }
 
     let normalRun = null;
     async function runNormalApplyFlowInBrowser(page) {
-        await selectDnsPlan(page, '2');
-        await page.evaluate(() => window.__pr1ResetLog());
-        const opened = await clickSaveBarPrimary(page, '^保存并生效$');
-        assert.equal(opened, true, 'clicked save bar primary 保存并生效 button');
-        assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认并生效$', 10000), true, 'confirm card 确认并生效 appeared');
-        assert.equal(await clickButton(page, '.ux-dialog', '^确认并生效$'), true, 'clicked modal 确认并生效 once');
+        await selectAndClickSave(page);
+        await page.waitForFunction(() => !!document.querySelector('[data-ux-task-float]'), {timeout: 4000, polling: 25});
+        const during = await page.evaluate(() => {
+            const pf = document.querySelector('[data-ux-task-float]');
+            return {
+                state: pf.getAttribute('data-task-state'),
+                masks: document.querySelectorAll('.ux4-mask').length,
+                dialogs: document.querySelectorAll('.ux-dialog').length,
+                bodyLocked: document.body.classList.contains('ux4-open'),
+            };
+        });
+        const minOk = await page.evaluate(() => {
+            const b = document.querySelector('[data-ux-task-float] .ux-tf-min');
+            if (!b) return false;
+            b.click();
+            const pf1 = document.querySelector('[data-ux-task-float]');
+            const mini = pf1 && pf1.classList.contains('is-mini');
+            b.click();
+            const pf2 = document.querySelector('[data-ux-task-float]');
+            return !!(mini && pf2 && !pf2.classList.contains('is-mini'));
+        });
         let autoCompleted = true;
         try {
             await page.waitForFunction(() => window.__pr1Sim.applyCommits === 1 && window.__pr1Sim.loadedRev === 13,
                 {timeout: 8000, polling: 100});
-            await page.waitForFunction(() => document.querySelector('.ux-dialog [data-user-state="success"]'),
-                {timeout: 5000, polling: 60});
+            await page.waitForFunction(() => {
+                const el = document.querySelector('.ux-task-float');
+                return el && el.getAttribute('data-task-state') === 'success';
+            }, {timeout: 5000, polling: 60});
         } catch (_) { autoCompleted = false; }
         await new Promise(r => setTimeout(r, 200));
         const st = await page.evaluate(() => {
             const footer = document.querySelector('.ux-footer');
             return {
                 cards: window.__pr1.cards,
+                track: JSON.parse(JSON.stringify(window.__pr1Track)),
                 wires: window.__pr1.wires.map(w => ({method: w.method, raw: w.raw})),
                 userQueryClicks: window.__pr1.userQueryClicks,
                 sim: {savedRev: window.__pr1Sim.savedRev, loadedRev: window.__pr1Sim.loadedRev, reloads: window.__pr1Sim.reloads,
@@ -373,14 +456,18 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                 footer: footer ? (footer.textContent || '') : '',
                 footerHidden: !footer || footer.hidden === true,
                 savebarPresent: !!document.querySelector('[data-ux-savebar] .ux-savebar'),
-                dialogUserState: (document.querySelector('.ux-dialog [data-user-state]') || {}).getAttribute
-                    ? document.querySelector('.ux-dialog [data-user-state]').getAttribute('data-user-state') : null,
-                manualQueryButtons: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button'))
+                dialogCount: document.querySelectorAll('.ux-dialog').length,
+                maskCount: document.querySelectorAll('.ux4-mask').length,
+                globalDraftItems: window.__pr1Ux ? window.__pr1Ux.items().length : -1,
+                manualQueryButtons: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button, .ux-task-float button'))
                     .filter(b => !b.disabled && b.getClientRects().length > 0 && /查单|查询上次结果/.test(b.textContent)).map(b => b.textContent.trim()),
             };
         });
+        st.during = during;
+        st.minOk = minOk;
+        st.progress = await progressSnapshot(page);
         const confirmCards = st.cards.filter(c => c.buttons.some(b =>
-            !b.disabled && /确认.*(保存|应用|加载|生效)|保存并生效|保存并加载主方案/.test(b.text) && !/仅保存/.test(b.text)));
+            !b.disabled && /确认.*(保存|应用|加载|生效)|保存并生效|保存并加载主方案/.test(b.text)));
         return {state: st, autoCompleted, confirmCards};
     }
 
@@ -398,11 +485,19 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
         return false;
     }
 
-    async function openPreviewConfirmCard(page) {
+    async function selectAndClickSave(page) {
         await selectDnsPlan(page, '2');
         await page.evaluate(() => window.__pr1ResetLog());
-        assert.equal(await clickSaveBarPrimary(page, '^保存并生效$'), true, 'clicked save bar primary apply button');
-        assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认并生效$', 10000), true, 'single confirmation card confirm button appeared');
+        assert.equal(await clickSaveBarPrimary(page, '^保存并生效$'), true, 'clicked save bar primary 保存并生效 button');
+    }
+
+    async function openExplicitSaveOnlyCard(page) {
+        await selectDnsPlan(page, '2');
+        await page.evaluate(() => window.__pr1ResetLog());
+        assert.ok(await page.evaluate(() => !!window.__pr1Ux && typeof window.__pr1Ux.dnsReview === 'function'),
+            'workspace u.dnsReview available');
+        await page.evaluate(() => window.__pr1Ux.dnsReview({op: 'save', targetValue: '2', auto: false}));
+        assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认仅保存$', 10000), true, 'save-only confirm card 确认仅保存 button appeared');
     }
 
     const cases = [
@@ -491,6 +586,8 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                     const confirmWires = normalRun.state.wires.filter(w => w.method === 'change.confirm');
                     assert.equal(confirmWires.length, 1, 'one user intent sent change.confirm exactly once (no auto re-confirm)');
                     assert.equal(normalRun.state.userQueryClicks, 0, 'driver clicked 0 manual query buttons');
+                    assert.equal(normalRun.state.track.confirmCardSeen, false, 'direct page save never opened a preview confirmation card');
+                    assert.equal(normalRun.state.track.anyDialogSeen, false, 'direct page save never opened any modal dialog');
                 } finally { await page.close(); }
             },
         },
@@ -500,6 +597,15 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                 assert.ok(normalRun, 'normal flow snapshot available');
                 assert.ok(normalRun.confirmCards.length <= 1,
                     `normal flow confirmation cards must be <= 1, got ${normalRun.confirmCards.length}: ${normalRun.confirmCards.map(c => c.title).join(',')}`);
+                assert.equal(normalRun.confirmCards.length, 0, 'default page save opens 0 preview confirmation cards');
+                assert.equal(normalRun.state.during.masks, 0, 'progress card running with zero .ux4-mask overlays');
+                assert.equal(normalRun.state.during.dialogs, 0, 'progress card running with zero .ux-dialog modals');
+                assert.equal(normalRun.state.during.bodyLocked, false, 'progress card does not set body modal lock ux4-open');
+                assert.equal(normalRun.state.track.progressSeen, true, 'non-blocking progress card was observed');
+                assert.equal(normalRun.state.track.progressOnBody, true, 'progress card mounted directly under document.body');
+                assert.equal(normalRun.state.track.maxMasksDuringProgress, 0, 'zero .ux4-mask ever coexisted with progress card');
+                assert.equal(normalRun.state.track.nonModalOk, true, 'progress card stayed non-modal throughout execution');
+                assert.equal(normalRun.state.minOk, true, 'minimize/restore real DOM clicks work on progress card while applying');
             },
         },
         {
@@ -510,6 +616,9 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                 assert.equal(normalRun.state.manualQueryButtons.length, 0,
                     'normal terminal must render 0 manual query buttons, got: ' + JSON.stringify(normalRun.state.manualQueryButtons) + ' footer=' + normalRun.state.footer);
                 assert.equal(normalRun.state.footerHidden, true, 'verified clean terminal keeps global footer hidden');
+                assert.equal(normalRun.state.dialogCount, 0, 'auto apply terminal renders no result modal');
+                assert.equal(normalRun.state.maskCount, 0, 'auto apply terminal leaves zero modal masks');
+                assert.equal(normalRun.state.globalDraftItems, 0, 'auto apply terminal leaves global session items empty');
             },
         },
         {
@@ -518,28 +627,63 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                 assert.ok(normalRun, 'normal flow snapshot available');
                 const queryWires = normalRun.state.wires.filter(w => w.method === 'change.query');
                 assert.equal(normalRun.autoCompleted, true,
-                    `task must auto-poll original id to loaded terminal without manual click; footer=${normalRun.state.footer}; dialogState=${normalRun.state.dialogUserState}; queries=${queryWires.length}`);
+                    `task must auto-poll original id to loaded terminal without manual click; footer=${normalRun.state.footer}; progressState=${normalRun.state.progress && normalRun.state.progress.state}; queries=${queryWires.length}`);
                 assert.equal(normalRun.state.sim.loadedRev, 13);
+                assert.equal(normalRun.state.sim.savedRev, 13);
                 assert.equal(normalRun.state.savebarPresent, false, 'verified apply clears dirty draft and page savebar');
                 assert.ok(queryWires.length >= 1, 'orchestration automatically issued change.query');
+                assert.ok(normalRun.state.progress, 'progress card still present on success (before 8s auto-hide)');
+                assert.equal(normalRun.state.progress.state, 'success', 'progress card terminal data-task-state=success');
+                assert.equal(normalRun.state.progress.width, '100%', 'progress bar fills to 100% on success');
+                assert.equal(normalRun.state.progress.ariaNow, '100', 'progressbar aria-valuenow=100 on success');
+                assert.ok(normalRun.state.progress.steps.length === 3 && normalRun.state.progress.steps.every(s => s === 'done'),
+                    'all 3 progress stage chips reach done on success: ' + JSON.stringify(normalRun.state.progress.steps));
+                assert.ok(normalRun.state.progress.parentIsBody && normalRun.state.progress.role !== 'dialog',
+                    'progress card is a body-level non-dialog element');
             },
         },
         {
             id: 'pr1-browser-confirm-card-technical-fields-in-details',
-            fn: () => {
-                assert.ok(normalRun && normalRun.confirmCards.length > 0, 'at least one confirmation card recorded');
-                for (const c of normalRun.confirmCards) {
-                    for (const tok of fixture.technical.mainForbiddenTokens) {
-                        assert.ok(!c.mainText.includes(tok), `confirmation card main text leaks '${tok}': ${c.mainText.slice(0, 200)}`);
+            fn: async () => {
+                const page = await openWorkspacePage({name: 'explicit_confirm_tech_fields', loadedRevision: 12, mode: 'immediate'});
+                try {
+                    await selectDnsPlan(page, '2');
+                    await page.evaluate(() => window.__pr1ResetLog());
+                    await page.evaluate(() => window.__pr1Ux.dnsReview({op: 'apply', targetValue: '2', auto: false}));
+                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认并生效$', 10000), true,
+                        'explicit non-auto u.dnsReview still opens preview confirmation card');
+                    await new Promise(r => setTimeout(r, 120));
+                    const info = await page.evaluate(() => ({
+                        cards: window.__pr1.cards,
+                        lastPlanId: window.__pr1Sim.lastPlanId,
+                        confirmWires: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
+                        masks: document.querySelectorAll('.ux4-mask').length,
+                    }));
+                    const confirmCards = info.cards.filter(c => c.buttons.some(b => !b.disabled && b.text === '确认并生效'));
+                    assert.equal(confirmCards.length, 1, 'explicit review renders one confirmation card');
+                    assert.ok(info.masks >= 1, 'explicit review confirmation card is modal with mask');
+                    assert.equal(info.confirmWires, 0, 'opening confirmation card alone sends zero change.confirm');
+                    for (const c of confirmCards) {
+                        for (const tok of fixture.technical.mainForbiddenTokens) {
+                            assert.ok(!c.mainText.includes(tok), `confirmation card main text leaks '${tok}': ${c.mainText.slice(0, 200)}`);
+                        }
+                        assert.ok(!info.lastPlanId || !c.mainText.includes(info.lastPlanId), 'card mainText leaks raw planId');
+                        assert.equal(c.techDetailsOpen, false, 'technical details <details> must be collapsed by default');
                     }
-                    if (normalRun.state.sim.lastPlanId) {
-                        assert.ok(!c.mainText.includes(normalRun.state.sim.lastPlanId), 'card mainText leaks raw planId');
-                    }
-                    assert.equal(c.techDetailsOpen, false, 'technical details <details> must be collapsed by default');
-                }
-                assert.ok(normalRun.confirmCards.every(c => c.detailsText.length > 0) &&
-                    normalRun.confirmCards.some(c => !normalRun.state.sim.lastPlanId || c.detailsText.includes(normalRun.state.sim.lastPlanId)),
-                    'confirmation card must expose collapsible technical details containing planId');
+                    assert.ok(confirmCards.every(c => c.detailsText.length > 0) &&
+                        confirmCards.some(c => !info.lastPlanId || c.detailsText.includes(info.lastPlanId)),
+                        'confirmation card must expose collapsible technical details containing planId');
+                    await page.keyboard.press('Escape');
+                    await new Promise(r => setTimeout(r, 120));
+                    const after = await page.evaluate(() => ({
+                        dialogs: document.querySelectorAll('.ux-dialog').length,
+                        confirmWires: window.__pr1.wires.filter(w => w.method === 'change.confirm').length,
+                        applyCommits: window.__pr1Sim.applyCommits,
+                    }));
+                    assert.equal(after.dialogs, 0, 'Escape closes explicit confirmation card');
+                    assert.equal(after.confirmWires, 0, 'closing confirmation card without confirm sends 0 change.confirm');
+                    assert.equal(after.applyCommits, 0, 'closing confirmation card performs 0 business apply');
+                } finally { await page.close(); }
             },
         },
         {
@@ -547,17 +691,15 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
             fn: async () => {
                 const page = await openWorkspacePage({name: 'drop_reply', loadedRevision: 12, mode: 'drop_reply_once'});
                 try {
-                    await selectDnsPlan(page, '2');
-                    await page.evaluate(() => window.__pr1ResetLog());
-                    assert.equal(await clickSaveBarPrimary(page, '^保存并生效$'), true, 'clicked save bar primary apply');
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认并生效$', 10000), true, 'disconnect flow confirm card appeared');
-                    assert.equal(await clickButton(page, '.ux-dialog', '^确认并生效$'), true, 'confirmed apply once');
+                    await selectAndClickSave(page);
                     let autoQueried = true;
                     try {
                         await page.waitForFunction(() => window.__pr1.wires.filter(w => w.method === 'change.query').length >= 1,
                             {timeout: 4000, polling: 80});
-                        await page.waitForFunction(() => window.__pr1Sim.loadedRev === 13 &&
-                            document.querySelector('.ux-dialog [data-user-state="success"]'), {timeout: 5000, polling: 60});
+                        await page.waitForFunction(() => {
+                            const el = document.querySelector('.ux-task-float');
+                            return window.__pr1Sim.loadedRev === 13 && el && el.getAttribute('data-task-state') === 'success';
+                        }, {timeout: 5000, polling: 60});
                     } catch (_) { autoQueried = false; }
                     await new Promise(r => setTimeout(r, 300));
                     const st = await page.evaluate(() => {
@@ -568,10 +710,14 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                             lastRequestId: window.__pr1Sim.lastRequestId,
                             userQueryClicks: window.__pr1.userQueryClicks,
                             loadedRev: window.__pr1Sim.loadedRev,
-                            manualButtons: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button'))
+                            manualButtons: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button, .ux-task-float button'))
                                 .filter(b => !b.disabled && b.getClientRects().length > 0 && /查询上次结果|按原任务号查单/.test(b.textContent)).map(b => b.textContent.trim()),
                             footer: footer ? (footer.textContent || '') : '',
                             footerHidden: !footer || footer.hidden === true,
+                            confirmCardSeen: window.__pr1Track.confirmCardSeen,
+                            dialogCount: document.querySelectorAll('.ux-dialog').length,
+                            progressState: (document.querySelector('[data-ux-task-float]') || {}).getAttribute
+                                ? document.querySelector('[data-ux-task-float]').getAttribute('data-task-state') : null,
                         };
                     });
                     assert.equal(st.confirmCount, 1, 'disconnect must never auto re-confirm (change.confirm count 1), state=' + JSON.stringify(st));
@@ -581,6 +727,9 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                     assert.ok(st.queryIds.every(id => id === st.lastRequestId), 'all change.query use original requestId');
                     assert.equal(st.manualButtons.length, 0, 'after auto-query recovery no manual 查询上次结果 prompt remains: ' + st.footer);
                     assert.equal(st.footerHidden, true, 'recovered clean terminal hides global footer');
+                    assert.equal(st.confirmCardSeen, false, 'auto apply chain showed no preview confirmation card before dropped reply');
+                    assert.equal(st.progressState, 'success', 'auto apply chain finishes in non-blocking progress success card');
+                    assert.equal(st.dialogCount, 0, 'recovered auto apply terminal opens no modal dialog');
                 } finally { await page.close(); }
             },
         },
@@ -589,11 +738,7 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
             fn: async () => {
                 const page = await openWorkspacePage({name: 'save_only', loadedRevision: 12, mode: 'immediate'});
                 try {
-                    await openPreviewConfirmCard(page);
-                    await openDialogMenus(page);
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^仅保存（不应用到运行）$', 5000), true, 'save-only secondary action visible in confirm card');
-                    assert.equal(await clickButton(page, '.ux-dialog', '^仅保存（不应用到运行）$'), true, 'clicked 仅保存 entry in details');
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认仅保存$', 10000), true, 'save-only confirm card 确认仅保存 button');
+                    await openExplicitSaveOnlyCard(page);
                     assert.equal(await clickButton(page, '.ux-dialog', '^确认仅保存$'), true, 'confirmed explicit save-only');
                     await page.waitForFunction(() => window.__pr1Sim.savedRev === 13, {timeout: 10000, polling: 60});
                     await page.waitForFunction(() => document.querySelector('.ux-dialog [data-user-state="saved_only"]'), {timeout: 8000, polling: 60});
@@ -652,11 +797,7 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
             fn: async () => {
                 const page = await openWorkspacePage({name: 'save_only_then_pure_apply', loadedRevision: 12, mode: 'async'});
                 try {
-                    await openPreviewConfirmCard(page);
-                    await openDialogMenus(page);
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^仅保存（不应用到运行）$'), true, 'save-only secondary action in card');
-                    assert.equal(await clickButton(page, '.ux-dialog', '^仅保存（不应用到运行）$'), true);
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认仅保存$'), true, 'save-only confirm card');
+                    await openExplicitSaveOnlyCard(page);
                     assert.equal(await clickButton(page, '.ux-dialog', '^确认仅保存$'), true);
                     await page.waitForFunction(() => window.__pr1Sim.savedRev === 13, {timeout: 10000, polling: 60});
                     await page.waitForFunction(() => document.querySelector('.ux-dialog [data-user-state="saved_only"]'), {timeout: 8000, polling: 60});
@@ -671,11 +812,22 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
 
                     await page.evaluate(() => window.__pr1ResetLog());
                     assert.equal(await clickButton(page, '.ux-dialog', '^应用已保存版本$'), true, 'clicked result modal primary 应用已保存版本');
-                    assert.equal(await waitForButtonText(page, '.ux-dialog', '^确认并生效$', 10000), true, 'pure apply confirmation card');
-                    assert.equal(await clickButton(page, '.ux-dialog', '^确认并生效$'), true, 'confirmed pure apply');
-                    await page.waitForFunction(() => window.__pr1Sim.loadedRev === 13 && window.__pr1Sim.applyCommits === 1,
-                        {timeout: 10000, polling: 60});
-                    await page.waitForFunction(() => document.querySelector('.ux-dialog [data-user-state="success"]'), {timeout: 5000, polling: 60}).catch(() => {});
+                    await page.waitForFunction(() => !!document.querySelector('[data-ux-task-float]'), {timeout: 4000, polling: 25});
+                    const during = await page.evaluate(() => ({
+                        masks: document.querySelectorAll('.ux4-mask').length,
+                        bodyLocked: document.body.classList.contains('ux4-open'),
+                    }));
+                    assert.equal(during.masks, 0, 'apply-saved auto run shows non-blocking progress card without mask');
+                    assert.equal(during.bodyLocked, false, 'apply-saved auto run does not lock body scroll/modality');
+                    let autoCompleted = true;
+                    try {
+                        await page.waitForFunction(() => window.__pr1Sim.loadedRev === 13 && window.__pr1Sim.applyCommits === 1,
+                            {timeout: 10000, polling: 60});
+                        await page.waitForFunction(() => {
+                            const el = document.querySelector('.ux-task-float');
+                            return el && el.getAttribute('data-task-state') === 'success';
+                        }, {timeout: 5000, polling: 60});
+                    } catch (_) { autoCompleted = false; }
                     await new Promise(r => setTimeout(r, 200));
                     const st = await page.evaluate(() => {
                         const wires = window.__pr1.wires;
@@ -683,6 +835,7 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                         const confirmWires = wires.filter(w => w.method === 'change.confirm');
                         const queryIds = wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId);
                         const footer = document.querySelector('.ux-footer');
+                        const pf = document.querySelector('[data-ux-task-float]');
                         return {
                             savedRev: window.__pr1Sim.savedRev, loadedRev: window.__pr1Sim.loadedRev,
                             loadedPlan: window.__pr1Sim.loadedKv.ss_basic_dns_plan,
@@ -693,10 +846,19 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                             previews, queryIds,
                             footerText: footer ? (footer.textContent || '') : '',
                             footerHidden: !footer || footer.hidden === true,
-                            footerLoadSavedBtns: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button'))
+                            footerLoadSavedBtns: Array.from(document.querySelectorAll('.ux-footer button, .ux-dialog button, .ux-task-float button'))
                                 .filter(b => b.getClientRects().length > 0 && /应用已保存|加载已保存/.test(b.textContent)).length,
+                            confirmCardSeen: window.__pr1Track.confirmCardSeen,
+                            dialogCount: document.querySelectorAll('.ux-dialog').length,
+                            progressState: pf ? pf.getAttribute('data-task-state') : null,
+                            globalDraftItems: window.__pr1Ux ? window.__pr1Ux.items().length : -1,
                         };
                     });
+                    assert.equal(autoCompleted, true, 'apply-saved auto chain reaches loaded terminal and success progress card');
+                    assert.equal(st.confirmCardSeen, false, 'apply-saved auto chain never opens 确认并生效 confirmation card');
+                    assert.equal(st.dialogCount, 0, 'apply-saved auto chain opens no result modal');
+                    assert.equal(st.progressState, 'success', 'apply-saved progress card data-task-state=success');
+                    assert.equal(st.globalDraftItems, 0, 'apply-saved global session draft items cleared');
                     assert.equal(st.savedRev, 13, 'pure apply after save-only must not bump savedRevision again');
                     assert.equal(st.loadedRev, 13, 'pure apply advances loadedRevision to saved');
                     assert.equal(st.loadedPlan, '2');
@@ -719,28 +881,39 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
             fn: async () => {
                 const page = await openWorkspacePage({name: 'double_click_confirm', loadedRevision: 12, mode: 'async'});
                 try {
-                    await openPreviewConfirmCard(page);
+                    await selectDnsPlan(page, '2');
+                    await page.evaluate(() => window.__pr1ResetLog());
                     const dbl = await page.evaluate(() => {
-                        const b = Array.from(document.querySelectorAll('.ux-dialog button'))
-                            .find(x => !x.disabled && x.getClientRects().length > 0 && x.textContent.trim() === '确认并生效');
+                        const bar = document.querySelector('[data-ux-savebar] .ux-savebar');
+                        const b = bar && Array.from(bar.querySelectorAll('button.primary'))
+                            .find(x => !x.disabled && x.getClientRects().length > 0 && /^(保存并生效|保存)$/.test(x.textContent.trim()));
                         if (!b) return false;
                         b.click(); b.click();
                         return true;
                     });
-                    assert.equal(dbl, true, 'double-clicked confirm button synchronously');
+                    assert.equal(dbl, true, 'double-clicked page save primary button synchronously');
                     await page.waitForFunction(() => window.__pr1Sim.applyCommits === 1 && window.__pr1Sim.loadedRev === 13,
                         {timeout: 10000, polling: 60});
+                    await page.waitForFunction(() => {
+                        const el = document.querySelector('.ux-task-float');
+                        return el && el.getAttribute('data-task-state') === 'success';
+                    }, {timeout: 5000, polling: 60});
                     await new Promise(r => setTimeout(r, 500));
                     const st = await page.evaluate(() => {
                         const cf = window.__pr1.wires.filter(w => w.method === 'change.confirm');
                         return {
-                            confirmWires: cf.length, confirmSends: window.__pr1Sim.confirmSends,
+                            confirmWires: cf.length, previewWires: window.__pr1.wires.filter(w => w.method === 'change.preview').length, confirmSends: window.__pr1Sim.confirmSends,
                             confirmRids: cf.map(w => JSON.parse(w.raw).data.requestId),
                             queryIds: window.__pr1.wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId),
                             applyCommits: window.__pr1Sim.applyCommits, userQueryClicks: window.__pr1.userQueryClicks,
+                            confirmCardSeen: window.__pr1Track.confirmCardSeen,
+                            dialogCount: document.querySelectorAll('.ux-dialog').length,
                         };
                     });
+                    assert.equal(st.confirmCardSeen, false, 'double-click on save primary opened no confirm card');
+                    assert.equal(st.dialogCount, 0, 'double-click save finished without modal dialog');
                     assert.equal(st.confirmWires, 1, 'double-click sent change.confirm once');
+                    assert.equal(st.previewWires, 1, 'double-clicking page save issues exactly one preview as well');
                     assert.equal(st.confirmSends, 1);
                     assert.equal(st.applyCommits, 1, 'double-click executed apply once');
                     assert.equal(st.userQueryClicks, 0);
@@ -778,8 +951,10 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                             footerHidden: !footer || footer.hidden === true,
                             footerText: footer ? (footer.textContent || '') : '',
                             techDetailsOpen: dlg ? Array.from(dlg.querySelectorAll('details[data-fss4-technical-details]')).some(d => d.open) : true,
+                            progressVisible: !!document.querySelector('[data-ux-task-float]'),
                         };
                     });
+                    assert.equal(st.progressVisible, false, 'conflict preview closes non-blocking progress card before showing conflict modal');
                     assert.equal(st.confirmWires, 0, 'conflicted preview never reached change.confirm');
                     assert.equal(st.previewWires, 1, 'conflicted preview sent exactly 1 preview request');
                     assert.equal(st.applyCommits, 0, 'conflict performed 0 business applies');
@@ -829,15 +1004,16 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                     pollOpts: {pollIntervalMs: 25, maxPolls: 4, maxDurationMs: 4000},
                 });
                 try {
-                    await openPreviewConfirmCard(page);
-                    assert.equal(await clickButton(page, '.ux-dialog', '^确认并生效$'), true, 'clicked confirm once');
+                    await selectAndClickSave(page);
                     await page.waitForFunction(() => window.__pr1.wires.filter(w => w.method === 'change.query').length >= 4,
                         {timeout: 8000, polling: 25});
                     const q1 = await page.evaluate(() => window.__pr1.wires.filter(w => w.method === 'change.query').length);
+                    await page.waitForFunction(() => !!document.querySelector('.ux-dialog [data-user-state="unknown"]'),
+                        {timeout: 8000, polling: 50}).catch(() => {});
                     await new Promise(r => setTimeout(r, 600));
                     const st = await page.evaluate(() => {
                         const ids = window.__pr1.wires.filter(w => w.method === 'change.query').map(w => JSON.parse(w.raw).data.requestId);
-                        const visibleText = Array.from(document.querySelectorAll('.ux-dialog, .ux-footer')).map(n => n.textContent || '').join(' ');
+                        const visibleText = Array.from(document.querySelectorAll('.ux-dialog, .ux-footer, .ux-task-float')).map(n => n.textContent || '').join(' ');
                         const footer = document.querySelector('.ux-footer');
                         return {
                             queries: ids.length, queryIds: ids,
@@ -850,6 +1026,10 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                                 .filter(b => !b.disabled && b.getClientRects().length > 0 && b.textContent.trim() === '查询上次结果').length,
                             footerHidden: !footer || footer.hidden === true,
                             lastRequestId: window.__pr1Sim.lastRequestId,
+                            progressVisible: !!document.querySelector('[data-ux-task-float]'),
+                            progressState: (document.querySelector('[data-ux-task-float]') || {}).getAttribute
+                                ? document.querySelector('[data-ux-task-float]').getAttribute('data-task-state') : null,
+                            confirmCardSeen: window.__pr1Track.confirmCardSeen,
                         };
                     });
                     assert.equal(q1, 4, 'polled exactly maxPolls before stopping');
@@ -861,6 +1041,9 @@ async function runUxFlowBrowserComboChecks(browser, staged, port, evidenceDir, s
                     assert.ok(st.queryIds.every(id => id === st.lastRequestId), 'all polls use original requestId');
                     assert.equal(st.unknownStateInModal, true, 'budget exhaustion renders unknown lock state inside modal');
                     assert.equal(st.footerHidden, true, 'unknown lock modal keeps global footer hidden');
+                    assert.equal(st.confirmCardSeen, false, 'permanent-accepted auto chain skipped preview confirm card');
+                    assert.equal(st.progressVisible, false, 'unknown terminal closes progress card in favor of unknown lock modal');
+                    assert.equal(st.modalQueryBtns, 1, 'unknown lock modal offers explicit 查询上次结果 action');
                 } finally { await page.close(); }
             },
         },

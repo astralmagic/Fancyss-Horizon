@@ -168,13 +168,15 @@ async function scheduleSegment() {
     assert.match(t.pageText(), /重启后生效/);
     assertCleanCopy(t.pageText());
 
-    // Restart uses existing restart nativeAction with confirm:true.
+    // Restart uses restart nativeAction with confirm:false (silent background apply).
     let restartSpec;
     t.u.state.nativeAction = s => { restartSpec = s; };
     t.click('立即重启');
     assert.equal(restartSpec.action, 'restart');
-    assert.equal(restartSpec.confirm, true);
-    assert.match(restartSpec.details.textContent, /将重启插件，连接会短暂中断/);
+    assert.equal(restartSpec.confirm, false);
+    assert.equal(restartSpec.title, '重启插件');
+    assert.equal(restartSpec.label, '重启插件');
+    assert.ok(restartSpec.details && restartSpec.details.getAttribute('data-impact') === 'restart', 'restart impact line from u.impactLine');
 
     // Direct cron + perf edits save sequentially via schedule + performance.
     t.set('ss_reboot_check', '4');
@@ -238,9 +240,9 @@ async function serviceActiveAndRuleUpdate() {
     t.u.state.coreUpdate = async () => { throw new Error('must not call coreUpdate while running'); };
     t.u.render();
     t.click('更新或修复 Xray');
-    assert.match(t.text(), /更新核心前需要先停用服务。/);
+    assert.match(t.text(), /更新核心前需要先停用插件。/);
     assertCleanCopy(t.text());
-    t.click('停用服务');
+    t.click('停用插件');
     assert.equal(powerOpened, 1);
 
     // Manual rule update keeps preview/confirm/query receipts and clean copy.
@@ -354,9 +356,50 @@ async function crossPageDraftDoesNotLockMaintenance() {
 }
 function u_close(t) { t.u.closeAllModals(); }
 
+async function restartSilentApply() {
+    const t = setup('system?tab=schedule', {ss_basic_enable: '1', ss_reboot_check: '1'}, {PKG_TYPE: 'full', PKG_ARCH: 'hnd'});
+    t.win.Fss4Dualstack = require('../fancyss/res/fss4-dualstack');
+    t.win.crypto = require('node:crypto').webcrypto;
+    const tasksSource = fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-tasks.js'), 'utf8');
+    let plugin;
+    vm.runInNewContext(tasksSource, {window: {Fss4UX: {register(fn) { plugin = fn; }}}});
+    plugin(t.u);
+    t.u.readSnapshot = (w, ok) => ok(w.db_ss, w.db_fss);
+    t.win.$ = {ajax(opts) { opts.success({result: [Object.assign({}, t.win.db_ss)]}); }};
+    const wire = [];
+    const routingKeys = ('ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_shunt_ingress_mode ' +
+        'ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_shunt_default_dialer_node ' +
+        'ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets ' +
+        'ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node').split(' ');
+    t.win.Fss4Transport = {createRouterTransport() {
+        return {
+            close() {},
+            nativeAction(verb, data) {
+                wire.push({verb, data});
+                if (verb === 'preview') return Promise.resolve({state: 'ready', writes: 0, requestId: data.requestId, action: data.action});
+                if (verb === 'confirm') {
+                    const savedHash = t.win.Fss4Dualstack.sha256Hex(routingKeys.map(k => String(t.win.db_ss[k] == null ? '' : t.win.db_ss[k]) + '\n').join(''));
+                    return Promise.resolve({state: 'applied', action: 'restart', requestId: data.requestId, schema: 1, savedHash});
+                }
+                return Promise.resolve({});
+            }
+        };
+    }};
+    t.click('立即重启');
+    assert.ok(t.doc.querySelector('[data-ux-task-float]'), 'restart shows non-blocking progress card immediately');
+    assert.equal(t.doc.querySelectorAll('.ux-dialog').length, 0, 'restart opens no confirmation dialog');
+    await flush(); await flush(); await flush();
+    assert.deepEqual(wire.map(w => w.verb), ['preview', 'confirm'], 'restart runs silent preview -> confirm once');
+    assert.equal(wire[0].data.requestId, wire[1].data.requestId);
+    assert.equal(t.u.progress.state(), 'success');
+    assert.match(t.doc.querySelector('[data-ux-task-float]').textContent, /已生效/);
+    t.check();
+}
+
 Promise.resolve()
     .then(updateSegment)
     .then(scheduleSegment)
+    .then(restartSilentApply)
     .then(deepLinksAndCoreLimit)
     .then(crossPageDraftDoesNotLockMaintenance)
     .then(serviceActiveAndRuleUpdate)

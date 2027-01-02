@@ -411,14 +411,114 @@ async function test() {
             results:[{id:'2', binding:D.sha256Hex(JSON.stringify([targetIdent.id, targetIdent.uid, targetIdent.source, targetIdent.identity, targetIdent.blob])),
                 status:'ok', ms:31}]};
         u.state.speedRequest = () => Promise.resolve(spec);
-        let nativeSpec = null;
-        u.state.nativeAction = s => { nativeSpec = s; };
+        const nativeCalls = [];
+        u.state.nativeAction = s => { nativeCalls.push(s); };
         click('切换到备用节点');
         await turns(); await turns();
-        assert.ok(nativeSpec, 'manualFailover nativeAction opened');
+        assert.equal(nativeCalls.length, 1, 'valid speed sample triggers exactly one background manualFailover action');
+        const nativeSpec = nativeCalls[0];
         assert.equal(nativeSpec.action, 'manualFailover');
-        assert.equal(nativeSpec.label, '确认切换');
+        assert.equal(nativeSpec.confirm, false);
+        assert.equal(nativeSpec.label, '切换备用节点');
+        assert.equal(nativeSpec.title, '切换到备用节点');
         assert.equal(nativeSpec.params.target.id, '2');
+        assert.equal(nativeSpec.params.before.id, '1');
+        assert.equal(nativeSpec.params.sample, 'SP_12345678');
+        assert.ok(nativeSpec.details.textContent.indexOf('短暂中断') >= 0, 'manual failover impact text in details');
+        assert.doesNotMatch(nativeSpec.details.textContent + ' ' + nativeSpec.label + ' ' + nativeSpec.title, /请确认|确认后继续|确认切换/);
+        assert.equal(nativeSpec.canSwitch(), true);
+        win.db_fss.fss_node_failover_identity = 'changed-plan';
+        assert.equal(nativeSpec.canSwitch(), false, 'plan change invalidates pending manual switch');
+    }
+
+    // Manual switch entry guard: unqualified/stale speed samples never dispatch nativeAction.
+    for (const badSample of [
+        {state:'idle', requestId:'', url:'gstatic', at:Math.floor(Date.now()/1000), total:0, completed:0, results:[]},
+        (() => { const staleAt = Math.floor(Date.now()/1000) - 1000; return {state:'done', requestId:'SP_12345678', url:'gstatic', at:staleAt, total:1, completed:1, results:[]}; })()
+    ]) {
+        const node = i => Buffer.from(JSON.stringify({_schema:2, _id:String(i), _identity:'unit' + i, type:'4', name:'Node' + i})).toString('base64');
+        const {win, u, click, doc} = fixture('protection', {ss_basic_mode:'2', ss_basic_enable:'1', ss_basic_proxy_ipv6:'0'}, '2');
+        Object.assign(win.db_fss, {fss_node_current:'1', fss_node_current_identity:'unit1', fss_node_order:'1,2',
+            fss_node_1:node(1), fss_node_2:node(2), fss_node_failover_backup:'2', fss_node_failover_identity:'placeholder'});
+        const raw = win.Fss4Network.extractNodesFromKv(Object.assign({}, win.db_ss, win.db_fss), {schema:2, edition:'full'});
+        const target = raw.filter(n => n.locator === 2)[0];
+        win.db_fss.fss_node_failover_identity = target.uid;
+        const D = win.Fss4Dualstack;
+        badSample.results = [{id:'2', binding:D.sha256Hex(JSON.stringify([target.id || '2', target.uid, target.source, target.identity, D.sha256Hex(win.db_fss.fss_node_2)])), status:'ok', ms:31}];
+        let called = 0;
+        u.state.speedRequest = () => Promise.resolve(badSample);
+        u.state.nativeAction = () => { called++; };
+        click('切换到备用节点');
+        await turns(); await turns();
+        assert.equal(called, 0, 'invalid or stale speed sample never calls nativeAction');
+        assert.match(doc.body.textContent, /请先测速/);
+        u.closeAllModals();
+    }
+
+    // Real nativeAction: manualFailover runs silent preview -> confirm in background without a confirmation card.
+    {
+        const node = i => Buffer.from(JSON.stringify({_schema:2, _id:String(i), _identity:'unit' + i, type:'4', name:'Node' + i})).toString('base64');
+        const {win, u, click, doc} = fixture('protection', {ss_basic_mode:'2', ss_basic_enable:'1', ss_basic_proxy_ipv6:'0'}, '2');
+        Object.assign(win.db_fss, {fss_node_current:'1', fss_node_current_identity:'unit1', fss_node_order:'1,2',
+            fss_node_1:node(1), fss_node_2:node(2), fss_node_failover_backup:'2', fss_node_failover_identity:'placeholder'});
+        const raw = win.Fss4Network.extractNodesFromKv(Object.assign({}, win.db_ss, win.db_fss), {schema:2, edition:'full'});
+        const target = raw.filter(n => n.locator === 2)[0];
+        win.db_fss.fss_node_failover_identity = target.uid;
+        const D = win.Fss4Dualstack;
+        const targetIdent = {id:'2', uid:target.uid, source:target.source, identity:target.identity, blob:D.sha256Hex(win.db_fss.fss_node_2)};
+        const spec = {state:'done', requestId:'SP_87654321', url:'gstatic', at:Math.floor(Date.now()/1000), total:1, completed:1,
+            results:[{id:'2', binding:D.sha256Hex(JSON.stringify([targetIdent.id, targetIdent.uid, targetIdent.source, targetIdent.identity, targetIdent.blob])), status:'ok', ms:31}]};
+        const fs = require('node:fs'), vm = require('node:vm');
+        const tasksSrc = fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-tasks.js'), 'utf8');
+        let plugin;
+        vm.runInNewContext(tasksSrc, {window: {Fss4UX: {register(fn) { plugin = fn; }}}});
+        plugin(u);
+        u.state.speedRequest = () => Promise.resolve(spec);
+        win.crypto = require('node:crypto').webcrypto;
+        u.readSnapshot = (w, ok) => ok(w.db_ss, w.db_fss);
+        win.$ = {ajax(opts) { opts.success({result: [Object.assign({}, win.db_ss)]}); }};
+
+        const projKeys = ('ss_basic_mode ss_basic_enable ss_basic_shunt_unified ss_basic_shunt_ingress_mode ' +
+            'ss_basic_shunt_default_node ss_basic_shunt_default_node_identity ss_basic_shunt_default_dialer_node ' +
+            'ss_basic_shunt_default_dialer_node_identity ss_basic_shunt_rules ss_basic_shunt_custom_presets ' +
+            'ss_basic_proxy_ipv6 ss_basic_proxy_ipv6_outbound ss_basic_proxy_ipv6_node ss_basic_dns_plan ssconf_basic_node ' +
+            'fss_node_current fss_node_current_identity fss_node_order fss_node_failover_backup fss_node_failover_identity ' +
+            'ss_failover_enable ss_basic_block_webrtc ss_basic_block_webrtc_action ss_basic_block_webrtc_node ss_basic_block_webrtc_node_identity').split(' ');
+        const hashNow = () => D.sha256Hex(projKeys.map(k => {
+            const v = k.indexOf('fss_') === 0 ? win.db_fss[k] : win.db_ss[k];
+            return String(v == null ? '' : v) + '\n';
+        }).join(''));
+
+        const wire = [], previewResolvers = [];
+        win.Fss4Transport = {createRouterTransport() {
+            return {
+                close() {},
+                nativeAction(verb, data) {
+                    wire.push({verb, data});
+                    if (verb === 'preview') return new Promise(resolve => previewResolvers.push(() => resolve({state: 'ready', writes: 0, requestId: data.requestId, action: data.action})));
+                    if (verb === 'confirm') {
+                        win.db_fss = Object.assign({}, win.db_fss, {fss_node_current: String(data.params.target.id)});
+                        return Promise.resolve({state: 'applied', action: 'manualFailover', requestId: data.requestId, schema: 2, savedHash: hashNow()});
+                    }
+                    return Promise.resolve({});
+                }
+            };
+        }};
+
+        click('切换到备用节点');
+        await turns(); await turns(); await turns();
+        assert.deepEqual(wire.map(w => w.verb), ['preview'], 'preview sent once without confirm card');
+        assert.equal(u.progress.active(), true, 'progress card active during manual failover preview');
+        previewResolvers[0]();
+        await turns(); await turns(); await turns(); await turns();
+        assert.deepEqual(wire.map(w => w.verb), ['preview', 'confirm'], 'confirm sent once automatically after preview');
+        assert.equal(wire[0].data.requestId, wire[1].data.requestId);
+        assert.equal(wire[1].data.params.target.id, '2');
+        assert.equal(wire[1].data.params.sample, 'SP_87654321');
+        assert.equal(u.progress.state(), 'success');
+        assert.match(doc.querySelector('[data-ux-task-float]').textContent, /已生效/);
+        assert.equal(doc.querySelectorAll('.ux-dialog').length, 0, 'no confirmation dialog remains after background switch');
+        assert.equal(win.db_fss.fss_node_current, '2');
     }
 
     // Tasks modal: task records, guard recovery delegation, pending query, auto-open via #main.

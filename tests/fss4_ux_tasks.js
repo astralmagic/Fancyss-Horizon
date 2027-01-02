@@ -123,22 +123,17 @@ async function run(){
         assert.equal(env.wsCalls.length+env.httpCalls.length,0);
         assert.equal(u.items().length,0,'no global session draft created by page form');
     }
-    // A fresh deployment must work with no manual flag injection.
+    // Explicit save-only review -> apply-saved via result modal button (now auto pure apply) on real router.
     const {u,env,savePage,pickPlan,click,button,doc,storage}=fixture('ux_partial');
     await until(()=>u.evidence().canWriteDns);
-    pickPlan('2');
-    assert.match(doc.body.textContent,/待保存：SmartDNS/);
-    savePage();
-    await until(()=>button('确认并生效'));
-    click('仅保存（不应用到运行）');
+    u.dnsReview({op:'save',targetValue:'2',auto:false});
     await until(()=>button('确认仅保存'));
-    assert.deepEqual(env.dbusSets(),[]);
+    assert.match(doc.querySelector('.ux-dialog').textContent,/仅保存/);
     click('取消');
     assert.equal(u.items().length,0,'cancel writes no global session item');
-    assert.match(doc.body.textContent,/待保存：SmartDNS/,'cancel preserves page-local DNS draft');
     assert.deepEqual(env.dbusSets(),[]);
 
-    savePage();
+    u.dnsReview({targetValue:'2',auto:false});
     await until(()=>button('确认并生效'));
     click('仅保存（不应用到运行）');
     await until(()=>button('确认仅保存'));
@@ -150,13 +145,11 @@ async function run(){
     assert.equal(u.evidence().loadedRevision,null);
     assert.equal(await readStatus(env),undefined);
     assert.equal(u.saved('ss_basic_dns_plan'),'2');
-    assert.equal(u.items().length,0,'no global session drafts left after save');
-    assert.ok(!doc.body.textContent.includes('待保存：SmartDNS'),'verified save clears page-local draft');
+    assert.equal(u.items().length,0);
     assert.equal(storage.size,0);
     click('应用已保存版本');
-    await until(()=>button('确认并生效'));
-    click('确认并生效');
     await until(()=>u.state.receipts().length===2 && !u.state.receipts()[0].pending && u.evidence().loadedRevision===1);
+    assert.equal(button('确认并生效'),undefined,'apply-saved from result button runs auto without preview card');
     assert.equal(u.evidence().loadedRevision,1);
     assert.equal(u.evidence().savedRevision,1);
     assert.equal(u.evidence().dnsPlan,'2');
@@ -164,6 +157,7 @@ async function run(){
     assert.deepEqual(env.dbusSets(),['set ss_basic_dns_plan=2'],'pure apply writes no business value');
     assert.equal(env.reloads().length,1);
     assert.equal(storage.size,0);
+    assert.equal(u.progress.state(),'success','apply-saved auto flow ends in non-blocking progress success card');
     assert.deepEqual(await readStatus(env),{savedPlan:'2',loadedPlan:'2',savedRevision:1,loadedRevision:1});
     env.env.FSS4_WAN_EPOCH='5';
     assert.equal(await readStatus(env),undefined);
@@ -171,18 +165,20 @@ async function run(){
     fs.writeFileSync(env.txn+'/guard.json','{"state":"active"}');
     assert.equal(await readStatus(env),undefined);
 
+    // Page save button directly applies without preview confirm card, non-blocking progress card, single write.
     const once=fixture('ux_direct_apply',true);
     await until(()=>once.u.evidence().canWriteDns);
     once.pickPlan('2');
     once.savePage();
-    await until(()=>once.button('确认并生效'));
-    const confirm=once.button('确认并生效');
-    confirm.click();confirm.click();
+    assert.equal(once.button('确认并生效'),undefined,'page save never opens preview confirm card');
+    assert.equal(once.u.modalDepth(),0,'page auto apply opens zero modals');
     await until(()=>once.u.state.receipts()[0] && !once.u.state.receipts()[0].pending && once.u.evidence().loadedRevision===1);
     assert.deepEqual(once.env.dbusSets(),['set ss_basic_dns_plan=2']);
     assert.equal(once.env.reloads().length,1);
     assert.equal(once.u.items().length,0);
     assert.equal(once.u.evidence().loadedRevision,1);
+    assert.equal(once.u.progress.state(),'success');
+    assert.equal(once.env.wsCalls.filter(w=>w.header==='fss4_rpc change.confirm').length,1);
 
     // Lost confirm reply AND first fallback query reply both recover by bounded auto-query on the original id,
     // never re-sending change.confirm and never requiring a manual click.
@@ -190,8 +186,6 @@ async function run(){
     await until(()=>lost.u.evidence().canWriteDns);
     lost.pickPlan('2');
     lost.savePage();
-    await until(()=>lost.button('确认并生效'));
-    lost.click('确认并生效');
     await until(()=>lost.u.evidence().loadedRevision===1 && lost.u.items().length===0 && lost.storage.size===0);
     assert.equal(lost.u.evidence().canWriteDns,true);
     assert.equal(lost.env.reloads().length,1);
@@ -214,7 +208,7 @@ async function run(){
     assert.equal(lost.env.reloads().length,1);
     assert.equal(lost.storage.size,0);
     assert.equal(lost.env.wsCalls.filter(w=>w.header==='fss4_rpc change.confirm').length,1);
-    console.log('UX-B/C PASS real scoped preview, cancel, save, load saved, later draft, double confirm and direct apply');
+    console.log('UX-B/C PASS direct save, auto apply without preview card, save-only, apply-saved, lost confirm recovery');
 }
 run().then(()=>{
     require("node:child_process").execFileSync(process.execPath,[require.resolve("./fss4_ux_dns_live")],{stdio:"inherit"});

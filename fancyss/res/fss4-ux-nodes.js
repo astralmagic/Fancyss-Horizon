@@ -1202,14 +1202,7 @@
 			if (op === 'sync') {
 				return send({op:'sync', id:p.id, before:win.Fss4Dualstack.sha256Hex(raw['ss_subprof_' + p.id]),
 					stateBefore:raw['ss_subprof_' + p.id + '_state'] ? win.Fss4Dualstack.sha256Hex(raw['ss_subprof_' + p.id + '_state']) : '', fields:{}},
-					'同步订阅', '确认同步', [u.line('档案', p.name)], true, {previewDetails:function (r) {
-						var s = r && r.summary;
-						if (!s || s.removed !== 0 || ['added','updated','kept'].some(function (key) {
-							return typeof s[key] !== 'number' || !(s[key] >= 0 && s[key] <= 512 && Math.floor(s[key]) === s[key]);
-						})) return null;
-						return box([u.line('档案', p.name), u.line('新增', s.added + ' 个'), u.line('更新', s.updated + ' 个'),
-							u.line('保留', s.kept + ' 个'), u.note('订阅中已消失的节点会保留，当前出口不变。')]);
-					}});
+					'同步订阅', '同步订阅', [u.line('档案', p.name)], false);
 			}
 			if (op === 'remove') {
 				if (count || text(u.fss().fss_data_schema) !== '2')

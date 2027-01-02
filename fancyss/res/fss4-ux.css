@@ -96,7 +96,7 @@ body.ux4-host > .ux-panel {border-radius:0;min-height:100vh}
     border-radius:15px;display:flex;flex-direction:column;box-shadow:0 20px 70px #0008}
 .ux4 .ux-dialog>h2 {font-size:19px;padding:16px 20px 12px;outline:none}
 .ux4 .ux-dialog-body {padding:6px 20px 18px;overflow:auto;overscroll-behavior:contain;min-height:0}
-.ux4 .ux-actions {border-top:1px solid var(--line);padding:13px 18px;justify-content:flex-end}
+.ux4 .ux-actions {border-top:1px solid var(--line);padding:13px 18px;justify-content:flex-end;flex-wrap:wrap}
 .ux4 [hidden] {display:none!important}
 @container(max-width:620px) {
     .ux4 .ux-subnav button {padding-inline:7px}
@@ -162,6 +162,50 @@ body.ux4-host > .ux-panel {border-radius:0;min-height:100vh}
 
 /* Page-local save bar: rendered only when that page has unsaved changes. */
 .ux4 .ux-savebar { position:sticky; bottom:0; margin-top:16px; padding:11px 14px; background:#162836f2; border:1px solid #3a675f; border-radius:11px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; box-shadow:0 -8px 22px #0005; z-index:4; }
+.ux4 .ux-savebar-side { display:flex; flex-direction:column; align-items:flex-end; gap:6px; max-width:100%; }
+.ux4 .ux-savebar-side>.tools { justify-content:flex-end; }
+.ux4 .ux-impact-note { font-size:13px; line-height:1.45; color:var(--sub); text-align:right; }
+.ux4 .ux-impact-note.warn { color:var(--amber); }
+.ux4 .ux-dialog-body>.stack>.ux-impact-note, .ux4 .ux-dialog-body>.ux-impact-note { margin-top:10px; }
+@media(max-width:600px) {
+    .ux4 .ux-savebar-title { flex:1 1 100%; }
+    .ux4 .ux-savebar-side { flex:1 1 100%; align-items:stretch; }
+    .ux4 .ux-savebar-side, .ux4 .ux-savebar-side .ux-impact-note { text-align:left; }
+}
 .ux4 button.ux-help-btn { min-width:32px; width:32px; height:32px; padding:0; border-radius:8px; font-weight:700; }
 .ux4 .ux-map-layer { background:#162431; border:1px solid #2b4256; border-radius:11px; padding:11px 13px; }
 .ux4 .ux-map-arrow { text-align:center; color:var(--mint); font-size:16px; line-height:20px; margin:3px 0; }
+
+/* Non-blocking task progress card: mounted on document.body so route renders never tear it down. */
+.ux4.ux-task-float {position:fixed;right:16px;bottom:16px;z-index:9000;width:370px;max-width:calc(100vw - 32px);
+    background:var(--box);color:#f1f6fa;border:1px solid var(--line);border-radius:14px;padding:12px 14px;box-shadow:0 12px 34px rgba(0,0,0,.42);text-align:left}
+.ux-task-float .ux-tf-head {display:flex;align-items:center;gap:8px;min-width:0}
+.ux-tf-dot {width:8px;height:8px;border-radius:50%;background:var(--mint);flex:none;animation:uxTfPulse 1.2s ease-in-out infinite}
+.ux-tf-title {font-size:14px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.ux-tf-elapsed {font-size:12px;white-space:nowrap}
+.ux-tf-head-btns {display:flex;align-items:center;gap:4px;flex:none}
+.ux-task-float .ux-tf-bar {background:var(--mint)}
+.ux-tf-track {height:6px;background:#0e1822;border-radius:99px;overflow:hidden;margin:10px 0 8px}
+.ux-tf-bar {height:100%;width:0;border-radius:99px;transition:width .25s ease}
+.ux-tf-bar.indet {width:35%!important;animation:uxTfSlide 1.25s ease-in-out infinite}
+.ux-tf-sub {font-size:12px;color:var(--sub);margin-bottom:3px}
+.ux-tf-status {font-size:13px;color:#e8f3f8;line-height:1.4}
+.ux-tf-steps {display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.ux-tf-step {font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--sub);white-space:nowrap}
+.ux-tf-step.on {border-color:var(--mint);color:var(--mint)}
+.ux-tf-step.done {border-color:#3b6d5f;color:#9be8cf}
+.ux-tf-actions {margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}
+.ux-tf-details {margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.ux-tf-events {margin:0;padding:0;list-style:none;max-height:160px;overflow:auto;font-size:12px;color:var(--sub);line-height:1.6}
+.ux-tf-extra {margin:6px 0 0;max-height:150px;overflow:auto;white-space:pre-wrap;font-size:11px;color:#b9cbdb;line-height:1.45}
+.ux-task-float.is-ok {border-color:#3b7d67}
+.ux-task-float.is-ok .ux-tf-dot {background:var(--mint);animation:none}
+.ux-task-float.is-err {border-color:#8c6542;background:#1d242c}
+.ux-task-float.is-err .ux-tf-dot {background:var(--amber);animation:none}
+.ux-task-float.is-err .ux-tf-bar {background:var(--amber)}
+.ux-task-float.is-mini {width:auto;padding:8px 12px}
+.ux-task-float.is-mini .ux-tf-body {display:none}
+@keyframes uxTfSlide {0%{transform:translateX(-110%)}100%{transform:translateX(310%)}}
+@keyframes uxTfPulse {0%,100%{opacity:.45}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce) {.ux-tf-bar.indet{animation:none;width:40%!important}.ux-tf-dot{animation:none!important}}
+@media (max-width:600px) {.ux4.ux-task-float{left:10px;right:10px;bottom:10px;width:auto;max-width:none}}

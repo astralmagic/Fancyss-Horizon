@@ -84,6 +84,42 @@ function setInput(doc,id,value,type='input') {
     const n = doc.getElementById(id); assert.ok(n,'field '+id); n.value = value;
     n._listeners.find(l=>l.type===type).fn({target:n});
 }
+const TASKS_SRC = fs.readFileSync(require.resolve('../fancyss/res/fss4-ux-tasks.js'),'utf8');
+function hashProjection(win,keys) {
+    return win.Fss4Dualstack.sha256Hex(keys.map(k => {
+        const v = k.indexOf('fss_')===0 ? win.db_fss[k] : win.db_ss[k];
+        return String(v==null?'':v)+'\n';
+    }).join(''));
+}
+function attachRealNativeAction(u,wire,onConfirm,previewSummary) {
+    let plugin;
+    vm.runInNewContext(TASKS_SRC,{window:{Fss4UX:{register(fn){plugin=fn;}}}});
+    plugin(u);
+    const win = u.win;
+    let seed = 3;
+    win.crypto = {getRandomValues(arr){for (let i=0;i<arr.length;i++) arr[i]=(seed++*17+i)%256;return arr;}};
+    const pendingPreviews = [];
+    win.Fss4Transport = {createRouterTransport() {
+        return {
+            close() {},
+            nativeAction(verb,data) {
+                wire.push({verb,data});
+                if (verb === 'preview') {
+                    const make = () => ({state:'ready',writes:0,requestId:data.requestId,action:data.action,summary:previewSummary});
+                    if (!previewSummary) return new Promise(resolve => pendingPreviews.push(() => resolve(make())));
+                    return Promise.resolve(make());
+                }
+                if (verb === 'confirm') return Promise.resolve(onConfirm(data));
+                return Promise.resolve({});
+            }
+        };
+    }};
+    u.readSnapshot = (w,ok) => ok(w.db_ss,w.db_fss);
+    win.$ = {ajax(opts){opts.success({result:[Object.assign({},win.db_ss)]});}};
+    return {resolvePreview(){const fn = pendingPreviews.shift();if (fn) fn();}};
+}
+const PROFILE_PROJ_KEYS = id => ['ss_subprof_ids','ss_subprof_'+id,'ss_subprof_'+id+'_state'];
+const REMOVE_NODE_PROJ_KEYS = ['fss_node_order','fss_node_next_id','fss_node_catalog_ts','fss_node_config_ts'];
 
 async function main() {
     {
@@ -342,8 +378,18 @@ async function main() {
         buttonByText(card1,'立即同步').click();
         assert.equal(s.nativeCalls.at(-1).action,'profile');
         assert.equal(s.nativeCalls.at(-1).params.op,'sync');
-        assert.equal(s.nativeCalls.at(-1).confirm,true);
-        assert.equal(s.nativeCalls.at(-1).label,'确认同步');
+        assert.equal(s.nativeCalls.at(-1).confirm,false);
+        assert.equal(s.nativeCalls.at(-1).label,'同步订阅');
+        assert.equal(s.nativeCalls.at(-1).title,'同步订阅');
+        assert.equal(s.nativeCalls.at(-1).previewDetails,undefined);
+        s.u.closeAllModals();
+
+        buttonByText(card2,'删除').click();
+        const removeProfSpec = s.nativeCalls.at(-1);
+        assert.equal(removeProfSpec.action,'profile');
+        assert.equal(removeProfSpec.params.op,'remove');
+        assert.equal(removeProfSpec.confirm,true);
+        assert.equal(removeProfSpec.label,'确认删除');
         s.u.closeAllModals();
 
         buttonByText(card2,'编辑').click();
@@ -450,7 +496,10 @@ async function main() {
         const delBtn = buttonByText(detail,'删除');
         assert.ok(delBtn,'delete button on node detail');
         delBtn.click();
-        assert.ok(del.nativeCalls.some(c=>c.action==='removeNode'),'node deletion proceeds with other-page unsaved items');
+        const rmNodeSpec = del.nativeCalls.find(c=>c.action==='removeNode');
+        assert.ok(rmNodeSpec,'node deletion proceeds with other-page unsaved items');
+        assert.equal(rmNodeSpec.confirm,true);
+        assert.equal(rmNodeSpec.label,'确认删除');
         assert.equal(del.u.items().length,1);
 
         const b = open('subscriptions');
@@ -465,6 +514,92 @@ async function main() {
         assert.equal(b.nativeCalls[0].action,'batchNodes');
         assert.doesNotMatch(b.doc.body.textContent,/请先处理其他页面的未保存改动/);
         assert.equal(b.u.items().length,1);
+    }
+    {
+        // Real nativeAction: profile sync runs silent preview->confirm with progress card summary and no confirm modal.
+        const boundNode = Object.assign({},standby,{_id:'8',name:'SubNode',_source:'subscribe',_source_scope:'profile_p1',_profile_id:'p1'});
+        const s = open('subscriptions',2,false,boundNode);
+        const profKv = {
+            ss_subprof_ids:'p1',
+            ss_subprof_p1:b64({version:1,id:'p1',name:'Source',url:'https://src.invalid/token',enabled:true,schedule:{enabled:false}}),
+            ss_subprof_p1_state:b64({version:1,id:'p1',last_ok_ts:100})
+        };
+        Object.assign(s.win.db_ss,profKv);
+        s.requests[0].success({result:[profKv]});
+        const wire = [];
+        attachRealNativeAction(s.u,wire,data => ({
+            state:'saved',action:'profile',profileId:'p1',requestId:data.requestId,schema:2,
+            savedHash:hashProjection(s.win,PROFILE_PROJ_KEYS('p1'))
+        }),{added:1,updated:2,kept:3,removed:0});
+        buttonByText(s.doc.getElementById('ux-profile-p1'),'立即同步').click();
+        assert.ok(s.doc.querySelector('[data-ux-task-float]'),'non-blocking progress card shown immediately for sync');
+        assert.equal(s.u.progress.active(),true);
+        assert.equal(s.u.modalDepth(),0,'sync opens no confirmation modal');
+        await flush();await flush();await flush();await flush();
+        assert.equal(wire.filter(w=>w.verb==='preview').length,1);
+        assert.equal(wire.filter(w=>w.verb==='confirm').length,1,'sync confirm sent once automatically');
+        assert.equal(wire[0].data.requestId,wire[1].data.requestId,'preview and confirm share requestId');
+        assert.equal(s.u.progress.state(),'success');
+        const card = s.doc.querySelector('[data-ux-task-float]');
+        assert.match(card.textContent,/已保存/);
+        assert.match(card.textContent,/新增 1 个 · 更新 2 个 · 保留 3 个/);
+        assert.equal(s.u.modalDepth(),0);
+    }
+    {
+        // Real nativeAction: node removal still requires confirm card click before sending confirm.
+        const del = open('nodes');
+        const wire = [];
+        const ctrl = attachRealNativeAction(del.u,wire,data => {
+            const nextFss = Object.assign({},del.win.db_fss,{fss_node_order:String(del.win.db_fss.fss_node_order||'').split(',').filter(x=>x&&x!=='8').join(',')});
+            delete nextFss.fss_node_8;
+            del.win.db_fss = nextFss;
+            return {state:'saved',action:'removeNode',nodeId:'8',requestId:data.requestId,schema:2,savedHash:hashProjection(del.win,REMOVE_NODE_PROJ_KEYS)};
+        });
+        del.doc.getElementById('ux-node-8').click();
+        const detail = del.doc.querySelectorAll('.ux-dialog');
+        buttonByText(detail[detail.length-1],'删除').click();
+        assert.equal(wire.filter(w=>w.verb==='preview').length,1);
+        assert.equal(wire.filter(w=>w.verb==='confirm').length,0,'no confirm before preview ready and user click');
+        ctrl.resolvePreview();
+        await flush();await flush();await flush();
+        assert.equal(wire.filter(w=>w.verb==='confirm').length,0,'preview ready still sends no confirm before user click');
+        const openDialogs = del.doc.querySelectorAll('.ux-dialog');
+        const confirmBtn = buttonByText(openDialogs[openDialogs.length-1],'确认删除');
+        assert.ok(confirmBtn,'explicit delete confirmation button shown');
+        confirmBtn.click();
+        assert.equal(wire.filter(w=>w.verb==='confirm').length,1,'user click triggers exactly one confirm');
+        await flush();await flush();await flush();await flush();
+        assert.equal(wire.filter(w=>w.verb==='confirm').length,1,'confirm never re-sent');
+        assert.equal(del.u.progress.state(),'success');
+        assert.equal(del.win.db_fss.fss_node_8,undefined);
+    }
+    {
+        // Real nativeAction: unbound profile removal also waits for explicit confirm before writing.
+        const p = open('subscriptions');
+        const profKv = {
+            ss_subprof_ids:'p2',
+            ss_subprof_p2:b64({version:1,id:'p2',name:'Backup',url:'https://two.invalid/sub',enabled:false,schedule:{enabled:false}}),
+            ss_subprof_p2_state:b64({version:1,id:'p2',last_ok_ts:50})
+        };
+        Object.assign(p.win.db_ss,profKv);
+        p.requests[0].success({result:[profKv]});
+        const wire = [];
+        const ctrl = attachRealNativeAction(p.u,wire,data => {
+            p.win.db_ss = Object.assign({},p.win.db_ss,{ss_subprof_ids:''});
+            delete p.win.db_ss.ss_subprof_p2;
+            delete p.win.db_ss.ss_subprof_p2_state;
+            return {state:'saved',action:'profile',profileId:'p2',requestId:data.requestId,schema:2,savedHash:hashProjection(p.win,PROFILE_PROJ_KEYS('p2'))};
+        });
+        buttonByText(p.doc.getElementById('ux-profile-p2'),'删除').click();
+        ctrl.resolvePreview();
+        await flush();await flush();await flush();
+        assert.equal(wire.filter(w=>w.verb==='confirm').length,0,'profile remove sends no confirm before user click');
+        const openDialogs = p.doc.querySelectorAll('.ux-dialog');
+        buttonByText(openDialogs[openDialogs.length-1],'确认删除').click();
+        assert.equal(wire.filter(w=>w.verb==='confirm').length,1);
+        await flush();await flush();await flush();await flush();
+        assert.equal(p.u.progress.state(),'success');
+        assert.equal(p.win.db_ss.ss_subprof_p2,undefined);
     }
 }
 main().then(()=>console.log('PASS canonical nodes, subscriptions and speed pages, hooks, modal stack, legacy redirects and copy rules')).catch(err=>{console.error(err);process.exitCode=1;});
