@@ -10,7 +10,7 @@
 #     ss_fss4_bridge.sh <http_id> probe
 #     ss_fss4_bridge.sh <http_id> query <requestId>
 #     ss_fss4_bridge.sh <http_id> install-query <taskId>
-#     ss_fss4_bridge.sh <http_id> runtime-read|router-control
+#     ss_fss4_bridge.sh <http_id> runtime-read|router-control|connectivity-probe
 #     ss_fss4_bridge.sh <http_id> dig-sample <preset> <A|AAAA>
 #   WS stdin RPC (via fancyss/ss/websocket, bounded single-line JSON frame):
 #     ss_fss4_bridge.sh rpc change.preview|change.confirm|change.query|dns.sample|change.reconcile|failover.save
@@ -4409,6 +4409,11 @@ fss4_br_observation() (
 			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_dig.sh" || exit 1
 			fss4_dig_sample "$2" "$3"
 			;;
+		connectivity-probe)
+			[ "$#" = 1 ] || exit 1
+			. "$FSS4_BR_SCRIPT_DIR/ss_fss4_status_read.sh" || exit 1
+			fss4_connectivity_probe "$FSS4_BR_JQ"
+			;;
 		*) exit 1 ;;
 	esac
 ) 2>/dev/null
@@ -4430,7 +4435,7 @@ fss4_br_web_dispatch() (
 		probe)
 			fss4_br_probe > "${out}"
 			;;
-		runtime-read|router-control|dig-sample)
+		runtime-read|router-control|dig-sample|connectivity-probe)
 			shift
 			local jq_bin
 			if ! jq_bin="$(fss4_pick_jq)" ||
