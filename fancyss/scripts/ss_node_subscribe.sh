@@ -8565,7 +8565,7 @@ sub_curl_download_atomic(){
 		rm -f "${tmp_hdr}" >/dev/null 2>&1
 		mv -f "${tmp_body}" "${target_body}" >/dev/null 2>&1 && return 0
 	fi
-	rm -f "${tmp_body}" "${tmp_hdr}" "${tmp_hdr}.last" >/dev/null 2>&1
+	rm -f "${tmp_body}" "${tmp_hdr}" "${tmp_hdr}.last" "${target_hdr}" >/dev/null 2>&1
 	[ "${rc}" != "0" ] && return "${rc}"
 	return 1
 }
@@ -8592,7 +8592,7 @@ sub_wget_download_atomic(){
 		rm -f "${tmp_hdr}" >/dev/null 2>&1
 		mv -f "${tmp_body}" "${target_body}" >/dev/null 2>&1 && return 0
 	fi
-	rm -f "${tmp_body}" "${tmp_hdr}" "${tmp_hdr}.last" >/dev/null 2>&1
+	rm -f "${tmp_body}" "${tmp_hdr}" "${tmp_hdr}.last" "${target_hdr}" >/dev/null 2>&1
 	[ "${rc}" != "0" ] && return "${rc}"
 	return 1
 }

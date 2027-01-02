@@ -1,12 +1,24 @@
 #!/bin/sh
-# Resolve jq in the same order as the software centre PATH. Some BusyBox
-# shells lack command -v and print "not found" on stdout for type.
+# Resolve jq in the same order as the software centre PATH.
+# AX86U BusyBox ash lacks the `command` builtin, so use `which` with a PATH walk fallback.
 fss_pick_jq_bin() {
 	local bin="${FSS_JQ_PRIMARY_BIN:-/koolshare/bin/jq}"
 	if [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
-		bin=$(command -v jq 2>/dev/null || which jq 2>/dev/null) || return 1
+		bin=$(which jq 2>/dev/null || true)
+		if [ -z "$bin" ]; then
+			local old_ifs="${IFS}" dir=""
+			IFS=":"
+			for dir in ${PATH}; do
+				[ -n "${dir}" ] || dir="."
+				if [ -f "${dir}/jq" ] && [ -x "${dir}/jq" ]; then
+					bin="${dir}/jq"
+					break
+				fi
+			done
+			IFS="${old_ifs}"
+		fi
 	fi
-	[ -f "$bin" ] && [ -x "$bin" ] && printf '%s\n' "$bin"
+	[ -n "$bin" ] && [ -f "$bin" ] && [ -x "$bin" ] && printf '%s\n' "$bin"
 }
 
 fss_jq_usable() {
