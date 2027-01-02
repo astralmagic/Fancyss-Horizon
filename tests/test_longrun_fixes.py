@@ -92,9 +92,9 @@ creat_xray_ss_json
             body = extract_shell_fn("fancyss/ss/ssconfig.sh", fn_name)
             self.assertIn("ulimit -n 16384", body, f"{fn_name} missing ulimit -n 16384")
 
-    def test_chinadns_ng_2026_12_18_checksums_and_synced_bins(self):
+    def test_chinadns_ng_2026_12_27_checksums_and_synced_bins(self):
         chng_dir = ROOT / "binaries/chinadns-ng"
-        self.assertEqual((chng_dir / "latest.txt").read_text(encoding="utf-8").strip(), "2026.12.18")
+        self.assertEqual((chng_dir / "latest.txt").read_text(encoding="utf-8").strip(), "2026.12.27")
         for line in (chng_dir / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line:

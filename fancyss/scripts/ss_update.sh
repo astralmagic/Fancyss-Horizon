@@ -56,7 +56,6 @@ install_fancyss(){
 restart_websocketd_after_update(){
 	[ -f "/tmp/fancyss_pending_websocketd_restart" ] && return 0
 	rm -f /tmp/fancyss_self_update_installing >/dev/null 2>&1
-	rm -rf /tmp/fancyss_deferred_websocketd >/dev/null 2>&1
 	return 0
 }
 

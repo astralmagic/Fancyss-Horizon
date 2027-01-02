@@ -115,7 +115,6 @@ prepare_websocketd_package() {
 	local current_md5=""
 	local incoming_md5=""
 	rm -f /tmp/fancyss_websocketd_changed /tmp/fancyss_pending_websocketd_restart >/dev/null 2>&1 || true
-	rm -rf /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || true
 	[ -f "${incoming}" ] || {
 		echo_date "本次安装包未包含 websocketd，跳过 websocketd 替换检查。"
 		return 0
@@ -128,52 +127,33 @@ prepare_websocketd_package() {
 			echo_date "websocketd 未变化，跳过二进制替换和进程重启。"
 			return 0
 		fi
-		echo_date "检测到 websocketd 二进制变化，将按安装场景安全切换。"
+		if is_fancyss_self_update_install; then
+			echo_date "检测到 websocketd 二进制变化，将先原子替换文件，待更新日志结束后后台静默重启。"
+		else
+			echo_date "检测到 websocketd 二进制变化，将先原子替换文件，安装完成后静默重启。"
+		fi
 	else
 		echo_date "当前未安装 websocketd，将安装并拉起 websocketd。"
 	fi
 	echo 1 >/tmp/fancyss_websocketd_changed
-	if is_fancyss_self_update_install; then
-		defer_websocketd_binary_for_self_update
-	fi
 }
 
-prepare_websocketd_for_copy() {
+install_websocketd_atomic() {
 	local incoming="/tmp/shadowsocks/bin/websocketd"
-	[ -f "/tmp/fancyss_websocketd_changed" ] || return 0
-	if ! is_fancyss_self_update_install && [ -f "${incoming}" ]; then
-		echo_date "准备切换 websocketd，先停止旧 websocketd 进程..."
-		stop_websocketd_for_install
-	fi
-}
-
-stop_websocketd_for_install() {
-	local pid=""
-	local WS_PIDFILE="/var/run/fancyss-websocketd.pid"
-	if [ -f "${WS_PIDFILE}" ]; then
-		pid="$(cat "${WS_PIDFILE}" 2>/dev/null)"
-		if [ -n "${pid}" ]; then
-			kill "${pid}" >/dev/null 2>&1 || true
-			sleep 1
-			kill -9 "${pid}" >/dev/null 2>&1 || true
+	local tmp_ws=""
+	[ -f "${incoming}" ] || return 0
+	if [ -f "/tmp/fancyss_websocketd_changed" ] || [ ! -f "/koolshare/bin/websocketd" ]; then
+		tmp_ws="/koolshare/bin/websocketd.fancyss-new.$$"
+		rm -f "${tmp_ws}" >/dev/null 2>&1 || true
+		if ! cp -f "${incoming}" "${tmp_ws}" || ! chmod 755 "${tmp_ws}" || ! mv -f "${tmp_ws}" /koolshare/bin/websocketd; then
+			rm -f "${tmp_ws}" >/dev/null 2>&1 || true
+			echo_date "原子替换 websocketd 失败，请检查 /jffs 剩余空间！"
+			return 1
 		fi
 	fi
-	killall websocketd >/dev/null 2>&1 || true
-	ps w | grep -F "/koolshare/bin/websocketd --port=803 /koolshare/ss/websocket" | grep -v grep | awk '{print $1}' | while read -r pid
-	do
-		[ -n "${pid}" ] || continue
-		kill "${pid}" >/dev/null 2>&1 || true
-		sleep 1
-		kill -9 "${pid}" >/dev/null 2>&1 || true
-	done
-	ps w | grep -F "/koolshare/ss/websocket" | grep -v grep | awk '{print $1}' | while read -r pid
-	do
-		[ -n "${pid}" ] || continue
-		kill "${pid}" >/dev/null 2>&1 || true
-		sleep 1
-		kill -9 "${pid}" >/dev/null 2>&1 || true
-	done
-	rm -f "${WS_PIDFILE}" >/dev/null 2>&1 || true
+	# Remove from staging dir so subsequent `cp -rf` never overwrites a running binary in place (ETXTBSY).
+	rm -f "${incoming}" >/dev/null 2>&1 || true
+	return 0
 }
 
 install_mktemp_file() {
@@ -225,18 +205,18 @@ restart_websocketd_async() {
 				"${SSD}" -K -q -p "${WS_PIDFILE}" >/dev/null 2>&1 || true
 			fi
 			pid="$(cat "${WS_PIDFILE}" 2>/dev/null)"
-			if [ -n "${pid}" ]; then
+			if [ -n "${pid}" ] && [ "${pid}" != "$$" ] && kill -0 "${pid}" >/dev/null 2>&1; then
 				kill "${pid}" >/dev/null 2>&1 || true
-				sleep 1
+				kill -0 "${pid}" >/dev/null 2>&1 && sleep 1
 				kill -9 "${pid}" >/dev/null 2>&1 || true
 			fi
 		fi
 		killall websocketd >/dev/null 2>&1 || true
 		ps w | grep -F "/koolshare/ss/websocket" | grep -v grep | awk '{print $1}' | while read -r pid
 		do
-			[ -n "${pid}" ] || continue
+			[ -n "${pid}" ] && [ "${pid}" != "$$" ] || continue
 			kill "${pid}" >/dev/null 2>&1 || true
-			sleep 1
+			kill -0 "${pid}" >/dev/null 2>&1 && sleep 1
 			kill -9 "${pid}" >/dev/null 2>&1 || true
 		done
 		rm -f "${WS_PIDFILE}" >/dev/null 2>&1 || true
@@ -276,34 +256,26 @@ schedule_websocketd_after_self_update() {
 			waited=$((waited + 1))
 		done
 		sleep 3
-		if [ -x "/tmp/fancyss_deferred_websocketd/websocketd" ]; then
-			tmp_ws="/koolshare/bin/websocketd.fancyss-new.$$"
-			if cp -f /tmp/fancyss_deferred_websocketd/websocketd "${tmp_ws}" >/dev/null 2>&1; then
-				chmod 755 "${tmp_ws}" >/dev/null 2>&1 || true
-				mv -f "${tmp_ws}" /koolshare/bin/websocketd >/dev/null 2>&1 || rm -f "${tmp_ws}" >/dev/null 2>&1 || true
-			fi
-			rm -rf /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || true
-		fi
 		if [ -f "${WS_PIDFILE}" ]; then
 			if [ -n "${SSD}" ]; then
 				"${SSD}" -K -q -p "${WS_PIDFILE}" >/dev/null 2>&1 || true
 			fi
 			pid="$(cat "${WS_PIDFILE}" 2>/dev/null)"
-			if [ -n "${pid}" ]; then
+			if [ -n "${pid}" ] && [ "${pid}" != "$$" ] && kill -0 "${pid}" >/dev/null 2>&1; then
 				kill "${pid}" >/dev/null 2>&1 || true
-				sleep 1
+				kill -0 "${pid}" >/dev/null 2>&1 && sleep 1
 				kill -9 "${pid}" >/dev/null 2>&1 || true
 			fi
 		fi
 		killall websocketd >/dev/null 2>&1 || true
 		ps w | grep -F "/koolshare/ss/websocket" | grep -v grep | awk '{print $1}' | while read -r pid
 		do
-			[ -n "${pid}" ] || continue
+			[ -n "${pid}" ] && [ "${pid}" != "$$" ] || continue
 			kill "${pid}" >/dev/null 2>&1 || true
-			sleep 1
+			kill -0 "${pid}" >/dev/null 2>&1 && sleep 1
 			kill -9 "${pid}" >/dev/null 2>&1 || true
 		done
-		rm -f "${WS_PIDFILE}" /tmp/fancyss_self_update_installing /tmp/fancyss_pending_websocketd_restart >/dev/null 2>&1 || true
+		rm -f "${WS_PIDFILE}" /tmp/fancyss_self_update_installing /tmp/fancyss_pending_websocketd_restart /tmp/fancyss_websocketd_changed >/dev/null 2>&1 || true
 		if [ -x "/koolshare/bin/websocketd" ] && [ -f "/koolshare/ss/websocket" ]; then
 			if [ -n "${SSD}" ]; then
 				"${SSD}" -S -q -b -m -p "${WS_PIDFILE}" -x /koolshare/bin/websocketd -- --port=803 /koolshare/ss/websocket >/tmp/upload/websocketd.log 2>&1
@@ -312,7 +284,6 @@ schedule_websocketd_after_self_update() {
 				echo $! > "${WS_PIDFILE}"
 			fi
 		fi
-		rm -f /tmp/fancyss_websocketd_changed >/dev/null 2>&1 || true
 		rm -f "$0" >/dev/null 2>&1
 		rmdir "$(dirname "$0")" >/dev/null 2>&1 || true
 	EOF
@@ -325,31 +296,20 @@ handle_websocketd_after_install() {
 		return 0
 	fi
 	if is_fancyss_self_update_install; then
-		if [ -x "/tmp/fancyss_deferred_websocketd/websocketd" ]; then
-			echo_date "检测到 fancyss 自更新场景，延后静默切换 websocketd，避免中断当前 WebSocket 日志。"
+		if [ -x "/koolshare/bin/websocketd" ]; then
+			echo_date "检测到 fancyss 自更新场景，新版 websocketd 已完成原子替换，将在更新日志结束后后台静默重启。"
 			schedule_websocketd_after_self_update
 		else
-			echo_date "检测到 fancyss 自更新场景，本次无需切换 websocketd。"
+			echo_date "检测到 fancyss 自更新场景，未找到可执行 websocketd，跳过重启。"
 		fi
 		return 0
 	fi
 	if is_softcenter_offline_install; then
-		echo_date "检测到软件中心离线安装场景，安装完成后拉起新的 websocketd。"
+		echo_date "检测到软件中心离线安装场景，新版 websocketd 已完成原子替换，安装完成后将静默重启。"
 	else
-		echo_date "websocketd 已变化，安装完成后拉起新的 websocketd。"
+		echo_date "websocketd 已完成原子替换，安装完成后将静默重启。"
 	fi
 	restart_websocketd_async
-}
-
-defer_websocketd_binary_for_self_update() {
-	[ -f "/tmp/shadowsocks/bin/websocketd" ] || return 0
-	rm -rf /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || true
-	(umask 077 && mkdir /tmp/fancyss_deferred_websocketd) >/dev/null 2>&1 || return 0
-	rm -f /tmp/fancyss_deferred_websocketd/websocketd >/dev/null 2>&1 || true
-	cp -f /tmp/shadowsocks/bin/websocketd /tmp/fancyss_deferred_websocketd/websocketd >/dev/null 2>&1 || return 0
-	chmod 755 /tmp/fancyss_deferred_websocketd/websocketd >/dev/null 2>&1 || true
-	rm -f /tmp/shadowsocks/bin/websocketd >/dev/null 2>&1 || true
-	echo_date "自更新日志通道仍由当前 websocketd 承载，新 websocketd 将在日志结束后静默替换。"
 }
 
 restart_status_runtime_async() {
@@ -1195,7 +1155,6 @@ exit_install(){
 		1)
 			if is_fancyss_self_update_install; then
 				rm -f /tmp/fancyss_self_update_installing /tmp/fancyss_pending_websocketd_restart >/dev/null 2>&1 || true
-				rm -rf /tmp/fancyss_deferred_websocketd >/dev/null 2>&1 || true
 			fi
 			rm -f /tmp/fancyss_websocketd_changed >/dev/null 2>&1 || true
 			echo_date "fancyss HND LTS 项目地址：https://github.com/astralmagic/fancyss_hnd_LTS"
@@ -1735,6 +1694,72 @@ install_data_offload_bins() {
 	printf '%s\n' "v2ray hysteria2 naive tuic-client anytls-zig sslocal rss-local rss-tunnel rss-redir"
 }
 
+curl_pick_unused_loopback_port() {
+	local p hex files="" f
+	for f in /proc/net/tcp /proc/net/tcp6; do
+		[ -r "$f" ] && files="${files} ${f}"
+	done
+	for p in 61999 62999 63999 64999 18997 9; do
+		hex=$(printf ':%04X' "$p")
+		if [ -z "${files}" ] || ! awk -v h="${hex}" 'FNR>1 && length($2)>=5 && substr($2, length($2)-4) == h { found=1; exit } END { exit !found }' ${files} 2>/dev/null; then
+			printf '%s\n' "$p"
+			return 0
+		fi
+	done
+	printf '61999\n'
+}
+
+curl_bin_supports_socks5() {
+	local bin="$1" ver="" port="" out="" rc=0
+	CURL_PROBE_LAST_REASON=""
+	[ -n "$bin" ] && [ -x "$bin" ] || { CURL_PROBE_LAST_REASON="not-exec"; return 1; }
+	ver=$("$bin" -V 2>/dev/null) || { CURL_PROBE_LAST_REASON="version-fail"; return 1; }
+	printf '%s\n' "$ver" | grep -Eq '^Protocols:.*[[:space:]]https([[:space:]]|$)' || { CURL_PROBE_LAST_REASON="no-https"; return 1; }
+	port=$(curl_pick_unused_loopback_port)
+	# Behavioral loopback probe (zero external traffic): confirm --socks5-hostname,
+	# --noproxy '', --proto '=http,https' are accepted and curl actually targets the
+	# SOCKS5 proxy (127.0.0.1:${port}) rather than bypassing directly to 127.0.0.2:2.
+	out=$(http_proxy= https_proxy= all_proxy= HTTP_PROXY= HTTPS_PROXY= ALL_PROXY= no_proxy= NO_PROXY= \
+		"$bin" -q -sS -v -4 --socks5-hostname "127.0.0.1:${port}" --noproxy '' \
+		--proto '=http,https' --connect-timeout 1 --max-time 2 -I "https://127.0.0.2:2/" 2>&1) || rc=$?
+	case "$rc" in
+		7|28|52|56|97) ;;
+		*) CURL_PROBE_LAST_REASON="rc=${rc},port=${port}"; return 1 ;;
+	esac
+	# Reject any curl that ignores --socks5-hostname and tries connecting directly to target 127.0.0.2.
+	if printf '%s\n' "$out" | grep -Eq "Trying 127\.0\.0\.2([^0-9]|$)"; then
+		CURL_PROBE_LAST_REASON="bypass-direct,rc=${rc},port=${port}"
+		return 1
+	fi
+	if printf '%s\n' "$out" | grep -Eq "(Trying 127\.0\.0\.1(:${port})?([^0-9]|$)|connect to 127\.0\.0\.1 port ${port}([^0-9]|$)|Connected to 127\.0\.0\.1 .*port ${port}([^0-9]|$)|via 127\.0\.0\.1([^0-9]|$)|over proxy 127\.0\.0\.1([^0-9]|$))"; then
+		return 0
+	fi
+	CURL_PROBE_LAST_REASON="no-proxy-trace,rc=${rc},port=${port}"
+	return 1
+}
+
+install_probe_system_curl_socks5() {
+	local pkg_dir="${1:-${DIR:-/tmp/shadowsocks}}"
+	local mode="${2:-verbose}"
+	SYS_CURL_BIN=$(which curl 2>/dev/null || true)
+	if [ -n "${SYS_CURL_BIN}" ] && curl_bin_supports_socks5 "${SYS_CURL_BIN}"; then
+		PRE_HAS_CURL_PROXY=1
+		return 0
+	fi
+	PRE_HAS_CURL_PROXY=0
+	if [ -f "${pkg_dir}/bin/curl-fancyss" ]; then
+		chmod +x "${pkg_dir}/bin/curl-fancyss" >/dev/null 2>&1 || true
+		[ "${mode}" = "quiet" ] || echo_date "检测到固件自带 curl 未通过 SOCKS5 代理自检（${CURL_PROBE_LAST_REASON:-missing}），将使用安装包内置的 curl-fancyss。"
+		return 0
+	elif [ -n "${SYS_CURL_BIN}" ] && "${SYS_CURL_BIN}" -V 2>/dev/null | grep -Eq '^Protocols:.*[[:space:]]https([[:space:]]|$)' && "${SYS_CURL_BIN}" -V 2>/dev/null | grep -qi 'proxy'; then
+		PRE_HAS_CURL_PROXY=1
+		[ "${mode}" = "quiet" ] || echo_date "提示：固件自带 curl 回环自检未命中预期结果（${CURL_PROBE_LAST_REASON:-unknown}），当前包型未内置独立 curl-fancyss，继续沿用固件自带 curl。"
+		return 0
+	fi
+	[ "${mode}" = "quiet" ] || echo_date "❌ 固件自带 curl 不可用（${CURL_PROBE_LAST_REASON:-missing}），且当前安装包未内置独立 curl-fancyss，停止安装！"
+	return 1
+}
+
 precheck_install_space() {
 	local phase="${1:-readonly}"
 	local pkg_dir="${2:-${DIR}}"
@@ -1849,8 +1874,13 @@ precheck_install_space() {
 	fi
 
 	# Record binaries that install_now skips copying onto /jffs.
-	if [ -f "${pkg_dir}/bin/curl-fancyss" ] && [ -n "$(curl -V 2>/dev/null | grep -Eo proxy || true)" ]; then
-		excluded_bins="${excluded_bins} curl-fancyss"
+	if [ -f "${pkg_dir}/bin/curl-fancyss" ]; then
+		if [ -z "${PRE_HAS_CURL_PROXY:-}" ]; then
+			install_probe_system_curl_socks5 "${pkg_dir}" "quiet" || true
+		fi
+		if [ "${PRE_HAS_CURL_PROXY:-0}" = "1" ]; then
+			excluded_bins="${excluded_bins} curl-fancyss"
+		fi
 	fi
 	if [ -f "${pkg_dir}/bin/jq" ] && [ -f /usr/bin/jq ]; then
 		excluded_bins="${excluded_bins} jq"
@@ -1960,7 +1990,11 @@ install_now(){
 	local DESCR="科学上网 ${PKG_TYPE} for AsusWRT/Merlin platform"
 	echo_date "安装版本：${PKG_NAME}_${PKG_ARCH}_${PKG_TYPE}_${PLVER}"
 	
-	# Phase 1: read-only space precheck before staging Xray, stopping service, or touching flash.
+	# Phase 1: behavioral curl SOCKS5 check and read-only space precheck before staging Xray, stopping service, or touching flash.
+	local SYS_CURL_BIN="" PRE_HAS_CURL_PROXY=""
+	if ! install_probe_system_curl_socks5 "${DIR}" "verbose"; then
+		exit_install 1
+	fi
 	if ! precheck_install_space "readonly" "${DIR}"; then
 		exit_install 1
 	fi
@@ -2145,11 +2179,12 @@ install_now(){
 
 	# package modify
 
-	# curl-fancyss is not needed when curl in system support proxy (102 official mod and merlin mod have proxy enabled)
-	local CURL_PROXY_FLAG=$(curl -V|grep -Eo proxy)
-	if [ -n "${CURL_PROXY_FLAG}" ];then
+	# Reuse the pre-flight behavioral SOCKS5 probe result (PRE_HAS_CURL_PROXY).
+	if [ "${PRE_HAS_CURL_PROXY}" = "1" ] && [ -n "${SYS_CURL_BIN}" ];then
 		rm -rf /tmp/shadowsocks/bin/curl-fancyss
-		ln -sf $(which curl) /koolshare/bin/curl-fancyss
+		ln -sf "${SYS_CURL_BIN}" /koolshare/bin/curl-fancyss
+	elif [ -L /koolshare/bin/curl-fancyss ]; then
+		rm -f /koolshare/bin/curl-fancyss || exit_install 1
 	fi
 
 	# jq is included in official 102 stock firmware higher version(RT-BE86U)
@@ -2255,7 +2290,7 @@ install_now(){
 	cd /tmp	
 
 	echo_date "复制相关二进制文件！此步时间可能较长！"
-	prepare_websocketd_for_copy
+	install_websocketd_atomic || exit_install 1
 	install_copy /tmp/shadowsocks/bin/* /koolshare/bin/
 	
 	echo_date "复制相关的脚本文件！"

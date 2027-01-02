@@ -2620,6 +2620,7 @@ function get_shunt_preset_icon(item) {
 	if (id == "google") return "🌐";
 	if (id == "apple") return "🍎";
 	if (id == "cloudflare") return "☁️";
+	if (id == "cloudflare-cdn") return "🌩️";
 	if (id == "media") return "🎬";
 	if (id == "youtube") return "▶️";
 	if (id == "netflix") return "🎞️";

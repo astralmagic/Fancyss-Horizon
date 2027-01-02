@@ -1,5 +1,5 @@
 {
-  "generated_at": 1798761668,
+  "generated_at": 1798875722,
   "source": "geotool",
   "site": {
     "ai": {
@@ -434,6 +434,15 @@
       "total": 28
     },
     "cloudflare": {
+      "site_assets": [
+        "cloudflare"
+      ],
+      "ip_assets": [],
+      "site_count": 76,
+      "ip_count": 0,
+      "total": 76
+    },
+    "cloudflare-cdn": {
       "site_assets": [
         "cloudflare"
       ],

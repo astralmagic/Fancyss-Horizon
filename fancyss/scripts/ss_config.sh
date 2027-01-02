@@ -54,6 +54,28 @@ stop_fancyss(){
 }
 
 pre_start(){
+	local jq_mode="${1:-auto_close}"
+	# 启动前先核验 jq 可用性：冷启动/重启允许自动倒计时关闭，运行态热重载/局部重载遵循 Fail-Closed 仅报错中止。
+	if [ -f /koolshare/scripts/ss_jq.sh ]; then
+		. /koolshare/scripts/ss_jq.sh
+		if ! fss_prepare_jq; then
+			if [ "${jq_mode}" = "fail_closed" ]; then
+				local _jq_reason=""
+				_jq_reason="$(fss_jq_diag_reason 2>/dev/null || true)"
+				echo_date "错误：缺少可运行的 jq（${_jq_reason:-unknown}），已按 Fail-Closed 策略中止本次重载并保留当前运行状态！" | tee -a /tmp/upload/ss_log.txt
+				echo_date "${FSS_JQ_HINT}" | tee -a /tmp/upload/ss_log.txt
+				if [ -n "${NODE_LOG_RECEIPT:-}" ]; then
+					printf '[node-request] %s end 1\n' "${NODE_LOG_RECEIPT}" >> /tmp/upload/ss_log.txt
+				fi
+				echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
+			else
+				fss_jq_missing_close_in_five
+			fi
+			return 1
+		fi
+		export FSS_JQ_PREPARED=1
+	fi
+
 	# 计数器
 	local flag_count=0
 	
@@ -221,21 +243,20 @@ case $1 in
 start)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss
 	exit $?
 	;;
 start_shunt_hot)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
+	pre_start fail_closed || { unset_lock; exit 1; }
 	run_logged_start start_fancyss_shunt_hot
 	exit $?
 	;;
 save_only)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
 	save_only_fancyss 2>&1 | tee -a /tmp/upload/ss_log.txt
 	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
 	unset_lock
@@ -244,14 +265,14 @@ reload_*)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	begin_node_receipt "$1" ws "${2:-}"
-	pre_start
+	pre_start fail_closed || { unset_lock; exit 1; }
 	run_logged_start reload_fancyss_scopes "$1"
 	exit $?
 	;;
 start_by_ws)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss
 	exit $?
 	;;
@@ -274,7 +295,7 @@ start)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss
 	exit $?
 	;;
@@ -282,7 +303,7 @@ start_shunt_hot)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
-	pre_start
+	pre_start fail_closed || { unset_lock; exit 1; }
 	run_logged_start start_fancyss_shunt_hot
 	exit $?
 	;;
@@ -290,7 +311,6 @@ save_only)
 	set_lock
 	true > /tmp/upload/ss_log.txt
 	http_response "$1"
-	pre_start
 	save_only_fancyss | tee -a /tmp/upload/ss_log.txt 2>&1
 	echo XU6J03M6 | tee -a /tmp/upload/ss_log.txt
 	unset_lock
@@ -300,14 +320,14 @@ reload_*)
 	true > /tmp/upload/ss_log.txt
 	begin_node_receipt "$2" http "$1"
 	http_response "$1"
-	pre_start
+	pre_start fail_closed || { unset_lock; exit 1; }
 	run_logged_start reload_fancyss_scopes "$2"
 	exit $?
 	;;
 start_by_ws)
 	set_lock
 	true > /tmp/upload/ss_log.txt
-	pre_start
+	pre_start || { unset_lock; exit 1; }
 	run_logged_start start_fancyss
 	exit $?
 	;;

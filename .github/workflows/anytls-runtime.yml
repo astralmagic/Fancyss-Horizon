@@ -13,7 +13,7 @@ permissions:
 jobs:
   runtime:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -34,6 +34,8 @@ jobs:
             /fancyss/bin-*/chinadns-ng
             /binaries/sub-tool/sub-tool-v0.1.27-linux-x86_64
             /binaries/node-tool/node-tool-v0.1.22-linux-x86_64
+            /binaries/node-tool/node-tool-v0.1.23-linux-x86_64
+            /binaries/geotool/geotool-v1.4-linux-x86_64
             /binaries/anytls-zig/anytls-zig-v0.1.12-linux-x86_64
             /binaries/xray/latest_2.txt
             /binaries/xray/latest_3.txt
